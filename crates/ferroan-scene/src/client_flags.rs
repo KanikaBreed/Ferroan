@@ -547,19 +547,28 @@ mod tests {
 
             // The store restores world objects. Use a linked part so its live Scripted
             // bit survives the load path's separate clearing of that bit on the root.
-            if !input.attachment {
-                let mut child = part.clone();
-                child.uuid = Uuid::from_u128(4);
-                child.flags = input.flags;
-                let update =
-                    crate::prim_update::StoredPrimUpdate::from_store(&child, &linkset, 2, 1, false)
-                        .unwrap();
-                assert_eq!(
-                    update.block_for(viewer).update_flags,
-                    expected.generate_client_flags,
-                    "{name}: ObjectUpdate"
-                );
-            }
+            // `IsAttachment` goes in as the case carries it: `GetObjectPermissions`
+            // returns 0 for a group that is not the viewer's when
+            // `group.IsAttachment` (`PermissionsModule.cs` 961 and 1014), so the
+            // seven attachment cases below would not reach the recorded word while
+            // the builder hardcoded `false` (Q571a).
+            let mut child = part.clone();
+            child.uuid = Uuid::from_u128(4);
+            child.flags = input.flags;
+            let update = crate::prim_update::StoredPrimUpdate::from_store(
+                &child,
+                &linkset,
+                2,
+                1,
+                false,
+                input.attachment,
+            )
+            .unwrap();
+            assert_eq!(
+                update.block_for(viewer).update_flags,
+                expected.generate_client_flags,
+                "{name}: ObjectUpdate"
+            );
         });
     }
 }

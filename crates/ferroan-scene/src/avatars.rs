@@ -63,8 +63,19 @@
 //! - Every 50th frame each viewer whose circuit is open gets the minimap
 //!   dots ([`crate::coarse`]), behind whatever is already waiting.
 //!
-//! Attachments are a later row (P2.4). Nothing hides an avatar by parcel
-//! yet (`ParcelHideThisAvatar`).
+//! A presence wears its groups in an attachment list — the analogue of
+//! `ScenePresence.m_attachments` (`ScenePresence.cs` 300) behind its
+//! `AttachmentsSyncLock` (302) — which the attach path writes and the module
+//! report reads (Q571a). The group-side half the readers query is
+//! `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
+//! point it carries is the root's one-byte `Shape.State` (445–458). The
+//! module's config section, disable gate and console commands are P2.13b, the
+//! attach path P2.13c and the packet compare P2.13g.
+//!
+//! An avatar is hidden by parcel through `ParcelHideThisAvatar`, which
+//! `Scene::hides_from` in `frame.rs` already implements: the hide bit stored
+//! with the subject's parcel, a differing viewer parcel, and the receiver's own
+//! god exception.
 
 use std::collections::VecDeque;
 use std::sync::Arc;

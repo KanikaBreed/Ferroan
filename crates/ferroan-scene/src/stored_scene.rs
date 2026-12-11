@@ -584,6 +584,18 @@ struct RuntimeObjects {
     /// Roots whose physics bodies the frame has not yet brought up to date.
     /// At most one entry per live or removed root.
     physics_dirty: BTreeSet<u32>,
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
+    /// the readers read, by root local id, with the attachment point the
+    /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
+    /// `ScenePresence.m_attachments` is the presence-side list (Q571a); this is
+    /// the group-side half a presence query cannot answer for an admitted group.
+    /// Its only writer is [`StoredScene::set_attachment`], reached from the one
+    /// attach path. The bound is one id, `region.attachments` — 38 per presence,
+    /// the pin's `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs`
+    /// 33); the refusal, its `docs/LIMITS.md` row and its diag const belong to
+    /// P2.13c, the first part that can hit the bound, so this map names the id
+    /// and grows only through `set_attachment`.
+    attachments: HashMap<u32, u8>,
 }
 
 impl RuntimeObjects {
@@ -689,16 +701,6 @@ enum EditBack {
 }
 
 impl EditBack {
-    /// `doChangeObject` and `ScheduleTerseUpdate` read `IsAttachment`
-    /// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331, 6056;
-    /// `SceneObjectPart.cs` 3457–3463). ObjectAdd and a restored group never
-    /// set it. `IsAttachmentCheckFull` stays the physics-size test.
-    fn attachment(&self) -> bool {
-        match self {
-            Self::Runtime { .. } | Self::Stored { .. } | Self::Linkset { .. } => false,
-        }
-    }
-
     fn root_part_mut(&mut self) -> Option<&mut ObjectPart> {
         match self {
             Self::Runtime { part, .. } => Some(part),
@@ -993,7 +995,12 @@ impl StoredScene {
         let mut by_uuid = HashMap::new();
         let mut link_order = Vec::new();
         for (group_index, group) in Arc::make_mut(&mut groups).iter_mut().enumerate() {
-            let cachable = crate::compressed_update::viewer_cachable(group);
+            // `IsAttachmentCheckFull()`'s flag half is false here: a group
+            // admitted from storage has no `m_isAttachment` yet, and the registry
+            // this would read is built after `admit` (Q571a). The shape half is
+            // inside `viewer_cachable`. P2.13f's crossing receiver is the path
+            // that seats a restored group and will pass the live fact.
+            let cachable = crate::compressed_update::viewer_cachable(group, false);
             let Some((root, children)) = group.parts.split_first() else {
                 continue;
             };
@@ -1064,6 +1071,12 @@ impl StoredScene {
                     root_id,
                     compress,
                     compress && cachable,
+                    // A group admitted from storage has no `m_isAttachment`: the
+                    // registry this reads is built after `admit`, and nothing
+                    // marks a restored group until the attach writer does
+                    // (Q571a). P2.13f's crossing receiver is the path that will
+                    // seat a restored group, and it will pass the live fact.
+                    false,
                 ));
                 let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
@@ -1307,7 +1320,10 @@ impl StoredScene {
             root_local_id: span.root_local_id,
             root_uuid: root.uuid,
             group_position: root.group_position,
-            attachment: span.attachment,
+            // `IsAttachmentCheckFull()` (816–820): the admission shape test or the
+            // group flag the attach writer sets (Q571a). An attached group is never
+            // culled out of view.
+            attachment: span.attachment || self.is_attachment(span.root_local_id),
             physical,
             radius: span.radius,
             center: span.center,
@@ -1718,9 +1734,11 @@ impl StoredScene {
                     root_local_id: root_id,
                     owner_id: root.part.owner_id,
                     is_root: local_id == root_id,
-                    // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
-                    // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
-                    attachment: false,
+                    // `IsAttachment` is `m_isAttachment` (Q571a): the registry the
+                    // attach writer fills, read here under the runtime lock already
+                    // held. `IsAttachmentCheckFull` (primitive, nonzero state) stays
+                    // the physics test.
+                    attachment: runtime.attachments.contains_key(&root_id),
                 });
             }
         }
@@ -1732,8 +1750,9 @@ impl StoredScene {
                 root_local_id: root.local_id,
                 owner_id: root.owner_id,
                 is_root: entry.part == 0,
-                // A group restored from the store never calls the IsAttachment setter.
-                attachment: false,
+                // `IsAttachment` is `m_isAttachment` (Q571a). A group restored from
+                // the store is never an attachment until the attach writer marks it.
+                attachment: self.is_attachment(root.local_id),
             });
         }
         None
@@ -2187,7 +2206,11 @@ impl StoredScene {
             return false;
         };
         let (mesh, _) = crate::xml::shape_update_entries(&part.shape.extra_params);
-        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        // `IsAttachmentCheckFull()` (816–820): the group flag (Q571a) or the
+        // stored primitive shape test. A non-primitive attachment is caught by the
+        // flag half, which the shape test alone misses.
+        let attachment =
+            self.is_attachment(root_id) || (part.shape.pcode == 9 && part.shape.state != 0);
         CacheView {
             backup: !attachment,
             temporary: part.flags & TEMPORARY_ON_REZ != 0,
@@ -2481,7 +2504,10 @@ impl StoredScene {
         let Some((mut links, mut back)) = self.gather_edit(local_id) else {
             return untouched();
         };
-        let attachment = back.attachment();
+        // `IsAttachment` is `m_isAttachment` (Q571a): the registry the attach
+        // writer fills, read for the group the edit addresses. `doChangeObject`
+        // and `ScheduleTerseUpdate` take this branch for a worn group.
+        let attachment = self.is_attachment(local_id);
         let limits = ScaleLimits {
             min: self.physics_limits.nonphys_min,
             max: self.physics_limits.nonphys_max,
@@ -2576,7 +2602,9 @@ impl StoredScene {
                 prim.part = *part;
                 let linkset = LinksetUpdateFlags::from_parts(&prim.part, &[]);
                 let revised = match update.as_ref() {
-                    Ok(block) => block.revise(&prim.part, &linkset, local_id),
+                    Ok(block) => {
+                        block.revise(&prim.part, &linkset, local_id, self.is_attachment(local_id))
+                    }
                     Err(err) => Err(copy_update_error(err)),
                 };
                 prim.update = Arc::new(revised);
@@ -2589,7 +2617,9 @@ impl StoredScene {
                 let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
                 for (part, update) in parts.into_iter().zip(updates) {
                     let revised = match update.as_ref() {
-                        Ok(block) => block.revise(&part, &linkset, root_id),
+                        Ok(block) => {
+                            block.revise(&part, &linkset, root_id, self.is_attachment(root_id))
+                        }
                         Err(err) => Err(copy_update_error(err)),
                     };
                     runtime.posed.insert(
@@ -2609,7 +2639,9 @@ impl StoredScene {
                 let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
                 for (part, update) in parts.into_iter().zip(updates) {
                     let revised = match update.as_ref() {
-                        Ok(block) => block.revise(&part, &linkset, root_id),
+                        Ok(block) => {
+                            block.revise(&part, &linkset, root_id, self.is_attachment(root_id))
+                        }
                         Err(err) => Err(copy_update_error(err)),
                     };
                     // A runtime linkset member keeps its live state in the
@@ -2661,7 +2693,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root),
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -2737,7 +2769,9 @@ impl StoredScene {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, steps),
+                Ok(block) => {
+                    block.revise_steps(part, &linkset, root, steps, self.is_attachment(root))
+                }
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -2814,7 +2848,7 @@ impl StoredScene {
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         let revised = match views[0].update.as_ref() {
-            Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
+            Ok(block) => block.revise_steps(root_part, &linkset, root, 0, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         // The snapshot reads the same stored list the parts above came from,
@@ -3330,6 +3364,60 @@ impl StoredScene {
             .unwrap_or(0)
     }
 
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331) for the group that contains `local_id`.
+    /// The presence-side list (`ScenePresence.m_attachments`) answers for a
+    /// presence; this answers for the group, an admitted one included, which a
+    /// presence query cannot see (Q571a). A member resolves to its root, the
+    /// only part the C# setter writes.
+    pub(crate) fn is_attachment(&self, local_id: u32) -> bool {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.runtime().attachments.contains_key(&root)
+    }
+
+    /// `SceneObjectGroup.IsAttachmentCheckFull()` (816–820): the group flag, or
+    /// the stored primitive shape test `PCode == Primitive && State != 0`. The
+    /// shape half is what admission and the compressed block already compute;
+    /// the flag half is the registry, so a non-primitive attachment is caught
+    /// too (Q571a).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn attachment_check_full(&self, local_id: u32) -> bool {
+        if self.is_attachment(local_id) {
+            return true;
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.parts_of(root)
+            .is_some_and(|(part, _)| part.shape.pcode == 9 && part.shape.state != 0)
+    }
+
+    /// The group-side half of the attach writer: mark `root` an attachment at
+    /// `point`, the byte the `AttachmentPoint` setter stores in `Shape.State`
+    /// (`SceneObjectGroup.cs` 453–457), and — when the root is a live runtime
+    /// prim — write that same point into its one-byte `Shape.State` and
+    /// `last_attach_point` and set `AttachedPos`, the three fields the attach
+    /// path writes. An admitted root is immutable here, so the registry and the
+    /// presence list carry the fact and the pose lands with the rez or the
+    /// serialization path (P2.13e/f). `Scene::add_attachment` is the one caller,
+    /// and the bound is one id, `region.attachments` (38 per presence); P2.13c
+    /// adds the refusal. Clearing is [`Self::clear_attachment`]. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_attachment(&self, root: u32, point: u8, attached_pos: [f32; 3]) {
+        let mut runtime = self.runtime();
+        runtime.attachments.insert(root, point);
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.shape.state = point;
+            prim.part.shape.last_attach_point = point;
+            prim.part.attached_pos = attached_pos;
+        }
+    }
+
+    /// Lift an attachment mark. The detach and clear paths call it; the registry
+    /// is the group-side half of `ScenePresence.m_attachments`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn clear_attachment(&self, root: u32) {
+        self.runtime().attachments.remove(&root);
+    }
+
     /// Posed root positions. Parcel counts use these instead of the startup
     /// snapshot. A part the runtime set holds has left the admitted structure,
     /// so its posed entry is stale and stays out (Q71).
@@ -3822,7 +3910,7 @@ impl StoredScene {
                 continue;
             };
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise(part, &linkset, root),
+                Ok(block) => block.revise(part, &linkset, root, self.is_attachment(root)),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -4121,6 +4209,99 @@ mod flag_tests {
         );
         assert!(!scene.viewer_cachable(root_id, 0));
         assert!(scene.viewer_cachable(root_id, i64::MAX));
+    }
+
+    /// `IsAttachment` read through every group-side reader, with the mark
+    /// injected by the writer the attach path drives (Q571a). The shape half of
+    /// `IsAttachmentCheckFull` is false throughout — `blank_part` carries no
+    /// primitive state — so each assertion below can only pass on the registry,
+    /// and each fails on an implementation that keeps reading the shape alone.
+    #[test]
+    fn an_injected_attachment_is_read_by_every_group_side_reader() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let later = i64::MAX;
+        // Before the mark: not an attachment, and on the cachable side.
+        assert!(!scene.is_attachment(root_id));
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(!scene.attachment_check_full(root_id));
+        assert!(scene.viewer_cachable(root_id, later));
+        assert!(!scene.describe(root_id).expect("facts").attachment);
+
+        scene.set_attachment(root_id, 4, [1.0, 2.0, 3.0]);
+
+        assert!(scene.is_attachment(root_id));
+        assert!(
+            scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(scene.attachment_check_full(root_id));
+        // `IsViewerCachable` (`SceneObjectGroup.cs` 199–210) reads
+        // `!IsAttachmentCheckFull()`, so a worn group is never cached.
+        assert!(!scene.viewer_cachable(root_id, later));
+        // `PartFacts.attachment` is the one field both the deletor refusal
+        // (`Scene.cs` 2895, `PermissionsModule.cs` 1266 and 1305) and the backup
+        // suppression (`ArchiveWriteRequest.cs` 238, `isTimeToPersist`
+        // 293–295) read.
+        assert!(scene.describe(root_id).expect("facts").attachment);
+        assert!(
+            scene.describe(child_id).expect("child facts").attachment,
+            "a member reports its root's flag"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert!(scene.viewer_cachable(root_id, later));
+        assert!(!scene.describe(root_id).expect("facts").attachment);
+    }
+
+    /// The change path reads the registry: `apply_change` takes `IsAttachment`
+    /// from it, and `object_change`'s `schedule` then sends a worn group's terse
+    /// update as a full one (`doChangeObject` and `ScheduleTerseUpdate`). The
+    /// same edit on the same group schedules differently once it is seated, so a
+    /// wrong implementation that keeps reading the admitted shape alone — which
+    /// is false for this group — schedules terse both times (Q571a).
+    #[test]
+    fn a_seated_group_schedules_its_edit_as_a_full_update() {
+        use crate::object_change::{Change, EditDecision, Offer};
+
+        let (scene, root_id, _child_id) = owned_linkset();
+        let decision = EditDecision {
+            can_edit: true,
+            can_move: true,
+            can_entry: true,
+        };
+        let move_to = |x: f32| Change {
+            kind: 0x01,
+            position: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let plain = scene.apply_change(root_id, move_to(4.0), decision);
+        assert!(plain.changed);
+        assert!(
+            plain.offers.contains(&Offer::Terse(root_id)),
+            "an unseated group's edit schedules terse: {:?}",
+            plain.offers
+        );
+
+        scene.set_attachment(root_id, 4, [0.0, 0.0, 0.0]);
+        let worn = scene.apply_change(root_id, move_to(8.0), decision);
+        assert!(worn.changed);
+        assert!(
+            !worn.offers.contains(&Offer::Terse(root_id)),
+            "a worn group's terse offer is sent as full: {:?}",
+            worn.offers
+        );
+        assert!(
+            worn.offers.contains(&Offer::Full(root_id)),
+            "the full offer is there: {:?}",
+            worn.offers
+        );
+        // An attachment never crosses (`IsAttachmentCheckFull`).
+        assert_eq!(worn.cross, None);
     }
 
     #[test]
@@ -5959,6 +6140,34 @@ mod link_runtime_tests {
         assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
         assert_eq!(scene.group_meta(root_id), meta);
         assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The runtime branch of `describe` reads the same registry the admitted
+    /// branch does (Q571a). A group seated once it is a runtime prim reports
+    /// `IsAttachment` through the facts the deletor refusal and the backup
+    /// suppression read, and a member reports its root's.
+    #[test]
+    fn the_runtime_branch_of_describe_reports_an_injected_attachment() {
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert!(!scene.describe(root_id).expect("admitted facts").attachment);
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(!scene.describe(root_id).expect("runtime facts").attachment);
+        scene.set_attachment(root_id, 4, [1.0, 2.0, 3.0]);
+        assert!(scene.is_attachment(root_id));
+        assert!(
+            scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(scene.describe(root_id).expect("runtime facts").attachment);
+        assert!(
+            scene.describe(child_id).expect("member facts").attachment,
+            "a member reports its root's flag"
+        );
+        scene.clear_attachment(root_id);
+        assert!(!scene.describe(root_id).expect("runtime facts").attachment);
     }
 
     #[test]

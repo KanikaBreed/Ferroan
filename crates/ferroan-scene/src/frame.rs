@@ -1223,6 +1223,91 @@ struct Interest {
 /// an empty object cache. The bot's `0x7` sets it. Clearing it asks for probes.
 pub const CACHE_EMPTY: u32 = 2;
 
+/// One group a presence wears. `ScenePresence.m_attachments` holds the
+/// `SceneObjectGroup`; Ferroan holds the root local id, the root uuid and the
+/// attachment point the `AttachmentPoint` setter (`SceneObjectGroup.cs`
+/// 445–458) wrote into the root's one-byte `Shape.State`. The point is a byte,
+/// so a value above 255 truncates before any bound sees it, exactly as the C#
+/// setter's `(byte)value` does (Q571a).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PresenceAttachment {
+    root_local_id: u32,
+    uuid: Uuid,
+    point: u8,
+}
+
+/// `ScenePresence.m_attachments` (300) and its `AttachmentsSyncLock` (302, made
+/// in the constructor at 1183). The frame loop owns the scene, so the lock is
+/// structural: it mirrors the C# `lock (m_attachments)` and keeps the list safe
+/// if a later part reaches a presence off the frame thread. Its bound is one id,
+/// `region.attachments` — 38 per presence, the pin's
+/// `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs` 33). P2.13c
+/// adds the refusal; this part names the id, and `Scene::add_attachment` is the
+/// list's only writer, so no restore, copy or load path can append behind it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Default)]
+struct AttachmentList {
+    inner: Mutex<Vec<PresenceAttachment>>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl AttachmentList {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PresenceAttachment>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `ScenePresence.AddAttachment` (5858) on the list: append in insertion
+    /// order. The C# also clears `gobj.IsDeleted` here, for an attachment that
+    /// comes back from serialization after login; Ferroan has no attachment
+    /// serialization at this part, so there is nothing to clear yet.
+    fn add(&self, attachment: PresenceAttachment) {
+        self.lock().push(attachment);
+    }
+
+    /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
+    /// the lock; the frame loop is single-threaded, so the lock is unobservable.
+    fn count(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// `ScenePresence.GetAttachments()` (5882): a copy in insertion order.
+    fn snapshot(&self) -> Vec<PresenceAttachment> {
+        self.lock().clone()
+    }
+
+    /// `ScenePresence.GetAttachments(uint attachmentPoint)` (5893): the groups
+    /// at one point, in insertion order, empty when none match. The C# guard
+    /// `if (attachmentPoint >= 0)` is a tautology for a `uint`; the point is a
+    /// byte here, so every value is in range and the filter always runs.
+    fn at_point(&self, point: u8) -> Vec<PresenceAttachment> {
+        self.lock()
+            .iter()
+            .copied()
+            .filter(|attachment| attachment.point == point)
+            .collect()
+    }
+
+    /// Remove one attachment by root, returning whether it was worn. The C#
+    /// `RemoveAttachment` (5991) ends with `EndAttachmentPhysics`; the physics
+    /// half is P2.13c/d, so this part only lifts the list entry.
+    fn remove(&self, root: u32) -> bool {
+        let mut list = self.lock();
+        let before = list.len();
+        list.retain(|attachment| attachment.root_local_id != root);
+        list.len() != before
+    }
+
+    /// `ScenePresence.ClearAttachments` (6002): lift every entry. As with
+    /// `remove`, the `EndAttachmentPhysics` tail is P2.13c/d.
+    fn clear(&self) -> Vec<PresenceAttachment> {
+        let mut list = self.lock();
+        std::mem::take(&mut *list)
+    }
+}
+
 struct Avatar {
     pose: Presence,
     body: Body,
@@ -1242,6 +1327,15 @@ struct Avatar {
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
     owner: Uuid,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
+    attachments: AttachmentList,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
+    /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
+    /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
+    /// it and this part only declares the field.
+    got_attachments_data: bool,
 }
 
 /// An attached viewer, the terse state of its avatar, and its minimap state.
@@ -3879,6 +3973,8 @@ impl Avatar {
             last_move: pose.position,
             interest,
             owner: Uuid::nil(),
+            attachments: AttachmentList::default(),
+            got_attachments_data: false,
         }
     }
 }
@@ -7166,7 +7262,15 @@ impl Scene {
             .zip(&plan.schedules)
             .map(|(part, scheduled)| {
                 let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
-                    .and_then(|built| built.revise_steps(part, &linkset, root, scheduled.steps))
+                    .and_then(|built| {
+                        built.revise_steps(
+                            part,
+                            &linkset,
+                            root,
+                            scheduled.steps,
+                            self.objects.is_attachment(root),
+                        )
+                    })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
                 LinkMember {
                     part: part.clone(),
@@ -7202,7 +7306,13 @@ impl Scene {
     ) -> Option<LinkMember> {
         let view = self.objects.view(part.local_id)?;
         let update = match view.update.as_ref() {
-            Ok(block) => block.revise_steps(part, linkset, root, scheduled.steps),
+            Ok(block) => block.revise_steps(
+                part,
+                linkset,
+                root,
+                scheduled.steps,
+                self.objects.is_attachment(root),
+            ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };
         Some(LinkMember {
@@ -7501,6 +7611,88 @@ impl Scene {
         } else {
             PresenceState::Missing
         }
+    }
+
+    /// `ScenePresence.AddAttachment` (5858) together with the group-side flag it
+    /// writes: seat the group rooted at `local_id` on the presence `agent` wears,
+    /// at `point` and `attached_pos`. The C# attach path does this in two steps —
+    /// `AttachmentPoint` (which sets `IsAttachment` and `Shape.State`) then
+    /// `AddAttachment` (the list) — and this is the one place Ferroan writes both
+    /// halves, the registry the readers query and the presence list the module
+    /// reports. The bound is one id, `region.attachments` (38 per presence);
+    /// P2.13c adds the refusal, so this appends without one and is the list's
+    /// only writer. Returns the seated root uuid, or `None` when the presence or
+    /// the group is absent. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn add_attachment(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+        attached_pos: [f32; 3],
+    ) -> Option<Uuid> {
+        let avatar = self.presences.get(&agent)?;
+        let (_, root) = self.objects.parts_of(local_id)?;
+        let root_id = root.local_id;
+        let uuid = root.uuid;
+        self.objects.set_attachment(root_id, point, attached_pos);
+        avatar.attachments.add(PresenceAttachment {
+            root_local_id: root_id,
+            uuid,
+            point,
+        });
+        Some(uuid)
+    }
+
+    /// `ScenePresence.RemoveAttachment` (5991) and its group-side half: lift the
+    /// mark and the list entry. The `EndAttachmentPhysics` tail is P2.13c/d.
+    /// Returns whether the presence wore it. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn remove_attachment(&self, agent: Uuid, root: u32) -> bool {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return false;
+        };
+        self.objects.clear_attachment(root);
+        avatar.attachments.remove(root)
+    }
+
+    /// `ScenePresence.ClearAttachments` (6002) and its group-side half: lift
+    /// every mark and entry this presence wore. The `EndAttachmentPhysics` tail
+    /// is P2.13c/d. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn clear_attachments(&self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        for attachment in avatar.attachments.clear() {
+            self.objects.clear_attachment(attachment.root_local_id);
+        }
+    }
+
+    /// `ScenePresence.GetAttachmentsCount` (5873) for the presence `agent`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_count(&self, agent: Uuid) -> usize {
+        self.presences
+            .get(&agent)
+            .map_or(0, |avatar| avatar.attachments.count())
+    }
+
+    /// `ScenePresence.GetAttachments()` (5882) for the presence `agent`: a copy
+    /// in insertion order. Empty when the presence is absent.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_of(&self, agent: Uuid) -> Vec<PresenceAttachment> {
+        self.presences
+            .get(&agent)
+            .map_or_else(Vec::new, |avatar| avatar.attachments.snapshot())
+    }
+
+    /// `ScenePresence.GetAttachments(uint attachmentPoint)` (5893) for the
+    /// presence `agent`: the groups at one point, in insertion order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_at(&self, agent: Uuid, point: u8) -> Vec<PresenceAttachment> {
+        self.presences
+            .get(&agent)
+            .map_or_else(Vec::new, |avatar| avatar.attachments.at_point(point))
     }
 
     fn is_administrator(&self, agent: Uuid) -> bool {
@@ -21753,5 +21945,199 @@ mod tests {
             )),
             "a disabled module sends no economy packet and no balance reply: {seen:?}"
         );
+    }
+
+    // ---- Q571a: the presence attachment list and the group fields it writes ----
+
+    /// One admitted group and the agent present at its point, the scene the
+    /// attachment writer is driven through.
+    fn attachment_scene(groups: Vec<crate::ObjectGroup>) -> (Scene, Uuid) {
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7);
+        scene.presences.insert(
+            agent,
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        (scene, agent)
+    }
+
+    fn cube_group(uuid: u128, pcode: u8) -> crate::ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = pcode;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// `ScenePresence.m_attachments` (300) semantics: `AddAttachment` (5858)
+    /// appends in insertion order, `GetAttachmentsCount` (5873) counts,
+    /// `GetAttachments()` (5882) is a copy of the list, `GetAttachments(uint
+    /// attachmentPoint)` (5893) filters by point and is empty when nothing
+    /// matches, `RemoveAttachment` (5991) lifts one and answers for it, and
+    /// `ClearAttachments` (6002) lifts every entry.
+    #[test]
+    fn the_presence_list_is_a_copy_in_insertion_order_filtered_by_point() {
+        let list = AttachmentList::default();
+        assert_eq!(list.count(), 0);
+        assert!(list.snapshot().is_empty());
+        assert!(list.at_point(3).is_empty());
+        let seated = |root: u32, point: u8| PresenceAttachment {
+            root_local_id: root,
+            uuid: Uuid::from_u128(u128::from(root)),
+            point,
+        };
+        list.add(seated(1, 3));
+        list.add(seated(2, 0));
+        list.add(seated(3, 3));
+        assert_eq!(list.count(), 3);
+        // A copy: clearing the snapshot leaves the list alone.
+        let mut snapshot = list.snapshot();
+        assert_eq!(
+            snapshot.iter().map(|a| a.root_local_id).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "insertion order"
+        );
+        snapshot.clear();
+        assert_eq!(list.count(), 3);
+        // The per-point filter keeps the order and skips the other points.
+        assert_eq!(
+            list.at_point(3)
+                .iter()
+                .map(|a| a.root_local_id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(list.at_point(4).is_empty());
+        // A removal answers for the group it lifted and for nothing after it.
+        assert!(list.remove(2));
+        assert!(!list.remove(2));
+        assert!(!list.remove(99));
+        assert_eq!(list.count(), 2);
+        // Clearing returns what it lifted.
+        let lifted = list.clear();
+        assert_eq!(
+            lifted.iter().map(|a| a.root_local_id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(list.count(), 0);
+        assert!(list.clear().is_empty());
+    }
+
+    /// `Scene::add_attachment` writes both halves in one call, as the C# attach
+    /// path does in two (`AttachmentPoint` at `SceneObjectGroup.cs` 445–458,
+    /// then `sp.AddAttachment` at `AttachmentsModule.cs` 1152): the group-side
+    /// mark every reader queries and the presence-side list. `remove_attachment`
+    /// and `clear_attachments` lift both.
+    #[test]
+    fn seating_a_group_writes_both_halves_and_lifting_them_clears_both() {
+        let (scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        let root_uuid = scene.objects.groups[0].parts[0].uuid;
+        // `GotAttachmentsData` (88) starts false: nothing has arrived for this
+        // presence, and P2.13f's receiver is the first writer.
+        assert!(!scene.presences[&agent].got_attachments_data);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+
+        assert_eq!(
+            scene.add_attachment(agent, root_id, 4, [1.0, 2.0, 3.0]),
+            Some(root_uuid),
+            "the writer answers with the seated root uuid"
+        );
+        // The presence side.
+        assert_eq!(scene.attachments_count(agent), 1);
+        let worn = scene.attachments_of(agent);
+        assert_eq!(worn.len(), 1);
+        assert_eq!(worn[0].root_local_id, root_id);
+        assert_eq!(worn[0].uuid, root_uuid);
+        assert_eq!(worn[0].point, 4);
+        assert_eq!(scene.attachments_at(agent, 4).len(), 1);
+        assert!(scene.attachments_at(agent, 5).is_empty());
+        // The group side.
+        assert!(scene.objects.is_attachment(root_id));
+        assert!(scene.objects.attachment_check_full(root_id));
+        // A member of the group resolves to its root, the only part the C#
+        // setter writes.
+        assert!(scene.objects.is_attachment(root_id + 1000));
+
+        assert!(scene.remove_attachment(agent, root_id));
+        assert!(!scene.objects.is_attachment(root_id));
+        assert!(!scene.objects.attachment_check_full(root_id));
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(scene.attachments_of(agent).is_empty());
+
+        // Clearing lifts every entry the presence wore. Seating the same root
+        // twice leaves two list entries and one registry mark, because
+        // `ScenePresence.AddAttachment` (5858) has no duplicate check either:
+        // the refusal is `AttachObjectInternal`'s, at `AttachmentsModule.cs`
+        // 684, which is P2.13c's.
+        scene
+            .add_attachment(agent, root_id, 4, [1.0, 2.0, 3.0])
+            .unwrap();
+        scene
+            .add_attachment(agent, root_id, 5, [1.0, 2.0, 3.0])
+            .unwrap();
+        assert_eq!(scene.attachments_count(agent), 2);
+        scene.clear_attachments(agent);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+        // An absent presence answers as the C# null-presence paths do.
+        let stranger = Uuid::from_u128(99);
+        assert_eq!(scene.attachments_count(stranger), 0);
+        assert!(scene.attachments_of(stranger).is_empty());
+        assert!(!scene.remove_attachment(stranger, root_id));
+        scene.clear_attachments(stranger);
+    }
+
+    /// The one-byte point. The `AttachmentPoint` setter writes
+    /// `IsAttachment = value != 0` and then `Shape.State = (byte)value`
+    /// (`SceneObjectGroup.cs` 453–457), so a point above 255 leaves the flag set
+    /// over a zero state byte and Ferroan's `u8` point cannot represent the
+    /// value the packet carried — the truncation belongs to the caller that
+    /// reads the packet's `uint`, P2.13c. What this part fixes is that no reader
+    /// may recover the fact from the byte: a group seated at point 0 is still
+    /// `IsAttachment`, and a non-primitive group carries no primitive shape
+    /// state for `IsAttachmentCheckFull`'s second half to read at all.
+    #[test]
+    fn a_zero_point_and_a_nonprimitive_group_are_still_attachments() {
+        let (scene, agent) = attachment_scene(vec![cube_group(1, 0)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        // PCode 0 is not Primitive, so the shape half of
+        // `IsAttachmentCheckFull` (816–820) is false before and after.
+        assert!(!scene.objects.attachment_check_full(root_id));
+        scene
+            .add_attachment(agent, root_id, 0, [1.0, 2.0, 3.0])
+            .unwrap();
+        assert!(scene.objects.is_attachment(root_id));
+        assert!(
+            scene.objects.attachment_check_full(root_id),
+            "the flag half carries a group the shape half cannot see"
+        );
+        // The point is a byte, so 256 is not representable; 0 is, and it is the
+        // truncated form of 256.
+        assert_eq!(scene.attachments_at(agent, 0).len(), 1);
+        assert_eq!(scene.attachments_of(agent)[0].point, 0);
+        scene.remove_attachment(agent, root_id);
+        assert!(!scene.objects.attachment_check_full(root_id));
+    }
+
+    /// An absent presence or an unknown group writes nothing: the writer is the
+    /// only path into the registry, so a refusal here must not half-seat.
+    #[test]
+    fn seating_an_unknown_presence_or_group_writes_nothing() {
+        let (scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        let stranger = Uuid::from_u128(99);
+        assert_eq!(scene.add_attachment(stranger, root_id, 4, [0.0; 3]), None);
+        assert_eq!(scene.attachments_count(stranger), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+        assert_eq!(scene.add_attachment(agent, 4242, 4, [0.0; 3]), None);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
     }
 }
