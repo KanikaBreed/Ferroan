@@ -1335,6 +1335,15 @@ impl State {
                 // `SendInstantMessage` builds the packet by hand, so the
                 // template's zero coding does not apply (Q625).
                 AvatarPacket::InstantMessage(packet) => im_payload(packet.as_ref())?,
+                // `SendHealth` writes the `HealthMessage` through `OutPacket`,
+                // which is reliable, and the template declares it zerocoded.
+                AvatarPacket::Health(health) => {
+                    encode_payload(&ferroan_protocol::msgs::HealthMessage {
+                        health_data: ferroan_protocol::msgs::health_message::HealthData {
+                            health: *health,
+                        },
+                    })?
+                }
             };
             self.pending_task.push_back(payload);
         }

@@ -98,6 +98,7 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+pub mod health;
 mod height;
 mod initial;
 pub mod inventory_rez;

@@ -68,7 +68,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
@@ -98,6 +98,7 @@ use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::inventory_transfer;
@@ -988,6 +989,43 @@ enum Request {
         height: f32,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
+    /// the region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287,
+    /// 20164 and 21741; `OSSL_Api.cs` 3840). `None` reads the stored value back.
+    AllowDamage {
+        allow_damage: Option<bool>,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The delivery the two script events go through (`EventManager.cs` 2513 and
+    /// 2527, subscribed by `PhloxEngine.cs` 456–457). `None` removes it, which
+    /// leaves the door with the pin's null-handler case.
+    DamageListener {
+        listener: Option<Arc<dyn DamageListener>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
+    /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
+    /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
+    /// writes the flag through this and the parcel half is a gap
+    /// (`docs/found/Q572.md`).
+    Invulnerable {
+        agent: Uuid,
+        invulnerable: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), run on the frame
+    /// thread beside the state it writes. The answer is what the viewer was told,
+    /// or `None` when the guard, an empty batch or the bound took it.
+    Damage {
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+        /// The thread that raised the damage, captured where the request is built
+        /// and not on the frame thread that answers it (`PhloxEngine.cs` 1877's
+        /// script-thread skip).
+        caller: ThreadId,
+        reply: oneshot::Sender<Option<DamageOutcome>>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -1258,6 +1296,9 @@ pub const CACHE_EMPTY: u32 = 2;
 struct Avatar {
     pose: Presence,
     body: Body,
+    /// `ScenePresence`'s health, heal rate and invulnerability (Q572): 391–393,
+    /// 598 and 1316. The heal tick reads it every frame and the door writes it.
+    health: AvatarHealth,
     gate: ChildGate,
     /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
     /// from the parcel under the avatar, and again when a land update or a
@@ -1359,6 +1400,11 @@ struct Scene {
     /// hand-off ran.
     #[cfg(test)]
     inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
+    /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
+    allow_damage: bool,
+    /// The installed damage delivery, or `None` for the pin's null-handler case.
+    damage_listener: Option<Arc<dyn DamageListener>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1796,6 +1842,8 @@ impl TerrainFrame {
             inertia_pending: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2100,6 +2148,86 @@ impl TerrainFrame {
     pub fn set_water_height(&self, height: f32) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::WaterHeight { height, reply })?;
+        Ok(answer)
+    }
+
+    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
+    /// the region flag the script rows gate damage on. The region calls this when
+    /// a settings row was loaded, as it does for the water height; `None` reads
+    /// the stored value back.
+    pub fn allow_damage(&self, allow_damage: Option<bool>) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowDamage {
+            allow_damage,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Install the delivery the two script events go through
+    /// (`EventManager.cs` 2513 and 2527, subscribed by `PhloxEngine.cs`
+    /// 456–457). `None` removes it. Nothing installs one until the attachments
+    /// rows (P2.13a–g) and the script-event bus exist, and the door then runs
+    /// with the pin's null-handler case (`docs/found/Q572.md`).
+    pub fn set_damage_listener(
+        &self,
+        listener: Option<Arc<dyn DamageListener>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DamageListener { listener, reply })?;
+        Ok(answer)
+    }
+
+    /// `ScenePresence.Invulnerable` (598–609) for one presence: the flag both
+    /// damage guards read, and the one the pin's land module writes from the
+    /// region and parcel `AllowDamage` bits. Setting it true heals a presence
+    /// whose health is not already 100 (604–605). A missing presence is left
+    /// alone, as every other per-presence request here is.
+    pub fn set_invulnerable(
+        &self,
+        agent: Uuid,
+        invulnerable: bool,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Invulnerable {
+            agent,
+            invulnerable,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), on the frame
+    /// thread beside the state it writes: the guard, `on_damage` with its bounded
+    /// wait and its script-thread skip, the adjusted amounts, the clamps,
+    /// `final_damage`, the death with `TriggerAvatarKill` once, the announce rule
+    /// and the `HealthMessage` send. A delivery that throws is caught, logged and
+    /// carried on at each of the three raises, as the pin's triggers catch a
+    /// delegate that failed (`EventManager.cs` 2519–2523, 2534–2538,
+    /// 2552–2557), so the landing completes whatever the listener does. The
+    /// answer is what the viewer was told, or `None` when the guard, an empty
+    /// batch or the bound took it.
+    ///
+    /// The script bodies that call the door are P4.G8.11 (Q474) and P4.G18.3
+    /// (Q532); the collision batch is fed by the Phase 3 collision rows.
+    pub fn apply_damage(
+        &self,
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+    ) -> Result<Pending<Option<DamageOutcome>>, TerrainError> {
+        let (reply, answer) = pending();
+        // Captured here, on the caller's thread: the frame thread answers this
+        // request and is never the script thread, so reading the current thread
+        // where the door runs could not answer the question.
+        let caller = std::thread::current().id();
+        self.request(Request::Damage {
+            agent,
+            batch,
+            announce,
+            caller,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -3926,6 +4054,39 @@ fn answer(
             scene.water_pending = Some(height);
             let _ = reply.send(());
         }
+        Request::AllowDamage {
+            allow_damage,
+            reply,
+        } => {
+            if let Some(value) = allow_damage {
+                scene.allow_damage = value;
+            }
+            let _ = reply.send(scene.allow_damage);
+        }
+        Request::DamageListener { listener, reply } => {
+            scene.damage_listener = listener;
+            let _ = reply.send(());
+        }
+        Request::Invulnerable {
+            agent,
+            invulnerable,
+            reply,
+        } => {
+            if let Some(avatar) = scene.presences.get_mut(&agent) {
+                avatar.health.set_invulnerable(invulnerable);
+            }
+            let _ = reply.send(());
+        }
+        Request::Damage {
+            agent,
+            batch,
+            announce,
+            caller,
+            reply,
+        } => {
+            let outcome = scene.apply_damage(agent, batch, announce, caller);
+            let _ = reply.send(outcome);
+        }
         Request::ParcelProperties {
             agent,
             query,
@@ -4102,6 +4263,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
+            // `FrameTime` as `Scene.FrameTime` (1047–1048).
+            health: AvatarHealth::new(FRAME_TIME),
             gate: ChildGate::default(),
             parcel: None,
             parcel_hide: false,
@@ -5264,7 +5428,7 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     // only stores the new position; this is the send on the next tick.
     note_parcel_crossings(scene);
     update_presences(scene);
-    heartbeat_end(&mut scene.presences);
+    heartbeat_end(scene);
     scene.send_animation_packs();
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
@@ -5454,6 +5618,19 @@ fn consider_culling(scene: &mut Scene) {
     }
 }
 
+/// `PhloxEngine.cs` 1877: the bounded wait after `on_damage` is skipped when the
+/// thread that raised the damage IS the script thread, because a handler posted to
+/// that thread could never run while the door waits for it. `script` is the script
+/// thread's id when one is installed and `None` otherwise, in which case there is
+/// no delivery that could post a handler either, so the door waits.
+///
+/// The comparison takes the caller's id rather than reading the current thread:
+/// the frame thread answers the request, and reading `std::thread::current()`
+/// there could never answer the question.
+fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
+    script.is_none_or(|thread| caller != thread)
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -5587,6 +5764,47 @@ impl Scene {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
         }
+    }
+
+    /// `ScenePresence.ApplyDamage` (5818–5855) for one presence, with the scene's
+    /// own two inputs: the viewer's god flag (`IsViewerUIGod`, 125) and whether
+    /// the caller may wait on `on_damage` (`PhloxEngine.cs` 1877). The health the
+    /// answer names is the `HealthMessage` the presence's own viewer gets.
+    fn apply_damage(
+        &mut self,
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+        caller: ThreadId,
+    ) -> Option<DamageOutcome> {
+        // The listener is cloned out, so the borrow it answers with does not hold
+        // `self` while the presence is taken mutably.
+        let listener = self.damage_listener.clone();
+        let listener = listener.as_ref().map(|listener| listener.as_ref());
+        let viewer_god = self.viewer_is_god(agent);
+        let script = self.script_clock.thread.as_ref().map(|thread| thread.id());
+        let may_wait = may_wait_for(caller, script);
+        let avatar = self.presences.get_mut(&agent)?;
+        let outcome = crate::health::apply_damage(
+            &mut avatar.health,
+            crate::health::Door {
+                agent,
+                viewer_god,
+                listener,
+                may_wait,
+            },
+            &batch,
+            announce,
+        );
+        if let Some(DamageOutcome {
+            send: Some(health), ..
+        }) = outcome
+        {
+            // 5848 and 5854: `ControllingClient.SendHealth`, the `HealthMessage`
+            // on the task throttle (`LLClientView.cs` 3439–3445).
+            self.send(&agent, AvatarPacket::Health(health));
+        }
+        outcome
     }
 
     /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
@@ -8291,16 +8509,32 @@ pub fn landed_z(start_z: f32, ground: f32) -> f32 {
     movement_z(start_z, ground)
 }
 
-/// `RegionHeartbeatEnd` for every root: the animator updates on every second
-/// one. C# subscribes a presence in `CompleteMovement` and drops it in
-/// `MakeChildAgent`; here a child, and a pose the arrival has not sampled, is
-/// skipped.
-fn heartbeat_end(presences: &mut HashMap<Uuid, Avatar>) {
+/// `RegionHeartbeatEnd` for every root (1318–1359): the animator updates on
+/// every second one and the heal tick runs on every one. C# subscribes a
+/// presence in `CompleteMovement` and drops it in `MakeChildAgent`; here a child,
+/// and a pose the arrival has not sampled, is skipped, which is the same early
+/// return the method makes on `IsChildAgent` (1320–1321) before either half.
+///
+/// The tick's sends are collected and written after the loop: `Scene::send` reads
+/// `viewers` while this holds `presences` mutably, and each presence has its own
+/// viewer, so the order the pin's invocation list runs them in is not observable.
+fn heartbeat_end(scene: &mut Scene) {
     let now = clock_ms(Instant::now());
-    for avatar in presences.values_mut() {
+    let mut healed: Vec<(Uuid, f32)> = Vec::new();
+    for (agent, avatar) in &mut scene.presences {
         if !avatar.body.is_child() {
             avatar.body.heartbeat(now);
+            // 1344–1358: the heal tick, every frame, whatever the animator's
+            // every-second gate above does.
+            if let Some(health) = avatar.health.heal_tick() {
+                healed.push((*agent, health));
+            }
         }
+    }
+    for (agent, health) in healed {
+        // `ControllingClient.SendHealth` (1351, 1356), the `HealthMessage` on the
+        // task throttle (`LLClientView.cs` 3439–3445).
+        scene.send(&agent, AvatarPacket::Health(health));
     }
 }
 
@@ -8411,6 +8645,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod health_damage;
     mod probes;
     mod stored_arrival;
     mod viewer_cache_fixture;
@@ -8481,6 +8716,8 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -11552,9 +11789,10 @@ mod tests {
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
-                // The frame thread's clock decides when a minimap list or a
-                // stats report falls. The money answers (Q614) fall on a
-                // viewer's own request, never on an arrival.
+                // The frame thread's clock decides when a minimap list, a stats
+                // report or a heal tick's send falls (Q572: 1344–1358).
+                // The money answers (Q614) fall on a viewer's own request,
+                // never on an arrival.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
@@ -11564,7 +11802,8 @@ mod tests {
                 | AvatarPacket::MoneyBalanceReply(_)
                 // A given offer's instant message (Q625) falls on the
                 // recipient alone, never on an arrival.
-                | AvatarPacket::InstantMessage(_) => None,
+                | AvatarPacket::InstantMessage(_)
+                | AvatarPacket::Health(_) => None,
             })
             .collect()
     }
@@ -11856,6 +12095,8 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            allow_damage: false,
+            damage_listener: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
