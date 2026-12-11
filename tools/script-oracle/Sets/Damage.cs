@@ -551,6 +551,28 @@ internal static partial class Program
             }, true);
             WriteTail(sb, walked, walkedClient, raises, kills, killed);
 
+            // The complement of `death-then-ground`: here the prim does finish the
+            // presence, so the walk at 5831-5836 has taken the killer before the
+            // ground entry arrives, and the ground's local id of 0 cannot take it
+            // away again. A walk that assigned the killer from every entry that
+            // left health at or below zero would answer 0 here; `death-then-ground`
+            // cannot tell that apart, because its prim never crosses zero.
+            var (killer, killerClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005762"));
+            Clear(killerClient, raises, kills, killed);
+            Case(sb, "death-kill-then-ground");
+            Line(sb, "announce true");
+            Line(sb, "entry " + Batch(new List<DamageEntry>
+            {
+                Entry(Source, Owner, 77, 120f, 0),
+                Entry(UUID.Zero, UUID.Zero, 0, 5f, DamageEntry.TYPE_IMPACT),
+            }));
+            killer.ApplyDamage(new List<DamageEntry>
+            {
+                Entry(Source, Owner, 77, 120f, 0),
+                Entry(UUID.Zero, UUID.Zero, 0, 5f, DamageEntry.TYPE_IMPACT),
+            }, true);
+            WriteTail(sb, killer, killerClient, raises, kills, killed);
+
             // The same two amounts with a second prim instead of the ground: the
             // killer is the last entry whose local id is not 0 and that left health
             // at or below zero, so it is 78 and not 77.

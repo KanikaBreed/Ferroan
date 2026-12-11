@@ -663,7 +663,7 @@ fn the_door_matches_the_recording() {
         door_case(&items, "door", name, frametime, name == "adjust");
         checked += 1;
     }
-    assert_eq!(checked, 14, "the recorded door cases");
+    assert_eq!(checked, 15, "the recorded door cases");
 }
 
 #[test]
