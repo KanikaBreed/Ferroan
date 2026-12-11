@@ -92,12 +92,20 @@
 // neighbours but not from every other record. Within a record `LinkNum` and `Type` both read 1 in
 // the first, and the fifth's `Offset`, `Position` and `Velocity` all read `<0, 0, 0>`, which is
 // the one record where three fields agree.
-// The numeric fields are recorded as the engine holds them: the
-// vector and rotation text goes through LSL_Types.Vector3's and Quaternion's string constructors
-// (LSL_Types.cs 95 and 490), which parse each field with double.TryParse and do not normalize, so
-// a well-formed value survives the round trip at the round-trip text of a double and a malformed
-// one would silently answer a zero vector or an identity rotation - the run compares the held
-// value against the document's text and would fail on either.
+// The numeric fields are recorded as the engine holds them, and three renderings of the same
+// value are in play, so the three are named apart rather than left to one citation. The
+// document's text is parsed into the held value by LSL_Types.Vector3's and Quaternion's
+// string constructors (LSL_Types.cs 95 and 490), which parse each field with
+// double.TryParse and do not normalize, so a well-formed value survives the round trip and a
+// malformed one would silently answer a zero vector or an identity rotation - the run
+// compares the held value against the document's text and would fail on either. What this
+// file then writes on the qdetect lines is not that constructor's text: it is this tool's own
+// Vec and Quat over Num, the double's round-trip format under the invariant culture, which
+// gives the document's own <10.5, 20.25, 30.125> back at itself. The six-decimal
+// <10.500000, 20.250000, 30.125000> on the said rec lines is a third, the pin's
+// Vector3.ToString and Quaternion.ToString at LSL_Types.cs 178 and 694, which is what the
+// script's (string)p cast prints. P4.13b takes the qdetect text as the rule for the listing
+// and the rec text as the rule for the delivery, and the two are not the same text.
 //
 // The surface-touch fields are the constructor's (Helpers.cs 156-164): ST and UV at (-1, -1, 0),
 // the normal, binormal and position at zero, and the face at -1. P4.5's detect shape names them

@@ -128,12 +128,16 @@ fn record_field<'a>(line: &'a str, marker: &str) -> &'a str {
     &line[at..end]
 }
 
-/// The document's vector or rotation attribute as the engine's own string constructors render it:
-/// every field parsed as a double and printed at six decimals, which is what `LSL_Types.Vector3`'s
-/// and `Quaternion`'s string constructors do (`LSL_Types.cs` 95 and 490) and therefore what the
-/// script's `(string)p` prints. The document holds `<10.5, 20.25, 30.125>` and a record line holds
-/// `<10.500000, 20.250000, 30.125000>`, so the comparison is against the rendering and not against
-/// the document's own text.
+/// The document's vector or rotation attribute as the script prints it: every field parsed as
+/// a double and rendered at six decimals. The rendering is `LSL_Types.Vector3.ToString` and
+/// `Quaternion.ToString` at `LSL_Types.cs` 178 and 694, each a `String.Format` of
+/// `<{0:0.000000}, …>`, and that is what the script's `(string)p` cast prints; `LSL_Types.cs`
+/// 95 and 490 are the *parse* constructors that produced the held value and print nothing.
+/// The document holds `<10.5, 20.25, 30.125>` and a record line holds
+/// `<10.500000, 20.250000, 30.125000>`, so the comparison is against the rendering and not
+/// against the document's own text. The `qdetect` listing carries a third rendering still —
+/// this tool's own `Vec`/`Quat` over `Num`, the double's round-trip format under the
+/// invariant culture — which is why the two are never compared with each other.
 fn lsl_rendered(attr: &str) -> String {
     let inner = attr
         .strip_prefix('<')
