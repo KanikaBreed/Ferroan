@@ -209,9 +209,10 @@ static class MoneyOracle
         // upload the module does not cover is refused at the offer (570,
         // with 573's spelling) and again at the completion (692, with
         // 694's); the completion's call into the inventory is
-        // `AddUploadedInventoryItem`, whose first act is `ApplyUploadCharge`
+        // `AddUploadedInventoryItem`, whose money act is `ApplyUploadCharge`
         // with the upload's cost and the text "Asset upload"
-        // (Scene.Inventory.cs 591), before the item is added (593).
+        // (Scene.Inventory.cs 591), before the item is added (593) — an
+        // order asserted below by the two lines' positions in the member.
         Require(bunchText, "AddNewInventoryItem = m_Scene.AddUploadedInventoryItem;", 0, null);
         Require(bunchText, "int baseCost = 0;", 0, null);
         Require(bunchText, "baseCost = mm.UploadCharge;", 0, null);
@@ -223,14 +224,22 @@ static class MoneyOracle
         Require(bunchText, "if (!mm.UploadCovered(m_HostCapsObj.AgentID, (int)cost))", 0, null);
         Require(bunchText, "error = \"Insufficient funds.\";", 0, null);
         Require(bunchText, "AddNewInventoryItem(m_HostCapsObj.AgentID, item, (uint)cost);", 0, null);
-        Require(
-            Member(inventoryText,
-                "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)"),
-            "money?.ApplyUploadCharge(agentID, (int)cost, \"Asset upload\");", 0, null);
-        Require(
-            Member(inventoryText,
-                "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)"),
-            "AddInventoryItem(item);", 0, null);
+        string uploadMember = Member(inventoryText,
+            "public void AddUploadedInventoryItem(UUID agentID, InventoryItemBase item, uint cost)");
+        Require(uploadMember, "money?.ApplyUploadCharge(agentID, (int)cost, \"Asset upload\");", 0, null);
+        Require(uploadMember, "AddInventoryItem(item);", 0, null);
+        // The row closes on the charge being the call that follows, so the
+        // order is asserted, not only the two lines' presence: a pin that
+        // reorders them stops the oracle the way a removed line does.
+        int chargeAt = uploadMember.IndexOf(
+            "money?.ApplyUploadCharge(agentID, (int)cost, \"Asset upload\");",
+            StringComparison.Ordinal);
+        int addAt = uploadMember.IndexOf("AddInventoryItem(item);", StringComparison.Ordinal);
+        if (chargeAt < 0 || addAt < 0 || chargeAt >= addAt)
+        {
+            Console.Error.WriteLine("AddUploadedInventoryItem no longer applies the charge before the add");
+            return 1;
+        }
         // The shipped module's `ApplyUploadCharge` (208–210) is empty: the
         // charge the cap applies moves nothing. The variant loop below
         // calls it and records that it returned and left the balance.

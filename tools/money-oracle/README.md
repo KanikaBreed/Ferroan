@@ -64,7 +64,9 @@ and `upload_covered` rows Q614 already recorded, and the oracle asserts the
 upload cap's flow line by line — `BunchOfCaps.cs`'s offer read (510–514),
 price (543), offer covered check (570, 573) and response write (634), the
 completion recheck (692, 694) and the call into the inventory (1171), and
-`Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593). The cap itself
+`Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593), whose
+charge-before-add order (591 then 593) it asserts by the two lines'
+positions in the member, not only their presence. The cap itself
 is not driven: it needs the whole listener, scene and asset stack, so the
 fixture carries the module's answers to the calls the cap makes through it
 and the source assertions pin the flow; the Rust side proves the cap reads
