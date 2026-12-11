@@ -117,10 +117,7 @@ pub enum MediaWrite {
     /// `SetMediaEntry` / `ClearMediaEntry` (177–211): one face and the entry
     /// to store, `None` for the clear. The script door runs no permission
     /// check — the pin's `SetMediaEntry` has none either.
-    SetEntry {
-        face: i32,
-        entry: Option<MediaFace>,
-    },
+    SetEntry { face: i32, entry: Option<MediaFace> },
 }
 
 /// What a media write ended as. Every variant is an exception class or the
@@ -618,7 +615,11 @@ fn parse_authority(rest: &str, scheme: &str) -> Option<(String, String, String)>
     let (host, port) = split_host_port(hostpart)?;
     let host = validate_host(host)?;
     let path = cut_query(tail);
-    let path = if path.is_empty() { "/".to_owned() } else { path.to_owned() };
+    let path = if path.is_empty() {
+        "/".to_owned()
+    } else {
+        path.to_owned()
+    };
     Some((host.clone(), with_port(&host, port, scheme), path))
 }
 
@@ -1135,7 +1136,7 @@ mod tests {
             "x-mv:000000000X/abc", // nonnumeric ten
             "x-mv:1e3456789/abc",
             "x-mv:１２３４５６７８９０/abc", // fullwidth digits
-            "x-mv: 12 345/abc",    // an inner space
+            "x-mv: 12 345/abc",              // an inner space
             "x-mv:++5678901/abc",
             "x-mv:+/5678901/abc",
         ] {
@@ -1162,15 +1163,34 @@ mod tests {
         // The probe rows: trimmed ASCII whitespace, one sign, leading
         // zeros, and `-0` reading zero.
         for (current, expected) in [
-            ("x-mv: 12       /a", "x-mv:0000000013/00000000-0000-0000-0000-000000000000"),
-            ("x-mv:+5        /a", "x-mv:0000000006/00000000-0000-0000-0000-000000000000"),
-            ("x-mv:-0        /a", "x-mv:0000000001/00000000-0000-0000-0000-000000000000"),
-            ("x-mv:0000000007/a", "x-mv:0000000008/00000000-0000-0000-0000-000000000000"),
+            (
+                "x-mv: 12       /a",
+                "x-mv:0000000013/00000000-0000-0000-0000-000000000000",
+            ),
+            (
+                "x-mv:+5        /a",
+                "x-mv:0000000006/00000000-0000-0000-0000-000000000000",
+            ),
+            (
+                "x-mv:-0        /a",
+                "x-mv:0000000001/00000000-0000-0000-0000-000000000000",
+            ),
+            (
+                "x-mv:0000000007/a",
+                "x-mv:0000000008/00000000-0000-0000-0000-000000000000",
+            ),
             // Seven spaces, so the slice is the ten units `\t3\n` plus them
             // and the `/a` falls outside it.
-            ("x-mv:\t3\n       /a", "x-mv:0000000004/00000000-0000-0000-0000-000000000000"),
+            (
+                "x-mv:\t3\n       /a",
+                "x-mv:0000000004/00000000-0000-0000-0000-000000000000",
+            ),
         ] {
-            assert_eq!(update_media_url(current, Uuid::nil()).unwrap(), expected, "{current:?}");
+            assert_eq!(
+                update_media_url(current, Uuid::nil()).unwrap(),
+                expected,
+                "{current:?}"
+            );
         }
     }
 
@@ -1238,7 +1258,10 @@ mod tests {
     fn a_null_whitelist_matches_nothing_even_for_a_bad_url() {
         // 590–591 runs before the `new Uri` at 593.
         assert_eq!(check_url_against_whitelist("not a url", None), Ok(false));
-        assert_eq!(check_url_against_whitelist("https://x.example/", None), Ok(false));
+        assert_eq!(
+            check_url_against_whitelist("https://x.example/", None),
+            Ok(false)
+        );
     }
 
     #[test]
@@ -1247,7 +1270,14 @@ mod tests {
             check_url_against_whitelist("not a url", whitelist(&["https://x.example"]).as_deref()),
             Err(MediaError::BadUri)
         );
-        for url in ["x", "a:b", "http://x@y@z/p", "http://x..com/", "http:///p", ""] {
+        for url in [
+            "x",
+            "a:b",
+            "http://x@y@z/p",
+            "http://x..com/",
+            "http:///p",
+            "",
+        ] {
             assert_eq!(
                 check_url_against_whitelist(url, whitelist(&["*"]).as_deref()),
                 Err(MediaError::BadUri),
@@ -1259,10 +1289,22 @@ mod tests {
     #[test]
     fn the_prefix_branch_matches_authority_plus_path() {
         let wl = whitelist(&["x.example/a"]);
-        assert_eq!(check_url_against_whitelist("https://x.example/a/b", wl.as_deref()), Ok(true));
-        assert_eq!(check_url_against_whitelist("https://x.example/ab", wl.as_deref()), Ok(true));
-        assert_eq!(check_url_against_whitelist("https://x.example/", wl.as_deref()), Ok(false));
-        assert_eq!(check_url_against_whitelist("https://x.example.com/a", wl.as_deref()), Ok(false));
+        assert_eq!(
+            check_url_against_whitelist("https://x.example/a/b", wl.as_deref()),
+            Ok(true)
+        );
+        assert_eq!(
+            check_url_against_whitelist("https://x.example/ab", wl.as_deref()),
+            Ok(true)
+        );
+        assert_eq!(
+            check_url_against_whitelist("https://x.example/", wl.as_deref()),
+            Ok(false)
+        );
+        assert_eq!(
+            check_url_against_whitelist("https://x.example.com/a", wl.as_deref()),
+            Ok(false)
+        );
         // The userinfo and a non-default port leave the authority, and the
         // query and fragment leave the path (probes).
         assert_eq!(
@@ -1280,14 +1322,26 @@ mod tests {
         // 605–614: a leading wildcard never reaches the path, and its entry
         // never falls through to the prefix branch.
         let wl = whitelist(&["*example"]);
-        assert_eq!(check_url_against_whitelist("https://one.example/a", wl.as_deref()), Ok(true));
+        assert_eq!(
+            check_url_against_whitelist("https://one.example/a", wl.as_deref()),
+            Ok(true)
+        );
         // The host `Contains` reads, brackets and all — `example.com` holds
         // the pattern and matches, `nope.com` does not.
-        assert_eq!(check_url_against_whitelist("https://example.com/a", wl.as_deref()), Ok(true));
-        assert_eq!(check_url_against_whitelist("https://nope.com/a", wl.as_deref()), Ok(false));
+        assert_eq!(
+            check_url_against_whitelist("https://example.com/a", wl.as_deref()),
+            Ok(true)
+        );
+        assert_eq!(
+            check_url_against_whitelist("https://nope.com/a", wl.as_deref()),
+            Ok(false)
+        );
         // The bare wildcard empties the pattern and matches everything.
         assert_eq!(
-            check_url_against_whitelist("https://any.example/whatever", whitelist(&["*"]).as_deref()),
+            check_url_against_whitelist(
+                "https://any.example/whatever",
+                whitelist(&["*"]).as_deref()
+            ),
             Ok(true)
         );
         // An empty pattern matches everything through the prefix branch.
@@ -1302,20 +1356,32 @@ mod tests {
         // The IPv6 host keeps its brackets in `Host` (probe), and a
         // wildcard matches inside them.
         let wl = whitelist(&["*::1]"]);
-        assert_eq!(check_url_against_whitelist("http://[::1]:8080/p", wl.as_deref()), Ok(true));
+        assert_eq!(
+            check_url_against_whitelist("http://[::1]:8080/p", wl.as_deref()),
+            Ok(true)
+        );
         // The default ports drop from the authority (probes), so a pattern
         // over the authority reads bare.
         assert_eq!(
-            check_url_against_whitelist("http://x.example:80/p", whitelist(&["x.example/p"]).as_deref()),
+            check_url_against_whitelist(
+                "http://x.example:80/p",
+                whitelist(&["x.example/p"]).as_deref()
+            ),
             Ok(true)
         );
         assert_eq!(
-            check_url_against_whitelist("https://x.example:443/p", whitelist(&["x.example/p"]).as_deref()),
+            check_url_against_whitelist(
+                "https://x.example:443/p",
+                whitelist(&["x.example/p"]).as_deref()
+            ),
             Ok(true)
         );
         // A non-default port stays, and a pattern that expects it matches.
         assert_eq!(
-            check_url_against_whitelist("https://x.example:8443/p", whitelist(&["x.example:8443/p"]).as_deref()),
+            check_url_against_whitelist(
+                "https://x.example:8443/p",
+                whitelist(&["x.example:8443/p"]).as_deref()
+            ),
             Ok(true)
         );
     }
@@ -1339,7 +1405,10 @@ mod tests {
             Ok(true)
         );
         // `//x` is scheme-relative: file host `x`, path `/`.
-        assert_eq!(check_url_against_whitelist("//x", whitelist(&["x/"]).as_deref()), Ok(true));
+        assert_eq!(
+            check_url_against_whitelist("//x", whitelist(&["x/"]).as_deref()),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -1418,19 +1487,37 @@ mod tests {
         // `FromOSD`'s `(MediaPermission)` cast truncates mod 256, so a wire
         // value of 260 reads Anyone and 256 reads nothing (probe semantics
         // of the byte-backed enum).
-        assert!(generic_prim_media_permission(&gates(false, false, false), 260));
-        assert!(!generic_prim_media_permission(&gates(false, false, false), 256));
-        assert!(!generic_prim_media_permission(&gates(false, false, false), 0));
+        assert!(generic_prim_media_permission(
+            &gates(false, false, false),
+            260
+        ));
+        assert!(!generic_prim_media_permission(
+            &gates(false, false, false),
+            256
+        ));
+        assert!(!generic_prim_media_permission(
+            &gates(false, false, false),
+            0
+        ));
         // The pin's commented-out administrator branch stays commented.
-        assert!(!generic_prim_media_permission(&gates(true, false, false), 0));
+        assert!(!generic_prim_media_permission(
+            &gates(true, false, false),
+            0
+        ));
     }
 
     #[test]
     fn the_interact_bits_test_owner_and_group() {
         assert!(generic_prim_media_permission(&gates(false, true, false), 1));
-        assert!(!generic_prim_media_permission(&gates(false, false, false), 1));
+        assert!(!generic_prim_media_permission(
+            &gates(false, false, false),
+            1
+        ));
         assert!(generic_prim_media_permission(&gates(false, false, true), 2));
-        assert!(!generic_prim_media_permission(&gates(false, false, false), 2));
+        assert!(!generic_prim_media_permission(
+            &gates(false, false, false),
+            2
+        ));
         assert!(generic_prim_media_permission(&gates(false, true, true), 3));
         assert!(generic_prim_media_permission(&gates(false, true, true), 7));
     }
@@ -1438,18 +1525,33 @@ mod tests {
     #[test]
     fn the_control_gate_reads_the_stored_entry() {
         // A null entry, or no list, is controllable by anyone (2583–2585).
-        assert_eq!(can_control(&gates(false, false, false), None, 0, 6), Ok(true));
+        assert_eq!(
+            can_control(&gates(false, false, false), None, 0, 6),
+            Ok(true)
+        );
         assert_eq!(
             can_control(&gates(false, false, false), Some(&[None]), 0, 6),
             Ok(true)
         );
         // A stored entry needs the Modify bit.
         let entries = [Some(face())];
-        assert_eq!(can_control(&gates(false, false, false), Some(&entries), 0, 6), Ok(false));
-        assert_eq!(can_control(&gates(true, false, false), Some(&entries), 0, 6), Ok(true));
+        assert_eq!(
+            can_control(&gates(false, false, false), Some(&entries), 0, 6),
+            Ok(false)
+        );
+        assert_eq!(
+            can_control(&gates(true, false, false), Some(&entries), 0, 6),
+            Ok(true)
+        );
         // The face and list bounds throw before the answer.
-        assert_eq!(can_control(&gates(true, false, false), Some(&entries), 6, 6), Err(MediaError::FaceInvalid));
-        assert_eq!(can_control(&gates(true, false, false), Some(&entries), 1, 6), Err(MediaError::ListIndex));
+        assert_eq!(
+            can_control(&gates(true, false, false), Some(&entries), 6, 6),
+            Err(MediaError::FaceInvalid)
+        );
+        assert_eq!(
+            can_control(&gates(true, false, false), Some(&entries), 1, 6),
+            Err(MediaError::ListIndex)
+        );
         // The negative face reaches the gate only through the navigate's
         // door, which takes the wire's `int`; it throws before any read.
         assert_eq!(
@@ -1475,7 +1577,12 @@ mod tests {
         // 369–376: seven entries on a six-sided prim.
         let mut part = media_part();
         let faces: Vec<Option<MediaFace>> = (0..7).map(|_| Some(face())).collect();
-        let run = run_update(&mut part, Some(faces), &gates(true, true, true), Uuid::nil());
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::TooManyFaces));
         assert!(!run.wrote);
         assert!(part.shape.media_entries.is_none());
@@ -1485,7 +1592,12 @@ mod tests {
         part.shape.profile_begin = 62_500;
         part.shape.profile_end = 62_500;
         assert_eq!(sides_of(&part), -2);
-        let run = run_update(&mut part, Some(vec![Some(face())]), &gates(true, true, true), Uuid::nil());
+        let run = run_update(
+            &mut part,
+            Some(vec![Some(face())]),
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::TooManyFaces));
         assert!(!run.wrote);
     }
@@ -1544,9 +1656,18 @@ mod tests {
         assert_eq!(run.outcome, Ok(()));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://one.example/a"));
-        assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://new.example/1"));
-        assert_eq!(list[2].as_ref().unwrap().current_url.as_deref(), Some("https://one.example/a"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://one.example/a")
+        );
+        assert_eq!(
+            list[1].as_ref().unwrap().current_url.as_deref(),
+            Some("https://new.example/1")
+        );
+        assert_eq!(
+            list[2].as_ref().unwrap().current_url.as_deref(),
+            Some("https://one.example/a")
+        );
         // The stored column was empty, so the version is the first one and
         // takes the agent id.
         assert!(part.media_url.starts_with("x-mv:0000000001/"));
@@ -1566,12 +1687,26 @@ mod tests {
     fn a_modify_holder_writes_every_admitted_face() {
         let mut part = media_part();
         part.shape.media_entries = Some(vec![Some(face()), Some(face())]);
-        let faces = vec![Some(face_with_url("https://w.example/0")), Some(face_with_url("https://w.example/1"))];
-        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        let faces = vec![
+            Some(face_with_url("https://w.example/0")),
+            Some(face_with_url("https://w.example/1")),
+        ];
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Ok(()));
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://w.example/0"));
-        assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://w.example/1"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://w.example/0")
+        );
+        assert_eq!(
+            list[1].as_ref().unwrap().current_url.as_deref(),
+            Some("https://w.example/1")
+        );
         // Both faces took entries, and the put-back restored the input
         // texture over the flags the walk wrote (TB324).
         let textures = parsed_entry(&part.shape.texture);
@@ -1587,12 +1722,23 @@ mod tests {
         // 0 writes, face 1 throws the index exception — and face 0's write
         // stays, as at the pin.
         let faces = vec![Some(face_with_url("https://partial.example"))];
-        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::ListIndex));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://partial.example"));
-        assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://one.example/a"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://partial.example")
+        );
+        assert_eq!(
+            list[1].as_ref().unwrap().current_url.as_deref(),
+            Some("https://one.example/a")
+        );
         // The throw skipped the put-back (434), so the flag face 0's write
         // ran stands (TB324).
         let textures = parsed_entry(&part.shape.texture);
@@ -1611,14 +1757,30 @@ mod tests {
         part.shape.profile_begin = 25_000;
         part.shape.profile_end = 25_000;
         assert_eq!(sides_of(&part), 4);
-        part.shape.media_entries = Some(vec![Some(face()), Some(face()), Some(face()), Some(face()), Some(face())]);
-        let faces: Vec<Option<MediaFace>> = (0..4).map(|_| Some(face_with_url("https://cut.example"))).collect();
-        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        part.shape.media_entries = Some(vec![
+            Some(face()),
+            Some(face()),
+            Some(face()),
+            Some(face()),
+            Some(face()),
+        ]);
+        let faces: Vec<Option<MediaFace>> = (0..4)
+            .map(|_| Some(face_with_url("https://cut.example")))
+            .collect();
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::FaceInvalid));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list.len(), 5);
-        assert_eq!(list[3].as_ref().unwrap().current_url.as_deref(), Some("https://cut.example"));
+        assert_eq!(
+            list[3].as_ref().unwrap().current_url.as_deref(),
+            Some("https://cut.example")
+        );
         // The gate's throw at face 4 skipped the put-back, so the flags the
         // walk wrote for faces 0..3 stand (TB324).
         let textures = parsed_entry(&part.shape.texture);
@@ -1634,13 +1796,21 @@ mod tests {
         part.shape.media_entries = Some(vec![Some(face())]);
         part.media_url = "garbage".to_owned();
         let faces = vec![Some(face_with_url("https://kept.example"))];
-        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
         // TB243's second row through the update: the entry write stays,
         // the version throws, and the schedule never runs.
         assert_eq!(run.outcome, Err(MediaError::BadVersion));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://kept.example"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://kept.example")
+        );
         assert_eq!(part.media_url, "garbage");
         // The put-back (434) runs before the version (440), so the walk
         // completed and its flag is erased like any completed walk's (TB324).
@@ -1668,12 +1838,17 @@ mod tests {
             )
             .unwrap();
         part.shape.texture = textures.to_bytes();
-        assert!(crate::prim_appearance::face_media_flags(&parsed_entry(&part.shape.texture), 1));
-        let faces = vec![
-            Some(face_with_url("https://erased.example/0")),
-            None,
-        ];
-        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        assert!(crate::prim_appearance::face_media_flags(
+            &parsed_entry(&part.shape.texture),
+            1
+        ));
+        let faces = vec![Some(face_with_url("https://erased.example/0")), None];
+        let run = run_update(
+            &mut part,
+            Some(faces),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Ok(()));
         let after = parsed_entry(&part.shape.texture);
         // The write's flag is gone; the input's bit stands.
@@ -1681,7 +1856,10 @@ mod tests {
         assert!(crate::prim_appearance::face_media_flags(&after, 1));
         // And the entries the walk wrote stay.
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://erased.example/0"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://erased.example/0")
+        );
         assert!(list[1].is_none());
     }
 
@@ -1691,13 +1869,31 @@ mod tests {
     fn the_navigate_gate_runs_before_the_list_and_entry_nulls() {
         let mut part = media_part();
         // No list: the gate's face check still throws first.
-        let run = run_navigate(&mut part, 6, "https://x.example", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            6,
+            "https://x.example",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::FaceInvalid));
-        let run = run_navigate(&mut part, -1, "https://x.example", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            -1,
+            "https://x.example",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::FaceInvalid));
         // A valid face on a listless prim: the gate answers true (a null
         // entry is interactable) and the write answers the null list.
-        let run = run_navigate(&mut part, 0, "https://x.example", &gates(false, false, false), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://x.example",
+            &gates(false, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::NoList));
     }
 
@@ -1707,11 +1903,23 @@ mod tests {
         part.shape.media_entries = Some(vec![None, Some(face())]);
         // Face 0: a null entry answers the interact gate true, and the
         // write answers the null entry (498–501).
-        let run = run_navigate(&mut part, 0, "https://x.example", &gates(false, false, false), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://x.example",
+            &gates(false, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::NullEntry));
         // Face 1: a stored entry with no bits granted refuses even the
         // owner — the pin's commented-out administrator branch.
-        let run = run_navigate(&mut part, 1, "https://x.example", &gates(true, true, false), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            1,
+            "https://x.example",
+            &gates(true, true, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::Denied));
         // The same face with Anyone answers.
         let open = MediaFace {
@@ -1719,10 +1927,19 @@ mod tests {
             ..face()
         };
         part.shape.media_entries = Some(vec![Some(open)]);
-        let run = run_navigate(&mut part, 0, "https://x.example", &gates(false, false, false), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://x.example",
+            &gates(false, false, false),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Ok(()));
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://x.example"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://x.example")
+        );
         // The version took the agent id.
         assert!(part.media_url.starts_with("x-mv:0000000001/"));
     }
@@ -1733,7 +1950,13 @@ mod tests {
         // The blank prim reads six sides, so face 1 passes the face check —
         // and a one-entry stored list throws the index exception at 494.
         part.shape.media_entries = Some(vec![Some(face())]);
-        let run = run_navigate(&mut part, 1, "https://x.example", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            1,
+            "https://x.example",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::ListIndex));
     }
 
@@ -1749,15 +1972,33 @@ mod tests {
             ..face()
         };
         part.shape.media_entries = Some(vec![Some(entry)]);
-        let run = run_navigate(&mut part, 0, "https://other.example/x", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://other.example/x",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::Whitelist));
         assert!(!run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://one.example/a"));
-        let run = run_navigate(&mut part, 0, "https://allowed.example/path/deep", &gates(true, true, true), Uuid::nil());
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://one.example/a")
+        );
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://allowed.example/path/deep",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Ok(()));
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://allowed.example/path/deep"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://allowed.example/path/deep")
+        );
     }
 
     /// The pin compares the schemeless `Authority + AbsolutePath` (618–620)
@@ -1774,7 +2015,13 @@ mod tests {
             perms_interact: 4,
             ..face()
         })]);
-        let run = run_navigate(&mut part, 0, "https://allowed.example/path/deep", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://allowed.example/path/deep",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::Whitelist));
     }
 
@@ -1787,7 +2034,13 @@ mod tests {
             perms_interact: 4,
             ..face()
         })]);
-        let run = run_navigate(&mut part, 0, "https://any.example", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://any.example",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::Whitelist));
     }
 
@@ -1800,7 +2053,13 @@ mod tests {
             perms_interact: 4,
             ..face()
         })]);
-        let run = run_navigate(&mut part, 0, "not a url", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "not a url",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::BadUri));
     }
 
@@ -1812,11 +2071,20 @@ mod tests {
             ..face()
         })]);
         part.media_url = "x-mv:000000000X/old".to_owned();
-        let run = run_navigate(&mut part, 0, "https://kept.example", &gates(true, true, true), Uuid::nil());
+        let run = run_navigate(
+            &mut part,
+            0,
+            "https://kept.example",
+            &gates(true, true, true),
+            Uuid::nil(),
+        );
         assert_eq!(run.outcome, Err(MediaError::BadVersion));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://kept.example"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://kept.example")
+        );
         assert_eq!(part.media_url, "x-mv:000000000X/old");
     }
 
@@ -1832,7 +2100,10 @@ mod tests {
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list.len(), 6);
         assert!(list[0].is_none() && list[1].is_none());
-        assert_eq!(list[2].as_ref().unwrap().current_url.as_deref(), Some("https://set.example"));
+        assert_eq!(
+            list[2].as_ref().unwrap().current_url.as_deref(),
+            Some("https://set.example")
+        );
         // The version took `UUID.Zero`.
         assert_eq!(
             part.media_url,
@@ -1865,7 +2136,10 @@ mod tests {
         assert_eq!(run.outcome, Ok(()));
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://filled.example"));
+        assert_eq!(
+            list[1].as_ref().unwrap().current_url.as_deref(),
+            Some("https://filled.example")
+        );
         let run = run_set_entry(&mut part, 1, None);
         assert_eq!(run.outcome, Ok(()));
         let list = part.shape.media_entries.as_ref().unwrap();
@@ -1906,7 +2180,10 @@ mod tests {
         assert_eq!(run.outcome, Err(MediaError::BadVersion));
         assert!(run.wrote);
         let list = part.shape.media_entries.as_ref().unwrap();
-        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://kept.example"));
+        assert_eq!(
+            list[0].as_ref().unwrap().current_url.as_deref(),
+            Some("https://kept.example")
+        );
         assert_eq!(part.media_url, "garbage");
         let textures = parsed_entry(&part.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&textures, 0));

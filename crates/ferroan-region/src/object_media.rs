@@ -332,8 +332,7 @@ impl ObjectMedia {
                 // The coerced length is what `FromOSD`'s `AsString` stores,
                 // and the tree already holds these strings — the charge is
                 // what the copy into a `MediaFace` would spend.
-                let list_total: usize =
-                    list.iter().map(|entry| entry.to_osd_string().len()).sum();
+                let list_total: usize = list.iter().map(|entry| entry.to_osd_string().len()).sum();
                 if list_total > MAX_WHITELIST_BYTES {
                     return refuse_bound(
                         OBJECT_MEDIA_WHITELIST_BYTES,
@@ -360,9 +359,7 @@ impl ObjectMedia {
             frame.object_media_write(
                 exchange.agent_id,
                 prim,
-                MediaWrite::Update {
-                    faces: Some(faces),
-                },
+                MediaWrite::Update { faces: Some(faces) },
             ),
             // 258–261: the update's 200 carries no body — the pin touches
             // only `StatusCode` on this path.
@@ -402,11 +399,7 @@ impl ObjectMedia {
         let prim = value.get("object_id").as_uuid();
         let face = value.get("texture_index").as_i32();
         self.post_write(
-            frame.object_media_write(
-                exchange.agent_id,
-                prim,
-                MediaWrite::Navigate { face, url },
-            ),
+            frame.object_media_write(exchange.agent_id, prim, MediaWrite::Navigate { face, url }),
             // 538: `SerializeLLSDXmlString(new OSD())` — the spaced null,
             // the same form the get's reply writes its null faces in.
             to_xml_spaced(&Llsd::Undef),
@@ -1352,7 +1345,11 @@ mod tests {
             "{label}"
         );
         match row["body"].as_str() {
-            None => assert!(answer.body.is_empty(), "{label}: {} bytes", answer.body.len()),
+            None => assert!(
+                answer.body.is_empty(),
+                "{label}: {} bytes",
+                answer.body.len()
+            ),
             Some(text) => assert_eq!(std::str::from_utf8(&answer.body).unwrap(), text, "{label}"),
         }
     }
@@ -1377,7 +1374,10 @@ mod tests {
             "{label}: flags"
         );
         match row["stored_media_after"].as_array() {
-            None => assert!(facts.entries.is_none(), "{label}: the recording holds no list"),
+            None => assert!(
+                facts.entries.is_none(),
+                "{label}: the recording holds no list"
+            ),
             Some(entries) => {
                 let stored = facts
                     .entries
@@ -1411,20 +1411,18 @@ mod tests {
         part.owner_mask = row["owner_mask"].as_u64().unwrap() as u32;
         part.base_mask = row["base_mask"].as_u64().unwrap() as u32;
         part.media_url = row["url"].as_str().unwrap().to_owned();
-        part.shape.media_entries = row["input_entries"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| {
-                        if item.is_null() {
-                            None
-                        } else {
-                            Some(face_from(item))
-                        }
-                    })
-                    .collect()
-            });
+        part.shape.media_entries = row["input_entries"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(face_from(item))
+                    }
+                })
+                .collect()
+        });
         let mut textures = TextureEntry::new(Uuid::nil());
         for (face, flagged) in row["input_flags"].as_array().unwrap().iter().enumerate() {
             if flagged.as_bool().unwrap() {
@@ -1499,7 +1497,11 @@ mod tests {
             "<llsd><map><key>object_id</key><uuid>{}</uuid></map></llsd>",
             Uuid::from_u128(4242)
         );
-        for (name, body) in [(MEDIA_CAP, &get), (MEDIA_CAP, &update), (NAVIGATE_CAP, &navigate)] {
+        for (name, body) in [
+            (MEDIA_CAP, &get),
+            (MEDIA_CAP, &update),
+            (NAVIGATE_CAP, &navigate),
+        ] {
             let answer = media.handle(cap_call(name, Uuid::nil(), body)).await;
             assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{name}");
             assert!(answer.handled, "{name}");
@@ -1650,7 +1652,9 @@ mod tests {
             "<llsd><map><key>verb</key><string>GET</string><key>object_id</key>\
              <uuid>{uuid}</uuid></map></llsd>"
         );
-        let answer = media.handle(cap_call(MEDIA_CAP, Uuid::nil(), &request)).await;
+        let answer = media
+            .handle(cap_call(MEDIA_CAP, Uuid::nil(), &request))
+            .await;
         assert_eq!(answer.status, StatusCode::OK, "the readback get");
         let value = from_xml(&answer.body).expect("the reply is LLSD XML");
         let version = value.get("object_media_version").to_osd_string();
@@ -1767,12 +1771,16 @@ mod tests {
         assert_eq!(facts.media_url, format!("x-mv:0000000007/{stranger}"));
         let entries = facts.entries.as_ref().expect("the stored list");
         assert_eq!(
-            entries[0].as_ref().and_then(|face| face.current_url.as_deref()),
+            entries[0]
+                .as_ref()
+                .and_then(|face| face.current_url.as_deref()),
             Some("https://stored.example/0"),
             "the stored face holds"
         );
         assert_eq!(
-            entries[1].as_ref().and_then(|face| face.current_url.as_deref()),
+            entries[1]
+                .as_ref()
+                .and_then(|face| face.current_url.as_deref()),
             Some("https://stranger.example/1"),
             "the null face was created"
         );
@@ -1786,7 +1794,11 @@ mod tests {
         // The get's reply classifies face 1 as a null face and renders it
         // `<undef />` whatever the stored entry holds.
         let (_, urls) = read_back(&media, uuid).await;
-        assert_eq!(urls.len(), 2, "the stored list's own length bounds the reply");
+        assert_eq!(
+            urls.len(),
+            2,
+            "the stored list's own length bounds the reply"
+        );
         assert_eq!(urls[0].as_deref(), Some("https://stored.example/0"));
         assert_eq!(urls[1], None, "an unflagged face renders undef");
     }
@@ -1988,7 +2000,9 @@ mod tests {
         // the face's own URL stays under its bound and the total stays under
         // the update's, so only the whitelist id can fire.
         let entry = "w".repeat(1024);
-        let list: String = (0..70).map(|_| format!("<string>{entry}</string>")).collect();
+        let list: String = (0..70)
+            .map(|_| format!("<string>{entry}</string>"))
+            .collect();
         let body = format!(
             "<llsd><map><key>verb</key><string>UPDATE</string>\
              <key>object_id</key><uuid>{uuid}</uuid>\
@@ -2133,20 +2147,18 @@ mod tests {
         // hold the part the pin held while the request asks for one it did not.
         part.uuid = row["part"].as_str().unwrap().parse().unwrap();
         part.media_url = row["url"].as_str().unwrap().to_owned();
-        part.shape.media_entries = row["input_entries"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| {
-                        if item.is_null() {
-                            None
-                        } else {
-                            Some(face_from(item))
-                        }
-                    })
-                    .collect()
-            });
+        part.shape.media_entries = row["input_entries"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(face_from(item))
+                    }
+                })
+                .collect()
+        });
         let mut textures = TextureEntry::new(Uuid::nil());
         for (face, flagged) in row["media_flags_read_back"]
             .as_array()
@@ -2175,20 +2187,18 @@ mod tests {
     fn facts_from(row: &Value) -> MediaFacts {
         MediaFacts {
             sides: row["sides"].as_i64().unwrap() as i32,
-            entries: row["input_entries"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .map(|item| {
-                            if item.is_null() {
-                                None
-                            } else {
-                                Some(face_from(item))
-                            }
-                        })
-                        .collect()
-                }),
+            entries: row["input_entries"].as_array().map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        if item.is_null() {
+                            None
+                        } else {
+                            Some(face_from(item))
+                        }
+                    })
+                    .collect()
+            }),
             flags: row["media_flags_read_back"]
                 .as_array()
                 .unwrap()

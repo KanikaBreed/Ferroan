@@ -8407,21 +8407,21 @@ impl Scene {
                 self.objects.root_mesh_flags(local_id, &part),
             );
         let run = match op {
-            crate::media_write::MediaWrite::Update { faces } => self
-                .objects
-                .apply_media(local_id, |clone| {
+            crate::media_write::MediaWrite::Update { faces } => {
+                self.objects.apply_media(local_id, |clone| {
                     crate::media_write::run_update(clone, faces, &gates, agent)
-                }),
-            crate::media_write::MediaWrite::Navigate { face, url } => self
-                .objects
-                .apply_media(local_id, |clone| {
+                })
+            }
+            crate::media_write::MediaWrite::Navigate { face, url } => {
+                self.objects.apply_media(local_id, |clone| {
                     crate::media_write::run_navigate(clone, face, &url, &gates, agent)
-                }),
-            crate::media_write::MediaWrite::SetEntry { face, entry } => self
-                .objects
-                .apply_media(local_id, |clone| {
+                })
+            }
+            crate::media_write::MediaWrite::SetEntry { face, entry } => {
+                self.objects.apply_media(local_id, |clone| {
                     crate::media_write::run_set_entry(clone, face, entry)
-                }),
+                })
+            }
         };
         let Some(run) = run else {
             // The part left between the resolve and the write; the pin's
@@ -25441,8 +25441,7 @@ mod tests {
         // (413), so the request's three faces all have a face to land on —
         // and faces anyone controls (2583–2585), so the test reads the write
         // path and not a gate.
-        let (frame, local_id) =
-            media_write_frame(43, owner, Some(vec![None, None, None]), "");
+        let (frame, local_id) = media_write_frame(43, owner, Some(vec![None, None, None]), "");
         let (_owner_id, owner_feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
         let uuid = frame.stored_groups()[0].parts[0].uuid;
@@ -25494,17 +25493,13 @@ mod tests {
             .expect("the frame holds the part");
         assert_eq!(facts.flags, vec![false; 6]);
         assert_eq!(
-            facts
-                .entries
-                .as_ref()
-                .map(|list| list.iter().map(|item| item.is_some())
-                    .collect::<Vec<bool>>()),
+            facts.entries.as_ref().map(|list| list
+                .iter()
+                .map(|item| item.is_some())
+                .collect::<Vec<bool>>()),
             Some(vec![true, false, true])
         );
-        assert_eq!(
-            facts.media_url,
-            format!("x-mv:0000000001/{owner}")
-        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{owner}"));
     }
 
     /// A stranger's update on a stored list skips the faces the stored
@@ -25551,17 +25546,22 @@ mod tests {
         // Face 0: the stored entry holds and the stranger has no Modify —
         // skipped. Face 1: the null entry is controllable — written.
         assert_eq!(
-            list[0].as_ref().expect("the stored entry").current_url.as_deref(),
+            list[0]
+                .as_ref()
+                .expect("the stored entry")
+                .current_url
+                .as_deref(),
             Some("https://stored.example/0")
         );
         assert_eq!(
-            list[1].as_ref().expect("the written entry").current_url.as_deref(),
+            list[1]
+                .as_ref()
+                .expect("the written entry")
+                .current_url
+                .as_deref(),
             Some("https://stranger.example/1")
         );
-        assert_eq!(
-            stored.media_url,
-            format!("x-mv:0000000001/{stranger}")
-        );
+        assert_eq!(stored.media_url, format!("x-mv:0000000001/{stranger}"));
         let entry = crate::prim_appearance::parsed_entry(&stored.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
         // Face 1's write ran the flag, and the completed walk's put-back
@@ -25627,8 +25627,12 @@ mod tests {
         let owner = Uuid::from_u128(101);
         // No interact bits: the owner is refused too, the pin's commented-out
         // administrator branch staying commented.
-        let (frame, _local_id) =
-            media_write_frame(46, owner, Some(vec![Some(update_face("https://start.example/a"))]), "");
+        let (frame, _local_id) = media_write_frame(
+            46,
+            owner,
+            Some(vec![Some(update_face("https://start.example/a"))]),
+            "",
+        );
         let (_owner_id, owner_feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
         let uuid = frame.stored_groups()[0].parts[0].uuid;
@@ -25705,7 +25709,11 @@ mod tests {
         assert_eq!(list.len(), 6);
         assert!(list[0].is_none() && list[1].is_none());
         assert_eq!(
-            list[2].as_ref().expect("the set entry").current_url.as_deref(),
+            list[2]
+                .as_ref()
+                .expect("the set entry")
+                .current_url
+                .as_deref(),
             Some("https://set.example/s")
         );
         let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
@@ -25861,7 +25869,10 @@ mod tests {
                 "{label}: flags"
             );
             match row["stored_media_after"].as_array() {
-                None => assert!(facts.entries.is_none(), "{label}: the recording holds no list"),
+                None => assert!(
+                    facts.entries.is_none(),
+                    "{label}: the recording holds no list"
+                ),
                 Some(entries) => {
                     let stored = facts
                         .entries
@@ -25878,7 +25889,9 @@ mod tests {
                                 panic!("{label}: face {index} holds an entry the recording nulled")
                             }
                             (None, false) => {
-                                panic!("{label}: face {index} is null, the recording holds an entry")
+                                panic!(
+                                    "{label}: face {index} is null, the recording holds an entry"
+                                )
                             }
                         }
                     }
@@ -25900,20 +25913,18 @@ mod tests {
         part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
         part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
         part.media_url = row["url"].as_str().unwrap().to_owned();
-        part.shape.media_entries = row["input_entries"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| {
-                        if item.is_null() {
-                            None
-                        } else {
-                            Some(script_face(item))
-                        }
-                    })
-                    .collect()
-            });
+        part.shape.media_entries = row["input_entries"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(script_face(item))
+                    }
+                })
+                .collect()
+        });
         let mut textures = TextureEntry::new(Uuid::nil());
         for (face, flagged) in row["input_flags"].as_array().unwrap().iter().enumerate() {
             if flagged.as_bool().unwrap() {
