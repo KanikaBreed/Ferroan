@@ -1010,12 +1010,12 @@ impl WindModule {
 /// region prints "Console Scene is not my scene." and applies it too.
 ///
 /// This port therefore prints the line and returns nothing: the guard does not
-/// refuse. TB286 records the text's Sun-parameters wording, not a refusal.
+/// refuse. TB306 records the text's Sun-parameters wording, not a refusal.
 fn validate_console(target: ConsoleTarget, out: &mut Vec<String>) {
     match target {
         ConsoleTarget::NoRegion => {
             // The pin carries a note of its own here: with a root console
-            // region every module prints this line, which TB286 records. The
+            // region every module prints this line, which TB306 records. The
             // text names the Sun parameters, as the pin's wind module does.
             out.push(
                 "Please change to a specific region in order to set Sun parameters.".to_string(),
