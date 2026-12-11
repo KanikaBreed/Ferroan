@@ -28,6 +28,8 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
+pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -43,6 +45,7 @@ pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
+pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -251,8 +254,18 @@ pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
+/// Floats one body-create descriptor carries that must be usable.
+pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
+/// A prim physics input the pin's non-finite guard refuses: a value that is
+/// not a finite number, or a size or half extent that is not strictly
+/// positive, refused before it is stored or cooked.
+pub const PHYSICS_PRIM_FINITE: &str = "physics.prim-finite";
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Maximum hits one sensor sweep cast or collide collector retains.
+pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
+/// Maximum sensor pairs one update's sweep mark set retains.
+pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 /// Unique bodies in one `jolt sensortest` overlap query window.
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
@@ -277,6 +290,11 @@ pub const LSL_HTTP_BODY_BYTES: &str = "lsl-http.body-bytes";
 pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
 pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
+pub const XMLRPC_BODY_BYTES: &str = "xmlrpc.body-bytes";
+pub const XMLRPC_VALUE_BYTES: &str = "xmlrpc.value-bytes";
+pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
+pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
+pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
@@ -404,3 +422,26 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+/// Wind volumes alive at one time in one region.
+pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
+
+/// Wind volumes alive at one time that one creating object holds.
+pub const WIND_VOLUMES_OBJECT: &str = "wind.volumes-object";
+
+/// The horizontal radius of one wind volume, in metres, and for a sphere its
+/// radius. A refusal reports whole metres: the cap rounds down and the refused
+/// radius rounds up, so the pair always reads as the radius past the cap.
+pub const WIND_VOLUME_RADIUS: &str = "wind.volume-radius";
+
+/// The vertical extent of one cylindrical wind volume, in metres, reported in
+/// whole metres under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_HEIGHT: &str = "wind.volume-height";
+
+/// The longest velocity one wind volume may be given, in metres per second, and
+/// the clamp on the sum of all volumes at a point, reported in whole metres per
+/// second under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
+
+/// The longest lifetime one wind volume may be given, in seconds, reported in
+/// whole seconds under the same rule as `wind.volume-radius`.
+pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";

@@ -109,9 +109,11 @@ mod strings;
 
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
-    char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
-    int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
-    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
+    base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
+    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
+    xor_base64_strings_correct_entry, xor_base64_strings_entry,
 };
 
 pub use lists::{

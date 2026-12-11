@@ -101,8 +101,10 @@ mod frame;
 mod height;
 mod initial;
 pub mod inventory_rez;
+pub mod land_id;
 mod link;
 mod merge;
+pub mod money;
 mod motion;
 pub mod oar;
 pub mod oar_owners;
@@ -140,6 +142,8 @@ mod walk;
 #[cfg(test)]
 mod walk_capture;
 mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};

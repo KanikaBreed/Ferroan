@@ -103,6 +103,8 @@ jobs:
           cargo xtask friends service-verify
           cargo xtask mutelist service-verify
           cargo xtask friends parse-verify
+          cargo xtask xmlrpc verify
+          cargo xtask wind verify
       - name: Run the live harness
         run: |
           set -euo pipefail
