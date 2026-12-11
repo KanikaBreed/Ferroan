@@ -569,6 +569,7 @@ name = "ferroan-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "ferroan-config",
  "ferroan-diag",
  "ferroan-llsd",
@@ -783,10 +784,12 @@ dependencies = [
  "ferroan-db",
  "ferroan-diag",
  "ferroan-http",
+ "ferroan-llsd",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "futures-util",
+ "indexmap",
  "md-5",
  "serde_json",
  "sha1",
