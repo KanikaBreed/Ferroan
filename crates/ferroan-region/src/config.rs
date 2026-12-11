@@ -2083,6 +2083,7 @@ mod tests {
     fn money_verdicts_match_the_money_oracle() {
         use ferroan_protocol::msgs::{AlertMessage, EconomyData, MoneyBalanceReply};
         use ferroan_protocol::{Msg, MsgId};
+        use ferroan_scene::money::{MoneyModule, UploadMoney};
         use std::collections::HashMap;
 
         let table = include_str!("../../../fixtures/money/config.txt");
@@ -2198,6 +2199,35 @@ mod tests {
                     "{name}: {key}"
                 );
             }
+            // Q708: the upload members the cap reads — the charge the offer
+            // prices with, the covered answer both upload stages run, and
+            // the charge the inventory applies once the bytes are stored —
+            // against the module the resolver built from the same section,
+            // and the balance that charge leaves in place: the row carries
+            // the pin's `GetBalance` answer (780–783), recorded before the
+            // pin's own before/after probe, whose equality the `silent` row
+            // above records.
+            let module = MoneyModule::new(money);
+            assert_eq!(
+                rows[name]["upload_charge"].parse::<i32>().unwrap(),
+                module.upload_charge(),
+                "{name}: upload_charge"
+            );
+            assert_eq!(
+                rows[name]["upload_covered"].parse::<bool>().unwrap(),
+                module.upload_covered(Uuid::nil(), 100),
+                "{name}: upload_covered"
+            );
+            assert_eq!(
+                rows[name]["apply_upload_charge"], "silent true",
+                "{name}: apply_upload_charge"
+            );
+            module.apply_upload_charge(Uuid::nil(), 100, "Asset upload");
+            assert_eq!(
+                rows[name]["get_balance"].parse::<i32>().unwrap(),
+                module.get_balance(),
+                "{name}: get_balance"
+            );
         }
 
         // The identities the oracle probed from the loaded OpenMetaverse

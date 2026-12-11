@@ -74,6 +74,10 @@ pub const OAR_TERRAIN_BYTES: &str = "oar.terrain-bytes";
 pub const OAR_TERRAIN_MEMBER: &str = "oar.terrain-member";
 pub const OAR_SETTINGS_BYTES: &str = "oar.settings-bytes";
 pub const OAR_LANDDATA_BYTES: &str = "oar.landdata-bytes";
+pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
+pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
+pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
+pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -279,6 +283,8 @@ pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
 pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 /// Unique bodies in one `jolt sensortest` overlap query window.
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
+/// Avatars one `jolt avatarstatus` report may hold.
+pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";

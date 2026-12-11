@@ -647,6 +647,7 @@ dependencies = [
 name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ferroan-config",
  "ferroan-diag",
  "ferroan-physics",
