@@ -245,7 +245,9 @@ fn pow10(scale: u32) -> i128 {
 /// and 5 (LLClientView.cs 11035–11036): the field decodes, trims, takes one
 /// optional sign, then ASCII digits, group commas the parser skips wherever
 /// a digit came before them in the integer part, and one decimal point. The
-/// measurements that fix the grammar (dotnet 10, `.scratch/tmp/numprobe`):
+/// fixture's `convert260` rows (`fixtures/region-write/cases.txt`, generated
+/// at Pin10 `7dbaf74dd6` through the same `Convert` calls the pin makes)
+/// fix the grammar:
 ///
 /// - `1,00`, `10,00`, `1,000,`, `1,,00`, `1,2,3`, `5,,` and `0,0` parse;
 ///   `,100`, `+,100`, `-,100`, `,5`, `,,5`, `1.000,5` and `1,000.5,` throw.
@@ -254,13 +256,19 @@ fn pow10(scale: u32) -> i128 {
 ///   `"+"`, `"-"` and `"1e2"` throw.
 /// - Fraction digits past the 28th are dropped: `1.0000000000000000000000000
 ///   00001` is 1 and `0.00000000000000000000000000001` is 0.
-/// - The kept digits must fit 2^96 − 1 or `OverflowException` throws:
-///   `340282350000000000000000000000` and
-///   `12345678901234567890123456789.5` do, `79228162514264337593543950335`
-///   does not.
+/// - The kept digits must fit 2^96 − 1 or the parse throws
+///   `OverflowException`: `340282350000000000000000000000`,
+///   `99999999999999999999999999999` and `79228162514264337593543950336` do.
+///   `12345678901234567890123456789.5` parses — 1.23e28 fits the decimal
+///   maximum — and it is the nested parameter-4 `ToInt16` that throws there
+///   (`EX:OverflowException`), while the parameter-5 float cast lands it on
+///   `1.2345679E+28`. `79228162514264337593543950335` (2^96 − 1) parses and
+///   casts to the power of two `7.9228163E+28`.
 ///
-/// Unicode digits are not digits under en-US (`１２` and `٢٠` throw), which
-/// the ASCII test here makes equivalent.
+/// Unicode digits are not digits under en-US: the fixture's `unicode` rows
+/// record `EX:FormatException` from `Convert.ToDecimal` and both
+/// `Convert.ToInt16` forms on `１２`, `٢٠`, `١٢٣` and `2０` (and 0 from the
+/// OSD coercions), which the ASCII test here makes equivalent.
 fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
     let text = bytes_to_string(field);
     let trimmed = text.trim();
@@ -410,13 +418,14 @@ mod tests {
         }
     }
 
-    /// `Convert.ToInt16(Convert.ToDecimal(s, enUS))`, measured on dotnet 10
-    /// (numprobe-out.txt): the group commas the parser skips, the point
-    /// forms, the trim and sign rules, and the throws.
+    /// `Convert.ToInt16(Convert.ToDecimal(s, enUS))`, the fixture's
+    /// `convert260 int16(decimal …)` rows, which carry every case here: the
+    /// group commas the parser skips, the point forms, the trim and sign
+    /// rules, and the throws.
     #[test]
     fn decimal_parses_and_converts() {
         let cases: &[(&str, i16)] = &[
-            // Grouping (numprobe-out.txt 2–10, 32; round 2).
+            // Grouping (the fixture's convert260 rows).
             ("1,000", 1000),
             ("1,00", 100),
             ("10,00", 1000),
@@ -427,7 +436,7 @@ mod tests {
             ("5,,", 5),
             ("+5,", 5),
             ("+5,000.5", 5000),
-            // Point forms (numprobe-out.txt 12–20).
+            // Point forms (the fixture's convert260 rows).
             ("5.", 5),
             (".5", 0),
             ("1.5", 2),
@@ -439,7 +448,7 @@ mod tests {
             ("00.50", 0),
             ("007", 7),
             ("-007", -7),
-            // Trim and sign (numprobe-out.txt 24–32; conv-out.txt 122).
+            // Trim and sign (the fixture's convert260 rows).
             ("\t5", 5),
             ("5\n", 5),
             (" 12 ", 12),
@@ -458,9 +467,10 @@ mod tests {
         }
     }
 
-    /// The same conversion on the text that throws (numprobe-out.txt 5, 8,
-    /// 15, 18, 22, 23, 28–31; round 2). `Format` is the grammar, `Overflow`
-    /// the range.
+    /// The same conversion on the text that throws: the fixture's
+    /// `convert260` rows carry every case here, the parse throws in their
+    /// parse form and the range throws in the nested form. `Format` is the
+    /// grammar, `Overflow` the range.
     #[test]
     fn decimal_rejects() {
         let format = [
@@ -503,8 +513,9 @@ mod tests {
         }
     }
 
-    /// The `i16` boundary set (numprobe-out.txt 34–47): the round comes
-    /// before the range check, ties go to the even integer.
+    /// The `i16` boundary set, carried by the fixture's
+    /// `convert260 int16(decimal …)` rows: the round comes before the range
+    /// check, ties go to the even integer.
     #[test]
     fn decimal_i16_boundaries() {
         let cases: &[(&str, Result<i16, ConversionError>)] = &[
@@ -531,8 +542,9 @@ mod tests {
         }
     }
 
-    /// `(float)Convert.ToDecimal(s, enUS)` (numprobe-out.txt 62–73). The
-    /// 2^96 − 1 case lands on 2^96, the largest `f32` power of two below
+    /// `(float)Convert.ToDecimal(s, enUS)`, the fixture's
+    /// `convert260 float-decimal` rows. The 2^96 − 1 case lands on 2^96
+    /// (the row's `7.9228163E+28`), the largest `f32` power of two below
     /// the overflow; the bits are the assertion, not a re-derived decimal.
     /// The last row carries its decimal's digits at full precision: the
     /// `f32` tuple type rounds them once, the way the conversion under test
@@ -571,8 +583,8 @@ mod tests {
         );
     }
 
-    /// `Convert.ToInt16(string)` (numprobe-out.txt 75–100; round 2): the
-    /// trim, the sign, the ASCII-only digit test and the range.
+    /// `Convert.ToInt16(string)`, the fixture's `convert260 int16` rows:
+    /// the trim, the sign, the ASCII-only digit test and the range.
     #[test]
     fn plain_i16_table() {
         let parses: &[(&str, i16)] = &[
@@ -668,15 +680,16 @@ mod tests {
         assert!(set_region_info(&message(b"setregioninfo", &nine[..8])).is_none());
         assert!(set_region_info(&message(b"setregioninfo", &[])).is_none());
         assert!(set_region_info(&message(b"setregioninfo", nine)).is_some());
-        // Parameter 4 past the `i16` range throws (numprobe-out.txt 49).
+        // Parameter 4 past the `i16` range throws (the fixture's `40000`
+        // row carries it).
         let mut overflow = nine.to_vec();
         overflow[4] = b"40000";
         assert!(set_region_info(&message(b"setregioninfo", &overflow)).is_none());
-        // Parameter 5 that does not parse throws (numprobe-out.txt 22).
+        // Parameter 5 that does not parse throws (the fixture's `abc` row).
         let mut bad_bonus = nine.to_vec();
         bad_bonus[5] = b"abc";
         assert!(set_region_info(&message(b"setregioninfo", &bad_bonus)).is_none());
-        // Parameter 6 with a point throws (numprobe-out.txt 97).
+        // Parameter 6 with a point throws (the fixture's `5.9` row).
         let mut bad_level = nine.to_vec();
         bad_level[6] = b"5.9";
         assert!(set_region_info(&message(b"setregioninfo", &bad_level)).is_none());

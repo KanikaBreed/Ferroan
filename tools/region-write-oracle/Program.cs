@@ -111,6 +111,8 @@ public static class Program
             return 1;
         }
         CoerceCases(cases);
+        UnicodeCases(cases);
+        Convert260Cases(cases);
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
@@ -353,6 +355,142 @@ public static class Program
         foreach (var (value, label) in reals)
         {
             cases.Add($"coerce real {label} -> {Safe(() => value.AsReal().ToString("R", CultureInfo.InvariantCulture))}");
+        }
+    }
+
+    /// The Unicode digit rows, measured on both paths that meet them: the
+    /// (260) conversion's Convert calls — `Convert.ToInt16(Convert.ToDecimal(s,
+    /// Culture.NumberFormatInfo))` for the agent limit, `(float)Convert.ToDecimal(s,
+    /// Culture.NumberFormatInfo)` for the bonus and `Convert.ToInt16(s)` for the
+    /// mature level, under the en-US culture the run pins — and the OSD String
+    /// overrides' `Double.TryParse` behind the cap's coercions. Ferroan's
+    /// scanners are ASCII-only; these rows settle whether that matches the
+    /// pinned runtime.
+    static void UnicodeCases(List<string> cases)
+    {
+        var culture = CultureInfo.GetCultureInfo("en-US");
+        void Row(string name, Func<string> action) => cases.Add($"unicode {name} -> {Safe(action)}");
+
+        Row("Convert.ToDecimal fullwidth-12", () =>
+            Convert.ToDecimal("１２", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToDecimal arabic-indic-20", () =>
+            Convert.ToDecimal("٢٠", culture.NumberFormat).ToString("R", CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 nested fullwidth-12", () =>
+            Convert.ToInt16(Convert.ToDecimal("１２", culture.NumberFormat)).ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single arabic-indic-20", () =>
+            Convert.ToInt16("٢٠").ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 single arabic-indic-123", () =>
+            Convert.ToInt16("١٢٣").ToString(CultureInfo.InvariantCulture));
+        Row("Convert.ToInt16 mixed ascii-fullwidth", () =>
+            Convert.ToInt16("2０").ToString(CultureInfo.InvariantCulture));
+        Row("OSD AsInteger fullwidth-12", () =>
+            OSD.FromString("１２").AsInteger().ToString(CultureInfo.InvariantCulture));
+        Row("OSD AsReal arabic-indic-20", () =>
+            OSD.FromString("٢٠").AsReal().ToString("R", CultureInfo.InvariantCulture));
+        Row("OSD AsInteger arabic-indic-20", () =>
+            OSD.FromString("٢٠").AsInteger().ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// The (260) conversion tables the Rust conversion tests mirror, through
+    /// the same Convert calls the pin makes at `LLClientView.cs` 11036-11038:
+    /// parameter 4's `Convert.ToInt16(Convert.ToDecimal(s, NumberFormatInfo))`
+    /// (the round comes before the range check, ties to even), parameter 5's
+    /// `(float)Convert.ToDecimal(s, NumberFormatInfo)` and parameter 6's
+    /// `Convert.ToInt16(s)`. The culture is the en-US the run pins. A row
+    /// that throws records `EX:<Type>`.
+    static void Convert260Cases(List<string> cases)
+    {
+        var culture = CultureInfo.GetCultureInfo("en-US");
+        string Label(string s) => s
+            .Replace("\\", "\\\\")
+            .Replace("\t", "\\t")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r");
+
+        // Parameter 4: the nested Convert pair, the i16 boundary set with
+        // the range rows the conversion's tests carry beyond it, and the
+        // four runs the conversion's doc names as range throws — the
+        // nested form records every one of them throwing, and the float
+        // form below that the first of them parses (1.23e28 fits the
+        // decimal maximum) while the other three throw at the parse.
+        foreach (var s in new[]
+        {
+            "100", "20", "32767", "32768", "-32768", "-32769", "32767.6",
+            "32767.5", "32767.4", "32767.4999", "-32768.5", "-32768.4",
+            "-32768.6", "-32767.5", "32766.6", "-32767.6",
+            "40000", "-40000", "2147483647", "2147483648", "1000000,000000",
+            "79228162514264337593543950335",
+            "12345678901234567890123456789.5", "340282350000000000000000000000",
+            "99999999999999999999999999999", "79228162514264337593543950336",
+        })
+        {
+            cases.Add($"convert260 int16(decimal [{Label(s)}]) -> {Safe(() =>
+                Convert.ToInt16(Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString(CultureInfo.InvariantCulture))}");
+        }
+
+        // The grammar of the nested parse, the rows the conversion's doc
+        // and tests fix: group commas wherever a digit came before them
+        // in the integer part, the point forms, the trim and sign rules,
+        // the fraction digits past the 28th, the comma run that parses
+        // into an i16 overflow, and the format rejects.
+        foreach (var s in new[]
+        {
+            "1,000", "1,00", "10,00", "1,000,", "1,,00", "1,2,3", "5,,",
+            "0,0", "+5,", "+5,000.5", "+5",
+            "5.", ".5", "-.5", "0.", "+.5", "1.5", "5.55", "5.9",
+            "00.50", "007", "-007", "-0",
+            " 12 ", "\t5", "5\n",
+            "1.00000000000000000000000000001", "0.00000000000000000000000000001",
+            "1,000,000",
+            ",100", "+,100", "-,100", ",5", ",,5", "1.000,5", "1,000.5,",
+            ".", "1.5.5", "1.2.3", "", " ", "--1", "+-1", "+", "-", "1e2",
+            ".,", "abc",
+        })
+        {
+            cases.Add($"convert260 int16(decimal [{Label(s)}]) -> {Safe(() =>
+                Convert.ToInt16(Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString(CultureInfo.InvariantCulture))}");
+        }
+
+        // Parameter 5: the float cast of the decimal parse, the table's
+        // parses and its two overflow throws.
+        foreach (var s in new[]
+        {
+            "1.5", "2.0", "-0.5", "0.1", "16777217", "0.0000001",
+            "1.0000000000000000000000000001", "0.30000000000000004",
+            "12345678901234567890", "79228162514264337593543950335",
+            "-79228162514264337593543950335", "340282350000000000000000000000",
+            "12345678901234567890123456789.5",
+            "99999999999999999999999999999", "79228162514264337593543950336",
+        })
+        {
+            cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
+                ((float)Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString("R", CultureInfo.InvariantCulture))}");
+        }
+
+        // Parameter 6: the single-argument Convert.ToInt16, the parses with
+        // their trim, the format rejects and the overflow set.
+        foreach (var s in new[]
+        {
+            "20", " 20 ", "+20", "-20", "32767", "-32768", "007", "\t5",
+            "5\n", "5 ", " 5",
+        })
+        {
+            cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
+                Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
+        }
+        foreach (var s in new[]
+        {
+            "1,000", "0x10", "twenty", "", "   ", "5.0", ".", "-", "+", "5.9",
+            "1e2", "１２", "٢٠", "2０", "32768", "-32769",
+            "9223372036854775807", "9223372036854775808",
+            "1" + new string('0', 40),
+        })
+        {
+            cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
+                Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
         }
     }
 

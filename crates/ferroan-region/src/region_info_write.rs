@@ -1317,7 +1317,10 @@ mod tests {
             "--5",
             "++5",
             "1.2e3.4",
-            // The two non-ASCII digit families: ASCII digits only.
+            // The two non-ASCII digit families: ASCII digits only. The
+            // fixture's `unicode` rows record the pin answering 0 (the
+            // failed parse) for `١٢٣` and the (260) conversions throwing
+            // `EX:FormatException` for `１２`.
             "\u{661}\u{662}\u{663}",
             "\u{FF11}\u{FF12}",
         ];
