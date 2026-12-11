@@ -23,8 +23,10 @@
 //! in the oracle, because `Draw`'s locals are not reachable, and the alpha
 //! clamp (363–384) is the one piece with no pin code to call at all. The
 //! transcribed width and height are checked against the size the pin returned
-//! for every case, and the alpha is read back out of the bitmap the pin's own
-//! `SKCanvas.Clear` wrote.
+//! for every case. The transcribed alpha is checked against nothing: the oracle
+//! builds the clear colour from it, so what the bitmap comparison below measures
+//! is that `tiny_skia::Pixmap::fill` reproduces the pin's `SKCanvas.Clear` on one
+//! input, and not that the clamp arithmetic at 363–384 is right.
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};

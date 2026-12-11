@@ -17,12 +17,11 @@ Four things come from the pin's own code and nothing is reproduced for them:
 
 `Draw` builds its `SKBitmap` and `SKCanvas` at 442–453 and disposes them at 485–487, and the only bytes that leave the method are the J2K codestream (469), so **the pre-encode bitmap is not observable from a return value**. The oracle therefore rebuilds 442–454 itself: the bitmap at the size the parse reports, the clear of 439–453 in `SKCanvas`, and the private `GDIDraw` (558–933) by reflection. The pixels are read back as the bitmap's raw rows and hashed; a bitmap up to 4096 pixels is also recorded in full as base64.
 
-The parameter walk (294–429) is transcribed into the oracle as `Harness::Parse`, because `Draw`'s locals are not reachable. Two things keep that from being a round trip:
+The parameter walk (294–429) is transcribed into the oracle as `Harness::Parse`, because `Draw`'s locals are not reachable. One thing keeps that from being a round trip:
 
-- the transcribed width and height are compared with the size the pin's own `ConvertData` returned, and the recording carries `parse_crosscheck` for each case. It is a defect in the recording, not in the port, when that is false;
-- the alpha that survives the transcription is then read back out of the bitmap the pin's `SKCanvas.Clear` wrote.
+- the transcribed width and height are compared with the size the pin's own `ConvertData` returned, and the recording carries `parse_crosscheck` for each case. It is a defect in the recording, not in the port, when that is false.
 
-The **alpha clamp** (363–384) is the one piece with no pin code to call: it has no accessor, no static and no method, and `parseIntParam` returns the raw parse rather than the clamp. It is transcribed line for line and recorded with every case. `docs/found/Q602.md` carries the same note.
+The **alpha clamp** (363–384) is the one piece with no pin code to call: it has no accessor, no static and no method, and `parseIntParam` returns the raw parse rather than the clamp. It is transcribed line for line and recorded with every case, and **nothing reads the transcribed alpha back**. `DrawBitmap` builds the clear colour *from* it, so the bitmap it records is the transcription's own output put through the pin's `SKCanvas.Clear`; the SHA-256 therefore compares two rasterizers on one input, not the transcription against the pin. What that measurement does prove is the other half of the comparison — that `tiny_skia::Pixmap::fill` reproduces `SKCanvas.Clear` byte for byte for whatever alpha it is given, the translucent clears included — and it says nothing about whether the clamp arithmetic is right. The only pin-side carrier of the alpha is the J2K codestream at 469, and nothing in this row decodes it. `docs/found/Q602.md` carries the same note.
 
 ## The font
 

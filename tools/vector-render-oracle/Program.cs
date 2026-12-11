@@ -40,12 +40,14 @@ namespace Ferroan.VectorRenderOracle;
 /// no accessor, no static and no method to invoke — <c>parseIntParam</c> is the
 /// only reachable piece of it and returns the raw parse, not the clamp — so the
 /// clamp arithmetic is transcribed here, line for line from 363-384, and the
-/// transcription is recorded with every case as <c>harness</c>. Two things keep
+/// transcription is recorded with every case as <c>harness</c>. One thing keeps
 /// that from being a round trip: the transcribed width and height are checked
 /// against the size the pin's own <c>ConvertData</c> returned
-/// (<c>parse_crosscheck</c>, and the recording fails when they disagree), and
-/// the alpha that survives the transcription is then read back out of the
-/// bitmap the pin's <c>SKCanvas.Clear</c> wrote.
+/// (<c>parse_crosscheck</c>, and the recording fails when they disagree). The
+/// transcribed alpha is <em>not</em> read back out of anything: <c>DrawBitmap</c>
+/// builds the clear colour from it, so the bitmap's digest compares two
+/// rasterizers on one input rather than the transcription against the pin, and
+/// the clamp itself has no pin-side observable in this row.
 /// </para>
 ///
 /// <para>

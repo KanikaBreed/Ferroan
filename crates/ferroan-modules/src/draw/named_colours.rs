@@ -171,9 +171,20 @@ pub const NAMED_COLOURS: &[(&str, u32)] = &[
 /// `s_namedColors.TryGetValue(value.Trim(), out named)` (199), whose comparer
 /// is `StringComparer.OrdinalIgnoreCase`.
 ///
-/// The comparison is the ordinal one .NET makes, which for these ASCII names is
-/// the ASCII case fold; a name carrying a non-ASCII letter matches nothing here
-/// and nothing in the pin's dictionary either.
+/// The comparison is the ordinal one .NET makes. Every one of the 141 keys is
+/// pure ASCII, so for an ASCII name `eq_ignore_ascii_case` answers what the pin's
+/// comparer answers, in either case.
+///
+/// For a name carrying a non-ASCII letter it does **not**, and this is a
+/// divergence rather than an equivalence: `StringComparer.OrdinalIgnoreCase`
+/// folds each character through the invariant uppercase mapping, which carries
+/// some non-ASCII characters onto ASCII letters — U+0131 and U+017F among them
+/// — so `bgcolor:ındigo` resolves to Indigo on the pin and falls back to white
+/// here. It is not fixed in this row and no recorded case covers it. Reproducing
+/// the fold needs a pin-derived case to check a candidate against, and a fold
+/// that is close but not equal would be a worse divergence than a narrow one
+/// that is written down; [docs/found/Q602.md](../../../../docs/found/Q602.md)
+/// records it for the row that adds the case.
 #[must_use]
 pub fn lookup(name: &str) -> Option<SkColor> {
     for (key, value) in NAMED_COLOURS {
