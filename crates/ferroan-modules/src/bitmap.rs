@@ -193,12 +193,20 @@ mod tests {
     }
 
     #[test]
-    fn a_non_positive_or_over_long_edge_is_refused() {
+    fn the_bound_is_inclusive_and_an_edge_past_it_is_refused() {
         assert!(Bitmap::new(0, 8).is_none());
         assert!(Bitmap::new(8, 0).is_none());
         assert!(Bitmap::new(-8, 8).is_none());
         assert!(Bitmap::new(MAX_EDGE + 1, 8).is_none());
         assert!(Bitmap::new(8, MAX_EDGE + 1).is_none());
-        assert!(Bitmap::new(MAX_EDGE, MAX_EDGE).is_some());
+        // The bound is inclusive at MAX_EDGE and is a bound on each side, so
+        // the two are proved a side at a time. `Bitmap::new` zeroes
+        // `width * height * 4` bytes and the square case would hold a 64 MiB
+        // buffer to say what a 4096 x 1 and a 1 x 4096 one say for 32 KiB
+        // between them. No mutant is lost: a guard that refuses the edge itself
+        // (`>=` for `>`) fails both, and a guard that bounded the area instead
+        // of each side is already failed by the two refusals above.
+        assert!(Bitmap::new(MAX_EDGE, 1).is_some());
+        assert!(Bitmap::new(1, MAX_EDGE).is_some());
     }
 }
