@@ -24,6 +24,51 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
     }
 }
 
+/// `oar-save verify` plus the D180 load proof. Once the pinned writer has
+/// reproduced `fixtures/oar-save`, the gated scene test writes the tall
+/// (4095 m cell) archive through `save_oar` and the oracle reads its
+/// `terrains/` member back with the pin's `RAW32.LoadStream` — the evidence
+/// D180 names, and the member the pin's own gate would have left empty.
+pub fn run_oar_save_verify() -> ExitCode {
+    let status = run("oar-save", "OarSaveOracle", false);
+    if status != ExitCode::SUCCESS {
+        return status;
+    }
+    let root = crate::repo_root();
+    let dll =
+        root.join(".scratch/oar-save-oracle/artifacts/bin/OarSaveOracle/release/OarSaveOracle.dll");
+    if !dll.is_file() {
+        eprintln!("oracle: {} is missing", dll.display());
+        return ExitCode::FAILURE;
+    }
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(root)
+        .env("FERROAN_OAR_SAVE_LOAD", "1")
+        .env("FERROAN_OAR_SAVE_ORACLE", &dll)
+        .args([
+            "test",
+            "-p",
+            "ferroan-scene",
+            "--lib",
+            "pin_loads_the_member_ferroan_wrote",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-scene --lib pin_loads_the_member_ferroan_wrote");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("oracle: the D180 load proof exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("oracle: could not run the D180 load proof: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
