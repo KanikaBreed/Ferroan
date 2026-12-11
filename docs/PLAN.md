@@ -85,6 +85,7 @@ These crates were checked on 17 November 2026; versions move.
 | Convex decomposition | PrimHullCells |
 | JPEG 2000 | pnj2k 0.3 (pure Rust, no unsafe code; decode and encode, Part 1 and HTJ2K, with a Second Life texture encoder preset; [D159](DECISIONS.md)) |
 | 2D drawing | tiny-skia, plus a font crate (tiny-skia has no text) |
+| URL image decode | image 0.25 (pure Rust, MIT OR Apache-2.0, default features off and only the six formats the pin's Skia decodes for `SKImage.FromEncodedData`; [D182](DECISIONS.md)) |
 | LLSD | serde-llsd, or our own crate |
 
 ## Phase scope

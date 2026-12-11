@@ -16,8 +16,8 @@
 //! draws with SkiaSharp, which [D8](../../../docs/DECISIONS.md) does not allow
 //! here, so the drawing is rebuilt on the crates
 //! [section 5 item 1](../../../docs/plans/PHASE5-REGION-FEATURES.md) accepted:
-//! `tiny-skia` for the rasterizer, a font crate for the glyphs, and the J2K
-//! crate for the codestream. The accepted tolerances are the ones that plan
+//! `tiny-skia` for the rasterizer, a font crate for the glyphs, the J2K
+//! crate for the codestream, and `image` for the body a URL image fetch returns. The accepted tolerances are the ones that plan
 //! records: the comparison is the pre-encode bitmap from a compiled C# call,
 //! flat fills match channel for channel, other non-text pixels pass within 2
 //! per channel and fail above 2, and text pixels use the font tolerance

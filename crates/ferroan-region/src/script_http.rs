@@ -66,8 +66,9 @@ use uuid::Uuid;
 
 pub use ferroan_outbound::{
     Bound, DEFAULT_BLACKLIST, Dns, FILTER_ENTRY_CAP, Filter, HOST_BYTE_CAP, IpAnswer, ParsedList,
-    ROUTE, TICKS_PER_SECOND, UrlParts, VALUE_BYTE_CAP, allowed_answers, as_v4, cidr_contains,
-    explain_list, format_v4, parse_absolute_url, parse_http_url, parse_ip_answer, parse_v4,
+    ROUTE, TICKS_PER_SECOND, UrlParts, VALUE_BYTE_CAP, allowed_absolute, allowed_answers,
+    allowed_http, as_v4, cidr_contains, explain_list, format_v4, parse_absolute_url,
+    parse_http_url, parse_ip_answer, parse_v4,
 };
 
 /// Pin default `[Network] HttpBodyMaxLenMAX` (`HttpRequestModule.cs` 72).
@@ -302,14 +303,7 @@ impl ScriptHttp {
     }
 
     pub fn check_allowed(&mut self, url: &str, dns: &Dns) -> Option<bool> {
-        let parts = parse_http_url(url)?;
-        let now = self.now_seconds.saturating_mul(TICKS_PER_SECOND);
-        self.filter.refresh(now, dns);
-        let answers = match dns.lookup(&parts.host) {
-            Ok(answers) => answers,
-            Err(()) => return Some(true),
-        };
-        Some(allowed_answers(&self.filter, &answers, parts.port))
+        allowed_http(&mut self.filter, url, self.now_seconds, dns)
     }
 
     /// The `SendRemoteData` gate (XMLRPCModule.cs 385-389) over every absolute
@@ -320,16 +314,11 @@ impl ScriptHttp {
     /// does not judge, which the pin does not filter at this gate, and
     /// `Some(true)` is the lookup failure `CheckAllowed`'s catch allows. The
     /// http and https path is [`ScriptHttp::check_allowed`] with the scheme
-    /// restriction lifted: the same authority parse and the same check.
+    /// restriction lifted: the same authority parse and the same check. The
+    /// body is [`ferroan_outbound::allowed_absolute`], which the dynamic
+    /// texture's `Image` command asks the same question through.
     pub fn check_allowed_absolute(&mut self, url: &str, dns: &Dns) -> Option<bool> {
-        let parts = parse_absolute_url(url)?;
-        let now = self.now_seconds.saturating_mul(TICKS_PER_SECOND);
-        self.filter.refresh(now, dns);
-        let answers = match dns.lookup(&parts.host) {
-            Ok(answers) => answers,
-            Err(()) => return Some(true),
-        };
-        Some(allowed_answers(&self.filter, &answers, parts.port))
+        allowed_absolute(&mut self.filter, url, self.now_seconds, dns)
     }
 
     pub fn connect(

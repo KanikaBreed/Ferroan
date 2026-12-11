@@ -6,7 +6,7 @@ Map tiles and dynamic textures. This is the crate [section 5 item 9](../../docs/
 
 The vector draw list a script hands to `osSetDynamicTextureData`, the bitmap it draws onto, and the encoders that store the result. The port follows Tranquillity's `Source/OpenSim.Region.CoreModules/Scripting/VectorRender/VectorRenderModule.cs` at the pin in [docs/REFERENCES.md](../../docs/REFERENCES.md).
 
-C# draws with SkiaSharp, which [D8](../../docs/DECISIONS.md) does not allow here, so the drawing is rebuilt on the three crates [section 5 item 1](../../docs/plans/PHASE5-REGION-FEATURES.md) accepted: `tiny-skia` for the rasterizer, a font crate for the glyphs, and the J2K crate for the codestream. The accepted tolerances are that plan's: the comparison is the pre-encode bitmap from a compiled C# call, flat fills match channel for channel, other non-text pixels pass within 2 per channel and fail above 2, and text pixels use the font tolerance decided on 27 November 2026. Both sides name one font file, and that file's path and SHA-256 are recorded in the fixture.
+C# draws with SkiaSharp, which [D8](../../docs/DECISIONS.md) does not allow here, so the drawing is rebuilt on the crates [section 5 item 1](../../docs/plans/PHASE5-REGION-FEATURES.md) accepted: `tiny-skia` for the rasterizer, a font crate for the glyphs, the J2K crate for the codestream, and `image` for the body a URL image fetch returns ([D182](../../docs/DECISIONS.md)). The accepted tolerances are that plan's: the comparison is the pre-encode bitmap from a compiled C# call, flat fills match channel for channel, other non-text pixels pass within 2 per channel and fail above 2, and text pixels use the font tolerance decided on 27 November 2026. Both sides name one font file, and that file's path and SHA-256 are recorded in the fixture.
 
 ## The draw module
 
@@ -18,7 +18,9 @@ C# draws with SkiaSharp, which [D8](../../docs/DECISIONS.md) does not allow here
 
 `draw::named_colours` is the `s_namedColors` dictionary (213–216), the 141 names `SKColors` carries, read out of the compiled assembly by the oracle rather than written down twice.
 
-One bound is Ferroan's: `modules.draw-params-bytes`, 64 KiB, checked before the string is trimmed, lowercased or split. The pin caps nothing. [docs/LIMITS.md](../../docs/LIMITS.md) carries it.
+`draw::image` is the `Image` command: `ImageHttpRequest` (994–1028) with its HTTP client injected, because this crate is a drawing library and the region binary owns the client. Its gate is [`ferroan-outbound`](../ferroan-outbound/README.md)'s `allowed_absolute`, the same `CheckAllowed` the request module asks through, and **a refused URL never reaches the fetch** — which is the one thing P5.61's criterion names. Two bounds are Ferroan's and the pin has neither: `modules.image-fetched-bytes`, 16 MiB, applied while the body is read so the buffer cannot grow past it, and `modules.image-dimension`, 4096 pixels per edge, applied to the dimensions the decoder reports before it allocates. [docs/LIMITS.md](../../docs/LIMITS.md) carries both.
+
+One more bound is Ferroan's: `modules.draw-params-bytes`, 64 KiB, checked before the string is trimmed, lowercased or split. The pin caps nothing here either. [docs/LIMITS.md](../../docs/LIMITS.md) carries it.
 
 ## Fixtures
 
@@ -28,4 +30,4 @@ The font is DejaVu Sans on both sides. The pin resolves a font by family name an
 
 ## Status
 
-Q602 (P5.61) lands the draw-command parameters, the bitmap they size and clear, and the oracle that records both. The codestream parameters and the font setting are P5.61a (Q603), the asset on the face is P5.60 (Q604), the blend is P5.60b (Q606), reuse and expiry are P5.62 (Q607), and the map tiles are P5.57 to P5.59 (Q672 to Q675).
+Q602 (P5.61) lands the draw-command parameters, the bitmap they size and clear, the `Image` command's gate and bounded decode, and the oracle that records the first two. The codestream parameters and the font setting are P5.61a (Q603), the asset on the face is P5.60 (Q604), the blend is P5.60b (Q606), reuse and expiry are P5.62 (Q607), and the map tiles are P5.57 to P5.59 (Q672 to Q675).

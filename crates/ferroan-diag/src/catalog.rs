@@ -418,3 +418,9 @@ pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
 
 /// Bytes in one draw command's extra-parameters string.
 pub const DRAW_PARAMS_BYTES: &str = "modules.draw-params-bytes";
+
+/// Bytes in one image body a dynamic texture's `Image` command fetches.
+pub const IMAGE_FETCHED_BYTES: &str = "modules.image-fetched-bytes";
+
+/// The largest edge of one image a dynamic texture's `Image` command decodes.
+pub const IMAGE_DIMENSION: &str = "modules.image-dimension";

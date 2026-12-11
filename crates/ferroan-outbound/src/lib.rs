@@ -744,6 +744,56 @@ pub fn allowed_answers(filter: &Filter, answers: &[IpAnswer], port: u16) -> bool
     found
 }
 
+/// `CheckAllowed` over one URL the request module sends: `parse_http_url`,
+/// which answers only `http` and `https`, then the host lookup and the port.
+///
+/// `None` answers the text that is not a URL at all, which the caller refuses
+/// before it reaches the filter. `Some(true)` is the lookup failure
+/// `CheckAllowed`'s catch allows: a DNS error does not stop the script.
+pub fn allowed_http(filter: &mut Filter, url: &str, now_seconds: i64, dns: &Dns) -> Option<bool> {
+    let parts = parse_http_url(url)?;
+    allowed(filter, &parts.host, parts.port, now_seconds, dns)
+}
+
+/// `CheckAllowed` over one absolute URI of any scheme, which is what
+/// `Uri.TryCreate(url, UriKind.Absolute)` hands the filter.
+///
+/// Two callers ask this: the `SendRemoteData` gate (`XMLRPCModule.cs` 385–389)
+/// and the dynamic texture's `Image` command
+/// (`VectorRenderModule.cs` 999), which logs and draws its error box when the
+/// answer is not true. `ftp://127.0.0.1/x` is therefore refused like an http
+/// one, because `CheckAllowed` judges `url.Host` and `url.Port` whatever the
+/// scheme is.
+///
+/// `None` answers the text that is not an absolute URI. The pin then returns
+/// without fetching and without filtering, and `uri is null` at 1007 is the
+/// same null the refusal at 1000 gives.
+pub fn allowed_absolute(
+    filter: &mut Filter,
+    url: &str,
+    now_seconds: i64,
+    dns: &Dns,
+) -> Option<bool> {
+    let parts = parse_absolute_url(url)?;
+    allowed(filter, &parts.host, parts.port, now_seconds, dns)
+}
+
+fn allowed(
+    filter: &mut Filter,
+    host: &str,
+    port: u16,
+    now_seconds: i64,
+    dns: &Dns,
+) -> Option<bool> {
+    let now = now_seconds.saturating_mul(TICKS_PER_SECOND);
+    filter.refresh(now, dns);
+    let answers = match dns.lookup(host) {
+        Ok(answers) => answers,
+        Err(()) => return Some(true),
+    };
+    Some(allowed_answers(filter, &answers, port))
+}
+
 impl Filter {
     pub fn new(
         blacklist: &str,

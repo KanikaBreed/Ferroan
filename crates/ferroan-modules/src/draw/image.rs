@@ -1,0 +1,425 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The `Image` command: the gate its URL goes through, and the decode of the
+//! body that gate let through.
+//!
+//! `VectorRenderModule.GDIDraw` reaches the command at 663–679 at Pin10: it
+//! clears `reuseable`, reads the two numbers that name the destination
+//! rectangle, and calls `ImageHttpRequest` (994–1028) with the rest of the
+//! line. That method does three things worth porting separately, because each
+//! has a different observable:
+//!
+//! * 999 tests `m_outboundUrlFilter.CheckAllowed(uri)` — the filter
+//!   `Initialise` builds at 231–233 — and a refused URL is logged and drawn as
+//!   the error box. **The fetch at 1011 is never reached**, which is the one
+//!   thing P5.61's criterion names.
+//! * 1011–1012 build the redirect-following handler over the same filter, so a
+//!   redirect is checked at every hop rather than only at the first.
+//! * 1020 hands the response body to `SKImage.FromEncodedData`, which decodes
+//!   whatever the URL returned.
+//!
+//! The HTTP client is injected here rather than named, because this crate is a
+//! drawing library and the region binary owns the client: [`from_url`] takes a
+//! closure that answers the URL with a stream, and reads it under
+//! [`FETCHED_BYTES`] before the buffer can grow past it. The redirect handler
+//! is the caller's, with the filter: [`ferroan_outbound::allowed_absolute`] is
+//! the same gate the pin's handler calls at every hop.
+//!
+//! The decode is the `image` crate, with default features off and only the six
+//! formats the pin's Skia decodes; [D182](../../../../docs/DECISIONS.md)
+//! records the measurement and the decision. The pixels come back in the
+//! straight-alpha RGBA order `image` decodes to. Skia holds a premultiplied
+//! surface, so the blit premultiplies on the way in, as
+//! `SKImage.FromEncodedData` does for the pin.
+
+use std::io::{Cursor, Read};
+
+use ferroan_diag::{IMAGE_DIMENSION, IMAGE_FETCHED_BYTES, Kind, refuse};
+use ferroan_outbound::{Dns, Filter, allowed_absolute};
+use image::{DynamicImage, ImageReader, Limits};
+
+/// The route name an image refusal readout carries.
+const ROUTE: &str = "vector-render.image";
+
+/// The most bytes one fetched image body may hold
+/// (`modules.image-fetched-bytes`).
+///
+/// The pin caps nothing: 1017 reads the whole body with
+/// `ReadAsByteArrayAsync().Result` and hands it to the decoder at whatever
+/// length the URL answered. Ferroan's bound is the same 16 MiB
+/// [docs/LIMITS.md](../../../../docs/LIMITS.md) gives `asset.remote-body`, the
+/// other body this repository fetches from outside, and it runs while the body
+/// is read, so a URL answering more is refused rather than buffered.
+pub const FETCHED_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest edge a decoded image may have (`modules.image-dimension`).
+///
+/// The pin clamps the *canvas* to 1..=2048 (`Draw` 335–338) and clamps nothing
+/// about the source image, so an image larger than the canvas is scaled into
+/// the destination rectangle and clipped by it. Ferroan refuses an edge past
+/// twice that maximum: it is the largest decode the canvas can show at full
+/// size, it implies at most 64 MiB of pixels, and above it the only thing a
+/// script-chosen URL can buy is an allocation.
+pub const MAX_EDGE: u32 = 4096;
+
+/// Why an image could not be decoded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImageError {
+    /// The body is longer than [`FETCHED_BYTES`]. The pin reads any length;
+    /// Ferroan stops reading at the bound and reports
+    /// `modules.image-fetched-bytes`.
+    #[error("the fetched image is {observed} bytes, past the {configured} byte limit")]
+    TooLong { configured: usize, observed: usize },
+    /// An edge is past [`MAX_EDGE`]. Ferroan's bound; the pin decodes any
+    /// size, and reports `modules.image-dimension`.
+    #[error("the decoded image is {observed} pixels on an edge, past the {configured} pixel limit")]
+    TooLarge { configured: u32, observed: u32 },
+    /// The body is not one of the formats the pin's decoder reads, or the
+    /// decoder refused it. The pin answers `null` from `FromEncodedData` and
+    /// draws the error box; Ferroan returns this instead of a null, and the
+    /// caller draws the same box.
+    #[error("the fetched bytes are not an image the decoder reads")]
+    NotAnImage,
+}
+
+/// The pixels `SKImage.FromEncodedData` at 1020 would have returned, and the
+/// two numbers 671 reads for the source rectangle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Decoded {
+    /// `image.Width`, the first number of `SKRect.Create(0, 0, ...)` at 671.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// `image.Height`, the second.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The bytes per row. Skia's `SKImage` rows are padded to the surface's
+    /// row bytes; `image`'s are four bytes per pixel with no padding, and the
+    /// blit copies row by row.
+    pub fn row_bytes(&self) -> usize {
+        self.width as usize * 4
+    }
+
+    /// The pixels, straight alpha, four bytes to a pixel.
+    pub fn data(&self) -> &[u8] {
+        &self.rgba
+    }
+}
+
+/// `ImageHttpRequest` (994–1028) with its HTTP client injected.
+///
+/// `fetch` answers the URL with a stream, or with an error when the transport
+/// failed, and `None` from it stands for the pin's fall-through at 1024: a
+/// response that is not a success status carries no body and is never decoded.
+///
+/// `Ok(None)` is the pin's `null` for a URL that is not an absolute URI and
+/// for a URL the filter refused; both draw the error box at 684–703 and neither
+/// reaches the fetch. An `Err` is a Ferroan bound or a body that did not
+/// decode, which the pin also answers `null` for.
+pub fn from_url<R>(
+    url: &str,
+    filter: &mut Filter,
+    now_seconds: i64,
+    dns: &Dns,
+    fetch: impl FnOnce(&str) -> std::io::Result<R>,
+) -> Result<Option<Decoded>, ImageError>
+where
+    R: Read,
+{
+    // 999–1003. A refused URL is logged and drawn as the error box; the
+    // handler at 1011 is never built, so the fetch is never reached.
+    if !matches!(allowed_absolute(filter, url, now_seconds, dns), Some(true)) {
+        return Ok(None);
+    }
+    // 1013–1019, read under the bound. `Take` stops the reader at the bound,
+    // so the buffer cannot grow past one byte more than it, and the extra byte
+    // is what tells a body of exactly the bound from one past it.
+    let opened = match fetch(url) {
+        Ok(reader) => reader,
+        Err(_) => return Ok(None),
+    };
+    let mut bytes = Vec::new();
+    if opened
+        .take(FETCHED_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    if bytes.len() > FETCHED_BYTES {
+        refuse(
+            IMAGE_FETCHED_BYTES,
+            Kind::Hard,
+            FETCHED_BYTES as u64,
+            bytes.len() as u64,
+            ROUTE,
+        );
+        return Err(ImageError::TooLong {
+            configured: FETCHED_BYTES,
+            observed: bytes.len(),
+        });
+    }
+    decode(&bytes).map(Some)
+}
+
+/// `SKImage.FromEncodedData(data)` at 1020: sniff the body, bound what it
+/// decodes to, and answer the pixels.
+///
+/// The body is bounded again here because [`image`] is public and a caller may
+/// hold bytes it fetched itself.
+pub fn decode(bytes: &[u8]) -> Result<Decoded, ImageError> {
+    if bytes.len() > FETCHED_BYTES {
+        refuse(
+            IMAGE_FETCHED_BYTES,
+            Kind::Hard,
+            FETCHED_BYTES as u64,
+            bytes.len() as u64,
+            ROUTE,
+        );
+        return Err(ImageError::TooLong {
+            configured: FETCHED_BYTES,
+            observed: bytes.len(),
+        });
+    }
+    // The dimensions are read from a reader with no bound on them, so an image
+    // past the bound is reported as past the bound rather than as a body the
+    // decoder refused: `png`, `gif`, `jpeg` and `tiff` check their own limits
+    // in their constructors, and `bmp`, `ico` and `webp` do not.
+    let (width, height) = match open(bytes, Limits::default())?.into_dimensions() {
+        Ok(size) => size,
+        Err(_) => return Err(ImageError::NotAnImage),
+    };
+    if width > MAX_EDGE || height > MAX_EDGE {
+        let observed = width.max(height);
+        refuse(
+            IMAGE_DIMENSION,
+            Kind::Hard,
+            MAX_EDGE as u64,
+            u64::from(observed),
+            ROUTE,
+        );
+        return Err(ImageError::TooLarge {
+            configured: MAX_EDGE,
+            observed,
+        });
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_EDGE);
+    limits.max_image_height = Some(MAX_EDGE);
+    let decoded: DynamicImage = match open(bytes, limits)?.decode() {
+        Ok(decoded) => decoded,
+        Err(_) => return Err(ImageError::NotAnImage),
+    };
+    let rgba = decoded.to_rgba8();
+    Ok(Decoded {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
+}
+
+fn open(bytes: &[u8], limits: Limits) -> Result<ImageReader<Cursor<&[u8]>>, ImageError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits);
+    reader
+        .with_guessed_format()
+        .map_err(|_| ImageError::NotAnImage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One 2x2 opaque pixel, RGBA 10, 20, 30, 255, in each of the six formats the pin's Skia
+    /// decodes, committed under [fixtures/vector-render/formats](../../../../fixtures/vector-render/README.md)
+    /// and written once by the probe recorded in
+    /// [docs/found/Q602.md](../../../../docs/found/Q602.md). They are inputs,
+    /// not recordings: what they prove is that this module's decode accepts
+    /// each format, and the format list itself is measured against the pin's
+    /// own native asset rather than against these files.
+    const FORMATS: [(&str, &[u8]); 6] = [
+        (
+            "png",
+            include_bytes!("../../../../fixtures/vector-render/formats/png.bin"),
+        ),
+        (
+            "jpeg",
+            include_bytes!("../../../../fixtures/vector-render/formats/jpeg.bin"),
+        ),
+        (
+            "webp",
+            include_bytes!("../../../../fixtures/vector-render/formats/webp.bin"),
+        ),
+        (
+            "gif",
+            include_bytes!("../../../../fixtures/vector-render/formats/gif.bin"),
+        ),
+        (
+            "bmp",
+            include_bytes!("../../../../fixtures/vector-render/formats/bmp.bin"),
+        ),
+        (
+            "ico",
+            include_bytes!("../../../../fixtures/vector-render/formats/ico.bin"),
+        ),
+    ];
+
+    /// The BMP's own header carries its width at offset 18, and `bmp` checks no
+    /// limit of its own, so this is the edge case only this module's bound
+    /// answers.
+    const BMP_WIDTH_OFFSET: usize = 18;
+
+    fn filter(blacklist: &str, dns: &Dns) -> Filter {
+        Filter::new(blacklist, "", 0, 0, dns).expect("an empty list always parses")
+    }
+
+    fn red() -> Cursor<&'static [u8]> {
+        Cursor::new(FORMATS[0].1)
+    }
+
+    #[test]
+    fn every_format_the_pins_skia_decodes_decodes_to_the_same_pixels() {
+        for (name, bytes) in FORMATS {
+            let decoded = decode(bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(decoded.width(), 2, "{name}");
+            assert_eq!(decoded.height(), 2, "{name}");
+            assert_eq!(decoded.row_bytes(), 8, "{name}");
+            assert_eq!(decoded.data().len(), 16, "{name}");
+            assert_eq!(&decoded.data()[0..4], &[10, 20, 30, 255], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_an_image_is_refused_rather_than_decoded() {
+        assert_eq!(decode(b"not an image at all"), Err(ImageError::NotAnImage));
+        // A PNG cut in half: the header parses, so the dimensions answer, and
+        // the image does not.
+        let whole = FORMATS[0].1;
+        assert_eq!(
+            decode(&whole[..whole.len() / 2]),
+            Err(ImageError::NotAnImage)
+        );
+    }
+
+    #[test]
+    fn an_edge_past_the_bound_is_refused_before_the_pixels_are_allocated() {
+        let mut wide = FORMATS[4].1.to_vec();
+        let edge = (MAX_EDGE + 1).to_le_bytes();
+        wide[BMP_WIDTH_OFFSET..BMP_WIDTH_OFFSET + 4].copy_from_slice(&edge);
+        assert_eq!(
+            decode(&wide),
+            Err(ImageError::TooLarge {
+                configured: MAX_EDGE,
+                observed: MAX_EDGE + 1
+            })
+        );
+        // The patch reached the header the dimension probe reads, so the
+        // refusal above is the bound and not a file that never changed. The
+        // pixel data is still two pixels wide, which is why this asserts the
+        // probe and not a decode.
+        let probed = open(&wide, Limits::default())
+            .expect("the header parses")
+            .into_dimensions()
+            .expect("the header carries the dimensions");
+        assert_eq!(probed, (MAX_EDGE + 1, 2));
+    }
+
+    #[test]
+    fn a_body_past_the_byte_bound_is_refused() {
+        let mut big = vec![0u8; FETCHED_BYTES + 1];
+        big.extend_from_slice(FORMATS[0].1);
+        assert_eq!(
+            decode(&big),
+            Err(ImageError::TooLong {
+                configured: FETCHED_BYTES,
+                observed: FETCHED_BYTES + 1 + FORMATS[0].1.len()
+            })
+        );
+    }
+
+    #[test]
+    fn a_refused_url_is_never_fetched() {
+        let dns = Dns::default();
+        // 127.0.0.0/8 is in the blacklist the pin ships and that
+        // `Initialise` (231-233) builds the filter from.
+        let mut blocked = filter(ferroan_outbound::DEFAULT_BLACKLIST, &dns);
+        let mut fetched = 0;
+        let answer = from_url("http://127.0.0.1/pic.png", &mut blocked, 0, &dns, |_url| {
+            fetched += 1;
+            Ok(red())
+        })
+        .expect("the refusal is the pin's null, not an error");
+        assert_eq!(answer, None);
+        assert_eq!(fetched, 0, "a refused URL must not reach the fetch");
+
+        // The same URL under a filter with an empty blacklist is fetched.
+        let mut allowed = filter("", &dns);
+        let answer = from_url("http://127.0.0.1/pic.png", &mut allowed, 0, &dns, |_url| {
+            Ok(red())
+        })
+        .expect("127.0.0.1 answers for itself without a resolver");
+        assert!(answer.is_some());
+    }
+
+    #[test]
+    fn a_url_that_is_not_absolute_is_never_fetched_and_never_filtered() {
+        let dns = Dns::default();
+        let mut open_filter = filter("", &dns);
+        let mut fetched = 0;
+        let answer = from_url("not a url", &mut open_filter, 0, &dns, |_url| {
+            fetched += 1;
+            Ok(red())
+        })
+        .expect("the pin does not filter this text");
+        assert_eq!(answer, None);
+        assert_eq!(fetched, 0);
+    }
+
+    #[test]
+    fn a_response_that_is_not_a_success_status_carries_no_body() {
+        let dns = Dns::default();
+        let mut open_filter = filter("", &dns);
+        let answer = from_url(
+            "http://127.0.0.1/pic.png",
+            &mut open_filter,
+            0,
+            &dns,
+            |_url| -> std::io::Result<Cursor<&'static [u8]>> { Err(std::io::Error::other("404")) },
+        )
+        .expect("the pin answers null, not a throw");
+        assert_eq!(answer, None);
+    }
+
+    #[test]
+    fn a_body_over_the_bound_is_stopped_while_it_is_read() {
+        let dns = Dns::default();
+        let mut open_filter = filter("", &dns);
+        // A URL answering far more than the bound: the read stops at the bound
+        // plus the one byte that tells an exact fit from an overflow, and the
+        // refusal names what was read rather than what was offered.
+        let answer = from_url(
+            "http://127.0.0.1/pic.png",
+            &mut open_filter,
+            0,
+            &dns,
+            |_url| Ok(std::io::repeat(0u8).take(64 * 1024 * 1024)),
+        );
+        assert_eq!(
+            answer,
+            Err(ImageError::TooLong {
+                configured: FETCHED_BYTES,
+                observed: FETCHED_BYTES + 1
+            })
+        );
+    }
+}

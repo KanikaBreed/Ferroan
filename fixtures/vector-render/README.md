@@ -12,6 +12,20 @@ The header names the pin, the two `Source/OpenSim.Region.CoreModules/Scripting` 
 - `colour_cases` — `ParseColor` (190–203), reached by reflection, over hex in both widths, the high-bit forms that wrap, a ninth digit, a sign, named colours, an unknown name, the empty string, the whitespace around one and a trailing NUL, each against both defaults the module passes: `SKColors.White` at 394 and `SKColors.Black` at 914.
 - `cases` — one draw case each: the draw list, the extra parameters, the size and `IsReuseable` the pin's public `ConvertData` returned, the oracle's own transcription of the parameter walk with `parse_crosscheck` against that size, and the pre-encode bitmap.
 
+## The format inputs
+
+`formats/` holds one 2x2 opaque pixel, RGBA 10, 20, 30, 255, in each of the six
+formats [D182](../../docs/DECISIONS.md) enables: `png.bin` 86 bytes, `jpeg.bin`
+629, `webp.bin` 158, `gif.bin` 49, `bmp.bin` 138 and `ico.bin` 108, written by
+`image` 0.25.10's own encoders at the versions `Cargo.lock` locks.
+
+They are **inputs, not recordings**. What they prove is that
+`crates/ferroan-modules/src/draw/image.rs` accepts each format it enables; the
+format list itself is measured against the pin's own native asset, which decoded
+all six and answered null for a corrupt PNG, a text file and a hand-built
+baseline TIFF. `image.rs` reads them with `include_bytes!`, and the SHA-256 of
+each is in that decision entry's measurement note in `docs/found/Q602.md`.
+
 ## The pre-encode bitmap, and what is reproduced
 
 `Draw` builds its `SKBitmap` and `SKCanvas` at 442–453 and disposes them at 485–487, and the only bytes that leave the method are the J2K codestream (469), so the pre-encode bitmap is not observable from a return value. The oracle rebuilds 442–454 itself and calls the private `GDIDraw` (558–933) by reflection. Each case's `bitmap` holds the width, the height, the row length, `SKBitmap.RowBytes` checked against the width times four, the SHA-256 of the raw rows, and — up to 4096 pixels — the rows themselves as base64.

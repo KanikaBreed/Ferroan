@@ -13,6 +13,7 @@
 mod canvas;
 mod colour;
 mod dotnet;
+mod image;
 mod named_colours;
 mod params;
 
@@ -21,4 +22,5 @@ mod recordings;
 
 pub use canvas::Bitmap;
 pub use colour::SkColor;
+pub use image::{Decoded, ImageError, decode, from_url};
 pub use params::{DrawParams, ParamError, parse};
