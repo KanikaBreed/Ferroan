@@ -1290,9 +1290,18 @@ impl AttachmentList {
             .collect()
     }
 
-    /// Remove one attachment by root, returning whether it was worn. The C#
-    /// `RemoveAttachment` (5991) ends with `EndAttachmentPhysics`; the physics
-    /// half is P2.13c/d, so this part only lifts the list entry.
+    /// Lift the attachment `root` carries, returning whether it was worn. The
+    /// C# `RemoveAttachment` (5991) takes the lock at 5993 and does
+    /// `m_attachments.Remove(gobj)` at 5994, which drops the first equal entry
+    /// of a `List<SceneObjectGroup>` (300) and no others; this drops every
+    /// entry carrying the root. The two agree on every state the pin can reach,
+    /// because `AddAttachment` (5858) has one caller, `AttachmentsModule.cs`
+    /// 1152, reached only behind the duplicate refusal at 681–691, so no root
+    /// is ever listed twice — and the all-form is what keeps this list agreeing
+    /// with the registry, which is keyed by root alone, so a root seated twice
+    /// has one mark and not two. Recorded in `docs/found/Q571a.md`. The C# also
+    /// ends with `EndAttachmentPhysics` (5996); the physics half is P2.13c/d, so
+    /// this part only lifts the list entry.
     fn remove(&self, root: u32) -> bool {
         let mut list = self.lock();
         let before = list.len();
