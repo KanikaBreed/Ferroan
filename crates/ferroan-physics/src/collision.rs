@@ -643,7 +643,10 @@ mod tests {
             "sensor-release",
             "sensor-linkset",
         ] {
-            assert!(seen.contains(&required), "the recording lost case {required}");
+            assert!(
+                seen.contains(&required),
+                "the recording lost case {required}"
+            );
         }
     }
 
@@ -758,13 +761,23 @@ mod tests {
             // delivering to the root instead of the struck child, changes the
             // collider these assert.
             "linkset-hit" => {
-                assert!(send_names(output, 3, 5), "link 3 is the struck part delivered to");
-                assert!(send_names(output, 5, 1), "the other side is named by the root");
+                assert!(
+                    send_names(output, 3, 5),
+                    "link 3 is the struck part delivered to"
+                );
+                assert!(
+                    send_names(output, 5, 1),
+                    "the other side is named by the root"
+                );
                 assert!(
                     !output.sends.iter().any(|send| send.prim == 1),
                     "the root is not delivered to"
                 );
-                assert_eq!(normal_bits(output, 3, 5), [0, 0, 0x3F800000], "side A keeps the normal");
+                assert_eq!(
+                    normal_bits(output, 3, 5),
+                    [0, 0, 0x3F800000],
+                    "side A keeps the normal"
+                );
                 assert_eq!(
                     normal_bits(output, 5, 1),
                     [0x80000000, 0x80000000, 0xBF800000],
@@ -844,11 +857,17 @@ mod tests {
             // still delivered to: the gate suppresses the *other* side.
             "sensor-linkset" => {
                 assert!(
-                    input.actors.iter().any(|actor| actor.id == 3 && actor.volume_detect),
+                    input
+                        .actors
+                        .iter()
+                        .any(|actor| actor.id == 3 && actor.volume_detect),
                     "the struck child resolves its detector flag through its root"
                 );
                 assert!(
-                    !input.actors.iter().any(|actor| actor.id == 1 && actor.subscribed),
+                    !input
+                        .actors
+                        .iter()
+                        .any(|actor| actor.id == 1 && actor.subscribed),
                     "the root carries no subscription of its own here"
                 );
                 assert!(send_names(output, 3, 5), "the detector linkset is told");
