@@ -20368,8 +20368,9 @@ mod tests {
     /// `steady_horizontal` and 3.74 m/s below the band's floor. Ferroan ports no
     /// actor object, so that drain has no caller here and the replay parts from
     /// the recording on that same sample 46, at x 257.6760559082031 against the
-    /// pin's 255.99000549316406. docs/found/Q574.md carries the numbers and
-    /// names P3.14c (Q149) as the row that owns the clamp; `AvatarOracle.cs`'s
+    /// pin's 255.99000549316406. docs/found/Q574.md carries the numbers, D188
+    /// records the departure in the registry, and P3.14c (Q149) is the row that
+    /// owns the clamp; `AvatarOracle.cs`'s
     /// list says the same beside it.
     #[test]
     fn avatar_run_at_the_other_speed_modifiers_stays_in_the_band() {
