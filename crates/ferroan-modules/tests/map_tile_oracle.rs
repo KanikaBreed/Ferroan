@@ -291,8 +291,9 @@ fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
     // "index out of bounds: the len is N but the index is M" for both and leave a
     // reader to work out which pattern and which field.
     let field = |slot: usize| -> &str {
-        *fields
+        fields
             .get(slot)
+            .copied()
             .unwrap_or_else(|| panic!("pattern {pattern:?} carries no field {slot}"))
     };
     let value = |slot: usize| -> f64 {
