@@ -25,7 +25,9 @@
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
 //! `Regex.Replace`. [`captures`] and [`captures_timeout`] stop each search at
 //! 250 ms, and a timeout ends the match loop. [`is_match_timeout`] stops after
-//! the first match. [`replace`] and [`replace_timeout`] share one 250 ms
+//! the first match. [`prepare_match`] parses a pattern once and [`MatchClock`]
+//! runs many subjects under one deadline, the shape a linkset key search uses.
+//! [`replace`] and [`replace_timeout`] share one 250 ms
 //! across the whole replacement, and a timeout ends the replace loop. A
 //! subject, a replacement, the copied captures and the replacement text each
 //! stop at 65,536 UTF-16 code units before that text is stored. The gathered
@@ -47,7 +49,10 @@ mod tree;
 
 use parse::Parser;
 
-pub use r#match::{Capture, MatchError, captures, captures_timeout, is_match_timeout};
+pub use r#match::{
+    Capture, MatchBound, MatchClock, MatchError, PreparedMatch, captures, captures_timeout,
+    is_match_bounded, is_match_timeout, prepare_match,
+};
 pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 

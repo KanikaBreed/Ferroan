@@ -89,6 +89,41 @@ pub const MATCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 const MATCH_TIMEOUT_MS: u64 = 250;
 
+/// The deadline one match runs under, and the limit id and route a timeout
+/// reports.
+///
+/// [`MatchBound::DEFAULT`] is [D131]'s 250 ms under `regex.match-timeout`, the bound
+/// the `os` regex calls and `iwMatchString` use. A caller that runs the same
+/// engine under a bound of its own — a linkset pattern match, which
+/// [section 5 item 15](../../../docs/plans/PHASE5-REGION-FEATURES.md) bounds
+/// separately — passes its own id, so the readout names the row that set it
+/// instead of the script calls.
+///
+/// [D131]: ../../../docs/DECISIONS.md
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchBound {
+    /// The `docs/LIMITS.md` id a timeout reports.
+    pub id: &'static str,
+    /// The deadline in milliseconds. The readout's configured value.
+    pub millis: u64,
+    /// The route the readout names.
+    pub route: &'static str,
+}
+
+impl MatchBound {
+    /// D131's 250 ms under `regex.match-timeout`.
+    pub const DEFAULT: MatchBound = MatchBound {
+        id: ferroan_diag::REGEX_MATCH_TIMEOUT,
+        millis: MATCH_TIMEOUT_MS,
+        route: "regex.match",
+    };
+
+    /// The deadline as a [`Duration`].
+    pub const fn duration(self) -> Duration {
+        Duration::from_millis(self.millis)
+    }
+}
+
 const TIME_STEPS: u32 = 1024;
 
 const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to match a pattern to an input string. This can occur for many reasons, including very large inputs or excessive backtracking caused by nested quantifiers, back-references and other factors.";
@@ -143,15 +178,115 @@ pub fn captures_timeout(
 /// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
 /// `RegexMatchTimeoutException.Message` when the first search passes 250 ms.
 pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bool, MatchError> {
-    let (parsed, slots) = prepare(pattern)?;
+    is_match_bounded(pattern, subject, start, MatchBound::DEFAULT)
+}
+
+/// `Regex.IsMatch` stopped at the caller's own [`MatchBound`].
+///
+/// This is [`is_match_timeout`] with a limit id, a deadline and a route of the
+/// caller's choosing, for a call site that runs the same engine under a bound
+/// registered under its own row. `Regex.IsMatch` semantics are otherwise
+/// identical: the pattern is parsed before the subject, a balancing group is
+/// refused, `startat` is checked against the subject, and the first match
+/// decides the answer.
+///
+/// # Errors
+///
+/// The same errors as [`is_match_timeout`], and [`MatchError::Timeout`] carries
+/// `RegexMatchTimeoutException.Message` when the first search passes the
+/// caller's deadline. A timeout reports `bound.id`.
+pub fn is_match_bounded(
+    pattern: &str,
+    subject: &str,
+    start: usize,
+    bound: MatchBound,
+) -> Result<bool, MatchError> {
+    let prepared = prepare_match(pattern)?;
     let units = encode_subject(subject)?;
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
         });
     }
-    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT));
-    Ok(next_span(&parsed, &units, slots, start, start, &mut clock)?.is_some())
+    let mut clock = SharedDeadline::start(Some(bound.duration()), bound);
+    Ok(next_span(&prepared.parsed, &units, prepared.slots, start, start, &mut clock)?.is_some())
+}
+
+/// A pattern [`prepare_match`] accepted: the parse tree and the slot count.
+///
+/// One `Regex` in the pin is built once and asked about many subjects
+/// (`LinksetData.cs` 208, 257 and 280 build one and loop). This is the same
+/// shape on this side, so a caller that matches one pattern against many
+/// subjects parses once instead of once per subject.
+#[derive(Clone, Debug)]
+pub struct PreparedMatch {
+    parsed: Parsed,
+    slots: usize,
+}
+
+/// Parse `pattern` the way `new Regex(pattern, RegexOptions.CultureInvariant)`
+/// does, without matching anything.
+///
+/// A pattern the runtime refuses is refused here, before any subject is read,
+/// which is where the pin's constructor throws.
+///
+/// # Errors
+///
+/// The same errors [`is_match_bounded`] raises for its pattern:
+/// [`MatchError::Invalid`] with `RegexParseException.Message`,
+/// [`MatchError::Limit`] for a Ferroan bound, and [`MatchError::Unsupported`]
+/// for a balancing group.
+pub fn prepare_match(pattern: &str) -> Result<PreparedMatch, MatchError> {
+    let (parsed, slots) = prepare(pattern)?;
+    Ok(PreparedMatch { parsed, slots })
+}
+
+/// One deadline for a whole call, shared by every subject it matches.
+///
+/// [`is_match_bounded`] and [`is_match_timeout`] give each search its own
+/// 250 ms, which is right for one match. A call that matches one pattern
+/// against many subjects — a linkset key search — wants one deadline for the
+/// whole call, as [`crate::replace_timeout`] gives one to a replacement: a
+/// pattern that backtracks past it stops the call instead of restarting the
+/// clock on every subject. The clock is read before the first search and again
+/// every 1,024 steps inside one.
+///
+/// # Errors
+///
+/// [`MatchError::Limit`] when a subject passes [`crate::SUBJECT_CHAR_LIMIT`],
+/// and [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message` once
+/// the call's deadline passes. A timeout reports the [`MatchBound`] the clock
+/// was built with.
+pub struct MatchClock {
+    inner: SharedDeadline,
+}
+
+impl MatchClock {
+    /// A clock with `bound`'s deadline, started now.
+    pub fn new(bound: MatchBound) -> Self {
+        Self {
+            inner: SharedDeadline::start(Some(bound.duration()), bound),
+        }
+    }
+
+    /// `Regex.IsMatch` of one subject, under this call's deadline. `startat` is
+    /// 0, which is what a search of a key list uses.
+    pub fn is_match(
+        &mut self,
+        prepared: &PreparedMatch,
+        subject: &str,
+    ) -> Result<bool, MatchError> {
+        let units = encode_subject(subject)?;
+        let span = next_span(
+            &prepared.parsed,
+            &units,
+            prepared.slots,
+            0,
+            0,
+            &mut self.inner,
+        )?;
+        Ok(span.is_some())
+    }
 }
 
 fn collect(
@@ -191,6 +326,7 @@ fn collect(
             deadline,
             started,
             steps: 0,
+            bound: MatchBound::DEFAULT,
         };
         match run.search(&parsed.tree, pos)? {
             None => break,
@@ -287,15 +423,17 @@ pub(crate) struct SharedDeadline {
     deadline: Option<Instant>,
     started: Option<Instant>,
     steps: u32,
+    bound: MatchBound,
 }
 
 impl SharedDeadline {
-    pub(crate) fn start(timeout: Option<Duration>) -> Self {
+    pub(crate) fn start(timeout: Option<Duration>, bound: MatchBound) -> Self {
         let (deadline, started) = clock(timeout);
         Self {
             deadline,
             started,
             steps: 0,
+            bound,
         }
     }
 }
@@ -316,7 +454,7 @@ pub(crate) fn next_span(
 ) -> Result<Option<MatchSpan>, MatchError> {
     // A search of a few steps would otherwise never reach the 1,024-step
     // clock read. `Regex.Replace` checks its one deadline across the scan.
-    refuse_if_late(shared.deadline, shared.started)?;
+    refuse_if_late(shared.deadline, shared.started, shared.bound)?;
     let mut run = Run {
         input: units,
         numbers: parsed.group_numbers(),
@@ -328,6 +466,7 @@ pub(crate) fn next_span(
         deadline: shared.deadline,
         started: shared.started,
         steps: shared.steps,
+        bound: shared.bound,
     };
     let found = run.search(parsed.tree(), from)?;
     shared.steps = run.steps;
@@ -341,7 +480,11 @@ pub(crate) fn next_span(
     }
 }
 
-fn refuse_if_late(deadline: Option<Instant>, started: Option<Instant>) -> Result<(), MatchError> {
+fn refuse_if_late(
+    deadline: Option<Instant>,
+    started: Option<Instant>,
+    bound: MatchBound,
+) -> Result<(), MatchError> {
     let (Some(deadline), Some(started)) = (deadline, started) else {
         return Ok(());
     };
@@ -349,21 +492,24 @@ fn refuse_if_late(deadline: Option<Instant>, started: Option<Instant>) -> Result
     if now < deadline {
         return Ok(());
     }
-    record_timeout(started, now);
+    record_timeout(started, now, bound);
     Err(MatchError::Timeout {
         message: TIMEOUT_MESSAGE.to_owned(),
     })
 }
 
-fn record_timeout(started: Instant, now: Instant) {
+/// Report a stop at `bound`'s deadline: the id, the configured milliseconds and
+/// the route the caller chose, and the elapsed milliseconds as the observed
+/// value.
+fn record_timeout(started: Instant, now: Instant, bound: MatchBound) {
     let observed =
         u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX);
     ferroan_diag::refuse(
-        ferroan_diag::REGEX_MATCH_TIMEOUT,
+        bound.id,
         ferroan_diag::Kind::Hard,
-        MATCH_TIMEOUT_MS,
+        bound.millis,
         observed,
-        "regex.match",
+        bound.route,
     );
 }
 
@@ -473,6 +619,7 @@ struct Run<'a> {
     deadline: Option<Instant>,
     started: Option<Instant>,
     steps: u32,
+    bound: MatchBound,
 }
 
 pub(crate) fn clock(timeout: Option<Duration>) -> (Option<Instant>, Option<Instant>) {
@@ -515,7 +662,7 @@ impl<'a> Run<'a> {
         if now < deadline {
             return true;
         }
-        record_timeout(started, now);
+        record_timeout(started, now, self.bound);
         self.fault = Some(MatchError::Timeout {
             message: TIMEOUT_MESSAGE.to_owned(),
         });
@@ -1308,6 +1455,7 @@ fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, usize, bo
         deadline: None,
         started: None,
         steps: 0,
+        bound: MatchBound::DEFAULT,
     };
     let hit = run.search(parsed.tree(), 0)?;
     Ok((
@@ -1490,6 +1638,7 @@ mod deadline_tests {
             deadline: Some(deadline),
             started: Some(started),
             steps: 0,
+            bound: super::MatchBound::DEFAULT,
         };
         for index in 0..32 {
             let error = match next_span(&parsed, &units, slots, 0, 0, &mut clock) {
