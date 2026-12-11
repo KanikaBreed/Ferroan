@@ -13,6 +13,7 @@ using Nwc.XmlRpc;
 using OpenMetaverse;
 using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Server.Handlers.Login;
 using OpenSim.Services.Interfaces;
 using OpenSim.Services.LLLoginService;
@@ -34,7 +35,8 @@ using OpenSim.Services.LLLoginService;
 /// faults, the not-found fault with the assembly's own error code, a type
 /// probe of the deserializer's CLR mapping, the double grammar, the double
 /// spellings and the string rows, the forwarded-for address
-/// cases, the credential-rule cases, and the LLSD login form (input bytes,
+/// cases, the credential-rule cases, the param count's effect on the three
+/// values <c>BaseHttpServer</c> appends, and the LLSD login form (input bytes,
 /// arguments, reply bytes, and the missing-key exception).
 /// </summary>
 static class Program
@@ -340,6 +342,13 @@ static class Program
         outputs["request-first-params.json"] =
             Encoding.UTF8.GetBytes(FirstParamGrammar(revision) + "\n");
 
+        // The param count's effect on the three appended values: what
+        // Params[0] and Params[3] hold as the wire carries none, one, two,
+        // three, four or five params, marked or not, the header present on
+        // the rows that tell a fourth param and the header apart.
+        outputs["request-appended-params.json"] =
+            Encoding.UTF8.GetBytes(AppendedParamGrammar(revision) + "\n");
+
         // The Nini Core tolerance the connector's reads run through: the
         // pinned reader's own trimming beside what GetBoolean and GetInt
         // answered or threw, so the rule open.rs reproduces rests on this
@@ -371,6 +380,9 @@ static class Program
     static string Param(string memberXml) =>
         "<param><value><struct>" + memberXml + "</struct></value></param>";
 
+    /// <summary>One `<param>` around any value's inner XML.</summary>
+    static string Value(string xml) => "<param><value>" + xml + "</value></param>";
+
     static string Str(string name, string value) =>
         $"<member><name>{name}</name><value><string>{value}</string></value></member>";
 
@@ -382,14 +394,31 @@ static class Program
     /// answers: the serialized reply, or the fault BaseHttpServer would
     /// write when the handler throws.
     /// </summary>
-    static byte[] Drive(string body, RecordingLoginService service, bool proxy, string xff, string method)
+    static byte[] Drive(string body, RecordingLoginService service, bool proxy, string xff, string method) =>
+        DriveParams(body, service, proxy, xff, false, method);
+
+    /// <summary>
+    /// The same drive with the caller's CLR type chosen.
+    /// <c>BaseHttpServer.HandleXmlRpcRequests</c> appends three values after
+    /// the wire params before it dispatches a registered method (1218-1233):
+    /// the caller, <c>request.Url</c> and the <c>X-Forwarded-For</c> header.
+    /// The caller is what <c>ScriptRequestEndPoint.Of</c> answers for the
+    /// request - a <c>ScriptRequestEndPoint</c> when it carried the
+    /// <c>X-SecondLife-Shard</c> marker, the connection's own
+    /// <c>IPEndPoint</c> otherwise (ScriptRequestEndPoint.cs 47-53) - and it
+    /// is also the handler's second argument (1247). A handler's
+    /// <c>Params[0]</c> and <c>Params[3]</c> therefore move with the wire's
+    /// param count.
+    /// </summary>
+    static byte[] DriveParams(string body, RecordingLoginService service, bool proxy, string xff, bool marked, string method)
     {
         XmlRpcRequest request;
         using (var reader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(body)), Encoding.UTF8))
             request = (XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader);
         if (request.Params.Count > 0 && request.Params[0] is Hashtable table)
             service.Capture(table);
-        var caller = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
+        var peer = new IPEndPoint(IPAddress.Parse(CallerAddress), 50000);
+        var caller = marked ? new ScriptRequestEndPoint(peer) : peer;
         request.Params.Add(caller); // Param[1]
         request.Params.Add(new Uri("http://192.0.2.1:9000/")); // Param[2]
         request.Params.Add(xff); // Param[3]
@@ -808,6 +837,101 @@ static class Program
                     {
                         json.WriteString("exception", e.GetType().FullName + ": " + e.Message);
                     }
+                    json.WriteEndObject();
+                }
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// The param list <c>BaseHttpServer.HandleXmlRpcRequests</c> builds
+    /// (1218-1233): the wire params, then the caller endpoint, the request
+    /// URL and the <c>X-Forwarded-For</c> header. A handler's
+    /// <c>Params[0]</c> and <c>Params[3]</c> therefore move with the wire's
+    /// param count, and the <c>(string)</c> cast at LLLoginHandlers.cs 61
+    /// names whatever the shift put at index 3 - a <c>System.Uri</c> for two
+    /// params, the caller for three, the fourth wire param for four or more,
+    /// which is why the header is then never read and a parsable fourth param
+    /// becomes the recorded address. The caller is a
+    /// <c>ScriptRequestEndPoint</c> when the request carried
+    /// <c>X-SecondLife-Shard</c> (ScriptRequestEndPoint.cs 47-53), and a cast
+    /// on it names that type instead of <c>System.Net.IPEndPoint</c>.
+    ///
+    /// Each row records the serialized reply under both registered methods,
+    /// and beside it what the login service saw - the recorded address and
+    /// the classified one - so a fourth param that changes the address is
+    /// pinned by the value rather than described. The header is present on
+    /// the four-param rows as well, which is what tells the two apart: the
+    /// recorded address is the fourth param's, never the header's.
+    /// </summary>
+    static string AppendedParamGrammar(string revision)
+    {
+        // The struct satisfies both credential rules, so a call that reaches
+        // the service drives it and the recording carries the address.
+        string table = Param(
+            Str("first", "Fixture") + Str("last", "Resident") +
+            Str("passwd", "pw") + Str("level", "3"));
+        string text(string value) => Value("<string>" + value + "</string>");
+        string ignored = text("ignored");
+        var cases = new (string Name, string[] Wire, bool Marked, string Xff, bool Proxy)[]
+        {
+            ("no-params", [], false, null, false),
+            ("no-params-marked", [], true, null, false),
+            ("one-param", [table], false, null, false),
+            ("one-param-header", [table], false, "203.0.113.9", false),
+            ("two-params", [table, ignored], false, null, false),
+            // The cast at 61 runs before the requestData null check, so a nil
+            // first param does not spare it: this row answers the URL's fault
+            // where a handler that null-checked first, or that skipped the
+            // read once the request data was null, would answer the failure.
+            ("two-params-nil-first", [Value("<nil/>"), ignored], false, null, false),
+            ("three-params", [table, ignored, ignored], false, null, false),
+            ("three-params-marked", [table, ignored, ignored], true, null, false),
+            ("four-params-ip", [table, ignored, ignored, text("203.0.113.7")], false, "203.0.113.9", false),
+            ("four-params-ip-proxy", [table, ignored, ignored, text("203.0.113.7")], false, "203.0.113.9", true),
+            ("four-params-not-an-address", [table, ignored, ignored, text("not-an-address")], false, "203.0.113.9", false),
+            ("four-params-nil", [table, ignored, ignored, Value("<nil/>")], false, "203.0.113.9", false),
+            ("four-params-whitespace", [table, ignored, ignored, text(" ")], false, "203.0.113.9", false),
+            ("four-params-int", [table, ignored, ignored, Value("<i4>7</i4>")], false, "203.0.113.9", false),
+            ("five-params-ip", [table, ignored, ignored, text("203.0.113.7"), ignored], false, null, false),
+        };
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply the real handlers give as the wire param count moves the three values BaseHttpServer appends (1218-1233): the serialized methodResponse the wire carries, or the exception the recorder itself threw. Params[0] is the caller for a call whose wire carried none; Params[3] is the X-Forwarded-For header for one param, request.Url for two, the caller for three and the fourth wire param for four or more, so the (string) cast at 61 faults on System.Uri or on the caller's type, and a marked request's caller is a ScriptRequestEndPoint. The cast runs before the requestData null check, so two-params-nil-first faults on the URL where a null check first would answer the failure. The rows beside the reply are what the login service saw: service_calls, the recorded address, the address SetLevel received and the classified one, with the caller " + CallerAddress + ":50000.");
+            json.WriteStartArray("cases");
+            foreach (var (name, wire, marked, xff, proxy) in cases)
+            {
+                foreach (var method in new[] { "login_to_simulator", "set_login_level" })
+                {
+                    // One body and one service per row, so one method's
+                    // drive cannot leave the other's recorded address.
+                    var body = Call(method, string.Concat(wire));
+                    var service = new RecordingLoginService();
+                    var reply = DriveParams(body, service, proxy, xff, marked, method);
+                    json.WriteStartObject();
+                    json.WriteString("case", name);
+                    json.WriteString("method", method);
+                    json.WriteNumber("params", wire.Length);
+                    json.WriteBoolean("marked", marked);
+                    if (xff is null)
+                        json.WriteString("xff", "null");
+                    else
+                        json.WriteString("xff", xff);
+                    json.WriteBoolean("proxy", proxy);
+                    json.WriteString("xml", body);
+                    json.WriteString("reply", Encoding.UTF8.GetString(reply));
+                    json.WriteNumber("reply_bytes", reply.Length);
+                    json.WriteNumber("service_calls", service.Calls);
+                    json.WriteString("client_ip", service.ClientIp);
+                    json.WriteString("set_level_ip", service.LevelIp);
+                    json.WriteString("viewer_source", service.ViewerSource);
                     json.WriteEndObject();
                 }
             }
@@ -1327,6 +1451,7 @@ sealed class RecordingLoginService : ILoginService
     readonly SortedDictionary<string, string> m_args = new(StringComparer.Ordinal);
     Hashtable m_request;
     IPEndPoint m_clientIP;
+    IPEndPoint m_levelIP;
     IPAddress m_viewerSource;
 
     public LoginResponse Login(string firstName, string lastName, string passwd, string startLocation, UUID scopeID,
@@ -1358,6 +1483,9 @@ sealed class RecordingLoginService : ILoginService
     public Hashtable SetLevel(string firstName, string lastName, string passwd, int level, IPEndPoint clientIP)
     {
         Calls++;
+        // The address SetLevel takes is the caller BaseHttpServer handed the
+        // handler, which this handler never moves: it reads no Params[3].
+        m_levelIP = clientIP;
         // The real service's success value (LLLoginService.cs 350): the
         // bool `true` under "success". The handler wraps it into the
         // XmlRpcResponse (175-180) and the serializer writes the spelling,
@@ -1368,6 +1496,9 @@ sealed class RecordingLoginService : ILoginService
     public void Capture(Hashtable request) => m_request = request;
 
     public string ClientIp => m_clientIP?.ToString() ?? "null";
+
+    /// <summary>The address <c>SetLevel</c> received: the caller, unmoved.</summary>
+    public string LevelIp => m_levelIP?.ToString() ?? "null";
 
     public string ViewerSource => m_viewerSource?.ToString() ?? "null";
 
