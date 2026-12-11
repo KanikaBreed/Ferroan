@@ -826,7 +826,41 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
         !sites.is_empty(),
         "no register_scene call site parsed from executor.cpp; the needle is stale"
     );
-    let mut expected: Vec<(&str, &str)> = REGISTRATION_SITES.to_vec();
+    let files = shipped_bindings();
+    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
+    let mut scene_markers = 0;
+    for file in &files {
+        for marker in &file.markers {
+            if !matches!(marker.kind, MarkerKind::Scene { .. }) {
+                continue;
+            }
+            scene_markers += 1;
+            for table in &marker.tables {
+                marker_tables.insert(table.as_str());
+            }
+        }
+    }
+    assert!(
+        scene_markers > 0,
+        "no shipped scene marker, so the tie proves nothing; Q432c ships llGetScale and llSetScale"
+    );
+
+    // Since Q353 the pure bindings fill two tables in every
+    // environment (`ll` and `ossl`), so `REGISTRATION_SITES` carries
+    // one row per environment per pure table, while `register_scene`
+    // fills only the tables the scene markers name. The expected
+    // scene sites are therefore the environments times the scene
+    // markers' own tables: the tie stays per site, and its table side
+    // is the markers', so a scene marker naming a table the shim does
+    // not call and a call site no marker names both still fail here.
+    let environments: BTreeSet<&str> = REGISTRATION_SITES
+        .iter()
+        .map(|(fn_name, _)| *fn_name)
+        .collect();
+    let mut expected: Vec<(&str, &str)> = environments
+        .iter()
+        .flat_map(|fn_name| marker_tables.iter().map(move |table| (*fn_name, *table)))
+        .collect();
     expected.sort();
     let mut found: Vec<(&str, &str)> = Vec::new();
     let mut parsed: Vec<String> = Vec::new();
@@ -847,24 +881,6 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
          parsed {parsed:?}, expected {expected:?}"
     );
 
-    let files = shipped_bindings();
-    let mut marker_tables: BTreeSet<&str> = BTreeSet::new();
-    let mut scene_markers = 0;
-    for file in &files {
-        for marker in &file.markers {
-            if !matches!(marker.kind, MarkerKind::Scene { .. }) {
-                continue;
-            }
-            scene_markers += 1;
-            for table in &marker.tables {
-                marker_tables.insert(table.as_str());
-            }
-        }
-    }
-    assert!(
-        scene_markers > 0,
-        "no shipped scene marker, so the tie proves nothing; Q432c ships llGetScale and llSetScale"
-    );
     let site_tables: BTreeSet<&str> = sites
         .iter()
         .filter_map(|site| site.table.as_deref())
@@ -882,6 +898,7 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
     let scene_functions: Vec<&str> = {
         let mut names: Vec<&str> = sites.iter().map(|site| site.function.as_str()).collect();
         names.sort();
+        names.dedup();
         names
     };
     let pure_sites = call_sites(&lines, "register_pure(L, \"");
@@ -890,6 +907,12 @@ fn the_scene_tables_are_the_tables_the_call_sites_fill() {
         .map(|site| site.function.as_str())
         .collect();
     pure_functions.sort();
+    // Each environment registers the pure bindings through two calls
+    // since Q353 (the `ll` and `ossl` tables) and the scene bindings
+    // through one, so a function appears once per call; the tie is
+    // over environments, not calls, the reading the `iw` tie takes
+    // for the same reason.
+    pure_functions.dedup();
     assert_eq!(
         scene_functions, pure_functions,
         "the environments installing the scene bindings are {scene_functions:?} and the environments installing the pure bindings are {pure_functions:?}"
