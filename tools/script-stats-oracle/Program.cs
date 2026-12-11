@@ -42,17 +42,36 @@ if (!BitConverter.IsLittleEndian)
     return 1;
 }
 
-const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
-string root = Environment.GetEnvironmentVariable("FERROAN_REF");
-if (string.IsNullOrEmpty(root))
+// One root for the build and the check. The project binds the root it compiled
+// against into the assembly as metadata, and the pin is the one
+// docs/REFERENCES.md records for the `OpenSim-Tranquillity` row, which is the
+// revision P5.78 cites. A run therefore cannot record a fixture from a tree it
+// was not built at, and the two cannot disagree.
+string builtRoot = Assembly.GetEntryAssembly()?
+    .GetCustomAttributes<AssemblyMetadataAttribute>()
+    .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+if (string.IsNullOrEmpty(builtRoot))
 {
-    string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    root = Path.Combine(home, "Git", "reference");
+    Console.Error.WriteLine("script-stats: the assembly carries no FerroanRef metadata; build it from the project, not a copied output");
+    return 1;
 }
+if (!Path.IsPathFullyQualified(builtRoot))
+{
+    Console.Error.WriteLine("script-stats: the reference root " + builtRoot + " is not an absolute path");
+    return 1;
+}
+string envRoot = Environment.GetEnvironmentVariable("FERROAN_REF");
+if (!string.IsNullOrEmpty(envRoot) && !string.Equals(Path.GetFullPath(envRoot), Path.GetFullPath(builtRoot), StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("script-stats: built from " + builtRoot + " but FERROAN_REF names " + envRoot);
+    return 1;
+}
+string WantPin = ReferencePins.Revision("OpenSim-Tranquillity");
+string root = builtRoot;
 string checkout = Path.Combine(root, "OpenSim-Tranquillity");
 if (Git(checkout, "rev-parse", "HEAD") != WantPin)
 {
-    Console.Error.WriteLine("pin mismatch");
+    Console.Error.WriteLine("pin mismatch: built against " + checkout + " at " + Git(checkout, "rev-parse", "HEAD") + ", REFERENCES.md records " + WantPin);
     return 1;
 }
 if (Git(checkout, "status", "--porcelain").Length != 0)
@@ -136,6 +155,19 @@ foreach (var item in document.RootElement.EnumerateArray())
     uint regionX = TryInt(item, "region_x", out var x) ? (uint)x : defaultRegionX;
     uint regionY = TryInt(item, "region_y", out var y) ? (uint)y : defaultRegionY;
     int capacity = TryInt(item, "object_capacity", out var cap) ? cap : defaultCapacity;
+    // `m_unAckedBytes`, the byte total `statsHeartBeat` copies into slot 15
+    // (SimStatsReporter.cs 383) and `SendSimStats` divides by 1024 on the wire
+    // (LLClientView.cs 6144-6152). Absent keeps the default every case without
+    // the field records, 0.
+    int unackedBytes = TryInt(item, "unacked_bytes", out var unacked) ? unacked : 0;
+    // `m_agentMS`, the frame's agent milliseconds: `AddFrameStats` takes it as
+    // its third argument (SimStatsReporter.cs 459-468) and `statsHeartBeat`
+    // scales the sum by `perframefactor` into slot 16, `StatsIndex.AgentMS`
+    // (300, 349, 384). It is the stat immediately after the unacked-byte slot,
+    // so a case that sets it tells the recording apart from a division applied
+    // to a window of slots. Absent keeps 0, which is what every other case
+    // passes and what the field initialises to.
+    int agentMs = TryInt(item, "agent_ms", out var agent) ? agent : 0;
 
     var frameInputs = new List<(long Ticks, long Frequency)>();
     foreach (var frame in frames.EnumerateArray())
@@ -173,13 +205,25 @@ foreach (var item in document.RootElement.EnumerateArray())
         SetField(reporter, "m_objectCapacity", capacity);
         SetField(reporter, "m_scriptEventsPerSecond", 0);
         reporter.addScriptEvents(events);
+        // The production feed. `Scene.SubscribeToClientNetworkEvents`
+        // (Scene.cs 3719) subscribes `StatsReporter.AddPacketsStats` to every
+        // client's `OnNetworkStatsUpdate`, and `LLUDPClient.SendPacketStats`
+        // (LLUDPClient.cs 349-361) raises it from `LLUDPServer.cs` 1435-1439
+        // on each ping check at least three seconds after the last report.
+        // `AddPacketsStats` (SimStatsReporter.cs 549-553) assigns the two
+        // packet counters and adds the byte total through `AddunAckedBytes`
+        // (517-521), which clamps a negative sum to 0. No case here names a
+        // packet counter, so both stay 0, the value the other cases leave.
+        // `ResetValues` (450) clears the total after every report, so this runs
+        // per attempt and cannot accumulate across them.
+        reporter.AddPacketsStats(0, 0, unackedBytes);
         if (item.TryGetProperty("agent_updates", out var agentUpdates))
             reporter.AddAgentUpdates(agentUpdates.GetInt32());
         foreach (var frame in frameInputs)
         {
             SetField(scene, "m_scriptExecutionTime", frame.Ticks);
             long frameMs = scene.GetAndResetScriptExecutionTime();
-            reporter.AddFrameStats(1f, 1f, 0f, 0f, 0f, 0f, 0f, frameMs);
+            reporter.AddFrameStats(1f, 1f, agentMs, 0f, 0f, 0f, 0f, frameMs);
         }
         SetField(reporter, "m_prevFrameStatsTS", 0.0d);
         SetField(reporter, "m_FrameStatsTS", item.TryGetProperty("frame_ms", out var ms) ? ms.GetDouble() : 1000.0d);
@@ -227,6 +271,33 @@ foreach (var item in document.RootElement.EnumerateArray())
         Console.Error.WriteLine(name + " packet");
         return 1;
     }
+    // The reporter's array keeps the byte count and only the sender rescales
+    // it: `AddunAckedBytes` clamps a negative sum to 0 (SimStatsReporter.cs
+    // 517-521), `statsHeartBeat` stores it at slot 15 (383), and
+    // `SendSimStats` writes `StatsValues[i] / 1024` for that slot alone
+    // (LLClientView.cs 6144-6153).
+    float unackedRaw = values[(int)StatsIndex.UnAckedBytes];
+    float unackedKb = unackedRaw / 1024;
+    int expectedRaw = unackedBytes < 0 ? 0 : unackedBytes;
+    if (!FloatBitsEqual(unackedRaw, expectedRaw))
+    {
+        Console.Error.WriteLine(name + " unacked " + unackedRaw.ToString(CultureInfo.InvariantCulture) + " expected " + expectedRaw.ToString(CultureInfo.InvariantCulture));
+        return 1;
+    }
+    if (!PacketCarries(first, SimStats.StatsIndexID[(int)StatsIndex.UnAckedBytes], unackedKb))
+    {
+        Console.Error.WriteLine(name + " unacked packet " + Hex(unackedKb));
+        return 1;
+    }
+    // Slot 16, `StatsIndex.AgentMS`, the stat immediately after the unacked
+    // byte, goes out raw. A case that sets it tells the recording apart from a
+    // division applied to a window of slots rather than to slot 15 alone.
+    float agentMsSlot = values[(int)StatsIndex.AgentMS];
+    if (!PacketCarries(first, SimStats.StatsIndexID[(int)StatsIndex.AgentMS], agentMsSlot))
+    {
+        Console.Error.WriteLine(name + " agent ms packet " + Hex(agentMsSlot));
+        return 1;
+    }
     if (!FloatBitsEqual(activeScripts, active) || !FloatBitsEqual(scriptMs, ExpectedMs(frameInputs, perFrame)) || !FloatBitsEqual(scriptEps, (float)Math.Round(events * update)))
     {
         Console.Error.WriteLine(name + " reporter " + Hex(scriptMs) + " " + Hex(scriptEps) + " " + Hex(activeScripts));
@@ -255,6 +326,9 @@ foreach (var item in document.RootElement.EnumerateArray())
         active = activeHex,
         script_ms = msHex,
         script_eps = epsHex,
+        unacked_bytes = (int)unackedRaw,
+        unacked_kb = Hex(unackedKb),
+        agent_ms_slot = Hex(agentMsSlot),
         block = blockHex,
         packet = packetHex,
     });
@@ -265,14 +339,14 @@ var options = new JsonSerializerOptions { WriteIndented = true };
 File.WriteAllText(args[1], JsonSerializer.Serialize(new
 {
     runtime = "10.0.14",
-    pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+    pin = WantPin,
     cases = document.RootElement.GetArrayLength(),
     digest,
 }, options) + "\n");
 File.WriteAllText(args[2], JsonSerializer.Serialize(new
 {
     runtime = "10.0.14",
-    pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+    pin = WantPin,
     order = "active,eps,ms",
     cases = literals,
 }, options) + "\n");

@@ -46,6 +46,17 @@
 //! and time dilation, sim FPS and physics FPS come from the region's report.
 //! `SimPhysicsStepMs` stays 20. A counter the reporter does not assign stays 0.
 //!
+//! One stat does not go out raw. `SendSimStats` splits its loop at
+//! `StatsIndex.UnAckedBytes` and writes that slot as kilobytes,
+//! `stats.StatsValues[i] / 1024`, while the reporter's array keeps the byte
+//! count (`LLClientView.cs` 6144–6152 and `SimStatsReporter.cs` 383 at Pin10
+//! `7dbaf74dd6`). [`VIEWER_SLOT_UNACKED_BYTES`] is that slot and
+//! [`sim_stats_message`] applies the division, so a region that measures a
+//! per-client unacked-byte total puts bytes in and the viewer still reads
+//! kilobytes. Nothing measures it here yet, so the field is 0 as it is at the
+//! pin, where the total is fed only by `AddPacketsStats` (`Scene.cs` 3719)
+//! from a client's ping check.
+//!
 //! `llGetRegionFPS` returns the sim FPS last copied from the region report.
 //! `llGetRegionTimeDilation` returns the physics dilation last copied from
 //! the scene. Neither value is computed here.
@@ -94,6 +105,17 @@ pub const VIEWER_SLOT_TOTAL_PRIM: usize = 6;
 
 /// `StatsIndex.ActivePrim`, `SceneGraph.GetActiveObjectsCount`.
 pub const VIEWER_SLOT_ACTIVE_PRIM: usize = 7;
+
+/// `StatsIndex.UnAckedBytes`, the one viewer slot the sender rescales.
+///
+/// The reporter's array holds `m_unAckedBytes`, a byte count
+/// (`SimStatsReporter.cs` 383 at Pin10 `7dbaf74dd6`). `SendSimStats` writes
+/// that slot as kilobytes and every other stat raw.
+pub const VIEWER_SLOT_UNACKED_BYTES: usize = 15;
+
+/// The divisor `SendSimStats` applies to the unacked-byte count: the viewer
+/// stat is in kilobytes, the reporter's array is in bytes.
+const UNACKED_BYTES_PER_KILOBYTE: f32 = 1024.0;
 
 /// `RegionInfo.ObjectCapacity` on `new RegionInfo()`. `RegionInfo.cs` line 83.
 pub const REGION_OBJECT_CAPACITY: u32 = 15_000;
@@ -288,6 +310,10 @@ impl RegionReport {
 }
 
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
+///
+/// Slot [`VIEWER_SLOT_UNACKED_BYTES`] goes out as kilobytes and the other forty
+/// stats raw, as the sender's split loop writes them. The array itself keeps
+/// the byte count.
 pub fn sim_stats_message(
     region: &RegionReport,
     wire: &ScriptWire,
@@ -299,10 +325,21 @@ pub fn sim_stats_message(
     let stat = VIEWER_STAT_IDS
         .iter()
         .zip(values)
+        .enumerate()
         .map(
-            |(&stat_id, stat_value)| ferroan_protocol::msgs::sim_stats::Stat {
+            |(slot, (&stat_id, stat_value))| ferroan_protocol::msgs::sim_stats::Stat {
                 stat_id,
-                stat_value,
+                // `SendSimStats` splits its loop at `StatsIndex.UnAckedBytes` and
+                // writes that one stat as `stats.StatsValues[i] / 1024`
+                // (`LLClientView.cs` 6144–6152 at Pin10 `7dbaf74dd6`): the viewer
+                // stat is in kilobytes, while the reporter's array — and so
+                // `RegionReport.viewer_stats` — keeps the byte count for the
+                // monitor values a later row reads. Every other stat goes raw.
+                stat_value: if slot == VIEWER_SLOT_UNACKED_BYTES {
+                    stat_value / UNACKED_BYTES_PER_KILOBYTE
+                } else {
+                    stat_value
+                },
             },
         )
         .collect();

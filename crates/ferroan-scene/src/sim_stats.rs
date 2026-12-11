@@ -318,6 +318,15 @@ fn run(
 mod tests {
     use super::*;
 
+    /// `m_statsUpdatesEveryMS` (`SimStatsReporter.cs` 96 at Pin10
+    /// `7dbaf74dd6`), the cadence P5.78's row names. The pin has no caller of
+    /// `SetUpdateMS`, so three seconds is the interval a viewer sees, and the
+    /// live region test waits eight seconds for the first report because of it.
+    #[test]
+    fn the_report_interval_is_the_pinned_three_seconds() {
+        assert_eq!(STATS_INTERVAL, Duration::from_millis(3000));
+    }
+
     /// The FPS kept between reports is the last interval's unrounded value.
     /// The frame window runs between the last frames of two reports, apart
     /// from the report window. Pin9's per-frame and update factors follow.
