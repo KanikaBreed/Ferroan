@@ -1,14 +1,18 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F1.6 (Q340), the random numbers and keys, against the Phlox recording
 //! in fixtures/script-oracle/random.txt. The recording is a real Phlox run at
-//! the pin in docs/REFERENCES.md: fourteen deterministic verdict lines from
+//! the pin in docs/REFERENCES.md: sixteen deterministic verdict lines from
 //! random.lsl (with random.slua its SLua twin, which is what runs here, since
-//! an LSL script cannot call an `iw*` name), and the throw script
-//! random-throw.lsl stopped by iwIntRandRange(0, 2147483647). The random
-//! values behind the verdicts are not compared; the row compares the range,
-//! the type and the equal-bound result.
+//! the LSL form's `keyShape` calls `llListFindList`, which no binding in the
+//! crate installs), and the throw script random-throw.lsl stopped by
+//! iwIntRandRange(0, 2147483647). The random values behind the verdicts are
+//! not compared; the row compares the range, the type and the equal-bound
+//! result. Two of the sixteen are the pin's clamp boundary: `iwIntRand` at
+//! `int.MaxValue` and at `int.MinValue` each answer inside the range
+//! `Math.Min` over `max + 1` leaves, so the endpoint the clamp drops is
+//! recorded as dropped (docs/found/Q340.md).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -99,7 +103,7 @@ fn parse(text: &str) -> Recording {
     rec
 }
 
-/// The fourteen verdict lines, replayed on the Ferroan engine from the SLua
+/// The sixteen verdict lines, replayed on the Ferroan engine from the SLua
 /// twin: every line must match the recording exactly, in order. The values
 /// behind them are random; the words are not.
 #[test]
@@ -109,8 +113,8 @@ fn the_random_verdicts_match_the_phlox_recording() {
     assert_eq!(rec.slua, sha256(SLUA.as_bytes()), "random.slua drifted");
     assert_eq!(
         rec.verdicts.len(),
-        14,
-        "the recording holds fourteen verdicts"
+        16,
+        "the recording holds sixteen verdicts"
     );
 
     let mut worker = ScriptThread::start().unwrap();

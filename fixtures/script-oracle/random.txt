@@ -1,7 +1,7 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script 98c032296f3343c3b4924a585bbc95df1657de0540eb826c2a8e96c351384e4e
-slua 2734be1344a558de8bafd3ef791c2b2d13d62650f3d9cba4651c1ccc757e6b91
+script 44c2bcba902282386e7e3de5981737a1dbca535aaa711b0df3c7160823ba5346
+slua 97ac7197876cbb775105c16fa01d7661e853982e5270070b589db30a0b800f3a
 verdict frand0 float zero
 verdict frandpos float in
 verdict frandneg float in
@@ -9,6 +9,8 @@ verdict key key ok
 verdict intrand0 int zero
 verdict intrandpos int in
 verdict intrandneg int in
+verdict intrandmax int in
+verdict intrandmin int in
 verdict intrandequal int eq
 verdict intrandrev int in
 verdict intrandnorm int in

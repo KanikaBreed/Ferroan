@@ -8,7 +8,10 @@
 // iwIntRandRange(0, 2147483647): the say before it, the shout on
 // DEBUG_CHANNEL, the killed state and the say that never comes are recorded.
 // The random values behind the verdicts are not recorded; the row compares
-// their range, type and equal-bound results, not bits.
+// their range, type and equal-bound results, not bits. Two of the sixteen are
+// the clamp's boundary: iwIntRand(2147483647) and iwIntRand(-2147483648), each
+// checked inside the range the pin's own Math.Min leaves, so the endpoint the
+// clamp drops is recorded as dropped (docs/found/Q340.md).
 //
 // The recording's lines: `pin` the revision, `engine` the engine name,
 // `script` and `slua` the SHA-256 of the two scripts, one `verdict` line per
@@ -47,10 +50,19 @@ internal static partial class Program
     // zero, the equal-bound forms return the bound, iwIntRandRange with
     // int.MinValue below and int.MaxValue above returns int.MinValue (Random.Next
     // takes equal bounds), and every range check is inclusive, so a float that
-    // rounds up to its upper bound still says "in". The LSL form follows the
-    // pin's grammar in two places where it differs from the SL dialect: a user
-    // function is a top-level funcDef (a state block takes eventDefs only, and
-    // an untyped in-block name compiles to nothing), and a for loop's init is
+    // rounds up to its upper bound still says "in". The two `iwIntRand`
+    // boundary cases pin the clamp the pin's own body carries: `Math.Min` over
+    // `max + 1` caps the bound at `int.MaxValue` (LSLSystemAPI.cs 18487-18488),
+    // so `iwIntRand(2147483647)` answers inside 0..2147483646 and
+    // `iwIntRand(-2147483648)` inside -2147483646..0, each dropping the
+    // endpoint its own `max` names. One draw cannot prove the cap: a port that
+    // dropped it answers the endpoint about one draw in 2^31, and one that
+    // computed the bound in 32 bits lands on the same bound through the cast,
+    // so docs/found/Q340.md records the pinned source as the proof of the range
+    // and the lines as its shape. The LSL form follows
+    // the pin's grammar in two places where it differs from the SL dialect: a
+    // user function is a top-level funcDef (a state block takes eventDefs only,
+    // and an untyped in-block name compiles to nothing), and a for loop's init is
     // an expression, so the counter is declared before it. Neither grammar has
     // a ternary, so the lines are built with if/else.
     private const string RandomScript =
@@ -116,6 +128,14 @@ internal static partial class Program
                 string v6 = "out";
                 if (i2 <= 0 && i2 >= -100) v6 = "in";
                 verdicts = verdicts + "intrandneg " + typeName(llGetListEntryType([i2], 0)) + " " + v6 + "\n";
+                integer iMax = iwIntRand(2147483647);
+                string vMax = "out";
+                if (iMax >= 0 && iMax <= 2147483646) vMax = "in";
+                verdicts = verdicts + "intrandmax " + typeName(llGetListEntryType([iMax], 0)) + " " + vMax + "\n";
+                integer iMin = iwIntRand(-2147483648);
+                string vMin = "out";
+                if (iMin <= 0 && iMin >= -2147483646) vMin = "in";
+                verdicts = verdicts + "intrandmin " + typeName(llGetListEntryType([iMin], 0)) + " " + vMin + "\n";
                 integer e1 = iwIntRandRange(7, 7);
                 string v7 = "ne";
                 if (e1 == 7) v7 = "eq";
@@ -143,7 +163,7 @@ internal static partial class Program
                 float n2 = iwFrandRange(-1.5, 2.5);
                 string v13 = "out";
                 if (n2 >= -1.5 && n2 <= 2.5) v13 = "in";
-                // The last line carries no "\n", so the message is the fourteen
+                // The last line carries no "\n", so the message is the sixteen
                 // lines joined exactly as the SLua twin's table.concat makes it.
                 verdicts = verdicts + "franorm " + typeName(llGetListEntryType([n2], 0)) + " " + v13;
                 llSay(0, verdicts);
@@ -152,13 +172,17 @@ internal static partial class Program
         """;
 
     // The SLua twin of the verdict script, which the Rust consumer runs on the
-    // Ferroan engine: an LSL script cannot call an `iw*` name (the engine's
-    // builtins table declares only the `ll` family), so the Ferroan side of
-    // this row runs as SLua. The engine's VM keeps integer and double values
-    // apart and refuses to compare or mix them, so each integer result is read
-    // through tonumber() before its range check; the type word comes from the
-    // raw value. The key is checked as the lowercase 8-4-4-4-12 hex the
-    // recording's UUID form is.
+    // Ferroan engine. The LSL form cannot run there: its `keyShape` calls
+    // `llListFindList`, which no binding in the crate installs. The three `iw*`
+    // calls are not the reason — the patched compiler imports an `iw*` name from
+    // the `iw` table under its full name (D167, the declarations at
+    // slua-patch/ossl-builtins.txt 73-75), and `register_random_iw` binds each
+    // under both keys, so an LSL script may call `iwIntRand` and an SLua script
+    // `iw.IntRand` alike. The engine's VM keeps integer and double values apart
+    // and refuses to compare or mix them, so each integer result is read through
+    // tonumber() before its range check; the type word comes from the raw value.
+    // The key is checked as the lowercase 8-4-4-4-12 hex the recording's UUID
+    // form is.
     private const string RandomSluaScript =
         """
         local function typeName(t)
@@ -208,6 +232,14 @@ internal static partial class Program
         local i2 = iw.IntRand(-100)
         local t2 = tonumber(i2)
         lines[#lines + 1] = "intrandneg " .. typeName(entryType(i2)) .. " " .. (t2 <= 0 and t2 >= -100 and "in" or "out")
+
+        local iMax = iw.IntRand(2147483647)
+        local tMax = tonumber(iMax)
+        lines[#lines + 1] = "intrandmax " .. typeName(entryType(iMax)) .. " " .. (tMax >= 0 and tMax <= 2147483646 and "in" or "out")
+
+        local iMin = iw.IntRand(-2147483648)
+        local tMin = tonumber(iMin)
+        lines[#lines + 1] = "intrandmin " .. typeName(entryType(iMin)) .. " " .. (tMin <= 0 and tMin >= -2147483646 and "in" or "out")
 
         local e1 = iw.IntRandRange(7, 7)
         local te1 = tonumber(e1)
@@ -261,7 +293,7 @@ internal static partial class Program
     private static readonly UUID ThrowAsset = new("00000000-0000-0000-0000-000000005558");
     private static readonly UUID ThrowItem = new("00000000-0000-0000-0000-000000006668");
 
-    // The fourteen deterministic verdict lines the verdict script must say, in
+    // The sixteen deterministic verdict lines the verdict script must say, in
     // order. A run that disagrees is a finding, not a recording.
     private static readonly string[] ExpectedVerdicts =
     {
@@ -272,6 +304,8 @@ internal static partial class Program
         "intrand0 int zero",
         "intrandpos int in",
         "intrandneg int in",
+        "intrandmax int in",
+        "intrandmin int in",
         "intrandequal int eq",
         "intrandrev int in",
         "intrandnorm int in",
@@ -284,7 +318,7 @@ internal static partial class Program
     // ── Random numbers and keys (P4.F1.6) ────────────────────────────────────
 
     /// <summary>
-    /// The two random runs. The verdict run says the fourteen deterministic
+    /// The two random runs. The verdict run says the sixteen deterministic
     /// lines, each checked against <see cref="ExpectedVerdicts"/>; the throw run
     /// stops on iwIntRandRange(0, 2147483647) and is recorded as its say, shout,
     /// channel and killed state. The harness captures every chat a script says

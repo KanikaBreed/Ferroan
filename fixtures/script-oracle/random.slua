@@ -46,6 +46,14 @@ local i2 = iw.IntRand(-100)
 local t2 = tonumber(i2)
 lines[#lines + 1] = "intrandneg " .. typeName(entryType(i2)) .. " " .. (t2 <= 0 and t2 >= -100 and "in" or "out")
 
+local iMax = iw.IntRand(2147483647)
+local tMax = tonumber(iMax)
+lines[#lines + 1] = "intrandmax " .. typeName(entryType(iMax)) .. " " .. (tMax >= 0 and tMax <= 2147483646 and "in" or "out")
+
+local iMin = iw.IntRand(-2147483648)
+local tMin = tonumber(iMin)
+lines[#lines + 1] = "intrandmin " .. typeName(entryType(iMin)) .. " " .. (tMin <= 0 and tMin >= -2147483646 and "in" or "out")
+
 local e1 = iw.IntRandRange(7, 7)
 local te1 = tonumber(e1)
 lines[#lines + 1] = "intrandequal " .. typeName(entryType(e1)) .. " " .. (te1 == 7 and "eq" or "ne")
