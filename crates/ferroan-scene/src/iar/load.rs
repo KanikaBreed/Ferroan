@@ -95,9 +95,6 @@ pub(super) struct State {
     inv_links: Vec<IarItem>,
     /// `m_invLinksFolders`.
     inv_links_folders: HashMap<Uuid, IarFolder>,
-    /// `m_creatorIdForAssetId`, kept for Q686's asset rewrite.
-    #[allow(dead_code)]
-    creator_id_for_asset: HashMap<Uuid, Uuid>,
     /// `m_successfulAssetRestores` and `m_failedAssetRestores`.
     pub assets_ok: u64,
     pub assets_failed: u64,
@@ -122,7 +119,6 @@ impl State {
             item_ids: HashMap::new(),
             inv_links: Vec::new(),
             inv_links_folders: HashMap::new(),
-            creator_id_for_asset: HashMap::new(),
             assets_ok: 0,
             assets_failed: 0,
             items_ok: 0,
@@ -479,10 +475,11 @@ fn load_item(
         return Ok(None);
     }
 
-    state.creator_id_for_asset.insert(
-        item.asset_id,
-        crate::omv_uuid(item.creator_id.as_deref().unwrap_or("")),
-    );
+    // The pin records the creator beside the item's asset id here
+    // (`m_creatorIdForAssetId`, 482) for the `_object.xml` rewrite to read
+    // (534–549). Q682 stores no asset body and nothing reads that map, so
+    // the port does not carry it; Q686 (P5.69, TB164) owns it and the
+    // rewrite.
     if state.item_adds >= MAX_LOAD_ITEMS {
         return Err(refuse_load(
             IAR_LOAD_ITEMS,
