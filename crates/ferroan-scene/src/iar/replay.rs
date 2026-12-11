@@ -301,8 +301,9 @@ fn compare_mode(case: &Value, name: &str) -> &'static str {
 /// filtered lists to be the same length, so a notice the port drops or
 /// reorders on one of the five malformed-document cases fails the replay
 /// instead of passing on the lines the two sides do share.
-/// [D185](../../../../docs/DECISIONS.md) records the dropped line and the
-/// exception's text, and nothing else.
+/// [D185](../../../../docs/DECISIONS.md) records the dropped line, the
+/// exception's text and the one allowance this compare carries below, and
+/// nothing else.
 const FAILED_PREFIX: &str = "[INVENTORY ARCHIVER]: Archive load for";
 
 /// The one case whose recorded lines the port does not log, and those lines.
