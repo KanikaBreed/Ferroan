@@ -85,6 +85,7 @@
 pub mod animation;
 pub mod avatars;
 mod bits;
+pub mod buy;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -92,6 +93,7 @@ mod compressed_update;
 pub mod create_update;
 pub mod crossing;
 mod culling;
+pub mod descendents;
 pub mod entity_queue;
 mod environment;
 mod error;
@@ -155,10 +157,19 @@ mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
+pub use buy::{
+    AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
+    ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,
+    agent_item_from_task, copy_item_perms, part_creator_fields, removes_from_prim,
+};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
 pub use create_update::{CreateUpdateItem, create_update_packet};
 pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
+pub use descendents::{
+    FolderRow, ItemRow, descendents_packets, folder_data_block, inventory_crc_real,
+    item_data_block, null_folder_block, null_item_block,
+};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
     FULL_UPDATE_WITH_ANIM, FieldPacket, KILL, MATERIAL_OVR, MAX_ENTITY_UPDATES, POSITION,
@@ -242,5 +253,5 @@ pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_xml2, to_xml2_in_region,
+    to_original_xml, to_original_xml_in_region, to_xml2, to_xml2_in_region,
 };
