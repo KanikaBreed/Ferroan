@@ -84,6 +84,10 @@
 // It also writes inertia.txt: a stored PhysicsActor inertia override beside a
 // control body, with the mass, free flight, one rotational impulse and the
 // actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
+// It also writes shape-type.txt: PRIM_PHYSICS_SHAPE_TYPE through the scene
+// setter in a real linkset - a NONE root re-cooked on its own body, a NONE
+// child whose actor leaves and comes back re-welded to the group's mass,
+// and the same root deliveries on a welded root (ShapeTypeOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -262,6 +266,7 @@ static partial class RecordOracle
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
+        manifest.Append("shape-type").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -426,6 +431,9 @@ static partial class RecordOracle
         string fastBody = FastBodyText();
         RejectMachinePaths(fastBody, reference);
         File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
+        string shapeType = ShapeTypeText();
+        RejectMachinePaths(shapeType, reference);
+        File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
     }
 
 
