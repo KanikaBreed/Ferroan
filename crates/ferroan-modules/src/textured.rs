@@ -412,17 +412,7 @@ fn decode_average_colour(bytes: &[u8]) -> Result<Option<Rgba>, TileFailure> {
     };
     let samples = u64::from(info.width) * u64::from(info.height);
     if samples > MAX_TEXTURE_SAMPLES {
-        ferroan_diag::refuse(
-            ferroan_diag::MAPTILE_TEXTURE_SAMPLES,
-            ferroan_diag::Kind::Hard,
-            MAX_TEXTURE_SAMPLES,
-            samples,
-            "maptile",
-        );
-        return Err(TileFailure::TextureSamples {
-            configured: MAX_TEXTURE_SAMPLES,
-            observed: samples,
-        });
+        return Err(refuse_samples(samples));
     }
 
     let limits = Limits::default()
@@ -451,7 +441,34 @@ fn decode_average_colour(bytes: &[u8]) -> Result<Option<Rgba>, TileFailure> {
         Ok(expected) if pixels.len() == expected => {}
         _ => return Ok(None),
     }
+    // The bound above measures the size the codestream *declares*; the divisor
+    // `average_colour` divides by is the area of the image the decode
+    // *answered*. `Limits` caps what `pnj2k` will allocate, but that is the
+    // decoder's bound and not this row's, so the same figure is applied to the
+    // second measurement rather than assumed from the first.
+    let area = u64::from(image.width()) * u64::from(image.height());
+    if area > MAX_TEXTURE_SAMPLES {
+        return Err(refuse_samples(area));
+    }
     Ok(Some(average_colour(pixels, image.width(), image.height())?))
+}
+
+/// The one sample bound, reported through `maptile.texture-samples`, from both
+/// places a size that comes from outside is measured against it: the size the
+/// codestream declares, before anything is allocated, and the area the decoded
+/// image answers, before it is divided.
+fn refuse_samples(samples: u64) -> TileFailure {
+    ferroan_diag::refuse(
+        ferroan_diag::MAPTILE_TEXTURE_SAMPLES,
+        ferroan_diag::Kind::Hard,
+        MAX_TEXTURE_SAMPLES,
+        samples,
+        "maptile",
+    );
+    TileFailure::TextureSamples {
+        configured: MAX_TEXTURE_SAMPLES,
+        observed: samples,
+    }
 }
 
 /// `computeAverageColor(SKBitmap bmp)` (224-243).
@@ -476,7 +493,15 @@ fn average_colour(pixels: &[u8], width: u32, height: u32) -> Result<Rgba, TileFa
         green = green.wrapping_add(i32::from(green_byte) & 0xff);
         blue = blue.wrapping_add(i32::from(blue_byte) & 0xff);
     }
-    let count = count as i32;
+    // The divisor is a C# `int`. A sample count past `i32::MAX` is refused
+    // through the same limit id rather than narrowed: `as i32` wraps it, a wrap
+    // to 0 divides by zero and a wrap to negative divides by a negative. The
+    // caller bounds the decoded area to `MAX_TEXTURE_SAMPLES`, so this is the
+    // function's own boundary and not a path a codestream reaches today.
+    let count = match i32::try_from(count) {
+        Ok(value) => value,
+        Err(_) => return Err(refuse_samples(count)),
+    };
     Ok(Rgba::rgb(
         (red / count) as u8,
         (green / count) as u8,
@@ -903,6 +928,35 @@ mod tests {
         assert_eq!(colour, Rgba::rgb(127, 0, 127));
         // A zero-size image divides by zero in the pin.
         assert!(average_colour(&[], 0, 0).is_err());
+    }
+
+    #[test]
+    fn a_sample_count_no_int_holds_is_refused_rather_than_narrowed() {
+        // `average_colour` divides by the sample count as a C# `int`. 2^32
+        // narrows to 0 and divides by zero; 2^31 narrows to `i32::MIN` and
+        // divides by a negative, which answers a mean of zero rather than
+        // refusing. Both go through `maptile.texture-samples`, the id the
+        // declared size goes through, so the readout exists whichever of the two
+        // measurements is past the bound.
+        assert_eq!(
+            average_colour(&[], 65536, 65536),
+            Err(TileFailure::TextureSamples {
+                configured: MAX_TEXTURE_SAMPLES,
+                observed: 4294967296,
+            }),
+            "65536 by 65536 is 2^32 samples"
+        );
+        assert_eq!(
+            average_colour(&[], 65536, 32768),
+            Err(TileFailure::TextureSamples {
+                configured: MAX_TEXTURE_SAMPLES,
+                observed: 2147483648,
+            }),
+            "65536 by 32768 is 2^31 samples"
+        );
+        // The bound is not the narrowing: a count inside it divides, and one
+        // sample of a known value answers that value.
+        assert_eq!(average_colour(&[7, 8, 9], 1, 1), Ok(Rgba::rgb(7, 8, 9)));
     }
 
     fn default_land(index: usize) -> Rgba {
