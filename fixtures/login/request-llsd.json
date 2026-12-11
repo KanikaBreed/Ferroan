@@ -1,0 +1,50 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "HandleLLSDLogin (LLLoginHandlers.cs 193-227) reads the map and calls the ten-argument Login; the classified overload is the XML-RPC path's. The reply is the recording service's UserProblem through ToOSDMap, serialized as BaseHttpServer serializes an LLSD reply (application/llsd+xml, OSDParser.SerializeLLSDXmlBytes).",
+  "login_service_args": {
+  "channel": "Ferroan Bot",
+  "clientVersion": "Ferroan Bot 0.1.0",
+  "firstName": "Fixture",
+  "id0": "48c037d88d22c5ee0d6dc1eb95091145",
+  "lastName": "Resident",
+  "mac": "0f5a39cc9a19df5fbd6964023ad37534",
+  "passwd": "$1$c8bb92c7cea0c507b569cf2ddc73896c",
+  "scopeID": "00000000-0000-0000-0000-000000000000",
+  "startLocation": "last"
+},
+  "client_ip": "192.0.2.10:50000",
+  "missing_key": {
+  "exception": null,
+  "calls": 1,
+  "note": "The OpenMetaverse OSDMap indexer answers a missing key with an OSD of type Unknown whose AsString() is \u0022\u0022: the four directly-indexed members arrive empty, Login is called and no fault follows. This contradicts the Q580 row\u0027s claim that a missing key throws to the fault; the recording is the truth.",
+  "login_service_args": {
+    "channel": "Ferroan Bot",
+    "clientVersion": "",
+    "firstName": "Fixture",
+    "id0": "48c037d88d22c5ee0d6dc1eb95091145",
+    "lastName": "Resident",
+    "mac": "0f5a39cc9a19df5fbd6964023ad37534",
+    "passwd": "$1$c8bb92c7cea0c507b569cf2ddc73896c",
+    "scopeID": "00000000-0000-0000-0000-000000000000",
+    "startLocation": "last"
+  }
+},
+  "undef_members": {
+  "request_xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efirst\u003C/key\u003E\u003Cundef/\u003E\u003Ckey\u003Elast\u003C/key\u003E\u003Cundef/\u003E\u003Ckey\u003Epasswd\u003C/key\u003E\u003Cundef/\u003E\u003C/map\u003E\u003C/llsd\u003E",
+  "exception": null,
+  "calls": 1,
+  "note": "The three credential members are present as \u003Cundef/\u003E, which parses to an OSD of type Unknown whose AsString() is \u0022\u0022: TryGetValue passes a present member, so Login is called with three empty strings and no fault follows.",
+  "login_service_args": {
+    "channel": "",
+    "clientVersion": "",
+    "firstName": "",
+    "id0": "",
+    "lastName": "",
+    "mac": "",
+    "passwd": "",
+    "scopeID": "00000000-0000-0000-0000-000000000000",
+    "startLocation": ""
+  }
+},
+  "non_map": {"handler":"FailedOSDResponse","same_as":"failed-credentials-llsd.llsd","http":"BaseHttpServer.HandleLLSDLogin (1507-1508) returns 400 with no body before the handler for a non-map"}
+}
