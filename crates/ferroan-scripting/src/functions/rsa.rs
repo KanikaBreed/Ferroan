@@ -56,6 +56,13 @@
 //! path that answers without throwing is an algorithm the switch does not name,
 //! which returns before the key is read.
 //!
+//! The PEM the pin reads is not strict RFC 7468 text: `ImportFromPem` locates
+//! the block by its markers and leaves the body's layout alone, so the scan in
+//! this module locates it the same way. The layouts that reads - a one-line
+//! body, any column width, indentation, text around the block - and the ones it
+//! refuses are measured on .NET 10.0.15 in `docs/found/Q344.md`, and the
+//! recording's PEM-layout cases pin the pin's own answers for them.
+//!
 //! # Bounds
 //!
 //! The three or four string arguments arrive through `pure_string`'s cap
@@ -291,12 +298,130 @@ fn padding_of(algorithm: Algorithm) -> Option<Pkcs1v15Sign> {
     }
 }
 
+/// The fixed prefixes of the two markers and the dash run that closes a label.
+const PEM_BEGIN: &str = "-----BEGIN ";
+const PEM_END: &str = "-----END ";
+const PEM_DASHES: &str = "-----";
+
+/// One PEM block the pin's block scan locates: the label between the begin
+/// marker's two dash runs, and everything between the two markers, the begin
+/// line's own remainder included.
+struct PemBlock<'a> {
+    label: &'a str,
+    body: &'a str,
+}
+
+/// The blocks `text` holds, in the order their begin markers sit.
+///
+/// `RSA.ImportFromPem` (20763, 20790) does not read PEM the way a strict
+/// RFC 7468 reader does. It locates begin markers the way `PemEncoding.Find`
+/// does - a marker is `-----BEGIN <label>-----`, recognised only at the start
+/// of the input or when its line holds nothing but whitespace before it, with
+/// the label running to the next `-----` - pairs each with the exact
+/// `-----END <label>-----` that follows it, which need not start a line, and
+/// takes everything between the two markers as the body. The body may hold
+/// any line width, any indentation and any amount of the four characters
+/// [`decode_base64`] strips: what a block means is decided after this scan,
+/// by the base64 decode and the label, not here. An unclosed begin marker and
+/// a begin marker whose end marker never arrives hold no block. The scan over
+/// ~60 layout variants on .NET 10.0.15 is in `docs/found/Q344.md`.
+fn pem_blocks(text: &str) -> Vec<PemBlock<'_>> {
+    let mut blocks = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(PEM_BEGIN) {
+        let begin = from + at;
+        // Advance past this marker's prefix so a begin marker inside the
+        // block's own body is found as another marker, which is what makes
+        // two blocks in one argument two candidates.
+        from = begin + PEM_BEGIN.len();
+        // A marker counts only at the start of the input or behind nothing
+        // but whitespace on its own line.
+        let line_start = text[..begin].rfind('\n').map_or(0, |i| i + 1);
+        if !text[line_start..begin]
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+        {
+            continue;
+        }
+        // The label runs to the next dashes; a marker those never close holds
+        // no label and no block.
+        let label_at = begin + PEM_BEGIN.len();
+        let Some(dashes) = text[label_at..].find(PEM_DASHES) else {
+            continue;
+        };
+        let label = &text[label_at..label_at + dashes];
+        let body_at = label_at + dashes + PEM_DASHES.len();
+        // The block ends at the exact end marker for that label, searched
+        // after the begin marker; a `-----END ` that is not this label's is
+        // stepped over and becomes part of the body.
+        let mut search = body_at;
+        while let Some(at) = text[search..].find(PEM_END) {
+            let end = search + at;
+            let label_at_end = end + PEM_END.len();
+            if text[label_at_end..].starts_with(label)
+                && text[label_at_end + label.len()..].starts_with(PEM_DASHES)
+            {
+                blocks.push(PemBlock {
+                    label,
+                    body: &text[body_at..end],
+                });
+                break;
+            }
+            search = label_at_end;
+        }
+    }
+    blocks
+}
+
+/// The four labels a block must carry to count as a key candidate at all.
+/// `ENCRYPTED PRIVATE KEY` is a label the runtime knows and refuses on its
+/// own; it is not among the four, so an encrypted block beside a real one
+/// leaves the real one standing here. That combination is unprobed on .NET
+/// and `docs/found/Q344.md` records it as an open question.
+fn is_key_label(label: &str) -> bool {
+    matches!(
+        label,
+        "PRIVATE KEY" | "RSA PRIVATE KEY" | "PUBLIC KEY" | "RSA PUBLIC KEY"
+    )
+}
+
+/// The one block `text` offers as a key, or `None` when it offers none or
+/// more than one.
+///
+/// A block counts toward the count when its label is one of the four above
+/// and its body base64-decodes. Whether the DER inside is a key is not asked
+/// here, and both halves of that are measured: an empty-body block beside a
+/// real one was measured to raise "The input contains multiple keys", while a
+/// block whose body is not base64 at all leaves a real block beside it
+/// importing. The count is the runtime's; the parse below is where a wrong
+/// format is refused.
+fn single_candidate(text: &str) -> Option<PemBlock<'_>> {
+    let mut found: Option<PemBlock<'_>> = None;
+    for block in pem_blocks(text) {
+        if !is_key_label(block.label) || decode_base64(block.body.as_bytes()).is_none() {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(block);
+    }
+    found
+}
+
 /// What `RSA.ImportFromPem` (20763, 20790) answers, as two functions and not one
 /// enum: a private label gives a key with its public half, a public label gives
 /// a public key only, and a PEM the runtime cannot read throws — which the
 /// caller's catch turns into `""` or `0`. The four labels are the ones .NET's
 /// `ImportFromPem` reads; an encrypted PKCS#8 is not among them and answers
 /// `None`, as the pin's does.
+///
+/// The block is located the way the pin locates it - [`pem_blocks`] and
+/// [`single_candidate`] - and then the label decides the DER format, as it did
+/// under the strict readers this replaced: `PRIVATE KEY` is PKCS#8,
+/// `RSA PRIVATE KEY` PKCS#1, and a layout the strict readers refused (a
+/// one-line body, a 76-column wrap, an indented body, text after the end
+/// marker) is one the pin reads, and so is this.
 ///
 /// The two are separate because `RsaPrivateKey` is 344 bytes here and
 /// `RsaPublicKey` 96, and an enum holding both is 344 on every call whether the
@@ -306,24 +431,37 @@ fn import_private(pem: &[u8]) -> Option<RsaPrivateKey> {
     // A PEM is ASCII by construction; the bytes are not decoded here, so a
     // non-UTF-8 argument cannot be a PEM and answers `None` either way.
     let text = std::str::from_utf8(pem).ok()?;
-    RsaPrivateKey::from_pkcs8_pem(text)
-        .ok()
-        .or_else(|| RsaPrivateKey::from_pkcs1_pem(text).ok())
+    let block = single_candidate(text)?;
+    let der = decode_base64(block.body.as_bytes())?;
+    match block.label {
+        "PRIVATE KEY" => RsaPrivateKey::from_pkcs8_der(&der).ok(),
+        "RSA PRIVATE KEY" => RsaPrivateKey::from_pkcs1_der(&der).ok(),
+        // `single_candidate` offers only the four key labels, and the two
+        // public ones are not private keys.
+        _ => None,
+    }
 }
 
 /// The public half of what `ImportFromPem` read. `llVerifyRSA` imports the same
-/// argument as `llSignRSA` does, so a private PEM verifies as well as signs;
-/// the pin's `VerifyData` reads the imported key's public parameters either way.
-/// The four labels are tried in the order `import_private` and then the two
-/// public ones, which is the order the single import above tried them in.
+/// argument as `llSignRSA` does, so a private PEM verifies as well as signs:
+/// a private label parses as the private form and gives the key's public
+/// parameters, which is what the pin's `VerifyData` reads off the one key it
+/// imported. The two public labels parse as the public forms.
 fn import_public(pem: &[u8]) -> Option<RsaPublicKey> {
-    if let Some(key) = import_private(pem) {
-        return Some(key.to_public_key());
-    }
     let text = std::str::from_utf8(pem).ok()?;
-    RsaPublicKey::from_public_key_pem(text)
-        .ok()
-        .or_else(|| RsaPublicKey::from_pkcs1_pem(text).ok())
+    let block = single_candidate(text)?;
+    let der = decode_base64(block.body.as_bytes())?;
+    match block.label {
+        "PUBLIC KEY" => RsaPublicKey::from_public_key_der(&der).ok(),
+        "RSA PUBLIC KEY" => RsaPublicKey::from_pkcs1_der(&der).ok(),
+        "PRIVATE KEY" => RsaPrivateKey::from_pkcs8_der(&der)
+            .ok()
+            .map(|key| key.to_public_key()),
+        "RSA PRIVATE KEY" => RsaPrivateKey::from_pkcs1_der(&der)
+            .ok()
+            .map(|key| key.to_public_key()),
+        _ => None,
+    }
 }
 
 /// `Convert.FromBase64String` (20792). The pin's decoder skips a space, a tab
@@ -617,9 +755,9 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
     /// `script.rsa-key-bits` climbs once on the sign call and once on the verify
     /// call, for the reason spelled out in the byte-bound test above. The verify
     /// call does reach the bound rather than stopping earlier: `decode_base64`
-    /// of an empty signature is `Some` of nothing, and `import_public` falls
-    /// back to `import_private` and takes the public half, so the 6,144-bit
-    /// fixture is parsed and `key_bits_within_bound` is what fires.
+    /// of an empty signature is `Some` of nothing, and `import_public` takes
+    /// the public half of a private label, so the 6,144-bit fixture is parsed
+    /// and `key_bits_within_bound` is what fires.
     ///
     /// The byte-cap assertion is what makes this non-vacuous about *which* bound
     /// fired. Without it a key past both caps would let the byte bound answer for
@@ -631,7 +769,7 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
     /// The control - that a key inside both caps is not refused - is not here but
     /// in the replay: `tests/rsa_colour.rs` signs and verifies with the
     /// recording's own 2,048-bit key and compares every said line, so a bound
-    /// that refused every key would empty the thirty-five RSA cases and fail.
+    /// that refused every key would empty the forty-five RSA cases and fail.
     #[test]
     fn a_key_past_the_bit_bound_is_refused_and_reported() {
         let pem = WIDE_KEY_PEM.as_bytes();
@@ -679,13 +817,14 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
 
     // The byte-exact comparison against the pin is the recording replay in
     // `crates/ferroan-scripting/tests/rsa_colour.rs`, which needs the engine
-    // and the fixture PEM the recording names. The one unit fact above needs a
-    // key, and the bit bound cannot be tested without one; every one of the
-    // tests below is a path the pin answers without a key, and each would go
-    // red on a wrong implementation.
+    // and the fixture PEM the recording names. The unit facts above and the
+    // layout scan below parse the 6,144-bit fixture but exponentiate nothing;
+    // every one of the tests below is a path the pin answers without a
+    // signature, and each would go red on a wrong implementation.
 
-    /// A PEM the runtime cannot read imports nowhere, whatever its bytes: the
-    /// four labels are tried and all four refuse.
+    /// A PEM the runtime cannot read imports nowhere, whatever its bytes: no
+    /// block at all, a block whose body decodes to something that is not the
+    /// DER its label names, and bytes that are not text all refuse.
     #[test]
     fn a_pem_the_runtime_cannot_read_imports_nowhere() {
         for pem in [
@@ -696,6 +835,113 @@ EMkkQDqKsOxBWZl4xyoXgXzQFpd1Ww==
         ] {
             assert!(import_private(pem).is_none(), "{pem:?}");
             assert!(import_public(pem).is_none(), "{pem:?}");
+        }
+    }
+
+    /// The layouts the independent review of 10 December asked the port to
+    /// read, over the 6,144-bit fixture the bit-bound test holds: the block
+    /// scan reads every layout the pin's own `ImportFromPem` reads and refuses
+    /// the ones it refuses. Every expectation here is one the probe measured
+    /// on .NET 10.0.15 for the matching variant - the tables are in
+    /// `docs/found/Q344.md` - and the recording's PEM-layout cases are the
+    /// pin's own answers for the same layouts over the 2,048-bit pair.
+    #[test]
+    fn the_block_scan_reads_the_layouts_the_pin_reads() {
+        let lines: Vec<&str> = WIDE_KEY_PEM.lines().collect();
+        assert_eq!(lines[0], "-----BEGIN PRIVATE KEY-----");
+        let last = lines.last().expect("the fixture is not empty");
+        assert_eq!(*last, "-----END PRIVATE KEY-----");
+        let body = lines[1..lines.len() - 1].concat();
+        assert!(body.len() > 64, "the fixture's body is not multi-line");
+
+        // The layouts the scan reads. The canonical two-line fixture is the
+        // control; the one-line body, the 76-column wrap and the indented body
+        // are the three the strict readers refused, and text around the block,
+        // CRLF endings and an indented begin line join them.
+        let canonical = WIDE_KEY_PEM;
+        assert!(import_private(canonical.as_bytes()).is_some(), "canonical");
+        let one_line = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        assert!(import_private(one_line.as_bytes()).is_some(), "one-line body");
+        assert!(import_public(one_line.as_bytes()).is_some(), "one-line body");
+        let mut width76 = String::from("-----BEGIN PRIVATE KEY-----\n");
+        for chunk in body.as_bytes().chunks(76) {
+            width76.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
+            width76.push('\n');
+        }
+        width76.push_str("-----END PRIVATE KEY-----\n");
+        assert!(import_private(width76.as_bytes()).is_some(), "width-76 body");
+        let indented_body: String = lines[1..lines.len() - 1]
+            .iter()
+            .map(|l| format!("  {l}\n"))
+            .collect();
+        let indented =
+            format!("-----BEGIN PRIVATE KEY-----\n{indented_body}-----END PRIVATE KEY-----\n");
+        assert!(import_private(indented.as_bytes()).is_some(), "indented body");
+        let trailing = format!("{one_line}trailing text after the block\n");
+        assert!(import_private(trailing.as_bytes()).is_some(), "trailing text");
+        let leading = format!("text before\n{one_line}");
+        assert!(import_private(leading.as_bytes()).is_some(), "text on its own line");
+        let crlf = one_line.replace('\n', "\r\n");
+        assert!(import_private(crlf.as_bytes()).is_some(), "CRLF line endings");
+        let all_indented = format!("  {one_line}");
+        assert!(import_private(all_indented.as_bytes()).is_some(), "indented begin line");
+
+        // The refusals. Two blocks in one argument are the runtime's "The
+        // input contains multiple keys"; an empty-body block counts toward
+        // that count while a block whose body is not base64 at all does not,
+        // which is the one pair of answers that looks backwards until the
+        // probe's tables are read.
+        let two = format!("{one_line}{one_line}");
+        assert!(import_private(two.as_bytes()).is_none(), "two blocks");
+        assert!(import_public(two.as_bytes()).is_none(), "two blocks");
+        let junk_then_real =
+            format!("-----BEGIN PRIVATE KEY-----\n####\n-----END PRIVATE KEY-----\n{one_line}");
+        assert!(
+            import_private(junk_then_real.as_bytes()).is_some(),
+            "a block whose body is not base64 does not count"
+        );
+        let empty_then_real =
+            format!("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n{one_line}");
+        assert!(
+            import_private(empty_then_real.as_bytes()).is_none(),
+            "an empty-body block counts, and the pair refuses"
+        );
+
+        // The end marker must be the begin label's, and the label must be one
+        // of the four.
+        let mismatched_end = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PUBLIC KEY-----\n");
+        assert!(import_private(mismatched_end.as_bytes()).is_none(), "mismatched end marker");
+        let unknown_label = one_line.replace("PRIVATE KEY", "CERTIFICATE");
+        assert!(import_private(unknown_label.as_bytes()).is_none(), "unknown label");
+
+        // Text on the begin marker's own line is not the whitespace the scan
+        // allows before it. A marker whose own closing dash run never comes
+        // reads a label that runs on to the end marker's dashes and absorbs
+        // the body, so what it holds is no key label; the extra-dashes marker
+        // closes at its own first dash run and leaves the rest to a body that
+        // is not base64.
+        let same_line = format!("text before{one_line}");
+        assert!(import_private(same_line.as_bytes()).is_none(), "text before the marker");
+        let unclosed = format!("-----BEGIN PRIVATE KEY\n{body}\n-----END PRIVATE KEY-----\n");
+        assert!(import_private(unclosed.as_bytes()).is_none(), "unclosed begin marker");
+        let extra_dashes =
+            format!("-----BEGIN PRIVATE KEY--------\n{body}\n-----END PRIVATE KEY-----\n");
+        assert!(import_private(extra_dashes.as_bytes()).is_none(), "extra dashes");
+
+        // A body holding a vertical tab, a form feed or an NBSP refuses: the
+        // four characters the scan's decode strips are a space, a tab, a CR
+        // and an LF, and the other three are measured refusals on .NET.
+        for other in ['\u{b}', '\u{c}', '\u{a0}'] {
+            let mid = body.len() / 2;
+            let poisoned = format!(
+                "-----BEGIN PRIVATE KEY-----\n{}{other}{}\n-----END PRIVATE KEY-----\n",
+                &body[..mid],
+                &body[mid..]
+            );
+            assert!(
+                import_private(poisoned.as_bytes()).is_none(),
+                "a {other:?} in the body refuses"
+            );
         }
     }
 
