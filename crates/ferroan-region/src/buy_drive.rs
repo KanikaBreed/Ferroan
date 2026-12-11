@@ -516,16 +516,31 @@ async fn send_inventory_update(
     }
     // `SendInventoryFolderDetails` (2432–2495) through the scene's module:
     // the batching, the null blocks and the CRCs live there; the worker hands
-    // it the rows the read-back answered, and the packet's owner is the
-    // client's agent, as 2394–2396 pass it.
-    let item_blocks: Vec<ItemData> = items
-        .iter()
-        .map(|item| item_data_block(&item_row(item)))
-        .collect();
-    let folder_blocks: Vec<FolderData> = folders
-        .iter()
-        .map(|entry| folder_data_block(&folder_row(entry)))
-        .collect();
+    // it the rows the read-back answered, and the packet's owner is
+    // the client's agent, as 2394–2396 pass it. Only the fetched side is
+    // blockified: the pin counts `fetchItems ? items.Count : 0` and
+    // `fetchFolders ? folders.Count : 0` (2442–2443) and builds each block
+    // inside its send loop, so an unfetched side's rows never reach
+    // `CreateItemDataBlock` or `CreateFolderDataBlock` — their text never
+    // takes the `StringToBytes256` cut, and `object.descendents-text` never
+    // fires for it. `descendents_packets` gates its totals on the same
+    // flags, so the empty slice carries the same packets.
+    let item_blocks: Vec<ItemData> = if fetch_items {
+        items
+            .iter()
+            .map(|item| item_data_block(&item_row(item)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let folder_blocks: Vec<FolderData> = if fetch_folders {
+        folders
+            .iter()
+            .map(|entry| folder_data_block(&folder_row(entry)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     descendents_packets(
         buyer,
         buyer,
@@ -1816,6 +1831,177 @@ mod tests {
             calls.len(),
             1,
             "the guard skips the second row of one asset"
+        );
+    }
+
+    /// The unfetched side is never blockified (2442–2443): the pin counts
+    /// `fetchItems ? items.Count : 0` and builds each block inside its send
+    /// loop, so an unfetched side's text never takes the `StringToBytes256`
+    /// cut and `object.descendents-text` never fires for it. Each call below
+    /// carries the long text only on the unfetched side — the root update's
+    /// items, the new-folder update's folders — and the metric stays quiet;
+    /// building both sides, as the read-back did, cuts the long names and
+    /// reports the limit for text that never rides.
+    #[tokio::test]
+    async fn the_unfetched_side_is_never_blockified() {
+        let buyer = Uuid::from_u128(0xB1);
+        let root_folder = Uuid::from_u128(0xF00D);
+        let new_folder = Uuid::from_u128(0xF00E);
+        let long = "x".repeat(300);
+        let sub_rides = Uuid::from_u128(0xF101);
+        let item_rides = Uuid::from_u128(0x2010);
+        let sub_quiet = Uuid::from_u128(0xF201);
+        let item_quiet = Uuid::from_u128(0x2020);
+
+        let (base, _services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        // The root update's folder: the short-named subfolder rides its side,
+        // the long-named item's side is not fetched.
+        inventory
+            .add_folder(&InvFolder {
+                id: sub_rides,
+                parent_id: root_folder,
+                name: "short-sub".to_owned(),
+                type_code: -1,
+                version: 1,
+                owner: buyer,
+            })
+            .await
+            .unwrap();
+        add_inventory_item(
+            &inventory,
+            &mut InvItem {
+                id: item_rides,
+                asset_id: Uuid::from_u128(0xA60),
+                folder: root_folder,
+                name: long.clone(),
+                description: String::new(),
+                asset_type: ASSET_TYPE_OBJECT,
+                inv_type: 6,
+                current_permissions: 0,
+                next_permissions: 0,
+                everyone_permissions: 0,
+                base_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                creator_id: "71110000-0000-4000-8000-0000000000c1".to_owned(),
+                creator_data: String::new(),
+                owner: buyer,
+                group_id: Uuid::nil(),
+                group_owned: false,
+                sale_price: 0,
+                sale_type: 0,
+                creation_date: 1_700_000_001,
+            },
+        )
+        .await;
+        // The new-folder update's folder: the short-named item rides its side,
+        // the long-named subfolder's side is not fetched.
+        inventory
+            .add_folder(&InvFolder {
+                id: sub_quiet,
+                parent_id: new_folder,
+                name: long.clone(),
+                type_code: -1,
+                version: 1,
+                owner: buyer,
+            })
+            .await
+            .unwrap();
+        add_inventory_item(
+            &inventory,
+            &mut InvItem {
+                id: item_quiet,
+                asset_id: Uuid::from_u128(0xA61),
+                folder: new_folder,
+                name: "short-item".to_owned(),
+                description: String::new(),
+                asset_type: ASSET_TYPE_OBJECT,
+                inv_type: 6,
+                current_permissions: 0,
+                next_permissions: 0,
+                everyone_permissions: 0,
+                base_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                creator_id: "71110000-0000-4000-8000-0000000000c1".to_owned(),
+                creator_data: String::new(),
+                owner: buyer,
+                group_id: Uuid::nil(),
+                group_owned: false,
+                sale_price: 0,
+                sale_type: 0,
+                creation_date: 1_700_000_002,
+            },
+        )
+        .await;
+
+        // The root update's shape: the folders fetch, the items do not.
+        let packets = send_inventory_update(
+            &inventory,
+            buyer,
+            &InvFolder {
+                id: root_folder,
+                parent_id: Uuid::nil(),
+                name: "root".to_owned(),
+                type_code: -1,
+                version: 1,
+                owner: buyer,
+            },
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].agent_data.descendents, 2, "the content's count");
+        assert_eq!(
+            packets[0]
+                .folder_data
+                .iter()
+                .map(|block| block.folder_id)
+                .collect::<Vec<_>>(),
+            vec![sub_rides],
+            "the short-named subfolder rides"
+        );
+        assert_eq!(packets[0].item_data.len(), 1, "the null item block");
+        assert_eq!(packets[0].item_data[0].item_id, Uuid::nil());
+        assert!(
+            !ferroan_diag::metrics().contains(ferroan_diag::OBJECT_DESCENDENTS_TEXT),
+            "the unfetched items' long names report nothing"
+        );
+
+        // The new-folder update's shape: the items fetch, the folders do not.
+        let packets = send_inventory_update(
+            &inventory,
+            buyer,
+            &InvFolder {
+                id: new_folder,
+                parent_id: Uuid::nil(),
+                name: "new".to_owned(),
+                type_code: -1,
+                version: 1,
+                owner: buyer,
+            },
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].agent_data.descendents, 2, "the content's count");
+        assert_eq!(
+            packets[0]
+                .item_data
+                .iter()
+                .map(|block| block.item_id)
+                .collect::<Vec<_>>(),
+            vec![item_quiet],
+            "the short-named item rides"
+        );
+        assert_eq!(packets[0].folder_data.len(), 1, "the null folder block");
+        assert_eq!(packets[0].folder_data[0].folder_id, Uuid::nil());
+        assert!(
+            !ferroan_diag::metrics().contains(ferroan_diag::OBJECT_DESCENDENTS_TEXT),
+            "the unfetched folder's long name reports nothing"
         );
     }
 
