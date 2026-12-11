@@ -1109,9 +1109,22 @@ mod replay {
         sha256: String,
     }
 
+    /// One enum's declaration, as `Enum.GetUnderlyingType` and the assembly that
+    /// declares it record it. `AssetType` is in `OpenMetaverse.Types` and not in
+    /// `OpenMetaverse`, so the assembly is part of the fact and not decoration.
+    #[derive(Deserialize)]
+    struct Underlying {
+        r#type: String,
+        assembly: String,
+        version: Option<String>,
+    }
+
     /// The enums the pin's own assembly declares, recorded beside the cases.
     /// `folderType` and `inventoryItemFlags` arrive as strings because the
     /// oracle wrote them through `Convert.ToString`; `dialog` is a number.
+    /// `underlying` says what each is declared over, which the values alone
+    /// cannot show: a negative member rules out an unsigned type but not `sbyte`
+    /// against `short` against `int`.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Enums {
@@ -1119,6 +1132,7 @@ mod replay {
         asset_type: BTreeMap<String, String>,
         folder_type: BTreeMap<String, String>,
         inventory_item_flags: BTreeMap<String, String>,
+        underlying: BTreeMap<String, Underlying>,
     }
 
     #[derive(Deserialize)]
@@ -1350,11 +1364,14 @@ mod replay {
             FOLDER_TYPES.iter().copied().collect(),
             "FOLDER_TYPES is the pin's FolderType, entry for entry"
         );
-        // `AssetType` is declared over `int` and runs from -2 to 59 over 28
-        // entries, so the two values 1226 compares against are the enum's and not
-        // a narrowing of them: an item whose type the service stored outside that
-        // range is copied, and the copy's element still carries the `(sbyte)` cast
-        // the pin makes at `EventQueueGetHandlers.cs` 501.
+        // The recording says what `AssetType` is declared over, and the assertion
+        // below reads it back rather than this comment asserting it: `sbyte`, in
+        // `OpenMetaverse.Types`. 1226 compares the service's own int against
+        // `(int)AssetType.Link`, so the two values it compares against are the
+        // enum's and not a narrowing of them: an item whose type the service
+        // stored outside the enum's range is copied, and the copy's element still
+        // carries the `(sbyte)` cast the pin makes at `EventQueueGetHandlers.cs`
+        // 501. The enum runs from -2 to 59 over 28 entries.
         let asset = |name: &str| {
             let value = enums
                 .asset_type
@@ -1393,6 +1410,37 @@ mod replay {
             (28, -2, 59),
             "AssetType's own range, which is what an int outside it is a case for"
         );
+        // What every recorded enum is declared over, and the assembly and version
+        // that declare it. The values above cannot show this: a negative member
+        // rules out an unsigned type but not `sbyte` against `short` against
+        // `int`, and three of the row's casts turn on which. `plan_offer` narrows
+        // the bucket's byte with `as i8` because 163 casts it to `AssetType`, and
+        // `folder_type_defined` takes that `i8` because 1401 casts it again, so
+        // both are the pin's behaviour only while `AssetType` is one signed byte
+        // wide; a `short`- or `int`-declared enum would read the byte 200 as 200
+        // and not as -56.
+        for (name, ty, assembly, version) in [
+            ("dialog", "Byte", "OpenMetaverse", "1.2.0.0"),
+            ("assetType", "SByte", "OpenMetaverse.Types", "1.2.0.0"),
+            ("folderType", "SByte", "OpenMetaverse.Types", "1.2.0.0"),
+            ("inventoryType", "SByte", "OpenMetaverse.Types", "1.2.0.0"),
+            ("permissionMask", "UInt32", "OpenSim.Framework", "1.3.0.0"),
+            ("inventoryItemFlags", "UInt32", "OpenMetaverse", "1.2.0.0"),
+        ] {
+            let value = enums
+                .underlying
+                .get(name)
+                .unwrap_or_else(|| panic!("the recording does not name {name}"));
+            assert_eq!(
+                (
+                    value.r#type.as_str(),
+                    value.assembly.as_str(),
+                    value.version.as_deref()
+                ),
+                (ty, assembly, Some(version)),
+                "{name} is declared over {ty} in {assembly} {version}"
+            );
+        }
         let flag = |name: &str| {
             let value = enums
                 .inventory_item_flags

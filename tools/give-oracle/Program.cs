@@ -665,7 +665,39 @@ static class Program
         inventoryType = Named<InventoryType>(),
         permissionMask = Named<Mask>(),
         inventoryItemFlags = Named<InventoryItemFlags>(),
+        // What each enum is declared over, and the assembly that declares it.
+        // The recorded values cannot answer that: a negative member rules out an
+        // unsigned type but not `sbyte` against `short` against `int`, and
+        // `plan_offer` narrows the bucket's byte with `as i8` because
+        // `InventoryTransferModule.cs` 163 casts it to `AssetType`.
+        underlying = new
+        {
+            dialog = Underlying<InstantMessageDialog>(),
+            assetType = Underlying<AssetType>(),
+            folderType = Underlying<FolderType>(),
+            inventoryType = Underlying<InventoryType>(),
+            permissionMask = Underlying<Mask>(),
+            inventoryItemFlags = Underlying<InventoryItemFlags>(),
+        },
     };
+
+    /// <summary>
+    /// <c>Enum.GetUnderlyingType</c> over <typeparamref name="T"/>, with the
+    /// assembly and the version that declare it. <c>AssetType</c> is declared in
+    /// <c>OpenMetaverse.Types</c> and not in <c>OpenMetaverse</c>, so a reader
+    /// who looks in the wrong one of the two finds no enum at all.
+    /// </summary>
+    static object Underlying<T>() where T : struct, Enum
+    {
+        var type = typeof(T);
+        var name = type.Assembly.GetName();
+        return new
+        {
+            type = Enum.GetUnderlyingType(type).Name,
+            assembly = name.Name,
+            version = name.Version?.ToString(),
+        };
+    }
 
     static object Named<T>() where T : struct, Enum
     {

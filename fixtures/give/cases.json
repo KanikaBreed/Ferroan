@@ -127,6 +127,38 @@
       "ObjectOverwriteNextOwner": "1048576",
       "ObjectHasMultipleItems": "2097152",
       "SharedSingleReference": "1073741824"
+    },
+    "underlying": {
+      "dialog": {
+        "type": "Byte",
+        "assembly": "OpenMetaverse",
+        "version": "1.2.0.0"
+      },
+      "assetType": {
+        "type": "SByte",
+        "assembly": "OpenMetaverse.Types",
+        "version": "1.2.0.0"
+      },
+      "folderType": {
+        "type": "SByte",
+        "assembly": "OpenMetaverse.Types",
+        "version": "1.2.0.0"
+      },
+      "inventoryType": {
+        "type": "SByte",
+        "assembly": "OpenMetaverse.Types",
+        "version": "1.2.0.0"
+      },
+      "permissionMask": {
+        "type": "UInt32",
+        "assembly": "OpenSim.Framework",
+        "version": "1.3.0.0"
+      },
+      "inventoryItemFlags": {
+        "type": "UInt32",
+        "assembly": "OpenMetaverse",
+        "version": "1.2.0.0"
+      }
     }
   },
   "uuid": {
