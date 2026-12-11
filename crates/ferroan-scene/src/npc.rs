@@ -331,9 +331,11 @@ pub struct NpcRecord {
     /// the Unix epoch; no packet carries it.
     pub born_ms: i64,
     /// `npcAvatar.CircuitCode` and `acd.circuitcode` (198, 206): the pin draws
-    /// `(uint)Random.Shared.Next(0, int.MaxValue)` (197). Ferroan masks the
-    /// low 31 bits of a random v4 UUID into the same range below
-    /// `int.MaxValue`; nothing on the wire reads it.
+    /// `(uint)Random.Shared.Next(0, int.MaxValue)` (197), whose upper bound is
+    /// exclusive — the value is below `int.MaxValue`, never at it. Ferroan
+    /// masks the low 31 bits of a random v4 UUID and redraws the one value the
+    /// mask can still return, `int.MaxValue` itself, so the range is the pin's;
+    /// nothing on the wire reads it.
     pub circuit_code: u32,
     /// `npcAvatar.ActiveGroupId` (233).
     pub active_group_id: Uuid,

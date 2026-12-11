@@ -748,7 +748,7 @@ static class NpcOracle
         AgentCircuitData acd = scene.AuthenticateHandler.GetAgentCircuitData(checkedId);
         run.Flag("circuit_matches_acd",
             acd != null && sp != null && sp.ControllingClient.CircuitCode == acd.circuitcode);
-        run.Flag("circuit_below_int_max", acd != null && acd.circuitcode <= int.MaxValue);
+        run.Flag("circuit_below_int_max", acd != null && acd.circuitcode < int.MaxValue);
         run.Num("send_appearance_calls", log.CountOf("send-appearance"));
     }
 

@@ -6072,8 +6072,14 @@ impl Scene {
         };
         // `born` (179) is the wall clock the pin stamps before the try; the
         // circuit code (197–198) is `(uint)Random.Shared.Next(0, int.MaxValue)`,
-        // which Ferroan draws as the low 31 bits of a random v4 UUID — the
-        // same range below `int.MaxValue`, and nothing on the wire reads it.
+        // whose upper bound is exclusive: the draw is below `int.MaxValue`
+        // (0x7fff_ffff), never at it. Ferroan draws the low 31 bits of a
+        // random v4 UUID and redraws the one value the mask can still return —
+        // `int.MaxValue` itself — so the range is the pin's, exactly as
+        // `Random.Next` rejection-samples its own non-power-of-two range. The
+        // redraw escapes with probability 1 − 2⁻³¹ per draw, so the loop is
+        // bounded in expectation at one iteration; nothing on the wire reads
+        // the value.
         let born_ms = i64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -6081,7 +6087,12 @@ impl Scene {
                 .as_millis(),
         )
         .unwrap_or(i64::MAX);
-        let circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+        let circuit_code = loop {
+            let draw = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+            if draw < 0x7fff_ffff {
+                break draw;
+            }
+        };
         // `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
         // 2371–2373): the (128, 128, 22.5) sentinel becomes the region's
         // default landing point, and the check carries no `IsNPC` gate. The
@@ -13297,7 +13308,10 @@ mod tests {
         assert_eq!(record.owner, Uuid::from_u128(62800));
         assert!(record.sense_as_agent);
         assert_eq!(record.active_group_id, Uuid::from_u128(62801));
-        assert!(record.circuit_code < 0x8000_0000, "below int.MaxValue");
+        assert!(
+            record.circuit_code < 0x7fff_ffff,
+            "below int.MaxValue, its bound exclusive"
+        );
         // The born instant is the wall clock the pin stamps (179); the epoch
         // milliseconds are past any test's own clock skew.
         assert!(record.born_ms > 1_600_000_000_000);
@@ -14291,7 +14305,7 @@ mod tests {
             );
             assert_eq!(
                 flag(s, "circuit_below_int_max"),
-                record.circuit_code < 0x8000_0000,
+                record.circuit_code < 0x7fff_ffff,
                 "{s}: circuit_below_int_max"
             );
         }
@@ -14411,7 +14425,7 @@ mod tests {
             );
             assert_eq!(
                 flag(s, "circuit_below_int_max"),
-                record.circuit_code < 0x8000_0000,
+                record.circuit_code < 0x7fff_ffff,
                 "{s}: circuit_below_int_max"
             );
         }
