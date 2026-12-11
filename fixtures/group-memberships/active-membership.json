@@ -1,0 +1,45 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "agents": [
+    {
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "label": "member",
+      "local": {
+        "group_id": "00000000-0000-0000-0000-00000000000a",
+        "group_name": "East",
+        "group_title": "Member",
+        "group_powers": "33554440"
+      },
+      "remote": {
+        "request": "AgentID=00000000-0000-0000-0000-000000000001\u0026RequestingAgentID=00000000-0000-0000-0000-000000000001\u0026METHOD=GETMEMBERSHIP",
+        "response": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003CRESULT type=\u0022List\u0022\u003E\u003CAcceptNotices\u003ETrue\u003C/AcceptNotices\u003E\u003CAccessToken\u003E\u003C/AccessToken\u003E\u003CActive\u003ETrue\u003C/Active\u003E\u003CActiveRole\u003E00000000-0000-0000-0000-000000000000\u003C/ActiveRole\u003E\u003CAllowPublish\u003EFalse\u003C/AllowPublish\u003E\u003CCharter\u003E\u003C/Charter\u003E\u003CContribution\u003E0\u003C/Contribution\u003E\u003CFounderID\u003E00000000-0000-0000-0000-000000000002\u003C/FounderID\u003E\u003CGroupID\u003E00000000-0000-0000-0000-00000000000a\u003C/GroupID\u003E\u003CGroupName\u003EEast\u003C/GroupName\u003E\u003CGroupPicture\u003E00000000-0000-0000-0000-000000000000\u003C/GroupPicture\u003E\u003CGroupPowers\u003E33554440\u003C/GroupPowers\u003E\u003CGroupTitle\u003EMember\u003C/GroupTitle\u003E\u003CListInProfile\u003ETrue\u003C/ListInProfile\u003E\u003CMaturePublish\u003EFalse\u003C/MaturePublish\u003E\u003CMembershipFee\u003E0\u003C/MembershipFee\u003E\u003COpenEnrollment\u003EFalse\u003C/OpenEnrollment\u003E\u003CShowInList\u003EFalse\u003C/ShowInList\u003E\u003C/RESULT\u003E\u003C/ServerResponse\u003E",
+        "parsed": {
+          "group_id": "00000000-0000-0000-0000-00000000000a",
+          "group_name": "East",
+          "group_title": "Member",
+          "group_powers": "33554440"
+        }
+      }
+    },
+    {
+      "agent": "00000000-0000-0000-0000-000000000002",
+      "label": "owner",
+      "local": null,
+      "remote": {
+        "request": "AgentID=00000000-0000-0000-0000-000000000002\u0026RequestingAgentID=00000000-0000-0000-0000-000000000002\u0026METHOD=GETMEMBERSHIP",
+        "response": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003CRESULT\u003ENULL\u003C/RESULT\u003E\u003CREASON\u003ENo such membership\u003C/REASON\u003E\u003C/ServerResponse\u003E",
+        "parsed": null
+      }
+    },
+    {
+      "agent": "00000000-0000-0000-0000-000000000003",
+      "label": "nonmember",
+      "local": null,
+      "remote": {
+        "request": "AgentID=00000000-0000-0000-0000-000000000003\u0026RequestingAgentID=00000000-0000-0000-0000-000000000003\u0026METHOD=GETMEMBERSHIP",
+        "response": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003CRESULT\u003ENULL\u003C/RESULT\u003E\u003CREASON\u003ENo such membership\u003C/REASON\u003E\u003C/ServerResponse\u003E",
+        "parsed": null
+      }
+    }
+  ]
+}
