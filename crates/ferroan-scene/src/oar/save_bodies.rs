@@ -806,7 +806,10 @@ mod tests {
     /// `the_recorded_perm_cases_answer_what_the_pin_answered`: every entity in
     /// the scene with the class the pin's own permissions module answered for
     /// it, under each recorded `--perm` value, against the member list the
-    /// pin's writer produced for that value.
+    /// pin's writer produced for that value. The replay first pins that the
+    /// recording really answers Group for the fixture's two members: a
+    /// regeneration in which the proxy silently stopped answering would leave
+    /// both sides green with the Group branch unmeasured.
     #[test]
     fn the_recorded_perm_cases_answer_what_the_pin_answered() {
         let doc = document();
@@ -825,6 +828,25 @@ mod tests {
                 })
                 .collect(),
         );
+        // The recording must actually exercise the Group branch: the two
+        // entities carrying the fixture's group answer Group, and no entity
+        // without it does. A regeneration in which the oracle's membership
+        // proxy stopped answering would degrade every class to Everyone and
+        // leave both sides of the replay green with the branch unmeasured,
+        // so this drift tripwire pins the membership the pin's
+        // `IsGroupMember` (PermissionsModule.cs 530–543) read.
+        let perm_group = uuid(&perms["perm_group"]);
+        let mut group_answers = 0;
+        for entity in entities {
+            let carries = uuid(&entity["group_id"]) == perm_group;
+            let answers_group = entity["permission_class"].as_str().unwrap() == "Group";
+            assert_eq!(
+                answers_group, carries,
+                "the Group answers track the fixture's group membership"
+            );
+            group_answers += u32::from(answers_group);
+        }
+        assert_eq!(group_answers, 2, "two entities answer Group");
         let candidates: Vec<ArchiveCandidate<'_>> = groups
             .iter()
             .zip(entities)
