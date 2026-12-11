@@ -1753,12 +1753,19 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
 /// own integer conversion of whatever class the column stores, cut to 32 bits.
 ///
 /// **Measured at Pin10 `7dbaf74dd6` through the compiled
-/// `SQLiteUserProfilesData`,** not read out of either source. The driver
+/// `SQLiteUserProfilesData` by the independent review of this row's commits of
+/// 10 December 2026,** not read out of either source, and not re-derivable in
+/// this worktree: the oracle builds a task-owned clone the lane cleaner removes
+/// between turns, and the read-only Pin10 checkout on this host is a shallow
+/// clone. [docs/found/Q34a.md](../../../docs/found/Q34a.md) carries the SQLite
+/// half of the measurement, checked against SQLite itself, and the driver half
+/// is the claim the Groups and Inventory stores already carry from earlier
+/// cross-reads. The driver
 /// materialises an `int` column as `System.Int32` through `sqlite3_column_int`,
 /// whatever class the column stores, so `'True'` and `'abc'` read as 0, a value
 /// past 32 bits keeps its low 32 bits, and nothing but a SQL NULL can make the
 /// pin's `(int)` cast, its `Convert.ToInt32` or its `bool.TryParse` meet a
-/// non-number. The five rows below are the five the oracle answered:
+/// non-number. The five rows below are the five the review answered:
 ///
 /// | Read | Seeded row | Pin10 |
 /// | --- | --- | --- |
