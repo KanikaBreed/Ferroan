@@ -51,7 +51,7 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The thirty-one sets the oracle records. The digests split at eleven
+    // The thirty-two sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
@@ -66,12 +66,16 @@ fn every_recording_set_matches_its_digest() {
     // rows' sets beside them at once: Q353's `ossl-aes` from main and Q344's
     // `rsa-colour` from this branch. Each side raised the floor to thirty on its
     // own tree, where thirty was that tree's count, and the two additions do not
-    // overlap, so the merged directory holds thirty-one. The count is the
+    // overlap, so the merged directory holds thirty-one. Q340's `random`
+    // joined main's tree of thirty-one without raising the floor main
+    // carried, and the fifth merge round - which takes main's thirty-first
+    // beside this row's own thirty-first - re-sweeps the floor in its
+    // follow-up commit to the merged directory's own thirty-two. The count is the
     // directory's own and not a remembered one: it was read from the recordings
     // beside it and re-swept against the merged directory at this merge, because
     // a floor one short of the count would let a set go missing without failing.
     // A set is only ever added, so fewer means a digest went missing.
-    assert!(sets >= 31, "found {sets} recording sets");
+    assert!(sets >= 32, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
