@@ -59,9 +59,13 @@
 //! the session on the thread's own sleep heap, unfinished work goes back on
 //! its own run queue, a parcel-paused session is never driven, every drive's
 //! says go to the session's [`RegionSink`] once, and
-//! [`ScriptThread::region_state`] reads the last drive's record. A command
-//! is refused once 64 are already waiting, and the source is copied only
-//! after the queue accepts it. An evaluation, the default script and a
+//! [`ScriptThread::region_state`] reads the last drive's record. A fired
+//! timer wake posts the session's `timer` event (P4.6),
+//! [`ScriptThread::post_listen`] posts a listen event to a held session,
+//! [`ScriptThread::session_state`] reads the timer state back, and
+//! [`ScriptThread::set_region_clock`] freezes the clock for verification. A
+//! command is refused once 64 are already waiting, and the source is copied
+//! only after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
@@ -147,10 +151,10 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
-    HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
-    PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun,
-    RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, STATE_BYTES,
-    admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
+    HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
+    MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
+    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
+    STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
@@ -166,7 +170,10 @@ pub use executor::{
 };
 
 pub use error::Failure;
-pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
+pub use events::{
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
+};
 pub use functions::{
     IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
     iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
@@ -198,9 +205,10 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, PERMS_SESSIONS, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink,
-    RezError, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError,
-    THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
+    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
+    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

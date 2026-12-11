@@ -35,3 +35,15 @@ Three more are the same on all three, and each is a decision the port makes on i
 The replay compares each reply byte for byte on SQLite and MySQL, where the row order is rowid and primary-key order and the seed steps fix both. On PostgreSQL it compares the `friend<i>` element bodies sorted, because that backend reads its heap and where a row lands there depends on the space the runs before it left; none of the pin's three friends queries has an `ORDER BY`, so on that backend the row order is not part of what the pin promises. Even there every row is compared exactly, the indices are checked to run 0, 1, … in document order, which `PackageFriends` fixes by numbering them as it writes them, the status, content type and the rest of the document are compared byte for byte, and every table snapshot is read with an `ORDER BY`.
 
 `cargo xtask friends service-verify` checks the bytes and the rows and skips a backend whose ADO string is unset; `cargo xtask friends service-generate` rewrites them. The replay is [crates/ferroan-services/tests/friends_service.rs](../../crates/ferroan-services/tests/friends_service.rs) and the oracle is [tools/friends-oracle](../../tools/friends-oracle/README.md).
+
+## The integer recording in the same directory
+
+[dotnet-parse.json](dotnet-parse.json) is not a service fixture. It records what the pin's
+`PGSQLManager.CreateParameterValue` answers for an integer cell - `long.TryParse` of the cell's
+text for `bigint`, `int.TryParse` for `integer`, and zero when the text does not parse - for the
+29 `bigint` and 20 `integer` spellings the regions store's bind fold has to reproduce (TB281's
+fix, [D175](../../docs/DECISIONS.md)), each one asked under the invariant and the en-US culture.
+`cargo xtask friends parse-generate` writes it from the pinned plugin and `cargo xtask friends
+parse-verify` re-runs that and compares the whole file. The Rust tests that hold the fold read the
+file rather than a table copied out of a document, and
+[tools/friends-oracle](../../tools/friends-oracle/README.md) describes the probe.

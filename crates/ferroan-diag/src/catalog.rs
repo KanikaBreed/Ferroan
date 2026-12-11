@@ -28,6 +28,8 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
+pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -251,6 +253,12 @@ pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
+/// Floats one body-create descriptor carries that must be usable.
+pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
+/// A prim physics input the pin's non-finite guard refuses: a value that is
+/// not a finite number, or a size or half extent that is not strictly
+/// positive, refused before it is stored or cooked.
+pub const PHYSICS_PRIM_FINITE: &str = "physics.prim-finite";
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
 /// Unique bodies in one `jolt sensortest` overlap query window.
@@ -277,6 +285,11 @@ pub const LSL_HTTP_BODY_BYTES: &str = "lsl-http.body-bytes";
 pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
 pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
+pub const XMLRPC_BODY_BYTES: &str = "xmlrpc.body-bytes";
+pub const XMLRPC_VALUE_BYTES: &str = "xmlrpc.value-bytes";
+pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
+pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
+pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
@@ -334,6 +347,8 @@ pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
 pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
+pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
+pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -401,3 +416,6 @@ pub const REGIONS_FIELDS: &str = "regions.fields";
 
 /// Bytes in one regions row: its name, ids, field keys and field values.
 pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
+
+/// Column entries one PostgreSQL regions realm's field-type map holds.
+pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
