@@ -2577,8 +2577,10 @@ static void EnvironmentApply(string pin)
 // `CompareTrackEntries` gives, `FindTrack` and `FindSkies` at four query
 // altitudes and four day fractions, and the sun and moon direction and rotation
 // at each. The third case labels every `FindSkies` row with the arm the pin's
-// branch structure took, cross-checked against the result it recorded, and the
-// fixture carries the nine `Slerp` vectors from the pin's own `Quaternion`.
+// branch structure took, cross-checked against the result it recorded, the
+// fourth case whose frames each carry four non-zero rotation components so the
+// swept `Xrot` rows tell the two squared-length associations apart, and the
+// fixture carries the ten `Slerp` vectors from the pin's own `Quaternion`.
 // Every float is recorded as its raw bits: `FindSkies` 661-664 is float
 // arithmetic and the row's "sign of a zero" clause turns on its last bit, so a
 // decimal rendering would hide what is being checked.
@@ -2789,6 +2791,91 @@ static OSDMap CellMissingFramesMap()
     return map;
 }
 
+/// The fourth case: a cell whose structure, altitudes and empty middle slot are
+/// the sample cell's, and whose only difference is that every sky frame carries
+/// four non-zero rotation components. That is what the swept geometry rows need.
+///
+/// Every frame the other cases holds makes the two associations coincide, and
+/// not for the reason a first reading suggests: it is `Z == 0`, or `X == Y == 0`,
+/// that settles it, because adding an exact zero does not round. With `Z == 0`
+/// the two sums are `(x*x + y*y) + w*w` and `(x*x + y*y) + (0 + w*w)`, one
+/// expression; with `X == Y == 0` they are `(0 + z*z) + w*w` and `0 + (z*z +
+/// w*w)`, also one. A zero in X alone does **not** settle it — `((0 + y*y) +
+/// z*z) + w*w` and `(0 + y*y) + (z*z + w*w)` are different groupings of three
+/// inexact squares — and no frame the other cases holds is that shape. The 1.2.9
+/// assembly the pin loads takes its `Sse41` path on any x86-64 host, where
+/// `Sse41.DotProduct(v, v, 0xFF)` is a DPPS over all four lanes and sums them
+/// `(x*x + y*y) + (z*z + w*w)`.
+///
+/// `GenA`'s sun rotation is the worked example: bits
+/// `(3f2bc682, 3ef1a21e, 3eadcdce, bec477e0)`, whose `Xrot` the pin answers
+/// `(3e8e0bb8, 3ecc0e9b, 3f5fca3a)` and a left-to-right squared-length sum
+/// answers `(3e8e0bb0, 3ecc0e98, 3f5fca38)`. It is reachable unblended, which
+/// is what makes the row decisive rather than probable: `skyTrack0` holds one
+/// keyframe, so `FindSkies` 602-607 takes its `track.Count == 1` arm and answers
+/// `sky2 = null`, and `getPositions` 683-690 then puts the frame's **raw**
+/// rotation through `Xrot` 168 at all four day fractions. Altitude 500 is below
+/// the first sorted altitude and takes `skyTrack0` at 575-576.
+///
+/// The other two slots blend `GenB` with `GenC`, so the blended rows carry a
+/// four-component rotation into `Xrot` as well, and `GenA`'s moon rotation is
+/// generic too because the same rows put `moondir` through it. The remaining
+/// frames use decimal literals with four non-zero components: their squares are
+/// inexact, so the associations are not forced to coincide, but only `GenA`'s
+/// sun is *known* to differ and only that row is relied on.
+static OSDMap CellGenericMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.25f, "GenA"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.1f, "GenB"));
+    slot0.Add(CellKeyframe(0.9f, "GenC"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.4f, "GenC"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray { CellKeyframe(0f, "GenWater") });
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(new OSDArray());
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["GenA"] = CellSkyFrame(
+        "GenA",
+        CellRotFrom([0x3f2bc682u, 0x3ef1a21eu, 0x3eadcdceu, 0xbec477e0u]),
+        new[] { 0.1234567f, -0.7654321f, 0.2345678f, -0.9123456f },
+        0.42f);
+    frames["GenB"] = CellSkyFrame(
+        "GenB",
+        new[] { -0.5123456f, 0.3456789f, -0.7891234f, 0.1567891f },
+        new[] { 0.6543219f, -0.1234568f, 0.9876543f, -0.2345679f },
+        1.25f);
+    frames["GenC"] = CellSkyFrame(
+        "GenC",
+        new[] { -0.3456782f, -0.5678913f, 0.7912345f, 0.1357924f },
+        new[] { 0.2468135f, 0.4713579f, -0.1597531f, -0.6842135f },
+        2.5f);
+    frames["GenWater"] = new OSDMap { ["type"] = "water" };
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-generic";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 1;
+    map["env_version"] = 7;
+    map["track_altitudes"] = new OSDArray { 3300f, 1100f, 2200f };
+    return map;
+}
+
 /// A cell `FromOSD` accepts and no serializer can write: `tracks[0]` names a
 /// frame `frames` does not hold, so `DayCycle.ToWLOSD` 129-137 assigns no
 /// slot 3 and `ViewerEnvironment.ToWLOSD` 125 leaves the `null` its array
@@ -2969,16 +3056,44 @@ static Quaternion CellQuatFrom(uint[] bits) => new(
     CellFloatBits(bits[2]),
     CellFloatBits(bits[3]));
 
-/// The nine `Slerp` vectors the Rust test `the_recorded_slerp_vectors_come_out_
-/// bit_for_bit` carried as literals, recorded from the pin's own
+/// One rotation as the `float[]` [`CellSkyFrame`] takes, written from the pin's
+/// bits so no float literal is transcribed. A component chosen for its bits
+/// rather than its decimal form is the only way a row can carry a quaternion
+/// whose four squares the two possible summation orders do not associate to.
+static float[] CellRotFrom(uint[] bits)
+{
+    float[] value = new float[bits.Length];
+    for (int index = 0; index < bits.Length; index++)
+        value[index] = CellFloatBits(bits[index]);
+    return value;
+}
+
+/// The ten `Slerp` vectors the Rust test `the_recorded_slerp_vectors_come_out_
+/// bit_for_bit` compares against the fixture, recorded from the pin's own
 /// `Quaternion.Slerp` — the call `ViewerEnvironment.cs` 692, 695, 717, 739, 760,
 /// 782 and 806 make — against the OpenMetaverse.Types 1.2.9 the framework
 /// references. The operands and `t` are the design's, in the pin's bits; the
 /// answer is the recording, so the test reads its expected values from the
-/// fixture instead of from a scratch probe's log. The ninth is the one row the
-/// measured formula does not reproduce: the fixture records the pin's answer,
-/// and the port's distance from it is the ulp bound the test asserts
-/// (`docs/found/Q569b.md` records the survey and the residual).
+/// fixture instead of from a scratch probe's log.
+///
+/// All ten come out bit for bit now. The ninth used to be the one row a
+/// 9000-pair survey did not reproduce, 512 ulps off in `Z`; that residual was
+/// the port running its `sin` in f64 and rounding down, where the pin's
+/// `MathF.Sin` is the f32 libm call Rust's `f32::sin` makes. Measured over
+/// 160,015 arguments the two routes differ on 1,883 and `MathF.Sin` matches
+/// `f32::sin` on every one, and over 30,000 random unit-quaternion pairs the
+/// f32 route reproduces the pin on every vector in both the `t` in `[0, 1]` and
+/// the `t` in `[-1, 2]` ranges where the f64 route reproduced 28,915 and
+/// 29,138. The row stays, relabelled: it is the pair that showed the route was
+/// wrong, and a port that puts the f64 `sin` back fails on it.
+///
+/// The tenth is the pin's third arm, which no finite operand reaches. After the
+/// sign flip the dot is never below zero, so `num + 1f > 0.05f` holds for every
+/// finite dot and only a NaN dot falls to the `else`; a NaN component in either
+/// frame does that, and LLSD binary or XML carries one. That arm never reads
+/// `to`, so the row puts the NaN in `to` and leaves `from` finite: the answer is
+/// then a function of `from` and `t` alone, and the port that enters its slerp
+/// arm and answers `acos(NaN)` — four NaNs — fails on it.
 static JsonArray CellSlerpRows()
 {
     (string Label, uint[] From, uint[] To, uint T)[] vectors =
@@ -3032,10 +3147,20 @@ static JsonArray CellSlerpRows()
             0x3ebd_70a4u
         ),
         (
-            "the worst recorded cancellation row, 512 ulps",
+            "the cancellation row the f64 sin route left 512 ulps off",
             [0xbf2a_78a3u, 0x3f39_97b2u, 0x3de3_9cddu, 0x3e0b_cc2fu],
             [0xbf23_c54fu, 0x3ec4_6e19u, 0x3ef4_ee96u, 0x3eed_3e28u],
             0xbe88_6a73u
+        ),
+        (
+            // The third arm. The NaN is the quiet NaN the runtime answers,
+            // written as its bits so the recorded operand does not depend on a
+            // host's payload; the arm's answer never reads `to`, so the payload
+            // cannot reach it.
+            "a NaN dot, the third arm: `to` carries one and `from` does not",
+            [0x3f2a_78a3u, 0x3f39_97b2u, 0x3de3_9cddu, 0x3e0b_cc2fu],
+            [0x7fc0_0000u, 0x3ec4_6e19u, 0x3ef4_ee96u, 0x3eed_3e28u],
+            0x3e80_0000u
         ),
     };
     JsonArray rows = new();
@@ -3252,12 +3377,13 @@ static JsonObject CellObservations(ViewerEnvironment env, bool labelArms)
 }
 
 /// The cell's observations for one fixed environment, for the same cell
-/// through a legacy WindLight array, and for the third case whose tracks name
-/// frames the dictionary does not hold. The WindLight array is the pin's own:
-/// `ToWLOSD` 123-129 writes it from the fixed cell and a fresh cell reads it at
-/// 111-121, so the recording carries no hand-built WindLight body. The third
-/// case's rows carry the `FindSkies` arm label (see [`CellFindSkiesArm`]), and
-/// the top-level `slerp` section records the nine vectors from the pin's own
+/// through a legacy WindLight array, for the third case whose tracks name
+/// frames the dictionary does not hold, and for the fourth whose every sky frame
+/// carries four non-zero rotation components. The WindLight array is the pin's
+/// own: `ToWLOSD` 123-129 writes it from the fixed cell and a fresh cell reads
+/// it at 111-121, so the recording carries no hand-built WindLight body. The
+/// third case's rows carry the `FindSkies` arm label (see [`CellFindSkiesArm`]),
+/// and the top-level `slerp` section records the ten vectors from the pin's own
 /// `Quaternion.Slerp` (see [`CellSlerpRows`]).
 static void EnvironmentCell(string pin)
 {
@@ -3292,6 +3418,14 @@ static void EnvironmentCell(string pin)
     // every serializer the pin has throws on it. The row carries the array's
     // shape and each serializer's answer, so the port's `MissingWaterFrame`
     // refusal has a committed origin.
+    // The fourth case: generic frames, so the swept `Xrot` rows reach a
+    // quaternion whose four squares the two associations do not sum alike.
+    ViewerEnvironment generic = new();
+    generic.FromOSD(CellGenericMap());
+    JsonObject genericCase = CellObservations(generic, false);
+    genericCase["name"] = "generic";
+    genericCase["input"] = OSDParser.SerializeLLSDNotationFull(CellGenericMap());
+
     ViewerEnvironment orphan = new();
     orphan.FromOSD(CellOrphanWaterMap());
     OSD orphanArray = orphan.ToWLOSD(message, region);
@@ -3318,7 +3452,7 @@ static void EnvironmentCell(string pin)
     JsonObject dump = new()
     {
         ["pin"] = pin,
-        ["cases"] = new JsonArray { sample, legacy, arms, refusal },
+        ["cases"] = new JsonArray { sample, legacy, arms, genericCase, refusal },
         ["slerp"] = CellSlerpRows(),
     };
     Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));

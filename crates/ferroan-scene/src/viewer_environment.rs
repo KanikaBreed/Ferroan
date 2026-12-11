@@ -57,6 +57,13 @@
 //   OpenMetaverse.StructuredData/StructuredData.cs (AsString, AsUUID,
 //     AsVector2, AsVector3, AsVector4, AsQuaternion, the implicit conversions)
 //   OpenMetaverse.Types/UUID.cs (TryParse)
+//   OpenMetaverse.Types/Quaternion.cs, Vector3.cs and Utils.cs (Slerp, Dot,
+//     Normalize, Vector3.Normalize, Clamp, ApproxEqual, TWO_PI) — taken from
+//     the UtopiaSkye.OpenMetaverse.Types 1.2.9 package the pin builds against
+//     (Directory.Build.props 31), not from the source checkout below: the
+//     package's `Slerp` is a different function, its transcendentals being
+//     `MathF`'s and its dot product an SSE one, and every figure this module
+//     records for those five was measured against the package on .NET 10.0.15.
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -948,9 +955,28 @@ pub(crate) fn normalize3(value: [f32; 3]) -> [f32; 3] {
 /// OpenMetaverse `Quaternion.Normalize`, as `AzAlToRot` 153 and `Xrot` 168
 /// call it: the same squared-length test, dividing into `X, Y, Z, W`, and the
 /// identity `(0, 0, 0, 1)` when the length is not above it.
+///
+/// The squared length is summed **pairwise**, `(x²+y²)+(z²+w²)`. The 1.2.9
+/// assembly the pin loads takes its `Sse41.IsSupported` path on any x86-64
+/// host, where `Sse41.DotProduct(v, v, 0xFF)` is a DPPS over all four lanes and
+/// sums them `(x²+y²)+(z²+w²)`; a left-to-right sum is a different function on
+/// inputs whose four squares do not associate. Measured against
+/// `OpenMetaverse.Types` 1.2.9 (`.NET` 10.0.15, `Sse41.IsSupported` true) over
+/// 20,000 generic quaternions with all four components non-zero and a squared
+/// length above [`NORMALISE_MIN_SQ`]: the pin answered the pairwise sum on
+/// 20,000 and the left-to-right sum on 17,619, so the two orders answer
+/// differently on 2,381 — and [`x_rot`] answers differently on 2,262 of them.
+/// On the review's worked example, bits
+/// `(3f2bc682, 3ef1a21e, 3eadcdce, bec477e0)`, the pin's `Xrot` answers
+/// `(3e8e0bb8, 3ecc0e9b, 3f5fca3a)` and the left-to-right sum answers
+/// `(3e8e0bb0, 3ecc0e98, 3f5fca38)`.
+///
+/// [`normalize3`] is unaffected and stays left to right: a three-component
+/// vector has no fourth square to associate, and measured over 20,000 generic
+/// vectors the pin answered plain left-to-right on every one.
 pub(crate) fn normalize_quat(value: &mut [f32; 4]) {
     let squared =
-        value[0] * value[0] + value[1] * value[1] + value[2] * value[2] + value[3] * value[3];
+        (value[0] * value[0] + value[1] * value[1]) + (value[2] * value[2] + value[3] * value[3]);
     if squared > NORMALISE_MIN_SQ {
         let length = squared.sqrt();
         value[0] /= length;
@@ -1008,16 +1034,27 @@ pub(crate) fn clamp(value: f32, min: f32, max: f32) -> f32 {
 /// OpenMetaverse `Quaternion.Slerp(from, to, t)`, as `ViewerEnvironment` 692,
 /// 695, 717, 739, 760, 782 and 806 call it.
 ///
-/// Measured against `OpenMetaverse.Types` 1.2.9 in two rounds. The exact-weight
-/// harness builds `a = (1, 0, 2^20, 0)` and `b = (D, 2^20, 0, 0)`, whose dot is
-/// exactly `D` and whose two big components never meet, so `output.Y` and
-/// `output.Z` are each one exact product by a power of two and the pin's own
-/// weights come out bit for bit. Over 153 spherical `(dot, t)` pairs this
-/// reproduces 151 exactly and the other two to one ulp; over 9000 random pairs
-/// and the four components of each, 8813 come out bit for bit. The residual is
-/// a weight one ulp off on inputs where the two products nearly cancel: one
-/// measured miss had products of `0.135` whose difference is `3.5e-4`, so a
-/// weight one ulp off moves the answer 512 ulps.
+/// Measured against `OpenMetaverse.Types` 1.2.9 (`.NET` 10.0.15) in three
+/// rounds. The structure round used the exact-weight harness, which builds
+/// `a = (1, 0, 2^20, 0)` and `b = (D, 2^20, 0, 0)`, whose dot is exactly `D`
+/// and whose two big components never meet, so `output.Y` and `output.Z` are
+/// each one exact product by a power of two and the pin's own weights come out
+/// bit for bit.
+///
+/// The route round superseded the residual the first two rounds recorded. It
+/// swept 30,000 random unit-quaternion pairs, at a `t` in `[0, 1]` — the range
+/// [`ViewerEnvironment::find_skies`] clamps `dayfrac` into — and at a `t` in
+/// `[-1, 2]`, and compared both candidate `sin` routes against the pin's own
+/// answer: the f32 route reproduced **30,000 of 30,000** vectors and every
+/// component of each in both ranges, while the f64 route reproduced 28,915 and
+/// 29,138. A 160,015-argument sweep says why. `MathF.Sin` equals Rust's
+/// `f32::sin` on every one and differs from `(float)Math.Sin((double)x)` on
+/// 1,883, 531 of those inside `|x| <= pi/2`, the range `theta` and the two
+/// weight arguments reach; the smallest disagreeing argument was `0.0388`.
+/// `MathF.Acos` equals `(float)Math.Acos` on 200,000 inputs and both Rust
+/// routes equal it on all 200,000, so `acos` stays where it was and only `sin`
+/// moves. With the f32 route all nine vectors the fixture records come out bit
+/// for bit, including the one the f64 route left 512 ulps off in `Z`.
 ///
 /// What the harness settled, and what a reading of the source does not:
 ///
@@ -1033,6 +1070,21 @@ pub(crate) fn clamp(value: f32, min: f32, max: f32) -> f32 {
 ///   margin, which is why it is written as a multiply here.
 /// * the inputs are **not** normalised: the same dot at three scales answers
 ///   the same weights, and the answer scales with the operands.
+/// * there is a **third arm**, and only a NaN dot reaches it.
+///
+/// The outermost test is the pin's `num + 1f > 0.05f`, written below so a NaN
+/// dot takes the `else`. After the sign flip the dot is never below zero, so
+/// every finite dot satisfies it and the arm is reachable only from a NaN
+/// component in either frame, which LLSD binary or XML carries and
+/// `SkyData.FromOSD` stores. That arm never reads `to`: it answers `first`
+/// scaled by `sin(pi * (0.5 - t))` and `sin(pi * t)` about Z and W, all in
+/// float arithmetic, `MathF.PI` being `0x40490fdb` — the bits
+/// `std::f32::consts::PI` carries. Measured over 4,210 values of `t` against
+/// the pin, that expression reproduces every answer bit for bit; a double
+/// `Math.PI` product rounded once answers 2,164 of them and
+/// `MathF.PI * 0.5f - MathF.PI * t` 2,815. `first` is the sign-flipped operand,
+/// which is `from` itself whenever the arm is reachable, because a NaN dot
+/// fails the `dot < 0.0` test above.
 ///
 /// There is no early out. `t = 0` answers `from` and `t = 1` answers `to`
 /// exactly, but as a consequence of the formula and not a branch: `t = -1` and
@@ -1045,20 +1097,33 @@ pub(crate) fn slerp(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
         first = [-first[0], -first[1], -first[2], -first[3]];
         dot = -dot;
     }
+    // `!(dot + 1.0 > 0.05)` and not `dot + 1.0 <= 0.05`: a NaN dot fails both
+    // comparisons, and only the negation sends it here the way the pin does.
+    if !(dot + 1.0 > 0.05) {
+        let pi = std::f32::consts::PI;
+        let scale = (pi * (0.5 - t)).sin();
+        let inverse_scale = (pi * t).sin();
+        return [
+            first[0] * scale - first[1] * inverse_scale,
+            first[1] * scale + first[0] * inverse_scale,
+            first[2] * scale - first[3] * inverse_scale,
+            first[3] * scale + first[2] * inverse_scale,
+        ];
+    }
     let (w1, w2);
     if dot > LERP_DOT_MIN {
         w1 = 1.0 - t;
         w2 = t;
     } else {
-        // Both transcendentals run in f64 and come back down to f32, which is
-        // what `(float)Math.Acos` and `(float)Math.Sin` do. Measured against
-        // .NET over 200,000 inputs each: the two agree on every one, so the
-        // f64 route is the one that reproduces the pin.
+        // `sin` is f32 because `MathF.Sin` is: measured equal to Rust's
+        // `f32::sin` on 160,015 arguments and unequal to the f64 route's on
+        // 1,883. `acos` stays in f64, where both routes measured equal to
+        // `MathF.Acos` on 200,000 inputs.
         let theta = (f64::from(dot)).acos() as f32;
-        let sine = (f64::from(theta)).sin() as f32;
+        let sine = theta.sin();
         let reciprocal = 1.0 / sine;
-        w1 = (f64::from((1.0 - t) * theta)).sin() as f32 * reciprocal;
-        w2 = (f64::from(t * theta)).sin() as f32 * reciprocal;
+        w1 = ((1.0 - t) * theta).sin() * reciprocal;
+        w2 = (t * theta).sin() * reciprocal;
     }
     [
         w1 * first[0] + w2 * to[0],
@@ -1874,6 +1939,72 @@ mod tests {
         assert_eq!(two, [1.0, 0.0, 0.0, 0.0]);
     }
 
+    /// `Quaternion.Normalize`'s squared length is summed **pairwise**,
+    /// `(x²+y²)+(z²+w²)`, because the 1.2.9 assembly the pin loads takes its
+    /// `Sse41.IsSupported` path on any x86-64 host, where
+    /// `Sse41.DotProduct(v, v, 0xFF)` is a DPPS over all four lanes. The input is
+    /// the worked example and both answers are the pin's, measured from
+    /// `OpenMetaverse.Types` 1.2.9 on .NET 10.0.15 with `Sse41.IsSupported`
+    /// true: the normalised quaternion `(3f319a87, 3ef9d4e9, 3eb3b371,
+    /// becb225f)` and `Xrot` 168's `(3e8e0bb8, 3ecc0e9b, 3f5fca3a)`.
+    ///
+    /// The last two asserts are what make the test fail on the left-to-right sum
+    /// instead of merely agreeing with it: on this input the two associations
+    /// give different squared lengths, and `Xrot` answers
+    /// `(3e8e0bb0, 3ecc0e98, 3f5fca38)` from the left-to-right one. Both figures
+    /// were computed here as well as read from the pin, so neither rests on the
+    /// port. Over 20,000 generic quaternions the pin answered the pairwise sum on
+    /// every one and the left-to-right sum on 17,619.
+    #[test]
+    fn normalise_quat_sums_the_squares_pairwise_as_the_pin_does() {
+        let worked = [
+            f32::from_bits(0x3f2b_c682),
+            f32::from_bits(0x3ef1_a21e),
+            f32::from_bits(0x3ead_cdce),
+            f32::from_bits(0xbec4_77e0),
+        ];
+        let mut pairwise = worked;
+        normalize_quat(&mut pairwise);
+        assert_eq!(
+            pairwise.map(f32::to_bits),
+            [0x3f31_9a87, 0x3ef9_d4e9, 0x3eb3_b371, 0xbecb_225f],
+            "the pin's normalised quaternion"
+        );
+        assert_eq!(
+            x_rot(&worked).map(f32::to_bits),
+            [0x3e8e_0bb8, 0x3ecc_0e9b, 0x3f5f_ca3a],
+            "the pin's direction, which is what all four outputs carry"
+        );
+
+        // The input is one where the association matters. `Xrot` over the
+        // left-to-right quaternion answers `(3e8e0bb0, 3ecc0e98, 3f5fca38)`, one
+        // ulp off in three components; that figure is computed from the pin's own
+        // formula rather than from the port, and the two asserts above are what
+        // go red when the sum changes. `x_rot` normalises what it is given, so
+        // the gap is shown on the quaternion instead of by normalising twice.
+        let left_to_right = (worked[0] * worked[0] + worked[1] * worked[1] + worked[2] * worked[2])
+            + worked[3] * worked[3];
+        let paired = (worked[0] * worked[0] + worked[1] * worked[1])
+            + (worked[2] * worked[2] + worked[3] * worked[3]);
+        assert_ne!(
+            left_to_right.to_bits(),
+            paired.to_bits(),
+            "the worked example must separate the two sums"
+        );
+        let length = left_to_right.sqrt();
+        let other = [
+            worked[0] / length,
+            worked[1] / length,
+            worked[2] / length,
+            worked[3] / length,
+        ];
+        assert_ne!(
+            other.map(f32::to_bits),
+            pairwise.map(f32::to_bits),
+            "the two associations must reach the output"
+        );
+    }
+
     #[test]
     fn the_middle_lightnorm_arm_compares_in_a_double() {
         // `ViewerEnvironment.cs` 180 is `else if (v.Z > -0.12)` where `v.Z` is
@@ -1918,22 +2049,30 @@ mod tests {
         assert_eq!(east_angle, 0.0);
     }
 
-    /// The nine vectors the pin answered, recorded by the oracle in the
-    /// fixture's `slerp` section from OpenMetaverse's `Quaternion.Slerp` — the
-    /// call `ViewerEnvironment.cs` 692, 695, 717, 739, 760, 782 and 806 make —
-    /// against the OpenMetaverse.Types 1.2.9 the framework references, and
-    /// compared bit for bit. They cover the structure the measurements settled:
-    /// the blend, the lerp arm from both sides of `0.95`, a negative dot, the
-    /// antipode, and a `t` outside `[0, 1]` with no early out. The literals this
-    /// test carried before came from a scratch probe that is not committed —
-    /// the gap `docs/found/Q569b.md` records for the item's scratch harnesses —
-    /// and the fixture's nine `want` rows reproduce them bit for bit, so the
-    /// recording is now re-runnable from the committed oracle.
+    /// The ten vectors the pin answered, recorded by the oracle in the fixture's
+    /// `slerp` section from OpenMetaverse's `Quaternion.Slerp` — the call
+    /// `ViewerEnvironment.cs` 692, 695, 717, 739, 760, 782 and 806 make — against
+    /// the OpenMetaverse.Types 1.2.9 the framework references, and compared bit
+    /// for bit. They cover the structure the measurements settled: the blend, the
+    /// lerp arm from both sides of `0.95`, a negative dot, the antipode, a `t`
+    /// outside `[0, 1]` with no early out, the cancellation pair that showed the
+    /// `sin` route was wrong, and the NaN dot that reaches the pin's third arm.
+    ///
+    /// Every row is asserted against the pin's bits and none carries a
+    /// tolerance. The ninth did, while the port ran its `sin` in f64 and rounded
+    /// down: the recorded bound was 1, 0, 512 and 4 ulps, and the f32 route the
+    /// pin's `MathF.Sin` actually is reproduces it exactly, so the bound is gone
+    /// rather than kept at a number the implementation now meets inside. A bound
+    /// already met cannot fail, which is the shape `docs/found/Q569b.md` records
+    /// twice before. The literals this test carried before came from a scratch
+    /// probe that is not committed — the gap the same file records for the item's
+    /// scratch harnesses — and the fixture's `want` rows are the recording, so the
+    /// whole section is re-runnable from the committed oracle.
     #[test]
     fn the_recorded_slerp_vectors_come_out_bit_for_bit() {
         let dump = cell_fixture();
         let rows = dump["slerp"].as_array().expect("the slerp rows");
-        assert_eq!(rows.len(), 9, "the nine recorded vectors");
+        assert_eq!(rows.len(), 10, "the ten recorded vectors");
         for row in rows {
             let label = recorded_str(&row["label"], "the vector label");
             let from = recorded_vec4(&row["from"], "from");
@@ -1941,47 +2080,63 @@ mod tests {
             let t = f32::from_bits(recorded(&row["t"], "t"));
             let want = recorded_vec4(&row["want"], "want").map(f32::to_bits);
             let got = slerp(from, to, t).map(f32::to_bits);
-            if label == "the worst recorded cancellation row, 512 ulps" {
-                // The one row of the 9000 the measured formula does not
-                // reproduce, so the assertion cannot be the pin's bits and
-                // claiming otherwise would be false.
-                //
-                // What stands here is a bound measured against the reference,
-                // not a snapshot of the port: the four recorded distances are
-                // the ulp gaps the port and the pin had when the 9000 pairs were
-                // measured, and the assertion is that no component is further
-                // from the pin's recorded answer than it was. A change that
-                // widens the gap fails; a change that narrows it passes, which
-                // is the point — the previous form asserted the port's own four
-                // output bits and so failed on an improvement too, locking a
-                // known deviation in place instead of measuring it. The port's
-                // answer at the measurement was
-                // [bf217dac, 3f466dc5, 39b82400, 3d117fd0].
-                //
-                // The distances are recorded constants and are computed from
-                // nothing: they were measured once, so editing the fixture's
-                // `want` without editing these fails here. The two products are
-                // 0.135 whose difference is 3.5e-4, which is why one ulp of
-                // weight opens a 512-ulp gap in the Z component. Closing it
-                // needs the 9000-pair harness committed under `tools/`, which
-                // `docs/found/Q569b.md` names as the open item.
-                const PIN_ULPS: [u64; 4] = [1, 0, 512, 4];
-                for (index, ((mine, theirs), ulps)) in
-                    got.iter().zip(want.iter()).zip(PIN_ULPS).enumerate()
-                {
-                    let delta = (*mine as i64 - *theirs as i64).unsigned_abs();
-                    assert!(
-                        delta <= ulps,
-                        "{label}: component {index} is {delta} ulps from the pin, past the recorded {ulps}"
-                    );
-                }
-                continue;
-            }
             assert_eq!(
                 got, want,
                 "{label}: the pin's bits, recorded from OpenMetaverse.Types 1.2.9"
             );
         }
+    }
+
+    /// The pin's third arm, and the only way to reach it. `Slerp` 1.2.9 tests
+    /// `num + 1f > 0.05f` and, when that fails, answers a quaternion built from
+    /// the first operand and `t` alone — it never reads `to`. After the sign flip
+    /// the dot is never below zero, so a NaN component in either frame is the
+    /// only route there, and LLSD binary or XML carries one that `SkyData`
+    /// stores. The port that entered its slerp arm answered `acos(NaN)`: four
+    /// NaNs where the pin answers finite components, and `llGetSunRotation` and
+    /// the four directions differ from it.
+    ///
+    /// The fixture's tenth row is the recorded answer for one such pair; what
+    /// these asserts add is the two properties a single row cannot carry — that
+    /// the answer stays finite, and that the arm really ignores `to`.
+    #[test]
+    fn a_nan_dot_takes_the_pins_third_arm_and_never_reads_to() {
+        let from = [0.1f32, -0.2, 0.3, 1.0];
+        let mut to = [0.0f32, 0.0, 0.0, 1.0];
+        to[0] = f32::NAN;
+        let got = slerp(from, to, 0.25);
+        for (index, component) in got.iter().enumerate() {
+            assert!(
+                component.is_finite(),
+                "component {index} is {component}, where the pin answers a finite one"
+            );
+        }
+        // A NaN elsewhere in `to`, with different finite components, is the same
+        // dot and the same answer: the arm reads neither.
+        let mut elsewhere = [0.0f32, 5.0, 0.0, -7.5];
+        elsewhere[2] = f32::NAN;
+        assert_eq!(
+            slerp(from, elsewhere, 0.25),
+            got,
+            "the arm must ignore `to`"
+        );
+
+        // The constant the arm's two sines are multiplied by is the pin's
+        // `MathF.PI`, and the arm's arithmetic is float throughout: a double
+        // product rounded once answers 2,164 of 4,210 measured `t` values
+        // against the pin where this answers all of them.
+        assert_eq!(std::f32::consts::PI.to_bits(), 0x4049_0fdb);
+
+        // A finite dot never reaches the arm, which is the one arm that ignores
+        // `to`: with the same `from` and `t`, two different finite `to` must
+        // answer differently or the arm ran when it should not have.
+        let near = [0.0f32, 0.0, 0.707_106_8, 0.707_106_8];
+        let far = [0.0f32, 0.0, 1.0, 0.0];
+        assert_ne!(
+            slerp(from, near, 0.25),
+            slerp(from, far, 0.25),
+            "a finite dot must not take the arm"
+        );
     }
 
     /// `Utils.Clamp`, the twelve values that reach `FindSkies` 664. The two that
@@ -2956,8 +3111,11 @@ mod tests {
             cycle.apply_osd(&document).is_err(),
             "the frames dictionary is past the bound"
         );
-        // The 1,048,577th entry is the refusal: the bound's worth of water
-        // frames was built and stored before it, and it built nothing.
+        // The entry past [`MAX_CELL_ENTRIES`] is the refusal: the bound's worth
+        // of water frames was built and stored before it, and it built nothing.
+        // The comment named 1,048,577 while the bound was that, and went stale
+        // when the bound moved to the cheapest stored form; it names the
+        // constant now so it cannot.
         assert_eq!(
             cycle.water_frames.len(),
             MAX_CELL_ENTRIES,
@@ -3288,7 +3446,7 @@ mod tests {
         let pin = recorded_str(&dump["pin"], "the fixture pin");
         assert!(pin.starts_with("7dbaf74dd6"), "the fixture is at {pin}");
         let cases = dump["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 4);
+        assert_eq!(cases.len(), 5, "the four observation cases and the refusal");
 
         for case in cases {
             let name = recorded_str(&case["name"], "the case name");
@@ -3303,13 +3461,14 @@ mod tests {
 
             // The acceptance clause, first half: `ToOSDString` of the cell is
             // byte-identical to the pin's, for the fixed environment, the
-            // missing-frames cell and the WindLight array alike.
+            // missing-frames cell, the generic-frame cell and the WindLight array
+            // alike.
             let text = environment.to_osd_string();
             assert_eq!(text, want, "{name}: ToOSDString");
 
             // Then `FromOSDString` and `ToOSDString` again. The recording says
-            // the two texts differ for all three cases, and the reason is the
-            // pin's:
+            // the two texts differ for all four observation cases, and the reason
+            // is the pin's:
             // `ViewerSky.cs` 335 reads the second element of `absorption_config`
             // into `abscoef_a` again, so a cell carrying sky frames is not a
             // fixed point of its own text form. The test asserts the recorded
