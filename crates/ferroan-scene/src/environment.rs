@@ -220,6 +220,37 @@ fn osd_from_llsd(value: Llsd) -> Osd {
     }
 }
 
+/// The inverse of [`osd_from_llsd`], for the one place that needs it: a frame
+/// body of a parsed cell. `DayCycle` reads its frames through [`crate::sky`]
+/// and [`crate::water`], which take an [`Llsd`], while the cell itself stays an
+/// [`Osd`] because `Osd` carries a JSON integer past `i32` as [`Osd::Long`] and
+/// `Llsd` has no such variant.
+///
+/// The conversion loses only what [`osd_from_llsd`] already lost, and nothing
+/// the two frame ports read: a parsed uuid comes back as its hyphenated text,
+/// which `sky::osd_uuid` reads through `UUID.TryParse` to the same uuid, and a
+/// date or a binary comes back undefined, which is what the cell answered
+/// before. A [`Osd::Long`] inside a frame body becomes the wrapped [`Llsd::Integer`],
+/// the only integer `Llsd` holds; no cell the fixtures name carries one, and
+/// the cell's own scalars never pass through here.
+pub(crate) fn osd_to_llsd(value: &Osd) -> Llsd {
+    match value {
+        Osd::Undef => Llsd::Undef,
+        Osd::Bool(bit) => Llsd::Boolean(*bit),
+        Osd::Int(number) => Llsd::Integer(*number),
+        Osd::Long(number) => Llsd::Integer(*number as i32),
+        Osd::Real(number) => Llsd::Real(*number),
+        Osd::String(text) => Llsd::String(text.clone()),
+        Osd::Array(items) => Llsd::Array(items.iter().map(osd_to_llsd).collect()),
+        Osd::Map(entries) => Llsd::Map(
+            entries
+                .iter()
+                .map(|(key, item)| (key.clone(), osd_to_llsd(item)))
+                .collect(),
+        ),
+    }
+}
+
 fn json_document(text: &str) -> Result<Osd, ()> {
     // LitJSON reads whitespace and, with nothing left, returns a JsonData of
     // type None. DeserializeJson turns that into an undefined OSD, and
