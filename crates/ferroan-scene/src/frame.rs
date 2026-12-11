@@ -17524,6 +17524,57 @@ mod tests {
         );
     }
 
+    /// The pin's loop sends the overlay (1659-1660) before the child and
+    /// position branches, so a root over no parcel — the pin's `aland is
+    /// null` skip at 1669 — hears the overlay chunks and no
+    /// `ParcelProperties` element. The ghost stands outside the region at
+    /// (-56, 128), where `at_metres` answers nothing, as the owner-edit
+    /// test's ghost does.
+    #[tokio::test]
+    async fn a_root_over_no_parcel_hears_the_overlay_but_no_parcel_element() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let owner = default_parcel_owner();
+        let ghost = Uuid::from_u128(36);
+        let (_owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (ghost_feed, _) = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let sound = crate::parcels::edit::flags::SOUND_LOCAL;
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        // A SoundLocal toggle answers needOverlay (713-717): the edit whose
+        // overlay the pin's 1659-1660 resends inside the walk.
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args: echo_args(&current, current.flags ^ sound),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            chunk_sequences(&overlays(&ghost_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the root over no parcel"
+        );
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(
+            count(ghost),
+            0,
+            "the root over no parcel hears no ParcelProperties element"
+        );
+        assert_eq!(count(owner), 1, "the editor hears one send");
+    }
+
     /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
     /// LandOptions gate, the one stored field, and no send. An estate manager
     /// is refused — the gate drops the allow-manager argument (TB233) — and
