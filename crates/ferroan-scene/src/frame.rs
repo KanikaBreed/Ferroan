@@ -17872,6 +17872,264 @@ mod tests {
         );
     }
 
+    /// The group-owned parcel's member edit rides the production membership
+    /// wiring: `login_groups` answers `EditContext::memberships`
+    /// (LandObject.cs's `IsMemberOf`, 745-746, is key presence), and the
+    /// fixture replay builds its own closure, so this is the only test that
+    /// drives the frame's map into the edit. A member holding
+    /// `LandChangeIdentity` stores the name on the fixture's group-owned East
+    /// parcel; a stranger whose viewer holds no membership stores nothing.
+    #[tokio::test]
+    async fn a_group_member_edits_the_group_owned_parcel_and_a_stranger_does_not() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let east = parcels.at_metres(10.0, 2.0).unwrap();
+        let east_id = east.local_id;
+        assert!(east.group_owned, "the fixture's East parcel is group-owned");
+        let group = east.group;
+        let member = Uuid::from_u128(61);
+        let stranger = Uuid::from_u128(62);
+        let _ = open_viewer_flags(&mut scene, member, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, member, [10.0, 2.0, 25.0]);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_CHANGE_IDENTITY);
+        apply(
+            Inbound::DeleteRights {
+                agent: member,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Renamed by the role".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: member,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.name, "Renamed by the role",
+            "the member's identity edit stores"
+        );
+        assert!(stored.group_owned, "the parcel stays group-owned");
+
+        // The stranger's viewer holds no membership: every gate refuses and
+        // nothing stores, the name stays the member's.
+        let mut args = echo_args(&stored, stored.flags);
+        args.name = "The stranger's attempt".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: stranger,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.name, "Renamed by the role",
+            "the stranger's edit stores nothing"
+        );
+    }
+
+    /// The group rule's member half (LandObject.cs 583-588) on the production
+    /// path: the owner sends a group the login membership map holds and the
+    /// stored group moves to it; a group the map does not hold stays out. The
+    /// replay drives `is_member_of` through its own closure — this is the
+    /// frame's `login_groups` wiring into `EditContext::memberships`.
+    #[tokio::test]
+    async fn the_group_rule_reads_the_login_groups_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let held = Uuid::from_u128(0x51);
+        let absent = Uuid::from_u128(0x52);
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        apply(
+            Inbound::DeleteRights {
+                agent: owner,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            !current.group_owned,
+            "the rule sits inside the !group_owned guard"
+        );
+        assert_ne!(current.group, held);
+
+        let mut args = echo_args(&current, current.flags);
+        args.group = held;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.group, held,
+            "a group the login map holds is admitted (586-588)"
+        );
+
+        // A group the map does not hold is none of the four the rule admits.
+        let mut args = echo_args(&stored, stored.flags);
+        args.group = absent;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.group, held,
+            "a group the login map does not hold stays out"
+        );
+    }
+
+    /// The `estate_staff` term of `can_resell` (LandObject.cs 738-743) on the
+    /// production path, with the region's resell flag off: the estate owner
+    /// stores the sale fields, so does a listed manager, and a non-staff
+    /// editor is refused. The wiring test moves the estate off the parcel
+    /// owner so its refusal reads the flag alone, and the clean-time test's
+    /// manager is refused at the edit gate first — nothing else ever makes
+    /// the term decide anything.
+    #[tokio::test]
+    async fn the_estate_staff_term_of_the_sale_gate_stores_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: false,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let stored_of = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let send_sale = |scene: &mut Scene, price: i32| {
+            let current = stored_of(scene);
+            let mut args = echo_args(&current, current.flags);
+            args.sale_price = price;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                scene,
+            );
+        };
+
+        // The estate the region installed makes the parcel's owner its owner,
+        // so the staff term is already true for this editor.
+        let base = stored_of(&scene).sale_price;
+        let first = base.wrapping_add(100);
+        send_sale(&mut scene, first);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            first,
+            "the estate owner stores the sale with resell off"
+        );
+
+        // A listed manager rather than the owner: the managers term decides.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), vec![owner], false);
+        let second = first.wrapping_add(100);
+        send_sale(&mut scene, second);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a listed manager stores the sale with resell off"
+        );
+
+        // The control: the estate off everyone, resell off, the refusal.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        send_sale(&mut scene, second.wrapping_add(100));
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a non-staff editor is refused with resell off"
+        );
+    }
+
     /// Arrival uses the same text bound as a request and a walk (D127).
     #[tokio::test]
     async fn an_oversized_arrival_is_refused() {
