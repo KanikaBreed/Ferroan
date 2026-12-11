@@ -325,6 +325,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
        cargo xtask groups cross postgres
+       cargo xtask groups membership-generate|membership-verify
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -677,6 +678,8 @@ fn main() -> ExitCode {
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
+        ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
+        ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
