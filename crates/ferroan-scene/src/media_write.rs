@@ -1760,6 +1760,24 @@ mod tests {
         assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://allowed.example/path/deep"));
     }
 
+    /// The pin compares the schemeless `Authority + AbsolutePath` (618–620)
+    /// against the entry as written, so an entry that carries its own scheme
+    /// matches nothing — the recorded row
+    /// `whitelist-scheme-entry-matches-nothing` is the same refusal one
+    /// level up.
+    #[test]
+    fn a_scheme_prefixed_whitelist_entry_matches_nothing() {
+        let mut part = media_part();
+        part.shape.media_entries = Some(vec![Some(MediaFace {
+            whitelist_enable: true,
+            whitelist: whitelist(&["https://allowed.example/path"]),
+            perms_interact: 4,
+            ..face()
+        })]);
+        let run = run_navigate(&mut part, 0, "https://allowed.example/path/deep", &gates(true, true, true), Uuid::nil());
+        assert_eq!(run.outcome, Err(MediaError::Whitelist));
+    }
+
     #[test]
     fn the_enabled_whitelist_with_a_null_list_matches_nothing() {
         let mut part = media_part();
