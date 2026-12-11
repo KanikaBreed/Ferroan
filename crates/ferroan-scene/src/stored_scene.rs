@@ -3472,13 +3472,22 @@ impl StoredScene {
     /// of the seated point for every root, and the byte is what an unseated
     /// root reads back.
     ///
+    /// Both halves then rebuild the group's cached update blocks with the live
+    /// fact ([`Self::revise_attachment_blocks`]): the permission word every
+    /// part's block carries comes from `IsAttachment` (`PermissionsModule.cs`
+    /// 961 and 1014 return 0 for a worn group that is not the viewer's), and a
+    /// runtime root's `State` byte changed with the seat, so the next full
+    /// update — which the pin schedules at `AttachToAgent` 1175, and P2.13c's
+    /// attach path schedules here — must not carry the world prim's word or
+    /// the old byte.
+    ///
     /// The attach's other field writes are **not** this part's: the parent,
     /// `AttachedPos`, the group position, `AttachedAvatar` and the experience id
-    /// are `AttachToAgent`'s (`AttachmentsModule.cs` 1144–1150, P2.13c), and
-    /// `LastAttachPoint` is the *detach's* save (863), read by the attach
-    /// point-resolution chain at 637–668 (P2.13c/d). An admitted root is
-    /// immutable here, so the registry and the presence list carry the fact and
-    /// the pose lands with P2.13c.
+    /// are `AttachToAgent`'s (`AttachmentsModule.cs` 1144–1150, P2.13c), the
+    /// full-update schedule is 1175's, and `LastAttachPoint` is the *detach's*
+    /// save (863), read by the attach point-resolution chain at 637–668
+    /// (P2.13c/d). An admitted root is immutable here, so the registry and the
+    /// presence list carry the fact and the pose lands with P2.13c.
     ///
     /// `Scene::add_attachment` is the one caller, and the bound is one id,
     /// `region.attachments` (38 per presence); P2.13c adds the refusal. A
@@ -3495,11 +3504,16 @@ impl StoredScene {
     /// [`Self::clear_attachment`]. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_attachment(&self, root: u32, point: u8) {
-        let mut runtime = self.runtime();
-        runtime.attachments.insert(root, point);
-        if let Some(prim) = runtime.parts.get_mut(&root) {
-            prim.part.shape.state = point;
+        {
+            let mut runtime = self.runtime();
+            runtime.attachments.insert(root, point);
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part.shape.state = point;
+            }
         }
+        // The guard above is dropped first: the rebuild reads views and the
+        // fact through locks that are not reentrant (Q571a).
+        self.revise_attachment_blocks(root);
     }
 
     /// Lift an attachment mark and undo the point byte [`Self::set_attachment`]
@@ -3508,13 +3522,74 @@ impl StoredScene {
     /// parcel and `AttachedPos` halves of a detach are P2.13d's, and
     /// `ClearPartAttachmentData` zeroes every part's state byte where this
     /// zeroes only the root's, matching what `set_attachment` wrote. The
-    /// registry is the group-side half of `ScenePresence.m_attachments`. (Q571a)
+    /// registry is the group-side half of `ScenePresence.m_attachments`, and
+    /// the lift rebuilds the group's cached blocks the way the seat does, so
+    /// the next full update carries the world prim's permission word and the
+    /// zeroed byte again. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn clear_attachment(&self, root: u32) {
-        let mut runtime = self.runtime();
-        runtime.attachments.remove(&root);
-        if let Some(prim) = runtime.parts.get_mut(&root) {
-            prim.part.shape.state = 0;
+        {
+            let mut runtime = self.runtime();
+            runtime.attachments.remove(&root);
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part.shape.state = 0;
+            }
+        }
+        self.revise_attachment_blocks(root);
+    }
+
+    /// Rebuild every part of `root`'s group cached update block with the live
+    /// attachment fact, the way [`Self::rewrite_attach_state`] does after the
+    /// backup's state rewrite: a runtime part is revised in place, an admitted
+    /// part takes a posed entry carrying the revised block, exactly as
+    /// `store_edit`'s stored branch does, and a part without a view — hidden
+    /// or removed — is left alone because no update can leave for it. The
+    /// fact is re-read from the registry at this point, not carried from the
+    /// caller, as every other revise site reads it (Q571a).
+    fn revise_attachment_blocks(&self, root: u32) {
+        let Some(ids) = self.group_local_ids(root) else {
+            return;
+        };
+        // `view` takes the runtime lock, which is not reentrant, so every
+        // part is collected before any write-back takes it.
+        let mut views: Vec<(u32, PartView)> = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(view) = self.view(*id) {
+                views.push((*id, view));
+            }
+        }
+        // The group's root leads the list; when it has no view the group is
+        // hidden or gone, and there is no root to fold the linkset around.
+        let Some(&(root_local, _)) = views.first() else {
+            return;
+        };
+        if root_local != ids[0] {
+            return;
+        }
+        let parts: Vec<ObjectPart> = views.iter().map(|(_, view)| (*view.part).clone()).collect();
+        let Some((root_part, children)) = parts.split_first() else {
+            return;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let attachment = self.is_attachment(root_local);
+        for (id, view) in views {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise(&view.part, &linkset, root_local, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&id) {
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&id) {
+                runtime.posed.insert(
+                    id,
+                    PosedPart {
+                        part: Arc::clone(&view.part),
+                        update: revised,
+                    },
+                );
+            }
         }
     }
 
@@ -4447,6 +4522,79 @@ mod flag_tests {
             stored.attachment_point(stored_id),
             7,
             "an unseated root still reads its stored byte"
+        );
+    }
+
+    /// Reader 8's word must be the seated word in the block the writer sends,
+    /// not only in the builder (Q571a, the review's second finding: the flip
+    /// was tested at `client_flags.rs`'s builder, never through the writer).
+    /// At the pin `GetObjectPermissions` returns 0 for a worn group that is
+    /// not the viewer's, before any friend, group or everyone path
+    /// (`PermissionsModule.cs` 961 and 1014), while an unseated friend gets
+    /// the owner's word (969–970). `owned_linkset`'s owner grants everything,
+    /// so the friend's word discriminates: unseated it carries the owner's
+    /// grant bits, seated it carries none of them — the everyone TRANSFER bit
+    /// is not an owner grant and stays — and the lift restores the word
+    /// exactly. A seat that revises nothing leaves the friend's word in both
+    /// cached blocks and the seated legs go red.
+    #[test]
+    fn seating_rebuilds_the_permission_word_the_full_update_sends() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+
+        // The word bits `client_flags.rs` 62–70 holds privately: the owner
+        // grants the friend path returns unseated and the pin zeroes for a
+        // worn group. `TRANSFER` is deliberately absent — the everyone mask
+        // carries it seated and unseated alike.
+        const MODIFY: u32 = 0x4;
+        const COPY: u32 = 0x8;
+        const YOU_OWNER: u32 = 0x20;
+        const MOVE: u32 = 0x100;
+        const OWNER_GRANTS: u32 = MODIFY | COPY | YOU_OWNER | MOVE | 0x1000_0000;
+
+        let (scene, root_id, child_id) = owned_linkset();
+        let friend = ViewerPermissions {
+            agent: uuid::Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: Some(uuid::Uuid::from_u128(0x210)),
+            membership: None,
+        };
+        let word = |id: u32| {
+            let view = scene.view(id).expect("view");
+            view.update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .viewer_update_flags(friend)
+        };
+
+        // Control: the unseated friend gets the owner's word, root and child.
+        let unseated = word(root_id);
+        assert_eq!(
+            unseated & OWNER_GRANTS,
+            OWNER_GRANTS,
+            "the friend path returns the owner's word while unseated"
+        );
+        assert_eq!(word(child_id) & OWNER_GRANTS, OWNER_GRANTS);
+
+        scene.set_attachment(root_id, 4);
+        assert_eq!(
+            word(root_id) & OWNER_GRANTS,
+            0,
+            "a worn group is not the viewer's to edit (PermissionsModule.cs 961)"
+        );
+        assert_eq!(
+            word(child_id) & OWNER_GRANTS,
+            0,
+            "the member's block is rebuilt with the group's fact"
+        );
+
+        scene.clear_attachment(root_id);
+        assert_eq!(word(root_id), unseated, "the lift restores the word");
+        assert_eq!(
+            word(child_id) & OWNER_GRANTS,
+            OWNER_GRANTS,
+            "the member's word is back"
         );
     }
 
@@ -6474,6 +6622,92 @@ mod link_runtime_tests {
             scene.view(root_id).expect("root").part.shape.state,
             0,
             "the lift undoes the byte the setter wrote"
+        );
+    }
+
+    /// The writer's full update carries the cached block, so the seat and the
+    /// lift must rebuild it with the live fact (Q571a, the review's second
+    /// finding). The pin schedules a group update right after the seat
+    /// (`AttachmentsModule.cs` 1175) and its full update reads the live part
+    /// whose `Shape.State` 1146 just wrote; Ferroan's full update reads the
+    /// cache, so `set_attachment` and `clear_attachment` revise it. Driven
+    /// through the real dequeue — the block `ViewerUpdate::Full` carries —
+    /// because a seat that revises nothing leaves the pre-seat state byte in
+    /// the block the next full update sends, and the seated leg here reads 0
+    /// instead of 4.
+    #[test]
+    fn seating_rebuilds_the_block_the_full_update_sends() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+        use crate::terse::{AvatarBoard, ViewerFeed, ViewerUpdate};
+
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        let scene = Arc::new(scene);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([0.0, 0.0, 0.0], 16.0);
+        let viewer = ViewerPermissions {
+            agent: Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: None,
+            membership: None,
+        };
+
+        // Control: the block the commit left carries the admitted state byte.
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the unseated block carries the world prim's byte"
+        );
+
+        // Seated: the byte the writer sends is the seated point.
+        scene.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            4,
+            "the writer's block follows the seat"
+        );
+
+        // Lifted: the world prim's byte is back.
+        scene.clear_attachment(root_id);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the lift restores the world prim's byte"
         );
     }
 
