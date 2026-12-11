@@ -90,17 +90,22 @@ static class GroupsServiceCases
         // a whole connection string, for a run against a database prepared
         // elsewhere, and an override names no file to remove.
         var copies = new List<string>();
-        string ado = Connection(
-            Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
-            Path.Combine(directory, "..", "db", "sqlite", "os_groups_Store.db"),
-            copies);
-        string userAdo = Connection(
-            Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
-            Path.Combine(directory, "..", "db", "sqlite", "GridUserStore.db"),
-            copies);
-
+        // Both connections are opened inside the `try`: `Connection`
+        // records a copy's path and then copies it, and throws when the
+        // fixture is missing or the copy fails, so a throw from the second
+        // call would leave the first call's copy in `$TMPDIR` with no
+        // cleanup entered to remove it.
         try
         {
+            string ado = Connection(
+                Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
+                Path.Combine(directory, "..", "db", "sqlite", "os_groups_Store.db"),
+                copies);
+            string userAdo = Connection(
+                Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
+                Path.Combine(directory, "..", "db", "sqlite", "GridUserStore.db"),
+                copies);
+
             var groups = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
             var users = new OpenSim.Data.SQLite.SQLiteGridUserData(userAdo, userRealm);
             WriteSeed(groups, users, seed);
@@ -149,17 +154,22 @@ static class GroupsServiceCases
         // As in Run: the copies are removed whether the bodies match or not,
         // and a mismatch throws out of the loop below.
         var copies = new List<string>();
-        string ado = Connection(
-            Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
-            Path.Combine(fixture, "..", "db", "sqlite", "os_groups_Store.db"),
-            copies);
-        string userAdo = Connection(
-            Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
-            Path.Combine(fixture, "..", "db", "sqlite", "GridUserStore.db"),
-            copies);
-
+        // Both connections are opened inside the `try`: `Connection`
+        // records a copy's path and then copies it, and throws when the
+        // fixture is missing or the copy fails, so a throw from the second
+        // call would leave the first call's copy in `$TMPDIR` with no
+        // cleanup entered to remove it.
         try
         {
+            string ado = Connection(
+                Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
+                Path.Combine(fixture, "..", "db", "sqlite", "os_groups_Store.db"),
+                copies);
+            string userAdo = Connection(
+                Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
+                Path.Combine(fixture, "..", "db", "sqlite", "GridUserStore.db"),
+                copies);
+
             // The constructor runs the os_groups_Store migration, which on the
             // committed fixture is a no-op. The seed lands after it and the
             // version must still read 2 on either side, so a column seed.sql
