@@ -38,7 +38,11 @@
 //! even `--merge=` set it, because the delegate tests the value for null, and
 //! a trailing `-` clears it as `NDesk.Options` does for every registered
 //! option. An unregistered character in a short bundle is an `OptionException`
-//! that leaves the handler; an unknown long option stays positional. This
+//! that leaves the handler; an unknown long option stays positional. The
+//! bundle walk covers the whole remainder after the prefix, separator and
+//! inline value included, as NDesk's `ParseBundledValue(f, n + s + v, c)`
+//! does, so `-mm=1` walks `mm=1` and its `=` is the unregistered character
+//! (`-m=1` never reaches the walk: the registered name matches first). This
 //! does not open the archive.
 
 /// `DEFAULT_INV_BACKUP_FILENAME`, used when the line names no archive.
@@ -109,7 +113,7 @@ pub fn parse_load_iar(args: &[&str]) -> LoadIarParse {
             continue;
         }
         if parts.flag == "-" {
-            match bundle(&parts.name, &mut merge) {
+            match bundle(&parts.rest, &mut merge) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(message) => return LoadIarParse::Option { message },
@@ -137,6 +141,10 @@ pub fn parse_load_iar(args: &[&str]) -> LoadIarParse {
 struct Parts {
     flag: &'static str,
     name: String,
+    /// The whole remainder after the flag prefix, separator and inline value
+    /// included. NDesk's `Parse` walks `string.Concat(n + s + v)` as the
+    /// bundle, so the bundle scan reads this, not the cut name.
+    rest: String,
 }
 
 fn option_parts(argument: &str) -> Option<Parts> {
@@ -158,11 +166,15 @@ fn option_parts(argument: &str) -> Option<Parts> {
     Some(Parts {
         flag,
         name: name.to_owned(),
+        rest: rest.to_owned(),
     })
 }
 
 /// `Ok(false)` means the token is not a bundle. The first unregistered
-/// character after a registered short flag is the bundle error.
+/// character after a registered short flag is the bundle error. The body is
+/// the token's whole remainder: for `-mm=1` NDesk walks `mm=1`, whose `=` is
+/// unregistered, while `-m=1` never reaches here because the registered name
+/// matches first.
 fn bundle(body: &str, merge: &mut bool) -> Result<bool, String> {
     let Some(first) = body.chars().next() else {
         return Ok(false);
@@ -242,6 +254,7 @@ mod tests {
             ["load", "iar", "--merge=1", "First", "Last", "inv", "pw"],
             ["load", "iar", "--merge=", "First", "Last", "inv", "pw"],
             ["load", "iar", "-m=1", "First", "Last", "inv", "pw"],
+            ["load", "iar", "-m:1", "First", "Last", "inv", "pw"],
             ["load", "iar", "--merge+", "First", "Last", "inv", "pw"],
             ["load", "iar", "-m+", "First", "Last", "inv", "pw"],
             ["load", "iar", "-mm", "First", "Last", "inv", "pw"],
@@ -288,6 +301,42 @@ mod tests {
                 assert_eq!(message, "Cannot bundle unregistered option '-1'.");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The bundle walk covers the separator and the value, as NDesk's
+    /// `ParseBundledValue(f, n + s + v, c)` does: `-mm=1` walks `mm=1` and
+    /// the `=` is the unregistered character, so the pin raises the
+    /// exception and loads nothing while a name-only walk would set merge
+    /// and run a merge load. Each message is the pin's own, probed against
+    /// its `Library/NDesk.Options.dll` with the handler's option set.
+    #[test]
+    fn a_separator_in_a_short_bundle_is_the_unregistered_character() {
+        for (token, message) in [
+            ("-mm=1", "Cannot bundle unregistered option '-='."),
+            ("-mm:x", "Cannot bundle unregistered option '-:'."),
+            ("-mm=", "Cannot bundle unregistered option '-='."),
+            ("-mm:", "Cannot bundle unregistered option '-:'."),
+            ("-mm:x=1", "Cannot bundle unregistered option '-:'."),
+            ("-mm+", "Cannot bundle unregistered option '-+'."),
+        ] {
+            let line = ["load", "iar", token, "First", "Last", "inv", "pw"];
+            match parse(&line) {
+                LoadIarParse::Option { message: got } => {
+                    assert_eq!(got, message, "{token}");
+                }
+                other => panic!("expected the option exception for {token}, got {other:?}"),
+            }
+        }
+        // The registered name matches before the walk, so these set merge
+        // exactly as the probe answered: `-m=1` and `-m:1` merge, and the
+        // separator-bearing long forms were already registered forms.
+        for token in ["-m=1", "-m:1", "-merge=1", "--merge+=1"] {
+            let line = ["load", "iar", token, "First", "Last", "inv", "pw"];
+            match parse(&line) {
+                LoadIarParse::Ready(command) => assert!(command.merge, "{token}"),
+                other => panic!("expected ready for {token}, got {other:?}"),
+            }
         }
     }
 

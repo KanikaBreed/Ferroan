@@ -9363,6 +9363,120 @@
         "stores": [],
         "refuse_items": []
       }
+    },
+    {
+      "name": "merge-bundle-equals",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-mm=1",
+        "Percy",
+        "Shelley",
+        "",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003e0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003e0000",
+            "owner": "00000000-0000-4000-8000-0000003e0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [],
+        "option_exception": "Cannot bundle unregistered option \u0027-=\u0027.",
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003e0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "merge-bundle-colon",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-mm:x",
+        "Percy",
+        "Shelley",
+        "",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003f0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003f0000",
+            "owner": "00000000-0000-4000-8000-0000003f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [],
+        "option_exception": "Cannot bundle unregistered option \u0027-:\u0027.",
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
     }
   ]
 }

@@ -2180,6 +2180,35 @@ static class CaseList
             });
         }
 
+        // 63–64. The bundle walk covers the separator and the inline value:
+        // NDesk's Parse calls ParseBundledValue(f, n + s + v), so `-mm=1`
+        // walks `mm=1` and the `=` is the unregistered character, and
+        // `-mm:x` walks `mm:x` and its `:` is. Both leave the handler as
+        // OptionException and load nothing. `-m=1` merges because the
+        // registered name matches before the walk; case 46 pins that form
+        // and the port's unit tests pin `-m:1`. These two are the lines a
+        // name-only walk would wrongly accept as a merge load.
+        foreach ((string[] command, string name) in new (string[], string)[]
+        {
+            (["load", "iar", "-mm=1", "Percy", "Shelley", "", Pw], "merge-bundle-equals"),
+            (["load", "iar", "-mm:x", "Percy", "Shelley", "", Pw], "merge-bundle-colon"),
+        })
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            cases.Add(new CaseSpec
+            {
+                Name = name,
+                User = user,
+                PartB = false,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = command,
+                BuildArchive = (_, _) => Array.Empty<byte>(),
+            });
+        }
+
         return cases;
     }
 
