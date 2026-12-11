@@ -1068,62 +1068,74 @@ fn the_recorded_pattern_throws_are_the_pins() {
 
 /// Find, list and count answer the same keys for the same pattern.
 ///
-/// The row's claim is about the three methods agreeing, so the recording is read
-/// across steps rather than within one: for every pattern a case both finds and
-/// counts, the number of keys `find_keys` answers for the whole list is the
-/// number `count_matches` answers. A count that walked the values, or a find
-/// that stopped at the first match, or one that matched the whole key against
-/// the pattern instead of a substring, would disagree here.
+/// The row's claim is about the three methods agreeing, so this replays every
+/// case through a real [`LinksetStore`] instead of reading the recording across
+/// itself: at each whole-list `find` step, the store's own answer is counted and
+/// compared with the store's own [`LinksetStore::count_matches`] for the same
+/// pattern at the same state. A count that walked the values, or a find that
+/// stopped at the first match, or one that matched the whole key against the
+/// pattern instead of a substring, would disagree here — and so would a store
+/// whose find and count disagree with each other while each still answered its
+/// own recorded steps correctly, which is what comparing the recording with
+/// itself would have missed.
+///
+/// Thirteen pairs the recording holds: six in `find-and-list`, five in
+/// `find-window`, one in `pattern-on-empty-store` and one in `clear`. The three
+/// whole-list steps whose pattern the runtime refuses are skipped, because
+/// neither method answers them, and the bound below fails if fewer pairs than
+/// that are found — so a store that refused a pattern the pin answered, or one
+/// that answered no keys where the recording lists some, drops below it too.
 #[test]
 fn find_and_count_agree_on_the_same_pattern() {
     let fixture = fixture();
     let mut pairs = 0usize;
     for case in cases(&fixture) {
         let name = text(case, "name");
-        let mut found: Vec<(String, usize)> = Vec::new();
-        let mut counted: Vec<(String, i64)> = Vec::new();
+        let mut store = LinksetStore::new();
         for (step, recorded) in case["steps"]
             .as_array()
             .unwrap()
             .iter()
             .zip(case["log"].as_array().unwrap())
         {
-            match text(step, "op") {
-                // A whole-list find: `start` at or below zero skips nothing and
-                // a `count` below 1 means every match (210–211).
-                "find" if recorded["error"].is_null() => {
-                    if signed(step, "start") <= 0 && signed(step, "count") < 1 {
-                        let keys = recorded["keys"]
-                            .as_array()
-                            .unwrap_or_else(|| panic!("case {name}: a find answers no keys"));
-                        found.push((text(step, "pattern").to_owned(), keys.len()));
-                    }
-                }
-                "count-matches" if recorded["error"].is_null() => {
-                    counted.push((
-                        text(step, "pattern").to_owned(),
-                        recorded["count"]
-                            .as_i64()
-                            .unwrap_or_else(|| panic!("case {name}: a count answers no number")),
-                    ));
-                }
-                _ => {}
-            }
-        }
-        for (pattern, len) in &found {
-            let Some((_, count)) = counted.iter().find(|(other, _)| other == pattern) else {
+            let answer = replay(&mut store, step);
+            // A whole-list find: `start` at or below zero skips nothing and a
+            // `count` below 1 means every match (210–211). The `&&` chain keeps
+            // `signed` off the steps that carry no window, which is most of them.
+            let whole_list = text(step, "op") == "find"
+                && recorded["error"].is_null()
+                && signed(step, "start") <= 0
+                && signed(step, "count") < 1;
+            if !whole_list {
                 continue;
+            }
+            let pattern = text(step, "pattern").to_owned();
+            let keys = match answer["keys"].as_array() {
+                Some(keys) => keys,
+                None => {
+                    panic!(
+                        "case {name}: the store's find of {pattern:?} answered no keys: {answer}"
+                    )
+                }
+            };
+            let counted = match store.count_matches(&pattern) {
+                Ok(counted) => counted,
+                Err(error) => panic!(
+                    "case {name}: the store refused {pattern:?}, which the recording answers: {error}"
+                ),
             };
             pairs += 1;
             assert_eq!(
-                *count as usize, *len,
-                "case {name}: pattern {pattern:?} found {len} keys and counted {count}"
+                counted as usize,
+                keys.len(),
+                "case {name}: pattern {pattern:?} found {} keys and counted {counted}",
+                keys.len()
             );
         }
     }
     assert!(
-        pairs >= 6,
-        "the recording pairs {pairs} pattern between find and count, too few"
+        pairs >= 13,
+        "the recording pairs {pairs} find against a count, too few"
     );
 }
 
@@ -1600,4 +1612,66 @@ fn a_pattern_past_the_bound_stops_the_call_and_reports_the_id() {
     assert!(store.count_matches("(a+)+b").is_err());
     assert!(store.multi_delete("(a+)+b", "").is_err());
     assert_eq!(store.keys().collect::<Vec<_>>(), [key.as_str()]);
+}
+
+/// A bound that stops a `multi_delete` part way leaves the deletions it already
+/// made in place, which the pin cannot do and no recording can show:
+/// `LinksetData.cs` 280 builds its `Regex` with no match timeout, so the pin
+/// deletes every key it matches and then answers.
+///
+/// `super::PATTERN_BOUND` is Ferroan's own, and `docs/found/Q601.md` and the
+/// `docs/LIMITS.md` row record what follows. The first alternative of
+/// `^aaa$|(a+)+b` matches `aaa` at once and deletes it; the second backtracks
+/// over a run of forty `a`s and stops the call; and the caller is handed the
+/// timeout instead of the `MultiDelete` that would have named what went and what
+/// stayed. The store keeps the first deletion and gives its cost back, so the
+/// account moves with a call that answered nothing.
+///
+/// Both alternatives are anchored because `Regex.IsMatch` is a search and not a
+/// full match: an unanchored `aaa` matches inside the run of forty `a`s too, so
+/// `(aaa)|(a+)+b` deletes both keys in microseconds and never reaches the
+/// backtracking this test is about. That first shape was tried and answered
+/// `deleted: 2`, which is the measurement the anchoring comes from.
+///
+/// This is also the many-key case the bound's own comment names. One
+/// `MatchClock` serves the whole call, so the second key is matched against the
+/// deadline the first one started rather than against a fresh one: a store of
+/// many keys does not multiply the bound.
+#[test]
+fn a_bound_that_stops_a_multi_delete_part_way_leaves_the_earlier_deletion() {
+    let mut store = LinksetStore::new();
+    let slow = "a".repeat(40);
+    // Ordinal order puts `aaa` before a longer run of the same letter, so the
+    // call reaches the key it matches and deletes it before the key that
+    // backtracks. A store that walked its keys in another order, or a bound that
+    // fired on the first key, would leave both here or delete neither.
+    assert_eq!(store.add_or_update_key("aaa", "v", ""), code::OK);
+    assert_eq!(store.add_or_update_key(&slow, "v", ""), code::OK);
+    // 4 and 41 bytes: the key and the value, and an empty stored password
+    // charges nothing, which is the recording's `cost` case rule.
+    assert_eq!(store.bytes_used(), 45);
+
+    let started = std::time::Instant::now();
+    let error = store
+        .multi_delete("^aaa$|(a+)+b", "")
+        .expect_err("the bound must stop the second key, as the pin cannot");
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(&error, MatchError::Timeout { message } if message.starts_with("The Regex engine has timed out")),
+        "{error:?} is not a timeout"
+    );
+    assert!(
+        elapsed.as_millis() >= 200,
+        "the call returned in {elapsed:?}, which is inside the 250 ms bound"
+    );
+    assert_eq!(
+        store.keys().collect::<Vec<_>>(),
+        [slow.as_str()],
+        "the key the pattern matched must be gone and the one that stopped the call must stay"
+    );
+    assert_eq!(
+        store.bytes_used(),
+        41,
+        "the deleted key's 4 bytes must come out of the account"
+    );
 }
