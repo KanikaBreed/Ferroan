@@ -7261,16 +7261,7 @@ impl Scene {
                         // packets. The sale and the object stay as they are.
                         continue;
                     }
-                    self.enqueue_buy_contents(
-                        agent,
-                        category,
-                        crate::buy::ContentsSnapshot {
-                            root: root_part.local_id,
-                            name: root_part.name.clone(),
-                            owner: root_part.owner_id,
-                            items: root_part.items.clone(),
-                        },
-                    );
+                    self.enqueue_buy_contents(agent, category, root);
                 }
                 // `default: return false` (270–271): a sale type the switch
                 // does not name buys nothing. The module's checks above admit
@@ -7320,18 +7311,21 @@ impl Scene {
         self.send_buy_job(slot, job);
     }
 
-    /// The job half of the contents branch: reserve the slot and send the
-    /// root's task-item snapshot as one job. The sale and the object stay as
+    /// The job half of the contents branch: reserve the slot, snapshot the
+    /// root's task items and send one job. The sale and the object stay as
     /// they are — the branch resets no sale and transfers nothing (242–268) —
     /// and the prim-side removals ride with the worker. A refused send leaves
     /// the object alone; the slot frees on the return.
-    fn enqueue_buy_contents(
-        &self,
-        buyer: Uuid,
-        category: Uuid,
-        snapshot: crate::buy::ContentsSnapshot,
-    ) {
+    fn enqueue_buy_contents(&self, buyer: Uuid, category: Uuid, root: u32) {
+        // The slot is reserved before the items are copied: a full queue
+        // refuses here, so a refused caller allocates nothing.
         let Some(slot) = BuySlot::take(&self.buy_waiting) else {
+            return;
+        };
+        let Some((root_part, _)) = self.objects.buy_parts(root) else {
+            // The vanished-root case the gates above answered; unreachable
+            // today, both reads run on this thread with nothing between
+            // them. The slot drops and frees on the return.
             return;
         };
         let job = crate::buy::BuyJob {
@@ -7341,7 +7335,12 @@ impl Scene {
             // creates (`MoveTaskInventoryItems` 2260–2262).
             category,
             group: None,
-            contents: Some(snapshot),
+            contents: Some(crate::buy::ContentsSnapshot {
+                root: root_part.local_id,
+                name: root_part.name.clone(),
+                owner: root_part.owner_id,
+                items: root_part.items.clone(),
+            }),
         };
         self.send_buy_job(slot, job);
     }
