@@ -304,13 +304,25 @@ async fn contents_job(
     // `GetRootFolder(destID)` (2256–2258): a null answer returns before any
     // folder is created, so a service that cannot name the buyer's root moves
     // nothing and sends nothing. The pin's caught exception reads the same
-    // here: the move stops and the objects stay.
-    let Some(root_folder) = inventory.root_folder(job.buyer).await.ok().flatten() else {
-        tracing::error!(
-            "ferroan-region: the contents move for {} found no root folder; nothing was moved",
-            snapshot.root
-        );
-        return;
+    // here: the move stops and the objects stay. A transport failure traces
+    // its own line, so an inventory-service outage is told apart from a buyer
+    // with no root folder, as the update's reads below are.
+    let root_folder = match inventory.root_folder(job.buyer).await {
+        Ok(Some(folder)) => folder,
+        Ok(None) => {
+            tracing::error!(
+                "ferroan-region: the contents move for {} found no root folder; nothing was moved",
+                snapshot.root
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::error!(
+                "ferroan-region: the root folder read for {} failed; the contents move sends nothing: {error}",
+                job.buyer
+            );
+            return;
+        }
     };
     // The new folder (2260–2262): a random id, the root's name as its
     // category, the buyer as its owner, type −1, the root folder as its
