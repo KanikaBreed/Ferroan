@@ -19,10 +19,14 @@
 //! records it — the record's face, ST and UV are the surface data the run
 //! injected and its key and owner the toucher's agent id, the script's touch
 //! reads are the record's keys and link numbers exactly, and the out-of-range
-//! reads of the empty array are face −1 and touch ST and UV (−1, −1, 0). The
+//! reads of the empty array are the pin's own: face −1, touch ST and UV
+//! (−1, −1, 0), `NULL_KEY` for both keys and 0 for the link number. The
 //! revision, the surface data and the toucher are inputs `Sets/Detect.cs`
-//! writes, not values read back out of the recording, so a run that stopped
-//! injecting them fails here rather than regenerating a consistent file.
+//! writes, and the four out-of-range reads are constants the pin's compiler
+//! table and `InvalidDetect()` hold, so no expectation here is read back out
+//! of the recording: a run that stopped injecting the first three, or recorded
+//! anything else for the last, fails here rather than regenerating a
+//! consistent file.
 //! Ferroan's own detect records come with P4.5; until then this is the
 //! recording side of the match.
 
@@ -38,6 +42,16 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+
+    /// The key the pin answers for an out-of-range detect index: `NULL_KEY`,
+    /// exactly as the compiler's own constant table holds it
+    /// (`Source/InWorldz.Phlox/Compiler/DefaultConstants.cs` 22).
+    /// `InvalidDetect()` (`LSLSystemAPI.cs` 5207–5212) sets the touch surface
+    /// and nothing else, so `DetectVariables`' `Key` and `Owner` stay null
+    /// (`DetectVariables.cs` 50 and 59, `string` fields with no initializer)
+    /// and `llDetectedKey` and `llDetectedOwner` fall back to
+    /// `UUID.Zero.ToString()` (5215 and 5216).
+    const NULL_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
     /// A canonical UUID string: the shape a key has in the recording.
     fn looks_like_key(text: &str) -> bool {
@@ -315,23 +329,35 @@ mod tests {
         assert_eq!(triple(&read("touch st")), touch.st);
         assert_eq!(triple(&read("touch uv")), touch.uv);
 
-        // The link message reads index 0 of an empty array: out of range, the
-        // touch face is −1 and the touch ST and UV are (−1, −1, 0), as the row
-        // names. Its keys and link number are the recording's own; the digest
-        // pins them.
+        // The link message reads index 0 of an empty array, so `GetDetect`
+        // (5196–5200) answers `InvalidDetect()` (5207–5212), and all six of
+        // its reads are the pin's own constants rather than the recording's:
+        // face −1 and ST/UV (−1, −1, 0); the two keys `NULL_KEY`, because
+        // `DetectVariables`' `Key` and `Owner` are null and `llDetectedKey`
+        // and `llDetectedOwner` fall back to `UUID.Zero.ToString()` (5215,
+        // 5216); and the link number 0, which `LinkNumber`'s absent
+        // initializer leaves it (`DetectVariables.cs` 53, answered at 5247).
+        // The digest does not pin these three: `generate` rewrites
+        // `detect.txt` and `detect.sha256` together, so a run that recorded
+        // the prim's ids for the keys, or a link number other than the root
+        // part's, would rewrite both and still match.
         assert_eq!(read("link face").parse::<i64>().unwrap(), -1);
         assert_eq!(triple(&read("link st")), [-1.0, -1.0, 0.0]);
         assert_eq!(triple(&read("link uv")), [-1.0, -1.0, 0.0]);
-        let link_key = read("link key");
-        let link_owner = read("link owner");
-        assert!(
-            looks_like_key(&link_key),
-            "the link key is not a key: {link_key}"
+        assert_eq!(
+            read("link key"),
+            NULL_KEY,
+            "the link message's key is not the pin's NULL_KEY"
         );
-        assert!(
-            looks_like_key(&link_owner),
-            "the link owner is not a key: {link_owner}"
+        assert_eq!(
+            read("link owner"),
+            NULL_KEY,
+            "the link message's owner is not the pin's NULL_KEY"
         );
-        assert!(read("link linknum").parse::<i64>().is_ok());
+        assert_eq!(
+            read("link linknum"),
+            "0",
+            "the link message's link number is not the root part's"
+        );
     }
 }
