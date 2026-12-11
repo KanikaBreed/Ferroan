@@ -28,6 +28,8 @@ The FSAssets live comparison runs both HTTP services with separate file stores a
 
 `--rust griduser` and `--rust agentprefs` point login and the regions at `ferroan-robust` on separate SQLite files. On SQLite, `--rust presence` leaves presence in the C# process. MySQL and PostgreSQL presence compares share one table, and login stays in C#.
 
+`live experience` is the one-sided service check (Q640): it starts the pinned C# Robust with `ExperienceServiceConnector` enabled — the `[ServiceList]` line the shipped grid ini comments out — over a MySQL `Experience` store in a container of its own, then replays the committed Pin10 capture from `fixtures/experience` against the live process and compares every recorded status, content type and body byte. No Ferroan store is built or started; the Ferroan Experience service is P1.12 and replays the same capture in `crates/ferroan-services`.
+
 ## Rust services in a C# grid
 
 `live run … grid --rust assets` serves assets from `ferroan-robust` on SQLite while C# Robust keeps the other services. `live run login grid --rust accounts` does the same for user accounts, through the C# remote connector, and `--rust assets,accounts` serves both from one process. `live run login grid --rust auth` serves authentication from `ferroan-robust` on its own AuthStore file. C# login stays on `PasswordAuthenticationService` and opens that same file, because `LLLoginService` passes two arguments and `AuthenticationServicesConnector` has no matching constructor. The harness posts `setpassword` itself, because that connector's `SetPassword` returns false.

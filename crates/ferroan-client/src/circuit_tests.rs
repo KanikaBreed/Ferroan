@@ -1060,6 +1060,121 @@ async fn a_fed_sim_stats_is_the_pinned_datagram() {
     assert_eq!(raw[5..], pinned[5..]);
 }
 
+/// Q616a: the `RegionInfo` packet leaves with the circuit's own session, through
+/// the real `UseCircuitCode` path.
+///
+/// `SendRegionInfoToEstateMenu` writes `AgentData.AgentID = m_agentId` and
+/// `AgentData.SessionID = SessionId` (`LLClientView.cs` 6639-6640), both the
+/// client's own, and ends with `OutPacket(rinfopack,
+/// ThrottleOutPacketType.Task)` (6676). The frame builds the packet and leaves
+/// the session nil, because `ViewerLink` holds no session and the scene never
+/// sees one; the circuit's `RegionInfo` arm is what puts it back, from the
+/// field `UseCircuitCode` seats (`circuit.rs` 1526-1527).
+///
+/// Delete that stamp, or the whole arm, and the suite stays green while every
+/// viewer receives a nil `SessionID`. This test opens the circuit for real,
+/// queues the packet the way the frame does, and reads the datagram back off
+/// the fake socket.
+#[tokio::test]
+async fn the_region_info_packet_carries_the_circuits_own_session() {
+    use ferroan_protocol::msgs::{RegionInfo, region_info};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x51));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let recipient = Uuid::from_u128(0x51);
+    let message = RegionInfo {
+        agent_data: region_info::AgentData {
+            agent_id: recipient,
+            // What the frame leaves: the scene holds no session.
+            session_id: Uuid::nil(),
+        },
+        region_info: region_info::RegionInfo {
+            sim_name: b"Ferroan Test\0".to_vec(),
+            estate_id: 120,
+            max_agents: 44,
+            region_flags: 1 << 26,
+            sim_access: 13,
+            ..Default::default()
+        },
+        region_info2: region_info::RegionInfo2 {
+            hard_max_agents: 100,
+            hard_max_objects: 15_000,
+            max_agents32: 44,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::RegionInfo(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == RegionInfo::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one RegionInfo on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(142));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "OutPacket on the task category is reliable"
+    );
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 142 Zerocoded and encode_payload codes from it"
+    );
+    let decoded = RegionInfo::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, recipient,
+        "the recipient's own"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    // The region's own values survive the trip, so this is not a shell.
+    assert_eq!(decoded.region_info.estate_id, 120);
+    assert_eq!(decoded.region_info.max_agents, 44);
+    assert_eq!(decoded.region_info.sim_access, 13);
+    assert_eq!(decoded.region_info2.hard_max_agents, 100);
+    assert_eq!(decoded.region_info2.hard_max_objects, 15_000);
+    assert!(
+        decoded.region_info3.is_empty(),
+        "Array.Empty<RegionInfo3Block>"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_ack_backlog_holds_land_and_task_but_not_resends() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());

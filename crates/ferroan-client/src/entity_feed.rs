@@ -135,6 +135,13 @@ pub enum AvatarPacket {
     /// unencoded, so the circuit writes it reliable and not zero-coded
     /// (`LLClientView.cs` 2339–2371).
     PayPriceReply(PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for this client. C# writes it with `OutPacket` on
+    /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as
+    /// the template marks 142, zero-coded. The frame builds the packet and
+    /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
+    /// session, which is what `SessionId` is.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
