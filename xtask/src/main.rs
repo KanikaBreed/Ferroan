@@ -389,6 +389,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify
+       cargo xtask region-write generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -509,6 +510,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["region-write", "generate"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", true)
+        }
+        ["region-write", "verify"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", false)
         }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
