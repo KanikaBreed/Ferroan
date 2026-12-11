@@ -11314,8 +11314,10 @@ mod tests {
     /// (667–680) answers a `RequestPayPrice` with the root part's pay price:
     /// the default five −2s, a priced part's values, or a child part's
     /// linkset root's values with the child's id echoed. Any rooted
-    /// resident's request answers — the handler checks no ownership. A
-    /// missing scene (no presence, a child agent) or a missing part (an
+    /// resident's request answers — the handler checks no ownership — and
+    /// answers that resident only: the neighbour sub-test's second rooted
+    /// viewer proves the reply never lands on another open viewer's feed.
+    /// A missing scene (no presence, a child agent) or a missing part (an
     /// unknown id, a removed group) sends nothing — and so does the all-zero
     /// price `SendPayPrice` skips (2341–2346) and a module named elsewhere,
     /// whose arrival never subscribed the handler (302).
@@ -11528,8 +11530,17 @@ mod tests {
         assert_eq!(reply.object_data.object_id, default_uuid);
         assert_eq!(reply.object_data.default_pay_price, -2);
         // The neighbor's arrival broadcast to this viewer is not this test's
-        // subject.
-        let _ = feed.take_avatar_packets(usize::MAX);
+        // subject, but the reply must not ride it: the pin answers the
+        // requesting client only (`client.SendPayPrice`, 679, out-packeting
+        // that client's own queue), so a reply broadcast to every open
+        // viewer would land here as a `PayPriceReply` on this feed.
+        let arrival = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            !arrival
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::PayPriceReply(_))),
+            "the pay price reply reached another open viewer"
+        );
 
         // A removed group is a missing part: the deleted-group filter
         // (SceneGraph.cs 1316–1334) drops it.
