@@ -5342,6 +5342,116 @@ async fn the_health_packet_leaves_the_outbox_as_the_captured_packet() {
     assert_ne!(second.bytes, first.bytes);
 }
 
+/// Q647: the outbound `SendParcelOverlay` chunk leaves as a `ParcelOverlay`
+/// packet — the `take_avatar_packets` arm the client README claims ("the
+/// chunk's sequence number and its 1,024 cell bytes"), and the row's one new
+/// encode path without a test until now.
+///
+/// The template declares `ParcelOverlay Low 196 Trusted Zerocoded`
+/// (`message_template.msg` 4400), and the pin writes the chunk through
+/// `remote_client.SendLandParcelOverlay(byteArray, sequenceID)` on the task
+/// category with `LAND_BLOCKS_PER_PACKET = 1024`
+/// (`LandManagementModule.cs` 1434-1439). The frame's `send_parcel_overlay`
+/// makes the chunks and its test covers their contents scene-side
+/// (`a_sound_local_edit_resends_the_overlay_to_every_presence`), and
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` re-encodes the
+/// manifest's `packet/ParcelOverlay.bin` capture — whose three-cell payload
+/// cannot carry the pin's chunk size. What this covers is the half neither
+/// reaches: the arm that builds the message from the sequence number and the
+/// bytes the frame queued. An arm that drops the sequence number, copies a
+/// truncated or padded chunk, hardcodes the size, or picks the wrong payload
+/// flags fails here; the two chunks carry different sequence numbers and
+/// different patterns, so an arm that answered both from one packet fails too.
+#[tokio::test]
+async fn the_parcel_overlay_chunks_leave_the_outbox_whole() {
+    use ferroan_protocol::Msg;
+
+    // The pin's chunk size, with patterns that hold no zero byte in the data
+    // itself, so a shifted or truncated copy cannot zero-expand into place.
+    let first: Vec<u8> = (0..1024).map(|index| (index % 253 + 1) as u8).collect();
+    let second: Vec<u8> = (0..1024)
+        .map(|index| ((index * 31 + 17) % 251 + 1) as u8)
+        .collect();
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ParcelOverlay {
+            sequence_id: 2,
+            data: first.clone(),
+        });
+        packets.push(crate::AvatarPacket::ParcelOverlay {
+            sequence_id: 9,
+            data: second.clone(),
+        });
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so both chunks stay in the outbox for
+    // inspection, the way the health test holds its two packets.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ParcelOverlay::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both overlay chunks left the outbox");
+    for (payload, sequence, data) in [(&queued[0], 2_i32, &first), (&queued[1], 9_i32, &second)] {
+        assert!(
+            payload.reliable,
+            "`SendLandParcelOverlay` is written reliable"
+        );
+        assert!(
+            payload.coding == Coding::Zero,
+            "the template declares ParcelOverlay zerocoded"
+        );
+        let (id, id_len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+        assert_eq!(id, ferroan_protocol::msgs::ParcelOverlay::ID, "the id");
+        assert_eq!(
+            id,
+            ferroan_protocol::MsgId::Low(196),
+            "the template's number"
+        );
+        let message =
+            ferroan_protocol::msgs::ParcelOverlay::decode(&payload.bytes[id_len..]).unwrap();
+        assert_eq!(
+            message.parcel_data.sequence_id, sequence,
+            "the chunk's own sequence number"
+        );
+        assert_eq!(
+            message.parcel_data.data.len(),
+            1024,
+            "the pin's 1024-cell chunk"
+        );
+        assert_eq!(
+            message.parcel_data.data, *data,
+            "all 1024 cell bytes, in order"
+        );
+        // The framed datagram fits one UDP packet: the size the throttle
+        // charges and `MAX_DATAGRAM` bounds. `encode_payload` refuses anything
+        // over the bound, so a chunk that reached here already fit; this pins
+        // the arithmetic instead.
+        let wire = ferroan_protocol::packet::raw_len(&payload.bytes, true);
+        assert!(
+            wire <= ferroan_protocol::packet::MAX_DATAGRAM,
+            "the chunk's datagram is {wire} bytes"
+        );
+    }
+}
+
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
 /// queued payload to `Coding::Zero` or `reliable: false` fails this test.
 #[tokio::test]
