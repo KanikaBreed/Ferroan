@@ -2022,7 +2022,9 @@ impl RegionScene {
     /// attempt, and the padded field is retained either way, as Pin9 stores
     /// `_terrainField` after the swap attempt; the refusal of a swap that
     /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
-    /// `pad_heightfield` stores.
+    /// `pad_heightfield` stores. After the swap attempt, either way, the
+    /// buried-avatar lift runs (`ReGroundAvatarsOnTerrainChange`, P3.14a):
+    /// [`Self::re_ground_on_terrain_change`].
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
@@ -2030,100 +2032,119 @@ impl RegionScene {
         if field.len() != n * n {
             return Err(NativeError::Bounds);
         }
-        let _guard = system_lock();
-        // SAFETY:
-        // Ownership: `field` is the padded square `SetTerrain` cooks, and
-        // `cook_heightfield` returns its wrapper and inner shapes with one owner
-        // ref each. A held terrain body and its two shapes are removed and
-        // destroyed here once the new body is created; the new shapes are stored
-        // on this scene until the next swap or `Drop`. On a failed cook nothing
-        // is touched; on a refused body both new shapes are destroyed here, and
-        // the previous pair is released as well because its body is already
-        // removed, as the C# scene releases the previous shape after the swap
-        // attempt either way.
-        // Lifetime: the old body is removed before its shapes are destroyed, so
-        // no step or query reaches either afterwards.
-        // Threading: the physics thread holds `system_lock`, so no `Update2`,
-        // create or destroy runs during the call, as the backend's lock does.
-        // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
-        // copies stay inside that buffer. The calls take those pointers and one
-        // body id from this system. They do not index a layer.
-        unsafe {
-            let (wrapper, inner) = cook_heightfield(&field, n)?;
-            let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
-            let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
-            let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
-            // The backend's `SetTerrain`: remove the held terrain body, then
-            // create the new one with DontActivate. The released handle's slot
-            // goes to the new body at the next generation, as the handle table
-            // reuses it.
-            if old_body != INVALID_BODY {
-                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
-                self.release_handle(old_body);
-            }
-            match add_static_body(
-                self.bodies,
-                wrapper,
-                JPH_Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                TERRAIN_FRICTION,
-                TERRAIN_RESTITUTION,
-                LAYER_TERRAIN,
-            ) {
-                Ok(id) => {
-                    // The old handle is released after the body swap, as
-                    // `JoltScene.SetTerrain` releases `_terrainShape` once
-                    // `backend.SetTerrain` replaced its body.
-                    if !old_shape.is_null() {
-                        JPH_Shape_Destroy(old_shape);
-                    }
-                    if !old_inner.is_null() {
-                        JPH_Shape_Destroy(old_inner);
-                    }
-                    self.terrain_body = id;
-                    self.terrain_shape = wrapper;
-                    self.terrain_inner = inner;
-                    self.register_handle(id);
-                    // Retain the cooked samples for `TerrainHeightAt`, as
-                    // `JoltScene.SetTerrain` retains `_terrainField` after the
-                    // swap (`JoltScene.cs` 3592-3595): the exact field the
-                    // collision surface was built from, so heights agree with
-                    // contacts.
-                    self.terrain_field = field;
-                    self.terrain_field_m = n;
+        let swapped = {
+            let _guard = system_lock();
+            // SAFETY:
+            // Ownership: `field` is the padded square `SetTerrain` cooks, and
+            // `cook_heightfield` returns its wrapper and inner shapes with one owner
+            // ref each. A held terrain body and its two shapes are removed and
+            // destroyed here once the new body is created; the new shapes are stored
+            // on this scene until the next swap or `Drop`. On a failed cook nothing
+            // is touched; on a refused body both new shapes are destroyed here, and
+            // the previous pair is released as well because its body is already
+            // removed, as the C# scene releases the previous shape after the swap
+            // attempt either way.
+            // Lifetime: the old body is removed before its shapes are destroyed, so
+            // no step or query reaches either afterwards.
+            // Threading: the physics thread holds `system_lock`, so no `Update2`,
+            // create or destroy runs during the call, as the backend's lock does.
+            // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
+            // copies stay inside that buffer. The calls take those pointers and one
+            // body id from this system. They do not index a layer.
+            unsafe {
+                let (wrapper, inner) = cook_heightfield(&field, n)?;
+                let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
+                let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
+                let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
+                // The backend's `SetTerrain`: remove the held terrain body, then
+                // create the new one with DontActivate. The released handle's slot
+                // goes to the new body at the next generation, as the handle table
+                // reuses it.
+                if old_body != INVALID_BODY {
+                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
+                    self.release_handle(old_body);
+                    // The pin's `SetTerrain` removes the old terrain body
+                    // through `RemoveBody`, which notes the id while characters
+                    // exist (`JoltPhysicsBackend.cs` 2243-2244), so an avatar
+                    // that stood on it refreshes its contacts at its next step
+                    // (4112-4114) and finds the swapped surface — a lowered
+                    // field releases the ground hold at once and the avatar
+                    // falls on the swap's own step.
+                    self.note_removed_body(old_body);
                 }
-                Err(error) => {
-                    // The refused attempt still retained the padded field, as
-                    // `JoltScene.SetTerrain` stores `_terrainField` and
-                    // `_terrainFieldM` after the body attempt and before it
-                    // releases the previous shape (`JoltScene.cs` 3587-3595):
-                    // the backend's refusal flags `TerrainBodyMissing` and
-                    // returns without throwing (`JoltPhysicsBackend.cs`
-                    // 4573-4582), so `TerrainHeightAt` reads the refused map.
-                    // C# holds the new shape until the next swap; that is not
-                    // observable, and destroying it here is fine.
-                    self.terrain_field = field;
-                    self.terrain_field_m = n;
-                    JPH_Shape_Destroy(wrapper);
-                    JPH_Shape_Destroy(inner);
-                    // The refused attempt still released the previous pair, as
-                    // `JoltScene.SetTerrain` releases `_terrainShape` after the
-                    // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
-                    // the old body is removed above, so the old wrapper and inner
-                    // shape have no holder left and `Drop` cannot reach them.
-                    if !old_shape.is_null() {
-                        JPH_Shape_Destroy(old_shape);
+                match add_static_body(
+                    self.bodies,
+                    wrapper,
+                    JPH_Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    TERRAIN_FRICTION,
+                    TERRAIN_RESTITUTION,
+                    LAYER_TERRAIN,
+                ) {
+                    Ok(id) => {
+                        // The old handle is released after the body swap, as
+                        // `JoltScene.SetTerrain` releases `_terrainShape` once
+                        // `backend.SetTerrain` replaced its body.
+                        if !old_shape.is_null() {
+                            JPH_Shape_Destroy(old_shape);
+                        }
+                        if !old_inner.is_null() {
+                            JPH_Shape_Destroy(old_inner);
+                        }
+                        self.terrain_body = id;
+                        self.terrain_shape = wrapper;
+                        self.terrain_inner = inner;
+                        self.register_handle(id);
+                        // Retain the cooked samples for `TerrainHeightAt`, as
+                        // `JoltScene.SetTerrain` retains `_terrainField` after the
+                        // swap (`JoltScene.cs` 3592-3595): the exact field the
+                        // collision surface was built from, so heights agree with
+                        // contacts.
+                        self.terrain_field = field;
+                        self.terrain_field_m = n;
+                        Ok(())
                     }
-                    if !old_inner.is_null() {
-                        JPH_Shape_Destroy(old_inner);
+                    Err(error) => {
+                        // The refused attempt still retained the padded field, as
+                        // `JoltScene.SetTerrain` stores `_terrainField` and
+                        // `_terrainFieldM` after the body attempt and before it
+                        // releases the previous shape (`JoltScene.cs` 3587-3595):
+                        // the backend's refusal flags `TerrainBodyMissing` and
+                        // returns without throwing (`JoltPhysicsBackend.cs`
+                        // 4573-4582), so `TerrainHeightAt` reads the refused map.
+                        // C# holds the new shape until the next swap; that is not
+                        // observable, and destroying it here is fine.
+                        self.terrain_field = field;
+                        self.terrain_field_m = n;
+                        JPH_Shape_Destroy(wrapper);
+                        JPH_Shape_Destroy(inner);
+                        // The refused attempt still released the previous pair, as
+                        // `JoltScene.SetTerrain` releases `_terrainShape` after the
+                        // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
+                        // the old body is removed above, so the old wrapper and inner
+                        // shape have no holder left and `Drop` cannot reach them.
+                        if !old_shape.is_null() {
+                            JPH_Shape_Destroy(old_shape);
+                        }
+                        if !old_inner.is_null() {
+                            JPH_Shape_Destroy(old_inner);
+                        }
+                        Err(error)
                     }
-                    return Err(error);
                 }
             }
-        }
+        };
+        // `ReGroundAvatarsOnTerrainChange` (`JoltScene.cs` 3605-3607 and
+        // 3672-3689): the lift runs after the swap attempt either way — Pin9's
+        // `SetTerrain` logs a refused terrain body and carries on to the lift
+        // with the retained field — and outside the swap's lock, as the pass
+        // takes its own. A cook that failed returned above before the lift, as
+        // the pin's cook throws out of `SetTerrain` before the lift.
+        self.re_ground_on_terrain_change();
+        swapped?;
         self.carry_wants(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
@@ -18112,6 +18133,9 @@ mod tests {
         marker_body: u32,
         active: u32,
         placed: bool,
+        /// The module's latch bit (`latched`), which only the airborne-jump
+        /// recording carries (Q147): `None` where the line has no such word.
+        latched: Option<bool>,
     }
 
     /// One `sample` line: the harness's own read after the drain.
@@ -18254,6 +18278,10 @@ mod tests {
             marker_body: hex("marker_body"),
             active: one("active").parse().expect("active"),
             placed: flag("placed"),
+            latched: values
+                .get("latched")
+                .and_then(|taken| taken.first().copied())
+                .map(|word| word == "1"),
         }
     }
 
@@ -18472,7 +18500,11 @@ mod tests {
                 bits(desired[2])
             )
         );
-        // No recording in this set jumps; the jump row (P3.14a) owns that.
+        // The attach-time read of the record's jump flag is zero in every
+        // recording, the jump row's included: `avatar-jump` fires its
+        // `AvatarJump` mid-run (at 1 s), long after the attach reads the
+        // record the scenario's Setup left. The jump itself closes on the
+        // state lines the launch step writes, not on this field.
         assert_eq!(rec.field("intent_jump"), "0");
         assert_eq!(rec.field("intent_flying"), if flying { "1" } else { "0" });
         assert_eq!(rec.field("carry"), "00000000 00000000 00000000");
@@ -18640,6 +18672,15 @@ mod tests {
         /// added (`JoltCharacter.cs` 173-174), so the record holds it at attach and
         /// the scenario never changes it.
         intent_beat: Option<usize>,
+        /// The heartbeat whose Input first fires the scenario's jump
+        /// (`avatar-jump`: `r.ReleaseAt = 1.0`, and the harness sets
+        /// `r.Now = k * r.Dt` before each Input — Harness.cs 1908-1916 — so
+        /// k = 11 at 11 Hz is the first at or after it). `None` is a scenario
+        /// with no jump. The push before that heartbeat carries the latch
+        /// (`JoltCharacter.AvatarJump` 370-376 latches and pushes, and
+        /// `PushMovement` 239-248 forwards the field), exactly as the
+        /// harness's one `Actor.AvatarJump(0f)` does.
+        jump_beat: Option<usize>,
         /// The harness's ledge scenario (the constants above).
         ledge: bool,
         /// True when the pin measured the run with `SteadyFromPath`
@@ -18850,6 +18891,19 @@ mod tests {
                     .set_scene_character_movement(handle, desired, false, spec.flying)
                     .expect("movement");
             }
+            if spec.jump_beat == Some(beat) {
+                // The harness's Input fires `Actor.AvatarJump(0f)` before
+                // this heartbeat's step (Harness.cs 1253-1260): the module
+                // latches the jump and pushes the movement with the latch
+                // (`JoltCharacter.cs` 370-376, 239-248), so the record's jump
+                // flag is set for this step, with the scenario's intent —
+                // zero here, the avatar stands — going with it. The step
+                // consumes the flag (4239) and nothing pushes again: the
+                // harness marks itself released and its Input stays quiet.
+                physics
+                    .set_scene_character_movement(handle, desired, true, spec.flying)
+                    .expect("jump movement");
+            }
             physics.heartbeat(f64::from(dt)).expect("beat");
             if beat == 0 {
                 // The step the recording's `ext_*` block describes, read back
@@ -18934,6 +18988,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             // The stand scenario sets no SteadyFromPath, so the pin's number
             // is the mean of the samples its Steady predicate accepts
@@ -18954,6 +19009,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         }
@@ -18971,6 +19027,7 @@ mod tests {
             flying: false,
             buoyancy: 0.0,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         }
@@ -18996,6 +19053,725 @@ mod tests {
         run_avatar_channel(run_spec());
     }
 
+    /// Q147 (P3.14a): the jump. The harness's `avatar-jump` (Harness.cs
+    /// 1245-1261) stands an avatar on level ground at (170, 60) and fires
+    /// `Actor.AvatarJump(0f)` once, on the first heartbeat at or after 1 s —
+    /// k = 11 at 11 Hz, the harness setting `r.Now = k * r.Dt` before each
+    /// Input (1908-1916). The recording carries the whole arc: the launch
+    /// step's asked velocity (the jump speed less half a step of gravity,
+    /// 4198-4206), the rise and the fall under the same half-and-half split,
+    /// the landing and the rest after it, and the pin's own release
+    /// measurement (`release_t`, `peak_rise`, Harness.Summarise 2122-2133)
+    /// that `AvatarJumpTests.cs` 20-48 bounds.
+    const JUMP_BEAT: usize = 11;
+
+    fn jump_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-jump",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-jump.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: Some(JUMP_BEAT),
+            ledge: false,
+            // The scenario sets neither Steady nor SteadyFromPath, so the
+            // pin's steady numbers are NaN and there is nothing to measure
+            // against.
+            steady_path: false,
+        }
+    }
+
+    /// The launch constants `AvatarJumpTests.cs` 20-21 hard-codes: the
+    /// `[Jolt] AvatarJumpSpeed` default and the standard gravity. The test
+    /// proves the recording's own jump speed and the config's gravity against
+    /// them before it uses them.
+    const LAUNCH_SPEED: f32 = 4.0;
+    const STANDARD_GRAVITY: f32 = 9.80665;
+
+    #[test]
+    fn avatar_jump_matches_the_recording() {
+        let replay = run_avatar_channel(jump_spec());
+        let rec = AvatarRecording::parse(jump_spec().fixture);
+        // The pin's launch: the recording's own jump speed and the settings'
+        // gravity, against the test's two constants.
+        assert_eq!(
+            hex_field(&rec, "desc_jump_speed").to_bits(),
+            LAUNCH_SPEED.to_bits(),
+            "the recording's jump speed"
+        );
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let gravity = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32).config.gravity;
+        assert_eq!(gravity, -STANDARD_GRAVITY, "the settings' gravity");
+        // `Math.Ceiling(1.0 * rate - 1e-9) / rate` (AvatarJumpTests.cs 32).
+        let rate = 11.0f64;
+        let launch = ((1.0 * rate - 1e-9).ceil()) / rate;
+        assert!((launch - 1.0).abs() < 1e-12, "the launch sample");
+        // The release sample: the last at or after the release (Summarise's
+        // `relZ`, Harness.cs 2126-2131), the one at 1.0 s at 11 Hz.
+        let rel = replay
+            .times
+            .iter()
+            .rposition(|t| *t <= launch + 1e-9)
+            .expect("a release sample at or before the launch");
+        let z0 = replay.positions[rel][2];
+        // The pin's own release measurement, from the recording.
+        let release_t: f64 = rec.field("release_t").parse().expect("release_t");
+        assert!((release_t - launch).abs() < 1e-12, "the pin's release time");
+        let pin_peak = hex_field(&rec, "peak_rise");
+        // The Rust side's peak rise: the highest sample after the release
+        // above the release sample's Z (Harness.cs 2133), starting at zero
+        // as the field does.
+        let peak_rise = replay.positions[rel + 1..]
+            .iter()
+            .map(|p| p[2] - z0)
+            .fold(0.0f32, f32::max);
+        // On the pinned host the replay is the recording bit for bit, so the
+        // Rust peak rise is the pin's own measurement's bits; elsewhere D150
+        // relaxes the float compares, and the rise's two ends can each be
+        // 0.01 m off in opposite directions.
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if pinned {
+            assert_eq!(
+                peak_rise.to_bits(),
+                pin_peak.to_bits(),
+                "the peak rise against the pin's"
+            );
+            // The envelope is the reference's own (AvatarJumpTests.cs 36-48),
+            // and it runs where the recording is authoritative: on the
+            // pinned host the replay answers the pin's bits, so both checks
+            // hold there exactly.
+            //
+            // The sampled peak rule: the analytic peak `v² / 2g` and the
+            // sampling slack `g dt² / 8` plus 1 mm, in the test's own
+            // arithmetic.
+            let peak = LAUNCH_SPEED * LAUNCH_SPEED / (2.0f32 * STANDARD_GRAVITY);
+            let slack = (STANDARD_GRAVITY as f64 / (8.0 * rate * rate)) as f32 + 0.001f32;
+            assert!(
+                peak_rise >= peak - slack && peak_rise <= peak + 0.001f32,
+                "the peak rise {peak_rise} outside [{}, {}]",
+                peak - slack,
+                peak + 0.001f32
+            );
+            // The ballistic-Z check: every sample after the launch and
+            // before it is about to land, within 2 mm of the launch-speed
+            // parabola, the test's f64 arithmetic and f32 cast included.
+            let cut = (2.0f32 * LAUNCH_SPEED / STANDARD_GRAVITY) as f64 - 0.05;
+            let mut checked = 0;
+            for (i, time) in replay.times.iter().enumerate() {
+                let t = *time - launch;
+                if t <= 0.0 || t >= cut {
+                    continue;
+                }
+                let expected =
+                    z0 + ((LAUNCH_SPEED as f64 * t - 0.5 * STANDARD_GRAVITY as f64 * t * t) as f32);
+                assert!(
+                    (replay.positions[i][2] - expected).abs() < 0.002,
+                    "{t:.3} s after launch: z {} the path gives {expected}",
+                    replay.positions[i][2]
+                );
+                checked += 1;
+            }
+            assert!(checked >= 5, "the arc has samples to check: {checked}");
+        } else {
+            assert!(
+                (peak_rise - pin_peak).abs() <= 0.02,
+                "the peak rise: {peak_rise} against the pin's {pin_peak}"
+            );
+        }
+    }
+
+    /// Q147 (P3.14a): the unsupported jump attempt, the recording's own. The
+    /// oracle's `avatar-jump-air` scenario (AvatarOracle.cs) drops an avatar
+    /// 3 m above the seat and fires `AvatarJump(0f)` once in the air, at
+    /// k = 6; the step finds no walkable ground (4186) and the drain releases
+    /// the module's latch on the unsupported state (`JoltCharacter.cs`
+    /// 205-210). The latch bit rides every state line — the pin's
+    /// module-side mechanism, which the port's owner logic closes through the
+    /// laws and the held-key test below — and the state lines close the
+    /// port's half: the press does not lift, the fall continues under
+    /// gravity, and the landing does not re-jump.
+    const JUMP_AIR_BEAT: usize = 6;
+
+    fn jump_air_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-jump-air",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-jump-air.txt"),
+            // The scenario's spawn: the course plus 3 m plus the stand half
+            // (`AvatarOracle.NewJumpAirScenario`).
+            spawn: Some(3.0 + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: 170.0,
+            y: 60.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: Some(JUMP_AIR_BEAT),
+            ledge: false,
+            steady_path: false,
+        }
+    }
+
+    #[test]
+    fn avatar_jump_air_matches_the_recording() {
+        let replay = run_avatar_channel(jump_air_spec());
+        let rec = AvatarRecording::parse(jump_air_spec().fixture);
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The pin's latch lifecycle, from the recording's own bits: clear
+        // before the press, latched on the press's heartbeat, released by
+        // the unsupported drain and never re-set — the landing does not
+        // queue it.
+        for (i, state) in rec.states.iter().enumerate() {
+            let latched = state.latched.expect("the airborne recording carries the latch bit");
+            assert_eq!(latched, i == JUMP_AIR_BEAT, "state {i} latch");
+        }
+        // The port's half: the press did not lift. The step after the press
+        // is still in the air, and its reported vertical is far below the
+        // launch speed a supported press would have asked.
+        let after = &rec.states[JUMP_AIR_BEAT + 1];
+        assert!(!after.supported, "the air step leaves it unsupported");
+        assert_eq!(after.gstate, "InAir", "the air step is in the air");
+        let vz = f32::from_bits(after.velocity[2]);
+        assert!(
+            vz < LAUNCH_SPEED,
+            "the press did not launch it: vz {vz}"
+        );
+        // And the landing did not re-jump: the run ends supported and at
+        // rest, at the seat the fall gives, not above it.
+        let last = rec.states.len() - 1;
+        assert!(rec.states[last].supported, "it lands");
+        let rest = f32::from_bits(rec.states[last].velocity[2]);
+        assert!(rest.abs() < 0.5, "it rests: vz {rest}");
+        let seat_z = f32::from_bits(rec.states[last].position[2]);
+        assert!(
+            seat_z < 25.0 + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE) + 0.1,
+            "it rests at its seat, not above it: z {seat_z}"
+        );
+    }
+
+    /// One character state line of the terrain-lift recording: the
+    /// controller's position, the reported and asked velocities, the support
+    /// flag, the ground state and `Placed` — the fields the lift writes and
+    /// this replay reads back.
+    struct LiftCharacter {
+        position: [u32; 3],
+        velocity: [u32; 3],
+        asked: [u32; 3],
+        supported: bool,
+        gstate: String,
+        placed: bool,
+    }
+
+    fn parse_lift_character(words: &[&str]) -> LiftCharacter {
+        assert_eq!(words.len(), 12, "the state line's fields");
+        let hex = |i: usize| u32::from_str_radix(words[i], 16).expect("state bits");
+        LiftCharacter {
+            position: [hex(0), hex(1), hex(2)],
+            velocity: [hex(3), hex(4), hex(5)],
+            asked: [hex(6), hex(7), hex(8)],
+            supported: words[9] == "1",
+            gstate: words[10].to_string(),
+            placed: words[11] == "1",
+        }
+    }
+
+    /// One standing-avatar sample line of the terrain-lift recording.
+    struct LiftSample {
+        beat: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        touching: bool,
+        active: u32,
+    }
+
+    fn compare_lift_character(label: &str, got: &SceneCharacterState, want: &LiftCharacter) {
+        assert_eq!(got.supported, want.supported, "{label} supported");
+        assert_eq!(
+            ground_state_name(got.ground_state),
+            want.gstate,
+            "{label} gstate"
+        );
+        assert_eq!(got.placed, want.placed, "{label} placed");
+        near_floats(label, "position", got.position, want.position);
+        near_floats(label, "velocity", got.linear_velocity, want.velocity);
+        near_floats(label, "asked", got.asked_velocity, want.asked);
+    }
+
+    /// Q147 (P3.14a): the terrain-edit lift, the character case P3.2e left
+    /// here. The recording drives the real module — `JoltScene.SetTerrain`
+    /// swaps the field and runs `ReGroundAvatarsOnTerrainChange` inside the
+    /// call (`JoltScene.cs` 3605-3607, 3672-3689) — and the replay drives
+    /// the real worker seam: `set_scene_terrain` under a standing avatar and
+    /// a flying one, closing their states around each swap and the standing
+    /// one's samples across both windows. The raise buries both and lifts
+    /// them to their 28.05 m seats; the lowering pulls neither, and the
+    /// standing one falls the 2 m to its old seat.
+    #[test]
+    fn the_terrain_lift_matches_the_recording() {
+        let text = include_str!("../../../fixtures/jolt-record/terrain-lift.txt");
+        let mut fields = std::collections::BTreeMap::<String, String>::new();
+        let mut characters = std::collections::BTreeMap::<String, LiftCharacter>::new();
+        let mut lift_samples: Vec<LiftSample> = Vec::new();
+        let mut fall_samples: Vec<LiftSample> = Vec::new();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first().copied() {
+                Some("lift_sample") | Some("fall_sample") => {
+                    // The oracle's labeled tail: `touching <bit> active <count>`.
+                    assert_eq!(words.len(), 12, "the sample line's fields");
+                    assert_eq!(words[8], "touching", "the sample line's support word");
+                    assert_eq!(words[10], "active", "the sample line's active word");
+                    let sample = LiftSample {
+                        beat: words[1].parse().expect("sample beat"),
+                        position: [
+                            u32::from_str_radix(words[2], 16).expect("px"),
+                            u32::from_str_radix(words[3], 16).expect("py"),
+                            u32::from_str_radix(words[4], 16).expect("pz"),
+                        ],
+                        velocity: [
+                            u32::from_str_radix(words[5], 16).expect("vx"),
+                            u32::from_str_radix(words[6], 16).expect("vy"),
+                            u32::from_str_radix(words[7], 16).expect("vz"),
+                        ],
+                        touching: words[9] == "1",
+                        active: words[11].parse().expect("active"),
+                    };
+                    if words[0] == "lift_sample" {
+                        lift_samples.push(sample);
+                    } else {
+                        fall_samples.push(sample);
+                    }
+                }
+                Some(key)
+                    if matches!(
+                        key,
+                        "stand_before"
+                            | "flyer_before"
+                            | "stand_raised"
+                            | "flyer_raised"
+                            | "stand_lowered"
+                            | "flyer_lowered"
+                    ) =>
+                {
+                    characters.insert(key.to_string(), parse_lift_character(&words[1..]));
+                }
+                _ => {
+                    if let Some((key, rest)) = line.split_once(' ') {
+                        fields.insert(key.to_string(), rest.to_string());
+                    }
+                }
+            }
+        }
+        assert_eq!(fields.get("format").map(String::as_str), Some("1"));
+        assert_eq!(fields.get("scenario").map(String::as_str), Some("terrain-lift"));
+        assert_eq!(fields.get("reads").map(String::as_str), Some("2"));
+        assert_eq!(
+            fields.get("baseline").map(String::as_str),
+            Some("det-886e0886-linux-x64")
+        );
+        assert_eq!(fields.get("heartbeat").map(String::as_str), Some("1/11"));
+        let swap_beat: usize = fields["swap_beat"].parse().expect("swap_beat");
+        let lower_beat: usize = fields["lower_beat"].parse().expect("lower_beat");
+        let frames: usize = fields["frames"].parse().expect("frames");
+        assert_eq!(characters.len(), 6, "the six state reads");
+        let raise_to = hex_of(&fields, "raise_to");
+        let lower_to = hex_of(&fields, "lower_to");
+        let stand_x = hex_of(&fields, "stand_x");
+        let stand_y = hex_of(&fields, "stand_y");
+        let flyer_x = hex_of(&fields, "flyer_x");
+        let flyer_y = hex_of(&fields, "flyer_y");
+        // The two windows: the settle on the raised surface between the
+        // swaps, and the fall, landing and rest after the lowering.
+        assert_eq!(
+            lift_samples.len(),
+            lower_beat - swap_beat - 1,
+            "the settle window"
+        );
+        assert_eq!(
+            fall_samples.len(),
+            frames - lower_beat - 1,
+            "the fall window"
+        );
+        assert_eq!(
+            lift_samples.first().map(|s| s.beat),
+            Some(swap_beat + 1),
+            "the settle window starts after the raise"
+        );
+        assert_eq!(
+            lift_samples.last().map(|s| s.beat),
+            Some(lower_beat - 1),
+            "the settle window ends before the lowering"
+        );
+        assert_eq!(
+            fall_samples.first().map(|s| s.beat),
+            Some(lower_beat + 1),
+            "the fall window starts after the lowering"
+        );
+        assert_eq!(
+            fall_samples.last().map(|s| s.beat),
+            Some(frames - 1),
+            "the fall window runs to the end"
+        );
+
+        // The scene: the flat course, the warm-up, then the two avatars —
+        // the standing one as `run_avatar_channel` builds it, the flying one
+        // 2 m over the course with the flying flag on.
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(lower_to))
+            .expect("terrain");
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let stand = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position: [stand_x, stand_y, lower_to + stand_half + 0.01],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: jolt.avatar_jump_speed,
+                subscribed_ms: 100,
+                user_data: 1000,
+            }))
+            .expect("stand character");
+        physics
+            .set_scene_character_movement(stand, [0.0; 3], false, false)
+            .expect("stand movement");
+        let flyer = physics
+            .add_scene_character(crate::marker_descriptor(crate::MarkerRequest {
+                position: [flyer_x, flyer_y, lower_to + 2.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                size: crate::DEFAULT_AVATAR_SIZE,
+                jump_speed: jolt.avatar_jump_speed,
+                subscribed_ms: 100,
+                user_data: 1001,
+            }))
+            .expect("flyer character");
+        physics
+            .set_scene_character_movement(flyer, [0.0; 3], false, true)
+            .expect("flyer movement");
+
+        for beat in 0..frames {
+            if beat == swap_beat || beat == lower_beat {
+                // The reads inside the swap beat's Input: the settle states
+                // before the swap, the real seam, and — on the raise — the
+                // lifted states after it, the lift being synchronous inside
+                // the call. The lowering's after state is the fall window's
+                // first sample: nothing pulled it.
+                let raise = beat == swap_beat;
+                let states = physics.scene_character_states().expect("states");
+                assert_eq!(states.len(), 2, "two characters");
+                let (stand_key, flyer_key) = if raise {
+                    ("stand_before", "flyer_before")
+                } else {
+                    ("stand_lowered", "flyer_lowered")
+                };
+                compare_lift_character(stand_key, &states[0], &characters[stand_key]);
+                compare_lift_character(flyer_key, &states[1], &characters[flyer_key]);
+                physics
+                    .set_scene_terrain(&level_map(if raise { raise_to } else { lower_to }))
+                    .expect("swap");
+                if raise {
+                    let states = physics.scene_character_states().expect("states");
+                    compare_lift_character("stand_raised", &states[0], &characters["stand_raised"]);
+                    compare_lift_character(
+                        "flyer_raised",
+                        &states[1],
+                        &characters["flyer_raised"],
+                    );
+                }
+            }
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            let sample = lift_samples
+                .iter()
+                .chain(fall_samples.iter())
+                .find(|s| s.beat == beat);
+            if let Some(sample) = sample {
+                assert_eq!(states[0].active, sample.active, "sample {} active", sample.beat);
+                assert_eq!(
+                    states[0].supported, sample.touching,
+                    "sample {} touching",
+                    sample.beat
+                );
+                near_floats("lift", "sample position", states[0].position, sample.position);
+                near_floats("lift", "sample velocity", states[0].linear_velocity, sample.velocity);
+            }
+        }
+    }
+
+    /// A hex field of the terrain-lift recording.
+    fn hex_of(fields: &std::collections::BTreeMap<String, String>, key: &str) -> f32 {
+        f32::from_bits(
+            u32::from_str_radix(fields[key].as_str(), 16)
+                .unwrap_or_else(|error| panic!("{key}: {error}")),
+        )
+    }
+
+    /// Q147 (P3.14a): the un-bury law's boundaries — `TryComputeUnbury`
+    /// (`JoltScene.cs` 3629-3633): the seat is the surface plus the stand
+    /// half plus the feet offset; only a centre below the seat by more than
+    /// the epsilon lifts; a NaN on either side leaves the avatar, as the
+    /// comparison is false in C#; and a lowered surface — the avatar above
+    /// its seat — never lifts, so an avatar is never pulled down.
+    #[test]
+    fn the_unbury_law_lifts_only_below_its_seat() {
+        let seat = 27.0f32 + 1.05;
+        let eps = crate::TERRAIN_UNBURY_EPS;
+        assert_eq!(
+            crate::try_compute_unbury(seat, 27.0, 1.05, 0.0, eps),
+            None,
+            "at the seat"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat - eps, 27.0, 1.05, 0.0, eps),
+            None,
+            "the epsilon below"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat - 2.0 * eps, 27.0, 1.05, 0.0, eps),
+            Some(seat),
+            "beyond the epsilon"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(seat + 0.5, 27.0, 1.05, 0.0, eps),
+            None,
+            "above the seat"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(f32::NAN, 27.0, 1.05, 0.0, eps),
+            None,
+            "a NaN centre"
+        );
+        assert_eq!(
+            crate::try_compute_unbury(26.0, 25.0, 1.05, 0.5, eps),
+            Some(26.55),
+            "the feet offset seats"
+        );
+    }
+
+    /// Q147 (P3.14a): the launch latch, held key included. The module's
+    /// latch (`JoltCharacter.cs` 51-56, 370-376) is what makes the jump
+    /// survive the movement writes ScenePresence sends every update: every
+    /// push forwards the latch (`movement_sends_latch`, 245), so a
+    /// TargetVelocity write between `AvatarJump` and the step cannot cancel
+    /// it, and the drain releases it once the avatar has actually left the
+    /// ground (`jump_latch_after_drain`, 205-210), so a landing does not
+    /// re-jump. The pinned harness fires `AvatarJump` once and pushes nothing
+    /// after it, and the airborne recording's latch bit closes the release
+    /// half; this closes the held-key half structurally: the laws are the
+    /// port's owner logic (P3.13a1, compared against the pin's own
+    /// `JoltCharacter` by the character oracle) and the scene is the real
+    /// one.
+    #[test]
+    fn a_held_key_launches_once_and_does_not_bunny_hop() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let jump_speed = 4.0;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, 26.06],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "it stands before the press");
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+
+        // The press: `AvatarJump` latches (the law) and pushes the movement
+        // with the latch.
+        let latched = crate::jump_latch_on_press(0.0);
+        assert!(latched, "the press latches");
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("press movement");
+        // The held key: ScenePresence's next movement write pushes again —
+        // with the latch still held, and a walk intent across, as the
+        // animator's movement does. A one-shot that dropped the latch on
+        // this push would send jump=false and never launch.
+        physics
+            .set_scene_character_movement(
+                character,
+                [2.0, 0.0, 0.0],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("held-key movement");
+        physics.heartbeat(f64::from(dt)).expect("launch beat");
+        let states = physics.scene_character_states().expect("states");
+        // It launched: the asked vertical is the jump speed less half a step
+        // of gravity, the walk intent went across with it, and it left
+        // support.
+        let asked = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - asked).abs() < 1e-4,
+            "the jump asks its speed less half a step of gravity: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(
+            (states[0].asked_velocity[0] - 2.0).abs() < 1e-4,
+            "the held key's intent went with the jump: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(!states[0].supported, "the jump leaves support");
+        // The drain: the takeoff released the latch (the vertical above
+        // 0.5, or no support).
+        let latched = crate::jump_latch_after_drain(
+            latched,
+            states[0].linear_velocity[2],
+            states[0].supported,
+        );
+        assert!(!latched, "the takeoff released the latch");
+        // The held key keeps writing, now without the jump, and the arc
+        // lands: ten heartbeats carry it up, over and back onto the field.
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("held movement");
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("arc beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "the arc lands");
+        let grounded = states[0].position[2];
+        // The held key's next write still carries no jump, and the landing
+        // does not re-jump: the avatar stands, it does not launch again.
+        physics
+            .set_scene_character_movement(
+                character,
+                [0.0; 3],
+                crate::movement_sends_latch(latched),
+                false,
+            )
+            .expect("landing movement");
+        physics.heartbeat(f64::from(dt)).expect("rest beat");
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "it stands after the landing");
+        assert!(
+            states[0].asked_velocity[2].abs() < 0.1,
+            "the landing did not re-jump: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(
+            (states[0].position[2] - grounded).abs() < 0.05,
+            "it stays at its seat: {:?}",
+            states[0].position
+        );
+    }
+
+    /// Q147 (P3.14a): "jump is from walkable ground only" — the
+    /// `onWalkable` term is `GroundState.OnGround` (4169, 4186), and a
+    /// slope too steep to hold reports `OnSteepGround`, so a jump requested
+    /// there does not launch either. The harness's courses stay within the
+    /// slope limit, so this closes the steep face structurally against those
+    /// two lines; the airborne face closes on the `avatar-jump-air`
+    /// recording.
+    #[test]
+    fn a_jump_from_a_slope_too_steep_to_hold_does_not_launch() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        // A field rising 1.5 m per metre: 56.3 degrees, over the 50-degree
+        // maximum the descriptor carries.
+        let mut map = vec![0.0_f32; 256 * 256];
+        for y in 0..256 {
+            for x in 0..256 {
+                map[y * 256 + x] = (x as f32) * 1.5;
+            }
+        }
+        physics.set_scene_terrain(&map).expect("terrain");
+        let jump_speed = 4.0;
+        let surface = 64.0f32 * 1.5;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, surface + 1.05 + 0.01],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        // The first beat only settles the capsule onto the face (the contact
+        // search on the 56-degree grid misses the spawn's 1 cm); from the
+        // second beat the face reports OnSteepGround and the avatar slides
+        // down it, supported in Jolt's own sense (`CharacterBase.h` 104).
+        physics.heartbeat(f64::from(dt)).expect("settle beat");
+        physics.heartbeat(f64::from(dt)).expect("settle beat");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(
+            states[0].ground_state, 1,
+            "the steep face reports OnSteepGround, not OnGround"
+        );
+        // The press on the steep face: no launch.
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+        physics
+            .set_scene_character_movement(character, [0.0; 3], true, false)
+            .expect("jump movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        let launched = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - launched).abs() > 0.1,
+            "the steep face did not launch it: asked {:?}",
+            states[0].asked_velocity
+        );
+        assert_eq!(
+            states[0].ground_state, 1,
+            "it is still on the steep face: {:?}",
+            states[0]
+        );
+    }
+
     /// The harness's ledge scenario at one attachment buoyancy
     /// (`AvatarForceScenarios.cs` 47-71).
     fn ledge_spec(name: &'static str, fixture: &'static str, buoyancy: f32) -> AvatarSpec<'static> {
@@ -19010,6 +19786,7 @@ mod tests {
             flying: false,
             buoyancy,
             intent_beat: Some(LEDGE_INTENT_BEAT),
+            jump_beat: None,
             ledge: true,
             // The ledge scenarios set neither Steady nor SteadyFromPath, so
             // the pin's steady numbers are NaN and there is nothing to
@@ -19106,6 +19883,7 @@ mod tests {
             flying: true,
             buoyancy,
             intent_beat: None,
+            jump_beat: None,
             ledge: false,
             steady_path: true,
         };
@@ -20003,15 +20781,16 @@ mod tests {
     /// The jump branch (4185-4187): a jump starts only from walkable ground
     /// and takes the descriptor's jump speed, and the pin's `JumpRequested`
     /// is a one-step latch (`SetCharacterMovement` 3962 writes it,
-    /// `StepCharacter` 4239 clears it). The pinned harness has no jump
-    /// scenario, so — as for the flying branch — this closes it
+    /// `StepCharacter` 4239 clears it). This closes the branch
     /// structurally: the asked velocity on the jump step is the jump speed
     /// less half a step of gravity (the jump replaces the walk velocity
     /// before the ground hold, and the hold stays off while the jump is
     /// asked, 4198-4206), the avatar leaves support, the next step
     /// decelerates instead of jumping again, and the arc lands back on the
-    /// field. Bit-for-bit closure against a pin-side jump recording belongs
-    /// to the row that records one.
+    /// field. Q147 (P3.14a) records the pin's own jump — `avatar-jump` —
+    /// and closes it bit for bit in `avatar_jump_matches_the_recording`;
+    /// the held-key latch lifecycle closes in
+    /// `a_held_key_launches_once_and_does_not_bunny_hop`.
     #[test]
     fn a_jump_lifts_the_avatar_and_clears_its_latch() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
