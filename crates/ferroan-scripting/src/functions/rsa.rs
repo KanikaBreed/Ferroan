@@ -228,10 +228,15 @@ fn hash_with<D: Digest>(data: &[u8]) -> Vec<u8> {
 /// three bytes for `iwInt2Char(55296)` on the chat path, which is the measurement
 /// behind the mapping and not an inference from it.
 ///
-/// `ED` leads no other sequence a Ferroan string holds, so the three bytes name
-/// the unit and nothing else, the mapping is length-preserving and the copy stays
-/// inside `pure_string`'s 1 MiB cap. The shim's `strict_utf8_text` does the same
-/// to the say and print records; this is the hashing side of it.
+/// `ED` alone names no unit: it also leads the valid encodings of
+/// U+D000-U+D7FF (`ED 9F 80` is U+D7C0) and invalid sequences besides, so the
+/// guard's `0xA0..=0xBF` second-byte test is what limits the mapping to the
+/// surrogate range. An `ED` the test does not name maps nothing, which
+/// `a_lone_surrogate_hashes_the_bytes_the_pin_writes` asserts with a
+/// non-surrogate `ED` datum among its cases. The mapping is length-preserving
+/// and the copy stays inside `pure_string`'s 1 MiB cap. The shim's
+/// `strict_utf8_text` does the same to the say and print records; this is the
+/// hashing side of it.
 ///
 /// The return borrows the argument whenever no unit was mapped, which is not the
 /// same as the argument holding no `ED`: a truncated unit and an `ED` that names no
