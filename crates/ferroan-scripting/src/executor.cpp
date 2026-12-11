@@ -66,7 +66,8 @@ using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
-// The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
+// The pure script functions of P4.F1.7 (Q341) and P4.F1.8 (Q342). The
+// bodies are Rust, in
 // crates/ferroan-scripting/src/functions/strings.rs, and the C entry the
 // trampolines call is in crates/ferroan-scripting/src/executor.rs, the D123
 // boundary that marshals the Lua values. Since Q432b the trampolines, the
@@ -314,6 +315,18 @@ struct PureSay {
     std::string message;
 };
 
+// The context kind the deprecated XOR binding's sleep write checks
+// (P4.F1.8, Q342). The base64 and URL family installs into every
+// environment — the generated `register_pure` reaches `populate_say`,
+// `populate_start` and `populate_print` — and the write goes through
+// the run's record, so it checks this tag instead of trusting the
+// installer: only a `Say` context takes it, and the region-start
+// context (a `Start`) keeps the write out. The tag rides in the
+// `HostRecord` base every host context inherits, and the write reaches
+// it through one typed cast of the opaque context, the cast the hash
+// family's shout path makes too.
+enum class HostRecordKind : uint8_t { Say, Start };
+
 // Where the pin's ShoutError (LSLSystemAPI.cs 658-662) goes in this
 // environment: the default-script run captures the first chat as the run's
 // say whatever its channel, a region session appends to the drive's outbox,
@@ -322,9 +335,18 @@ enum class ChatSink { None = 0, FirstSay = 1, Outbox = 2 };
 
 // The part of every host record the hash family's shout path reads. Each
 // record below inherits it as its first base, so the shout path reaches the
-// sink through a `HostRecord *` cast of the opaque host context.
+// sink through a `HostRecord *` cast of the opaque host context. The base
+// also carries the two members of P4.F1.8 (Q342): the `kind` tag the
+// deprecated XOR binding's sleep write checks, and `sleep_ms`, the
+// milliseconds of the last `ScriptSleep` a pure function wrote during
+// the run — `llXorBase64Strings` writes 300 before its body
+// (LSLSystemAPI.cs 15864), and the pin's `ScriptSleep` replaces an
+// earlier wake instead of adding to it (241-249), so the last write
+// is the one. Wiring that sleep to the run queue is P4.23's table.
 struct HostRecord {
     ChatSink chat_sink = ChatSink::None;
+    HostRecordKind kind = HostRecordKind::Say;
+    int32_t sleep_ms = 0;
 };
 
 struct SayRecord : HostRecord {
@@ -2905,6 +2927,10 @@ namespace {
 // that did not. The packed form is [int32 channel][uint32 length][bytes],
 // little endian, one record per say.
 struct StartRecord : HostRecord {
+    // The region-start context keeps the XOR binding's sleep write out
+    // (P4.F1.8, Q342): the trampoline checks this tag before it writes.
+    StartRecord() { kind = HostRecordKind::Start; }
+
     bool bad = false;
     bool off_thread = false;
     bool truncated = false;
@@ -5555,23 +5581,28 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
 // P4.F1.7: like ferroan_executor_run_script, but records every say in order,
 // up to the two caps the Rust side passes. The says go into `out`, each as a
 // little-endian int32 channel, a little-endian uint32 byte length and the
-// bytes; `*says` is the count. The recorded says are written even when the
-// script faulted or the list cap stopped it, so the compare sees everything
-// the script said before that. Returns 0 finished, 1 the script or a say
-// failed (text in `err`), 2 the buffer is too small (`*out_len` is the size
-// it needs), 3 a say passed the line cap, 4 a say passed the byte cap. Under
-// 3 and 4 `*say_over` is the value that crossed: the line count including the
-// say past the line cap, or the message-byte total including the say past the
-// byte cap.
+// bytes; `*says` is the count. When `sleep_ms` is non-null it receives the
+// milliseconds of the last ScriptSleep a pure function wrote during the run
+// (0 when none did), on every return path (P4.F1.8). The recorded says are
+// written even when the script faulted or the list cap stopped it, so the
+// compare sees everything the script said before that. Returns 0 finished,
+// 1 the script or a say failed (text in `err`), 2 the buffer is too small
+// (`*out_len` is the size it needs), 3 a say passed the line cap, 4 a say
+// passed the byte cap. Under 3 and 4 `*say_over` is the value that crossed:
+// the line count including the say past the line cap, or the message-byte
+// total including the say past the byte cap.
 extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                                 float sim_fps, float time_dilation,
                                                 size_t say_count_cap, size_t say_bytes_cap,
                                                 uint8_t *out, size_t out_cap, size_t *out_len,
-                                                size_t *says, uint64_t *say_over, char *err,
-                                                size_t err_cap) {
+                                                size_t *says, uint64_t *say_over, int32_t *sleep_ms,
+                                                char *err, size_t err_cap) {
     if (out_len == nullptr || says == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
+    }
+    if (sleep_ms != nullptr) {
+        *sleep_ms = 0;
     }
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
@@ -5610,6 +5641,11 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
         } else {
             std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
             status = run_asset(asset.data(), asset.size(), false, record, nullptr, fault, sizeof(fault));
+        }
+        // The last sleep a pure function wrote, on every path: a fault keeps
+        // the says and the sleep the run recorded before it (P4.F1.8).
+        if (sleep_ms != nullptr) {
+            *sleep_ms = record.sleep_ms;
         }
         if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
             return 2;
@@ -5875,10 +5911,13 @@ int capture_print(lua_State *L) {
 }
 
 // A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
-// families, the P4.F1.7 pure string bindings and the five JSON functions of
-// P4.F2.6 and P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
-// fifteen functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag`,
+// families, the P4.F1.7 pure string bindings, the nine base64 and URL
+// functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
+// P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
+// functions on `ll` and the four `iw` names the default script's
+// environment carries (populate_say) — the nine of P4.F1.8 installed
+// by the generated `register_pure` below like the rest — resolve
+// `ll.Floor`, `ll.VecMag`,
 // `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
 // every JSON getter and setter the same way. Both quanta entries
 // (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
