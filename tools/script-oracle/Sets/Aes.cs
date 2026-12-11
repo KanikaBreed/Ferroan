@@ -39,7 +39,7 @@ internal static partial class Program
                 ("aes-empty.lsl", EmptyScript),
                 ("aes-exact.lsl", ExactIvScript),
                 ("aes-encrypt.lsl", EncryptScript),
-                ("aes-shout.lsl", ShoutScript),
+                ("aes-shout.lsl", AesShoutScript),
                 ("aes-wrongkey.lsl", WrongKeyScript),
                 ("aes-shortiv.lsl", ShortIvScript),
                 ("aes-partialblock.lsl", PartialBlockScript),
@@ -110,8 +110,10 @@ internal static partial class Program
     // empty ciphertext part — answers the empty string (Util.cs 1447-1463),
     // so the API shouts its `ShoutError` text and the script goes on. The IV
     // part is 16 bytes in each so the IV setter never throws; only the
-    // empty-result shout fires.
-    private const string ShoutScript =
+    // empty-result shout fires. Named `AesShoutScript`, not `ShoutScript`:
+    // every set is one `partial class Program`, and Q363's `ListMatch.cs`
+    // holds a `ShoutScript()` method there, so the bare name is CS0102.
+    private const string AesShoutScript =
         "default\n{\n    state_entry()\n    {\n"
         + "        llSay(0, \"before\");\n"
         + "        string a = osAESDecrypt(\"s\", \"nocolon\");\n"
@@ -202,8 +204,8 @@ internal static partial class Program
         using (var h = new SchedulerHarness(withYEngine: yengine))
         {
             RequireEngines(h, yengine);
-            UUID item = h.RezScript(ShoutScript);
-            AppendContinuing(sb, h, item, ShoutScript, "shout", 7);
+            UUID item = h.RezScript(AesShoutScript);
+            AppendContinuing(sb, h, item, AesShoutScript, "shout", 7);
         }
 
         // ── wrongkey: the uncapped decryptor kills the script ──
