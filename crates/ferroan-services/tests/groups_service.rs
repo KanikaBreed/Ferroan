@@ -1243,10 +1243,15 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     tx.commit().await.expect("the commit");
 }
 
-/// Rows per statement in the flood. 64 rows of at most four bound values is 256
-/// parameters, well under the 999 a SQLite statement takes, and one statement
-/// per row is 4,097 prepares and round trips per table — minutes of the first
-/// table alone on a machine other lanes are building on.
+/// Rows per statement in the flood. The six placeholder lists `flood_every_read`
+/// passes bind five, four, four, four, three and three values, the widest being
+/// `os_groups_groups`' `(?, '', ?, '', ?, ?, 0, '', 1, 0, 0, ?)`, so 64 rows of
+/// it is 320 parameters. That leaves the batch far under the limit the SQLite
+/// this crate builds takes: `libsqlite3-sys` 0.30.1 vendors 3.46.0, whose
+/// default `SQLITE_MAX_VARIABLE_NUMBER` is 32766 and which nothing in this
+/// repository overrides. One statement per row is 4,097 prepares and round trips
+/// per table — minutes of the first table alone on a machine other lanes are
+/// building on.
 const FLOOD_BATCH: usize = 64;
 
 /// Insert `rows` in batches, one statement per batch: `head` names the table and
