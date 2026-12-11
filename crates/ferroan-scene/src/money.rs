@@ -426,7 +426,10 @@ impl UploadMoney for MoneyModule {
 
     /// `ApplyUploadCharge` (208–210): empty. The shipped module keeps no
     /// ledger, so the charge the upload cap applies moves nothing; the call
-    /// stays so a module that debits charges through the same path.
+    /// stays so a module that debits charges through the same path. The cap
+    /// holds the instance built from the same resolved `[Economy]` section
+    /// as the frame's registered module (D189): a module that debits with
+    /// local state must share one instance before this path charges.
     fn apply_upload_charge(&self, _agent: Uuid, _amount: i32, _text: &str) {}
 }
 
