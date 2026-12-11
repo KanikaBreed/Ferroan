@@ -235,25 +235,31 @@ async fn write_job(
     // is the pin's `OnSave?.Invoke` with no subscriber: nothing persists and
     // the write still answers. A store with no row for this region has
     // nothing to modify — the read returned `None`, and a row cannot be
-    // invented here, so the save is skipped and logged rather than answered
-    // as a failure the model did not earn (docs/found/Q616.md).
+    // invented here — so the save is skipped and logged rather than answered
+    // as a failure the model did not earn, and the write falls through to the
+    // fan-out below: the pin's settings object is never missing (a lazy
+    // getter over fresh C# initialisers) and its fan-out at 631 runs
+    // unconditionally, so the packet reaches every client here too
+    // (docs/found/Q616.md).
     if let Some(store) = store {
-        let mut row = match open_region_settings(&store.connection, region, store.kind).await {
-            Ok(SettingsSource::Row(Some(row))) => *row,
+        let row = match open_region_settings(&store.connection, region, store.kind).await {
+            Ok(SettingsSource::Row(Some(row))) => Some(*row),
             Ok(SettingsSource::Row(None)) => {
                 tracing::warn!(
                     "ferroan-region: the region info write skipped its save, the store has no row for {region}"
                 );
-                return Ok(());
+                None
             }
             Err(error) => {
                 return Err(format!("the settings store read failed: {error}"));
             }
         };
-        write.apply_row(&mut row);
-        store_region_settings_on(&store.connection, store.kind, &row)
-            .await
-            .map_err(|error| format!("the settings store write failed: {error}"))?;
+        if let Some(mut row) = row {
+            write.apply_row(&mut row);
+            store_region_settings_on(&store.connection, store.kind, &row)
+                .await
+                .map_err(|error| format!("the settings store write failed: {error}"))?;
+        }
     }
     // `SendRegionInfoPacketToAll()` (568, 631): every client gets the new
     // `RegionInfo` packet. The count is the frame's own answer and nothing
@@ -796,7 +802,9 @@ mod tests {
     use super::*;
     use ferroan_client::{CapGrantSet, CapTarget, CapsRegistry};
     use ferroan_llsd::{Map, to_binary, to_notation, to_xml};
-    use ferroan_scene::{ObjectStoreKind, Presence};
+    use ferroan_scene::{
+        AvatarLook, AvatarPacket, DeleteRights, ObjectStoreKind, Presence, ViewerLink,
+    };
 
     /// The capacity the clamp tables measure against (the fixture's world
     /// sets `AgentCapacity` to 100, and every `cap clamp-*` row clamps to
@@ -1823,6 +1831,90 @@ mod tests {
         assert_eq!(row.object_bonus, 2.5);
         assert_eq!(row.maturity, 1);
         assert!(row.block_show_in_search);
+        drop(dir);
+    }
+
+    /// A store whose SQLite file was never created: the read answers
+    /// `Row(None)`, the save is skipped — a row cannot be invented, and the
+    /// pin's materialise-fresh-and-upsert stays a recorded alternative
+    /// (docs/found/Q616.md) — and the write still answers and still fans
+    /// out: the open viewer's queue holds the `RegionInfo` packet carrying
+    /// the write's own value, which is the half the first port dropped when
+    /// it returned before the fan-out.
+    #[tokio::test]
+    async fn the_write_answers_when_the_store_has_no_row() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-info-write-no-row");
+        let path = dir.path().join("RegionStore.db");
+        let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
+        let rig = rig(Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }))
+        .await;
+        // An open viewer to read the fan-out through: the pin's fan-out at
+        // 631 runs unconditionally, and so does this one.
+        let viewer = Uuid::from_u128(81);
+        let feed = rig.frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Row".to_owned(),
+                last_name: "Less".to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        rig.frame
+            .attach(viewer, link)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let map = map_of(&[
+            ("block_terraform", Llsd::Boolean(true)),
+            ("agent_limit", Llsd::Integer(77)),
+            ("sim_access", Llsd::Integer(20)),
+        ]);
+        let answer = rig
+            .caps
+            .handle(exchange("POST", to_xml(&Llsd::Map(map))))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let source = open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        assert!(
+            matches!(source, SettingsSource::Row(None)),
+            "the skipped save invented no row"
+        );
+        assert!(!path.exists(), "and the store file was not created");
+        // The answer resolves after the fan-out, so the packet is already
+        // queued: one `RegionInfo` for the open viewer, carrying the write.
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1, "the row-less write still fanned out");
+        assert_eq!(
+            queued[0].agent_data.agent_id, viewer,
+            "the open viewer's own id"
+        );
+        assert_eq!(
+            queued[0].region_info.max_agents, 77,
+            "the write's own value, applied to the model"
+        );
         drop(dir);
     }
 
