@@ -1944,7 +1944,7 @@ impl StoredScene {
         let sides = crate::prim_appearance::number_of_sides(&part.shape);
         let textures = crate::prim_appearance::parsed_entry(&part.shape.texture);
         // The side count is computed from the shape rather than read as one, so
-        // it cannot leave −2..=9 whatever a stored row or an archive holds and
+        // it cannot leave −4..=9 whatever a stored row or an archive holds and
         // neither this loop nor the `Vec<bool>` needs a bound of its own: the
         // widest is a box or tube with both profile cuts plus the hollow face.
         // `MediaFacts::sides` says where that is proved, and a negative count —
