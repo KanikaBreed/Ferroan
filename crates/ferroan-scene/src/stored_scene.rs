@@ -65,8 +65,12 @@ use uuid::Uuid;
 
 use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
 
+#[cfg(test)]
+use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+#[cfg(test)]
+use crate::obb::rotate_vec;
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
@@ -1518,6 +1522,187 @@ impl StoredScene {
         None
     }
 
+    /// The group's part local ids, root first, for one worker state read. A
+    /// hidden or unknown address is absent, as in [`Self::parts_of`]. A
+    /// runtime linkset member resolves to the link order, root first (Q71),
+    /// as [`Self::group_local_ids`] does: the pin's group method walks the
+    /// whole group its address sits in, and the runtime layer wins over the
+    /// admitted entry a merged member still keeps for the counts.
+    #[cfg(test)]
+    pub(crate) fn group_locals(&self, local_id: u32) -> Option<Vec<u32>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                return runtime.link_order.get(&root_id).cloned();
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(vec![local_id]);
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = &self.groups[self.parts[index].group];
+            return Some(group.parts.iter().map(|part| part.local_id).collect());
+        }
+        None
+    }
+
+    /// The addressed part's group with the root first: the live (posed) part
+    /// for each store position, the runtime linkset's live parts in link
+    /// order for a member (Q71), or the rezzed prim alone. A hidden or
+    /// unknown address is absent.
+    #[cfg(test)]
+    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the live parts in link order,
+                // root first, as the pin's group walk sees them (Q71). The
+                // admitted entry of a merged member stays for the counts and
+                // the spans; this resolution wins over it.
+                let order = runtime.link_order.get(&root_id)?;
+                let mut parts = Vec::with_capacity(order.len());
+                for id in order {
+                    let prim = runtime.parts.get(id)?;
+                    parts.push(Arc::new(prim.part.clone()));
+                }
+                let root = parts.first().cloned()?;
+                return Some((root, parts));
+            }
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                return Some((Arc::clone(&part), vec![part]));
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group_index = self.parts[index].group;
+            let runtime = self.runtime();
+            let group = &self.groups[group_index];
+            let mut parts = Vec::with_capacity(group.parts.len());
+            for stored in &group.parts {
+                let part = match runtime.posed.get(&stored.local_id) {
+                    Some(posed) => Arc::clone(&posed.part),
+                    None => {
+                        let part_index = *self.by_local_id.get(&stored.local_id)?;
+                        Arc::clone(&self.parts[part_index].snapshot)
+                    }
+                };
+                parts.push(part);
+            }
+            let root = parts.first().cloned()?;
+            return Some((root, parts));
+        }
+        None
+    }
+
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
+    /// The physical branch — the root carries the `Physics` flag and the
+    /// worker reports its actor — forwards the actor's base data: the mass,
+    /// the centre of mass minus the position, and zero inertia and aux, as
+    /// `PhysicsActor.GetInertiaData` (`PhysicsActor.cs` 631–641) does and the
+    /// Jolt module never overrides. The computed branch walks the group's
+    /// parts in store order: each part's mass is its actor's mass or zero,
+    /// each part's centre is its actor's or its absolute position, the sum is
+    /// weighted by `1/total` when the total is not zero (C#'s `Ptot *=
+    /// totmass`, which zeroes a massless group without dividing), the group
+    /// position comes off, and the result rotates by the conjugate of the
+    /// root rotation — the `Vector3 * Quaternion` matrix form
+    /// ([`crate::obb::rotate_vec`]), whose association order the recorded
+    /// centre bits in `fixtures/regionstore/inertia.json` pin. `states` holds
+    /// what the worker reports for the group's part locals.
+    #[cfg(test)]
+    pub(crate) fn inertia_data(
+        &self,
+        local_id: u32,
+        states: &HashMap<u32, ferroan_physics::ScenePrimState>,
+    ) -> Option<PhysicsInertia> {
+        let (root, parts) = self.group_parts(local_id)?;
+        let root_state = states.get(&root.local_id);
+        if root.flags & PHYSICS != 0
+            && let Some(state) = root_state
+        {
+            return Some(PhysicsInertia {
+                mass: state.mass,
+                center: [
+                    state.center_of_mass[0] - state.position[0],
+                    state.center_of_mass[1] - state.position[1],
+                    state.center_of_mass[2] - state.position[2],
+                ],
+                inertia: [0.0; 3],
+                rotation: [0.0; 4],
+            });
+        }
+        // The root rotation the C# getter reads (`SceneObjectPart.cs`
+        // 997–1010): the live orientation for a root with an actor, unless
+        // the shape is the one exception (`Shape.PCode != 9 || Shape.State ==
+        // 0`), and the stored rotation otherwise.
+        let root_rotation = match root_state {
+            Some(state) if root.shape.pcode != 9 || root.shape.state == 0 => state.rotation,
+            _ => root.rotation,
+        };
+        let mut ptot = [0.0f32; 3];
+        let mut totmass = 0.0f32;
+        for part in &parts {
+            let state = states.get(&part.local_id);
+            let mass = state.map(|state| state.mass).unwrap_or(0.0);
+            let center = state.map(|state| state.center_of_mass).unwrap_or_else(|| {
+                // `AbsolutePosition` (`SceneObjectPart.cs` 1367–1374):
+                // the root's group position, and a child's group position
+                // plus its offset turned by the root rotation.
+                if part.local_id == root.local_id {
+                    part.group_position
+                } else {
+                    let turned = rotate_vec(part.offset, root_rotation);
+                    [
+                        root.group_position[0] + turned[0],
+                        root.group_position[1] + turned[1],
+                        root.group_position[2] + turned[2],
+                    ]
+                }
+            });
+            ptot = [
+                ptot[0] + center[0] * mass,
+                ptot[1] + center[1] * mass,
+                ptot[2] + center[2] * mass,
+            ];
+            totmass += mass;
+        }
+        // `TotalMass = GetMass()` sums the same masses before the weight, and
+        // `if (totmass == 0) totmass = 0; else totmass = 1 / totmass;` keeps
+        // a massless group's sum at zero without dividing.
+        let total = totmass;
+        let divisor = if totmass == 0.0 { 0.0 } else { 1.0 / totmass };
+        ptot = [ptot[0] * divisor, ptot[1] * divisor, ptot[2] * divisor];
+        let mut center = [
+            ptot[0] - root.group_position[0],
+            ptot[1] - root.group_position[1],
+            ptot[2] - root.group_position[2],
+        ];
+        // `CenterOfMass *= Quaternion.Conjugate(in rootRotation)`: the
+        // conjugate is the pure sign flip, and the multiply is the matrix
+        // form above.
+        center = rotate_vec(
+            center,
+            [
+                -root_rotation[0],
+                -root_rotation[1],
+                -root_rotation[2],
+                root_rotation[3],
+            ],
+        );
+        Some(PhysicsInertia {
+            mass: total,
+            center,
+            inertia: [0.0; 3],
+            rotation: [0.0; 4],
+        })
+    }
+
     pub(crate) fn describe(&self, local_id: u32) -> Option<PartFacts> {
         if self.hidden(local_id) {
             return None;
@@ -2171,6 +2356,93 @@ impl StoredScene {
         }
         self.stamp_changed(&mut runtime, root, window);
         true
+    }
+
+    /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590):
+    /// a negative `TotalMass` nulls the root part's `PhysicsInertia`, any
+    /// other value stores it, and `HasGroupChanged` stays false — the probe in
+    /// `fixtures/regionstore/inertia.json` records the flag false for every
+    /// case, cleared included. This edit therefore does not stamp the dirty
+    /// set: the value reaches a backup only once another edit dirties the
+    /// root, as in C#. The address may be any part of the group, and the
+    /// override always lands on the group root's part, as the pin's
+    /// `RootPart.PhysicsInertia` does: the root of an admitted group takes it
+    /// on its stored part, posed the way the other stored edits are, and a
+    /// rezzed prim or a runtime linkset member takes it on the root's live
+    /// part — Q71's `ObjectLink` made a runtime linkset reachable, so a
+    /// member's address resolves to the linkset root here as `root_local`
+    /// does. The field rides on the part from there: the take, copy,
+    /// duplicate, crossing and backup all serialize it the way
+    /// `SceneObjectSerializer.cs` 1766 does for every part, and the wire
+    /// block it rides on is untouched — the wire carries no inertia.
+    /// `docs/found/Q573.md` records the evidence. The answer is that root's
+    /// local id, or `None` for a hidden or unknown part.
+    #[cfg(test)]
+    pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
+        if data.mass < 0.0 {
+            self.write_inertia(local_id, None)
+        } else {
+            self.write_inertia(local_id, Some(data))
+        }
+    }
+
+    #[cfg(test)]
+    fn write_inertia(&self, local_id: u32, data: Option<&PhysicsInertia>) -> Option<u32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        {
+            let mut runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                // A rezzed prim and every runtime linkset member keeps its
+                // live state here; the pin's group method writes
+                // `RootPart.PhysicsInertia`, so the value lands on the
+                // root's live part even when the address named a member.
+                if let Some(prim) = runtime.parts.get_mut(&root) {
+                    prim.part.phys_inertia = data.cloned();
+                    prim.part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+                }
+                return Some(root);
+            }
+        }
+        if !self.by_local_id.contains_key(&local_id) {
+            return None;
+        }
+        // The pin's field is a plain part field every serializer carries —
+        // `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+        // for the take, copy and OAR, and `SceneObjectPart.Copy`'s
+        // MemberwiseClone carries it to duplicates — so the override lands on
+        // the root's stored part the way the posed edits do. `view`, the
+        // take, the crossing, the backup and Q71's link and duplicate all
+        // carry it from there; the posed entry keeps the current wire block,
+        // which the inertia never touches.
+        let current = self.view(root)?;
+        let mut part = (*current.part).clone();
+        part.phys_inertia = data.cloned();
+        part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+        let mut runtime = self.runtime();
+        runtime.posed.insert(
+            root,
+            PosedPart {
+                part: Arc::new(part),
+                update: Arc::clone(&current.update),
+            },
+        );
+        Some(root)
+    }
+
+    /// Tests only: the root's stored `SetInertiaData` override as its part
+    /// carries it — parsed and as the exact cell text the backup writer
+    /// persists. `None` is a hidden or unknown root; the inner `None`s a
+    /// cleared override or one never set.
+    #[cfg(test)]
+    pub(crate) fn inertia_stored_for_test(
+        &self,
+        root: u32,
+    ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
+        let part = self.view(root)?.part;
+        Some((part.phys_inertia.clone(), part.raw.phys_inertia.clone()))
     }
 
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
@@ -3467,7 +3739,10 @@ impl StoredScene {
     /// The group the backup would save for `root`: a runtime linkset merged
     /// in link order with the metadata its commit carried, a runtime solo, or
     /// the admitted group with the text overlay applied (Q71). A child id and
-    /// a hidden part have none.
+    /// a hidden part have none. A `SetInertiaData` override rides on its
+    /// part through `view` in the admitted branch and through the live parts
+    /// in the runtime one, so every serialized row carries it as the pin's
+    /// per-part serializer does (`SceneObjectSerializer.cs` 1766).
     fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
         {
             let runtime = self.runtime();
@@ -3509,7 +3784,7 @@ impl StoredScene {
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
             let mut parts = Vec::with_capacity(stored.parts.len());
-            for part in &stored.parts {
+            for part in stored.parts.iter() {
                 if self.hidden(part.local_id) {
                     return None;
                 }
@@ -4755,6 +5030,747 @@ mod physics_cost_tests {
         assert_eq!(
             part.physics_cost(actor).unwrap().to_bits(),
             expected("none")
+        );
+    }
+}
+
+/// Q573: `SceneObjectGroup.SetInertiaData` / `GetInertiaData` at the stored
+/// scene. The recorded reference is `fixtures/regionstore/inertia.json`: the
+/// pin's probe set the seven cases, read the cell text and the stored value
+/// back, and read `GetInertiaData` for the ten non-physical cases. Float
+/// fields are little-endian hex, as the fixture's `conventions` states.
+#[cfg(test)]
+mod inertia_tests {
+    use super::*;
+    use ferroan_physics::ScenePrimState;
+
+    fn fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/inertia.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// The fixture's little-endian float hex, exactly as recorded.
+    fn le(hex: &str) -> f32 {
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    fn le3(values: &serde_json::Value) -> [f32; 3] {
+        let array = values.as_array().unwrap();
+        [
+            le(array[0].as_str().unwrap()),
+            le(array[1].as_str().unwrap()),
+            le(array[2].as_str().unwrap()),
+        ]
+    }
+
+    fn le4(values: &serde_json::Value) -> [f32; 4] {
+        let array = values.as_array().unwrap();
+        [
+            le(array[0].as_str().unwrap()),
+            le(array[1].as_str().unwrap()),
+            le(array[2].as_str().unwrap()),
+            le(array[3].as_str().unwrap()),
+        ]
+    }
+
+    fn bits(v: f32) -> u32 {
+        v.to_bits()
+    }
+
+    /// The fixture spells small integers as decimal strings.
+    fn json_u32(value: &serde_json::Value) -> u32 {
+        match value {
+            serde_json::Value::String(text) => text.parse().unwrap(),
+            other => other.as_u64().unwrap() as u32,
+        }
+    }
+
+    /// A stored group of one root (and any children), admitted with the same
+    /// shape the appearance tests use.
+    fn admit(parts: Vec<ObjectPart>) -> (StoredScene, u32) {
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root = scene.groups[0].parts[0].local_id;
+        (scene, root)
+    }
+
+    fn case_part(position: [f32; 3], rotation: [f32; 4], flags: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.group_position = position;
+        part.rotation = rotation;
+        part.flags = flags;
+        part
+    }
+
+    /// The ten recorded `GetInertiaData` reads — five hand-picked and five
+    /// seeded-random: every part without an actor,
+    /// so the computed branch. The centre bits are the ones the pin's
+    /// `Ptot -= group position`, weighted by `1/totmass` when it is not zero,
+    /// turned by the conjugate of the root rotation — the exact matrix-form
+    /// multiply the recorded values pin.
+    #[test]
+    fn the_computed_branch_matches_the_recorded_gets() {
+        let fixture = fixture();
+        let cases = fixture["gets"].as_array().unwrap();
+        assert_eq!(cases.len(), 10, "the probe recorded ten gets");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let root_facts = &case["root"];
+            let position = le3(&root_facts["position"]);
+            let rotation = le4(&root_facts["rotation"]);
+            let flags = json_u32(&root_facts["flags"]);
+            let children = case["children"].as_array().unwrap();
+            let mut parts = vec![case_part(position, rotation, flags)];
+            for (index, child) in children.iter().enumerate() {
+                let mut part = crate::xml::blank_part();
+                part.offset = le3(&child["offset"]);
+                part.parent_id = json_u32(&child["parent_id"]);
+                part.link_num = index as i32 + 1;
+                parts.push(part);
+            }
+            let (scene, root) = admit(parts);
+            let states = HashMap::new();
+            let got = scene
+                .inertia_data(root, &states)
+                .unwrap_or_else(|| panic!("{name}: the stored group must answer"));
+            let result = &case["result"];
+            assert_eq!(
+                bits(got.mass),
+                bits(le(result["mass"].as_str().unwrap())),
+                "{name}: mass"
+            );
+            assert_eq!(
+                got.center.map(bits),
+                le3(&result["center"]).map(bits),
+                "{name}: centre"
+            );
+            assert_eq!(
+                got.inertia.map(bits),
+                le3(&result["inertia"]).map(bits),
+                "{name}: inertia"
+            );
+            assert_eq!(
+                got.rotation.map(bits),
+                le4(&result["aux"]).map(bits),
+                "{name}: aux"
+            );
+        }
+    }
+
+    /// The physical branch: the root carries the `Physics` flag and the worker
+    /// reports its actor, so the answer is the actor's base data —
+    /// `PhysicsActor.GetInertiaData` (`PhysicsActor.cs` 631–641): the mass,
+    /// the centre of mass minus the position, and zero inertia and aux. The
+    /// stored override plays no part; the masses the pin recorded for a real
+    /// body are `fixtures/jolt-record/inertia.txt`'s `created_mass`.
+    #[test]
+    fn the_physical_branch_forwards_the_actors_base_data() {
+        let mut part = case_part([40.0, 40.0, 30.5], [0.0, 0.0, 0.0, 1.0], PHYSICS);
+        part.phys_inertia = Some(PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        });
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [40.0, 40.0, 30.5],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 10.0,
+                body_mass: 10.0,
+                center_of_mass: [40.5, 39.75, 30.25],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("physical root");
+        // 10.0 kg is the recorded created mass of the pin's 1 m box at
+        // density 1000; the answer is the actor's mass, not the override's.
+        let created = include_str!("../../../fixtures/jolt-record/inertia.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix("created_mass "))
+            .expect("the recorded created mass");
+        assert_eq!(bits(got.mass), u32::from_str_radix(created, 16).unwrap());
+        assert_eq!(
+            got.center,
+            [0.5, -0.25, -0.25],
+            "centre of mass minus position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// The weighted computed branch with a non-zero total mass. The ten
+    /// recorded gets all run with every part actor-less, so there the
+    /// weighting and the division answer as an unweighted sum does and no
+    /// recorded case exercises them; this case follows the pin's lines
+    /// directly — `Ptot += GetPartCenterOfMass() * m`, `totmass += m`, the
+    /// `1 / totmass` division with its zero guard, `TotalMass = GetMass()`,
+    /// minus `AbsolutePosition` and the conjugate turn (`SceneObjectGroup.cs`
+    /// 6526–6544 and 6565–6568 at Pin10). An actor-less root at (10, 20, 30)
+    /// under the identity stored rotation, two children whose worker states
+    /// carry mass 3.0 at (14, 20, 30) and 1.0 at (18, 20, 30) — each state
+    /// centre deliberately different from that child's absolute position, so
+    /// reading the fallback instead of the actor's centre moves the answer
+    /// too. The masses sum to exactly 4.0 and 1/4 is exact in f32: Ptot
+    /// (60, 80, 120) quarters to (15, 20, 30), the group position comes off
+    /// and the identity conjugate turns nothing, so every expected value is
+    /// exact and no bit noise can mask a weighting error.
+    #[test]
+    fn a_nonzero_mass_group_weights_the_centers_and_totals_the_mass() {
+        let mut root_part = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        let mut child_a = crate::xml::blank_part();
+        child_a.uuid = Uuid::from_u128(0x5730_0005);
+        child_a.parent_id = 1;
+        let mut child_b = crate::xml::blank_part();
+        child_b.uuid = Uuid::from_u128(0x5730_0006);
+        child_b.parent_id = 1;
+        child_b.offset = [0.0, 8.0, 0.0];
+        let (scene, root) = admit(vec![root_part, child_a, child_b]);
+        let child_a_id = scene.groups[0].parts[1].local_id;
+        let child_b_id = scene.groups[0].parts[2].local_id;
+        let mut states = HashMap::new();
+        states.insert(
+            child_a_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [14.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            child_b_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 28.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(4.0), "TotalMass is the summed mass");
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over the actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// A root whose `Physics` flag is off takes the computed branch even when
+    /// the worker reports an actor — and its rotation then comes from the
+    /// actor, because the C# getter returns `actor.Orientation` for a root
+    /// with one (`SceneObjectPart.cs` 997–1010) whatever the branch. The
+    /// stored z90 rotation must not touch the answer: with a massless group
+    /// the centre is exactly the negated group position under the identity
+    /// conjugate.
+    #[test]
+    fn a_nonphysical_root_with_an_actor_reads_the_live_rotation() {
+        let z90 = [0.0f32, 0.0, 0.70710677, 0.70710677];
+        let (scene, root) = admit(vec![case_part([1.0, 2.0, 3.0], z90, 0)]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: [1.0, 2.0, 3.0],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(0.0));
+        assert_eq!(
+            got.center.map(bits),
+            [-1.0f32, -2.0, -3.0].map(bits),
+            "the live (identity) rotation, not the stored z90"
+        );
+    }
+
+    /// The `RotationOffset` getter's one exception: a prim shape carrying a
+    /// state (`Shape.PCode == 9 && Shape.State != 0`, the attachment-point
+    /// check) keeps its stored rotation even with an actor, so the live
+    /// orientation rule applies to every other root (`SceneObjectPart.cs`
+    /// 997–1010). The recorded `z90-root` get answers for exactly this stored
+    /// geometry without an actor, so the same group under a massless
+    /// identity-rotation actor must still answer the recorded centre bits —
+    /// the conjugate of the stored z90, not of the actor's identity. Clearing
+    /// the state on the same shape lets the actor win, and the centre becomes
+    /// the exactly negated group position, the mirror of the recorded
+    /// identity get.
+    #[test]
+    fn a_prim_shape_with_a_state_keeps_the_stored_rotation_despite_the_actor() {
+        let fixture = fixture();
+        let case = fixture["gets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "z90-root")
+            .expect("the recorded z90-root get");
+        let position = le3(&case["root"]["position"]);
+        let rotation = le4(&case["root"]["rotation"]);
+        let recorded = le3(&case["result"]["center"]);
+
+        let mut part = case_part(position, rotation, 0);
+        part.shape.pcode = 9;
+        part.shape.state = 1;
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: position,
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(0.0));
+        assert_eq!(
+            got.center.map(bits),
+            recorded.map(bits),
+            "the stored z90 under the exception, the recorded bits"
+        );
+
+        // The mirror arm: the same shape with the state cleared takes the
+        // actor's identity rotation.
+        let mut part = case_part(position, rotation, 0);
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: position,
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(
+            got.center.map(bits),
+            [-position[0], -position[1], -position[2]].map(bits),
+            "the actor's identity rotation once the state is cleared"
+        );
+    }
+
+    /// `SetInertiaData` from any part of the group lands on the root; the
+    /// group stays clean (`HasGroupChanged` false, as the probe recorded for
+    /// every case), the physics-dirty set stays empty, and no viewer view
+    /// carries the value — the wire has no inertia in it.
+    #[test]
+    fn a_set_stores_on_the_root_and_leaves_the_group_clean_and_the_wire_empty() {
+        let mut root_part = case_part([128.0, 128.0, 25.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0001);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(0x5730_0002);
+        child.parent_id = 1;
+        let (scene, root) = admit(vec![root_part, child]);
+        let child_id = scene.groups[0].parts[1].local_id;
+        let data = PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        };
+        // The admitted wire block first: the set must leave it untouched.
+        let before_update = scene.view(root).expect("root view").update;
+        // A child's address still lands on the root, as the group-level C#
+        // method does.
+        assert_eq!(scene.set_inertia_data(child_id, &data), Some(root));
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "nor mark physics dirty"
+        );
+        let view = scene.view(root).expect("root view").part;
+        // The override sits on the root's part, as the pin's plain
+        // `RootPart.PhysicsInertia` field does: parsed, and as the pin's
+        // recorded `ToXml2` cell text for these very values (the fixture's
+        // `row-values` input is these literals). The take, the backup and
+        // the link all carry it from the part.
+        assert_eq!(view.phys_inertia, Some(data.clone()));
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "the cell text is the recorded ToXml2"
+        );
+        // The wire stays empty: the posed entry keeps the admitted update
+        // block's exact allocation, and the wire carries no inertia in it.
+        assert!(
+            Arc::ptr_eq(&before_update, &scene.view(root).expect("root view").update),
+            "the wire block is untouched"
+        );
+        // An unknown part is refused, and so is a clear's own return: the
+        // cleared root is still answered with its local id.
+        assert_eq!(scene.set_inertia_data(9999, &data), None);
+        let cleared = PhysicsInertia {
+            mass: -1.0,
+            ..data.clone()
+        };
+        assert_eq!(scene.set_inertia_data(root, &cleared), Some(root));
+        // The clear nulls the part's field: parsed and cell text both gone.
+        let cleared_view = scene.view(root).expect("root view").part;
+        assert!(cleared_view.phys_inertia.is_none(), "the cleared override");
+        assert!(cleared_view.raw.phys_inertia.is_none());
+    }
+
+    /// The store/clear boundary is the pin's strict `TotalMass < 0`
+    /// (`SceneObjectGroup.SetInertiaData`, `SceneObjectGroup.cs` 6583–6586):
+    /// a zero mass stores, and only a negative mass nulls. The other set
+    /// tests use 500.0 and −1.0, on which `<` and `<=` answer identically, so
+    /// the boundary at exactly zero needs its own case. This test replays the
+    /// probe's `zero-mass` and `negative-half` sets from the fixture at
+    /// runtime: the stored value is read from each case's recorded `stored`
+    /// (the zero value, and null) and the cell text from the recorded
+    /// `store_cell` (the zero mass's full cell, and the empty string).
+    #[test]
+    fn a_zero_mass_set_stores_and_a_negative_half_set_clears() {
+        let mut root_part = case_part([40.0, 40.0, 30.5], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0009);
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let sets = fixture["sets"].as_array().unwrap();
+        let zero = sets
+            .iter()
+            .find(|set| set["name"] == "zero-mass")
+            .expect("the probe recorded a zero-mass set");
+        let half = sets
+            .iter()
+            .find(|set| set["name"] == "negative-half")
+            .expect("the probe recorded a negative-half set");
+        let from_input = |case: &serde_json::Value| PhysicsInertia {
+            mass: le(case["input"]["mass"].as_str().unwrap()),
+            center: le3(&case["input"]["center"]),
+            inertia: le3(&case["input"]["inertia"]),
+            rotation: le4(&case["input"]["aux"]),
+        };
+        // A zero mass stores: the pin nulled only below zero, and the probe
+        // recorded the value and the full cell for it.
+        let zero_data = from_input(zero);
+        assert_eq!(scene.set_inertia_data(root, &zero_data), Some(root));
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "neither set dirties the group, as the recorded flag says"
+        );
+        let view = scene.view(root).expect("root view").part;
+        let stored = &zero["stored"];
+        assert_eq!(
+            view.phys_inertia,
+            Some(PhysicsInertia {
+                mass: le(stored["mass"].as_str().unwrap()),
+                center: le3(&stored["center"]),
+                inertia: le3(&stored["inertia"]),
+                rotation: le4(&stored["aux"]),
+            }),
+            "the zero-mass set stores the recorded value — the boundary is `< 0`, not `<= 0`"
+        );
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(zero["store_cell"].as_str().unwrap()),
+            "the stored cell is the pin's recorded ToXml2 for the zero mass"
+        );
+        // A negative mass clears: the recorded `negative-half` (mass −0.5)
+        // stored null and the empty cell.
+        let half_data = from_input(half);
+        assert!(
+            half_data.mass < 0.0,
+            "the fixture's negative-half input is the clearing mass"
+        );
+        assert_eq!(scene.set_inertia_data(root, &half_data), Some(root));
+        let cleared = scene.view(root).expect("root view").part;
+        assert!(
+            cleared.phys_inertia.is_none(),
+            "the negative-half set clears"
+        );
+        assert!(cleared.raw.phys_inertia.is_none());
+        assert!(half["stored"].is_null(), "the fixture recorded the clear");
+        assert_eq!(half["store_cell"].as_str().unwrap(), "");
+        assert_eq!(scene.changed_ticks_for_test(root), 0);
+    }
+
+    /// The take and copy paths serialize the group the pin serializes:
+    /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+    /// for every part of the take, copy and OAR, and `SceneObjectPart.Copy`'s
+    /// MemberwiseClone carries the field to duplicates. The override lives on
+    /// the root's part, so a take whose next-owner mask narrows the root —
+    /// the branch that replaces the snapshot's root with the view-built part,
+    /// where the old root-keyed overlay was lost — carries it, and the
+    /// narrowed live root the take commits carries it too.
+    #[test]
+    fn a_take_snapshot_keeps_the_stored_override() {
+        let mut root_part = case_part([128.0, 128.0, 27.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        // Mask 0 makes the take narrow the root: PERM_MOVE lands, the part
+        // changes, and the replace branch runs.
+        root_part.next_owner_mask = 0;
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        let data = PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        assert_eq!(scene.set_inertia_data(root, &data), Some(root));
+        let prepared = scene.take_copy_prepare(root).expect("the take prepares");
+        assert_eq!(prepared.group.parts.len(), 1);
+        let part = &prepared.group.parts[0];
+        assert_eq!(part.local_id, root);
+        assert_eq!(
+            part.phys_inertia,
+            Some(data.clone()),
+            "the take snapshot keeps the override"
+        );
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "as the pin's recorded cell text"
+        );
+        let commit = prepared
+            .commit
+            .as_ref()
+            .expect("the narrowed mask takes the replace branch");
+        assert_eq!(commit.root, root);
+        assert_eq!(
+            commit.part.phys_inertia,
+            Some(data),
+            "the committed live root keeps it"
+        );
+    }
+
+    /// The pin's `GetInertiaData` is a group method (`SceneObjectGroup.cs`
+    /// 6547–6571): an address inside a runtime linkset resolves to the group
+    /// and the computed branch walks every member. Q71's `ObjectLink` made
+    /// that state reachable, and the third-pass self-review found the read
+    /// helpers still answering the addressed member alone — the set path
+    /// resolved the member to the group root in the same round while this
+    /// one did not. The link is committed the way Q71's `link_runtime_tests`
+    /// commits one: members built from the live views, as the frame's commit
+    /// path builds them from a plan. Both members carry an actor mass, so
+    /// the whole-group answer differs from any single-part read: the
+    /// member-alone answer would be the 1.0 mass and the 8.0 metre offset
+    /// centre, and the root-alone one the 3.0 mass and the 4.0 metre
+    /// centre, against the group's 4.0 and 5.0.
+    #[test]
+    fn a_get_on_a_linkset_member_answers_the_whole_group() {
+        let mut first = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        first.uuid = Uuid::from_u128(0x5730_0007);
+        let mut second = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        second.uuid = Uuid::from_u128(0x5730_0008);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let member_id = scene.groups[1].parts[0].local_id;
+        let member = |id: u32| {
+            let view = scene.view(id).expect("live view");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(scene.commit_link(
+            vec![member(root_id), member(member_id)],
+            (Uuid::nil(), None)
+        ));
+        assert_eq!(
+            scene.group_locals(member_id).as_deref(),
+            Some([root_id, member_id].as_slice()),
+            "the worker-read list is the link order, root first"
+        );
+        let mut states = HashMap::new();
+        states.insert(
+            root_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            member_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        // The member address resolves the group: the whole-group weighted
+        // answer, and the same answer the root address gives.
+        let got = scene
+            .inertia_data(member_id, &states)
+            .expect("the member resolves its group");
+        let at_root = scene.inertia_data(root_id, &states).expect("the root");
+        assert_eq!(got, at_root, "one group, one answer");
+        assert_eq!(
+            bits(got.mass),
+            bits(4.0),
+            "the summed mass over both members"
+        );
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over both actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// A rezzed part has no stored copy: the edit lands on the part itself,
+    /// parsed and as the exact `ToXml2` cell text the backup writer persists.
+    #[test]
+    fn a_rezzed_part_takes_the_edit_directly() {
+        let mut part = case_part([128.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        part.uuid = Uuid::from_u128(0x5730_0003);
+        part.local_id = 0x5730_0003;
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, part.local_id, false);
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        let data = PhysicsInertia {
+            mass: 2.5,
+            center: [1.0, 2.0, 3.0],
+            inertia: [0.0; 3],
+            rotation: [0.0; 4],
+        };
+        assert_eq!(
+            scene.set_inertia_data(0x5730_0003, &data),
+            Some(0x5730_0003)
+        );
+        let view = scene.view(0x5730_0003).expect("rezzed part").part;
+        assert_eq!(view.phys_inertia, Some(data));
+        // The recorded showcase cell, byte for byte.
+        let fixture = fixture();
+        let showcase = fixture["xml"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "showcase")
+            .unwrap();
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            showcase["text"].as_str(),
+            "the cell text is the recorded ToXml2"
         );
     }
 }
