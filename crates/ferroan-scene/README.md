@@ -190,13 +190,14 @@ times the account, the document frame's under-sixty bytes aside, and 8 MiB is
 exactly sixty-four times 131072 — forty of them carry the account at the worst
 ratio and the other twenty-four, exactly 3 MiB, absorb an overshoot of up to
 about 78,000 accounted bytes. The reader the cell already goes through in
-`objects.rs` puts no cap on it, so the bound is Ferroan's own. One figure of a
-load is not the pin's and [D195](../../docs/DECISIONS.md) records it: a
-document carrying `BytesUsed` but no `BytesFree` reads here as the whole
-account free and at the pin as 0, so `LinksetDataOverLimit` answers the
-opposite. That divergence is in `payloads.rs`' reader, which is on main before
-this row and serves the object XML element and the archive paths too, so it is
-recorded rather than changed here.
+`objects.rs` puts no cap on it, so the bound is Ferroan's own. A document
+carrying `BytesUsed` but no `BytesFree` reads here as the whole account free,
+and the compiled pin answers the same 131072: `LinksetData`'s parameterless
+constructor sets `BytesFree = LINKSETDATA_MAX` and its deserialiser leaves a
+property the document does not carry alone, so `LinksetDataOverLimit` answers
+false on both sides and the fixture's `load-bytes-used-only` case records the
+pin's figure. [D195](../../docs/DECISIONS.md) claimed the opposite and was
+withdrawn when the compiled pin measured it.
 
 `Clear`, `Count`, the delete, find, list and count-matches methods are P5.49,
 and the `llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
@@ -204,7 +205,7 @@ P4.G4.2, which are also the rows that put a store on a part: nothing in this
 crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
 outside the recording. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-twenty-one cases under `fixtures/linkset-data`, and
+twenty-two cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC

@@ -428,16 +428,19 @@ impl LinksetStore {
     /// leaving `BytesFree` unclamped exactly as 104 does — is reachable here,
     /// though no store this crate builds can produce one.
     ///
-    /// One figure is *not* the pin's, and [D195](../../../docs/DECISIONS.md)
-    /// records it. A document that carries `BytesUsed` but no `BytesFree` reads
-    /// here as the whole account free, because `payloads`' `linkset_record`
-    /// 803–806 answers `LINKSET_MAX` for a missing one; the pin's `BytesFree`
-    /// is an `int` auto-property that is not `[JsonRequired]`, so its
-    /// deserialiser leaves it at 0 and `LinksetDataOverLimit` answers the
-    /// opposite. That reader is on main before this row and serves the object
-    /// XML element and the archive member paths too, so the divergence is
-    /// recorded rather than changed here. No server's serializer writes such a
-    /// document.
+    /// A document that carries `BytesUsed` but no `BytesFree` reads here as
+    /// the whole account free, and that is the pin's figure too: the public
+    /// parameterless constructor 30–35 sets `BytesFree = LINKSETDATA_MAX`,
+    /// `DeserializeLinksetData` 77 deserialises through it, and
+    /// System.Text.Json leaves a property the document does not carry alone,
+    /// so the constructor's default survives and `LinksetDataOverLimit`
+    /// 307–312, `BytesFree <= 0`, answers false on both sides. `payloads`'
+    /// `linkset_record` 803–806 answers `LINKSET_MAX` for the missing
+    /// property, matching it; the fixture's `load-bytes-used-only` case
+    /// records the pin's verdict on such a document, and a reader answering 0
+    /// would diverge from it. [D195](../../../docs/DECISIONS.md) claimed the
+    /// opposite and was withdrawn when the compiled pin measured it. No
+    /// server's serializer writes such a document.
     ///
     /// A null `Value` or `Password` loads as the empty string. The pin's two
     /// properties are nullable and keep the null, and that changes no figure:

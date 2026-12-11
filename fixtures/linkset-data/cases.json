@@ -3135,6 +3135,54 @@
           "op": "json"
         }
       ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2,
+          "count": 1,
+          "keys": [
+            "k"
+          ],
+          "op": "load"
+        },
+        {
+          "bytes_free": 131072,
+          "bytes_used": 2,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131072,\u0022BytesUsed\u0022:2}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131072,\u0022BytesUsed\u0022:2}",
+          "reload": {
+            "bytes_free": 131072,
+            "bytes_used": 2,
+            "entries": [
+              {
+                "key": "k",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "load-bytes-used-only",
+      "steps": [
+        {
+          "op": "load",
+          "text": "{\u0022Data\u0022:{\u0022k\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesUsed\u0022:2}"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
     }
   ],
   "culture": "",

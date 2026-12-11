@@ -20,7 +20,7 @@ The header carries the pin, the culture the run was in — the invariant
 culture, whose empty name is what the oracle pins rather than inherits, so
 the key orders and the name are the same on any host — whether that runtime
 had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the
-twenty-one cases is a `name`, the `steps` that were run and the `log` the pin
+twenty-two cases is a `name`, the `steps` that were run and the `log` the pin
 answered for them, so the steps are the input both sides replay and the log is
 the evidence.
 
@@ -28,7 +28,7 @@ the evidence.
 records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
-Ferroan's is ordinal, so the two differ on seven of the 64 key-listing
+Ferroan's is ordinal, so the two differ on seven of the 65 key-listing
 steps, and the membership differs only for a key built from U+001C–U+001F,
 which the pin's comparer makes one key and this store keeps four. Every
 `json` step records the document twice, in that cultural order and
@@ -42,7 +42,12 @@ documents run to 131176 and 135387 bytes, so their `json-length` steps
 record the lengths, which the key order does not change, and their
 `json-reload` steps record the pin's own `DeserializeLinksetData` verdict on
 each: `bytes_used` 131073 and 131414 with `bytes_free` clamped at 0, and 2
-and 131 entries.
+and 131 entries. The `load-bytes-used-only` case records the column document
+that carries `BytesUsed` but no `BytesFree`: the pin's parameterless
+constructor's `BytesFree = LINKSETDATA_MAX` survives the deserialisation, so
+both sides read the whole account free and `LinksetDataOverLimit` answers
+false, and the store re-serialises with the constructor's figure written out —
+the withdrawn D195's match, as a recorded figure.
 
 The six Q667 cases run a second store beside the first — the incoming store
 `SceneObjectGroup.LinkPartsToGroup` 4345 hands to `MergeLinksetData` — and each

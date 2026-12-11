@@ -541,6 +541,29 @@ static class Program
             R("alpha", ""),
             S("json"),
         ]);
+
+        // A column document carrying `BytesUsed` but no `BytesFree`, the shape
+        // the withdrawn D195 claimed the two sides read apart. They read it
+        // alike: the public parameterless constructor 30–35 sets
+        // `BytesFree = LINKSETDATA_MAX`, `DeserializeLinksetData` 77
+        // deserialises through it, and System.Text.Json leaves a property the
+        // document does not carry alone, so the pin answers the whole account
+        // free — the figure `payloads.rs`' `linkset_record` 803–806 answers —
+        // and `LinksetDataOverLimit` 307–312, `BytesFree <= 0`, is false on
+        // both sides. The `json` step records that the reloaded store
+        // re-serialises with the constructor's figure written out. A reader
+        // answering 0 for the missing property would diverge from this
+        // recording, which is why the entry was withdrawn rather than fixed.
+        yield return ("load-bytes-used-only",
+        [
+            LR(
+                """
+                {"Data":{"k":{"Password":"","Value":"v"}},"BytesUsed":2}
+                """
+            ),
+            S("over-limit"),
+            S("json"),
+        ]);
     }
 
     static Step W(string key, string value, string pass) => new()

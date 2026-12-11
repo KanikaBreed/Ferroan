@@ -7,7 +7,8 @@ the reads, the cost table of `LinksetDataEntry.GetCost`, the verdicts of
 `LinksetDataEntry.CheckPassword`, the JSON document `SerializeLinksetData`
 writes, what `DeserializeLinksetData` makes of it, the escapes the serializer
 applies, and — from Q667 — what `MergeLinksetData` leaves both roots holding,
-and the `prims.linksetdata` column each of them would write. It does not run
+the `prims.linksetdata` column each of them would write, and what a column
+document carrying `BytesUsed` but no `BytesFree` loads as. It does not run
 Ferroan.
 
 `LinksetData.cs` is byte-identical at Pin9 `41f18f983b` and Pin10
@@ -49,7 +50,7 @@ identical bytes.
 
 ## What the recording holds
 
-Twenty-one cases, each a fresh store and a list of steps, with the pin's answer
+Twenty-two cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -69,6 +70,7 @@ of the C#. The cases that carry the row's evidence:
 | `escaping`, `escaping-key` | the serializer's escapes, character for character, in a single-key document that is byte-identical to what Ferroan writes |
 | `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, every later write answers 1, and `json-reload` records what the pin's own `DeserializeLinksetData` makes of the over-cap document — the account and the entry count, not the 131 KiB text |
 | `key-order` | the pin's cultural key order, recorded beside the culture it came from |
+| `load-bytes-used-only` | a column document carrying `BytesUsed` but no `BytesFree`: the parameterless constructor's `BytesFree = LINKSETDATA_MAX` survives the deserialisation, `LinksetDataOverLimit` is false on both sides and the store re-serialises with the constructor's figure — the withdrawn D195's match, as a recorded figure |
 
 The six Q667 cases each run a second store beside the first — the incoming
 store `SceneObjectGroup.LinkPartsToGroup` 4345 hands to
