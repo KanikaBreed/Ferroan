@@ -305,9 +305,13 @@ fn assert_survived(name: &str, held: &Section, worker: &ScriptThread, item: u128
     let (result, notes) = replay(worker, item, Uuid::nil(), source, None);
     result.unwrap_or_else(|error| panic!("the {name} section stopped: {error}"));
     assert_eq!(says(&notes), held.says, "the {name} says are not the pin's");
+    // A ran-event trace (P4.6) rides after the says on a drive that completed,
+    // so it is not a stop; what this rules out is a fault or a kill.
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the {name} start left a note other than says: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the {name} start left a stop, or a note that is neither a say nor the ran trace: {notes:?}"
     );
     assert_eq!(held.run_state.as_deref(), Some("Waiting"));
 }
@@ -646,9 +650,13 @@ fn the_owner_grant_reads_the_facts() {
     worker.set_ossl_gate(&gate(&ini)).unwrap();
     let (result, notes) = replay(&worker, 0x4347_0011, Uuid::nil(), source, Some(facts));
     result.unwrap_or_else(|error| panic!("the granted start stopped: {error}"));
+    // A ran-event trace (P4.6) rides after the says on a drive that completed,
+    // so it is not a stop; what this rules out is a fault or a kill.
     assert!(
-        notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
-        "the granted start left a stop: {notes:?}"
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the granted start left a stop, or a note that is neither a say nor the ran trace: {notes:?}"
     );
     assert!(
         says(&notes).iter().any(|say| say.channel != DEBUG_CHANNEL),

@@ -9532,6 +9532,8 @@ mod tests {
                 .expect("the later drive said nothing")
             {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): this test carries the says.
+                ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => {
                     panic!("the granted drive faulted: {fault}")
                 }
@@ -9580,6 +9582,8 @@ mod tests {
                 .expect("the denied drive sent no note at all")
             {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): this test carries the says.
+                ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => denial = Some(fault.to_string()),
                 ferroan_scripting::RegionNote::Killed { message } => denial = Some(message),
             }
