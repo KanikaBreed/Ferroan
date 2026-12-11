@@ -204,8 +204,18 @@ impl GroupsClient {
         })
     }
 
-    /// All group IDs, including inactive memberships with no powers. Pin8's
-    /// viewer tests membership by key and uses the unsigned mask for rights.
+    /// All group IDs the agent holds a membership row for, including the
+    /// memberships with no roles and their zero powers. `IsMemberOf`
+    /// (`LandObject.cs` 745-746) is `GetMembershipData(group, user) is not
+    /// null`, and the pinned connector answers a record whenever the group
+    /// row and the membership row both exist, whatever the powers and with
+    /// no active-group filter (`GroupsModule.cs` 933-941 over
+    /// `GroupsService.cs` 763-781; the powers answer reads zero roles as
+    /// zero at 807, and the remote HTTP path mirrors the same rows at
+    /// `GroupsServiceRemoteConnector.cs` 245). Key presence is therefore
+    /// the membership and the unsigned mask carries the rights — the
+    /// reading `LandObject.IsMemberOf` and `PermissionsModule.IsGroupMember`
+    /// (530-544) both depend on. `docs/found/Q647.md` records the chain.
     pub async fn memberships(&self, agent: Uuid) -> Result<BTreeMap<Uuid, u64>, GridError> {
         match &self.source {
             None => Ok(BTreeMap::new()),

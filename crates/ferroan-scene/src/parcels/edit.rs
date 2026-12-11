@@ -56,7 +56,7 @@
 
 use uuid::Uuid;
 
-use super::{Parcel, LandAccess};
+use super::{LandAccess, Parcel};
 
 /// `ParcelFlags` (OpenMetaverse `ParcelFlags`). Only the bits this method names
 /// are listed; [`super::properties`] keeps the region-flag bits it uses.
@@ -192,6 +192,9 @@ pub struct EditOutcome {
     /// `UpdateLandProperties` returned true, so the parcel was stored.
     pub stored: bool,
     /// `snap_selection`: the sale price or the authorised buyer changed (574-577).
+    /// The wrapper's sends ignore this answer — the same-parcel send
+    /// hardcodes its own snap flag (`LandManagementModule.cs` 1674) — so the
+    /// frame passes it no further.
     pub snap_selection: bool,
     /// `needOverlay`: `SoundLocal` changed, or `SeeAVs` changed (713-717).
     pub need_overlay: bool,
@@ -353,7 +356,8 @@ pub fn update_land_properties(
             allowed_delta |= flags::USE_ACCESS_GROUP | flags::USE_ACCESS_LIST;
         }
         if can_edit(ctx, current, powers::LAND_MANAGE_BANNED, false) {
-            allowed_delta |= flags::USE_BAN_LIST | flags::DENY_ANONYMOUS | flags::DENY_AGE_UNVERIFIED;
+            allowed_delta |=
+                flags::USE_BAN_LIST | flags::DENY_ANONYMOUS | flags::DENY_AGE_UNVERIFIED;
         }
     }
 
@@ -429,15 +433,15 @@ fn is_member_of(ctx: &EditContext<'_>, group: Uuid) -> bool {
 /// question 11 of the plan). The argument is kept at the call sites so the
 /// ported lines read as the pin's do.
 fn can_edit(ctx: &EditContext<'_>, parcel: &Parcel, power: u64, allow_manager: bool) -> bool {
+    // The pin's CanEditParcelProperties (1410) passes false for
+    // allowEstateManager whatever the call site asked for, so the estate
+    // manager branch of GenericParcelOwnerPermission (1146-1147) never fires
+    // from here (TB233).
     let _ = allow_manager;
     if parcel.owner == ctx.agent {
         return true;
     }
     if parcel.group_owned && is_group_member(ctx, parcel.group, power) {
-        return true;
-    }
-    if allow_manager && ctx.estate_staff {
-        // Not reached: the pin passes false here (1410).
         return true;
     }
     ctx.administrator
@@ -473,44 +477,643 @@ fn finite(value: [f32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
+    use std::path::Path;
 
-    /// One parcel over a 256 m region, with `LandData`'s own default flags.
-    fn parcel() -> Parcel {
-        const DEFAULT_FLAGS: u32 =
-            flags::ALLOW_FLY | flags::ALLOW_OTHER_SCRIPTS | flags::ALLOW_LANDMARK
-                | flags::CREATE_OBJECTS | flags::ALLOW_DEED_TO_GROUP
-                | flags::ALLOW_A_PRIMITIVE_ENTRY | flags::ALLOW_VOICE_CHAT;
-        let owner = Uuid::from_u128(10);
-        super::super::test_parcel_cover(owner, DEFAULT_FLAGS)
-            .parcels()
-            .first()
-            .cloned()
-            .expect("the cover holds one parcel")
+    /// `fixtures/parcel-props/observations.json`, relative to this crate: what
+    /// the pinned `LandObject.UpdateLandProperties` (528-722) stored and
+    /// answered for each input, recorded by `cargo xtask parcel-props
+    /// generate` at the row's pin. The suite runs every case in the file, so
+    /// a regenerated fixture moves these cases with it.
+    fn fixture_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/parcel-props/observations.json")
     }
 
-    #[test]
-    fn a_stranger_stores_nothing() {
-        let current = parcel();
-        let groups: Vec<(Uuid, u64)> = Vec::new();
-        let ctx = EditContext {
-            agent: Uuid::from_u128(99),
-            memberships: &|group| groups.iter().find(|(id, _)| id == group).map(|(_, p)| *p),
-            administrator: false,
-            estate_staff: false,
-            allow_land_resell: false,
-            tax_free: false,
-            deny_minors: false,
-            deny_anonymous: false,
-            contains: &|_, _| true,
-        };
-        let args = LandUpdateArgs {
-            name: "Stolen".into(),
+    fn fixture() -> Fixture {
+        let text = std::fs::read_to_string(fixture_path()).expect("the fixture reads");
+        serde_json::from_str(&text).expect("the fixture parses")
+    }
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        users: Users,
+        cases: Vec<Row>,
+    }
+
+    #[derive(Deserialize)]
+    struct Users {
+        #[serde(rename = "estateOwner")]
+        estate_owner: String,
+        manager: String,
+        #[serde(rename = "parcelOwner")]
+        parcel_owner: String,
+        stranger: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        input: Input,
+        observed: Observed,
+    }
+
+    /// The case fields this suite reads. The stored parcel's own fields (the
+    /// flags, the ban entry, the clean time, the sale and pass values) reach
+    /// the run through `observed.before`, which the oracle recorded after
+    /// applying them, so the reconstruction starts from the record.
+    #[derive(Deserialize)]
+    struct Input {
+        id: String,
+        actor: String,
+        member: bool,
+        powers: u64,
+        #[serde(rename = "userLevel")]
+        user_level: i32,
+        cells: String,
+        #[serde(rename = "estateManagers")]
+        estate_managers: bool,
+        #[serde(rename = "denyMinors")]
+        deny_minors: bool,
+        #[serde(rename = "denyAnonymous")]
+        deny_anonymous: bool,
+        #[serde(rename = "taxFree")]
+        tax_free: bool,
+        #[serde(rename = "allowLandResell")]
+        allow_land_resell: bool,
+        settings: Option<Settings>,
+        update: Option<Update>,
+    }
+
+    /// The `[Startup]` keys `DefaultPermissionsModule.Initialise`
+    /// (PermissionsModule.cs 157-168) reads, with the oracle's `Settings`
+    /// record defaults.
+    #[derive(Deserialize, Clone)]
+    struct Settings {
+        #[serde(rename = "serverside_object_permissions")]
+        serverside_object_permissions: bool,
+        #[serde(rename = "allow_grid_gods")]
+        allow_grid_gods: bool,
+        #[serde(rename = "region_owner_is_god")]
+        region_owner_is_god: bool,
+        #[serde(rename = "region_manager_is_god")]
+        region_manager_is_god: bool,
+        #[serde(rename = "force_grid_gods_only")]
+        force_grid_gods_only: bool,
+    }
+
+    impl Default for Settings {
+        fn default() -> Self {
+            Self {
+                serverside_object_permissions: true,
+                allow_grid_gods: true,
+                region_owner_is_god: false,
+                region_manager_is_god: false,
+                force_grid_gods_only: false,
+            }
+        }
+    }
+
+    /// One `ParcelData` block as the packet carries it. `None` is the field
+    /// the case did not set, and the update echoes the stored value: the
+    /// viewer's cached copy (LLClientView.cs 10908-10930).
+    #[derive(Deserialize)]
+    struct Update {
+        name: Option<String>,
+        desc: Option<String>,
+        #[serde(rename = "parcelFlags")]
+        parcel_flags: Option<u32>,
+        #[serde(rename = "salePrice")]
+        sale_price: Option<i32>,
+        #[serde(rename = "authBuyerID")]
+        auth_buyer_id: Option<String>,
+        #[serde(rename = "groupID")]
+        group_id: Option<String>,
+        category: Option<u8>,
+        #[serde(rename = "userLocation")]
+        user_location: Option<[f32; 3]>,
+        #[serde(rename = "userLookAt")]
+        user_look_at: Option<[f32; 3]>,
+        #[serde(rename = "landingType")]
+        landing_type: Option<u8>,
+        #[serde(rename = "musicURL")]
+        music_url: Option<String>,
+        #[serde(rename = "mediaURL")]
+        media_url: Option<String>,
+        #[serde(rename = "mediaID")]
+        media_id: Option<String>,
+        #[serde(rename = "mediaAutoScale")]
+        media_auto_scale: Option<u8>,
+        #[serde(rename = "passPrice")]
+        pass_price: Option<i32>,
+        #[serde(rename = "passHours")]
+        pass_hours: Option<f32>,
+        #[serde(rename = "snapshotID")]
+        snapshot_id: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Observed {
+        id: String,
+        updated: bool,
+        #[serde(rename = "snapSelection")]
+        snap_selection: bool,
+        #[serde(rename = "needOverlay")]
+        need_overlay: bool,
+        #[serde(rename = "landOptions")]
+        land_options: bool,
+        #[serde(rename = "storedLocalId")]
+        stored_local_id: i32,
+        before: LandRecord,
+        after: Option<LandRecord>,
+    }
+
+    /// One `LandData` as the oracle's `Record` wrote it, before and after.
+    #[derive(Deserialize)]
+    struct LandRecord {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "globalId")]
+        global_id: String,
+        name: String,
+        description: String,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        #[serde(rename = "groupId")]
+        group_id: String,
+        #[serde(rename = "isGroupOwned")]
+        is_group_owned: bool,
+        flags: u32,
+        category: i32,
+        #[serde(rename = "salePrice")]
+        sale_price: i32,
+        #[serde(rename = "authBuyerId")]
+        auth_buyer_id: String,
+        #[serde(rename = "landingType")]
+        landing_type: u8,
+        #[serde(rename = "userLocation")]
+        user_location: [f32; 3],
+        #[serde(rename = "userLookAt")]
+        user_look_at: [f32; 3],
+        #[serde(rename = "musicUrl")]
+        music_url: String,
+        #[serde(rename = "mediaUrl")]
+        media_url: String,
+        #[serde(rename = "mediaId")]
+        media_id: String,
+        #[serde(rename = "mediaAutoScale")]
+        media_auto_scale: u8,
+        #[serde(rename = "passPrice")]
+        pass_price: i32,
+        #[serde(rename = "passHours")]
+        pass_hours: f32,
+        #[serde(rename = "snapshotId")]
+        snapshot_id: String,
+        #[serde(rename = "otherCleanTime")]
+        other_clean_time: i32,
+        #[serde(rename = "seeAvs")]
+        see_avs: bool,
+        #[serde(rename = "anyAvSounds")]
+        any_av_sounds: bool,
+        #[serde(rename = "groupAvSounds")]
+        group_av_sounds: bool,
+        #[serde(rename = "mediaType")]
+        media_type: String,
+        #[serde(rename = "mediaDescription")]
+        media_description: String,
+        #[serde(rename = "mediaWidth")]
+        media_width: i32,
+        #[serde(rename = "mediaHeight")]
+        media_height: i32,
+        #[serde(rename = "mediaLoop")]
+        media_loop: bool,
+        #[serde(rename = "obscureMedia")]
+        obscure_media: bool,
+        #[serde(rename = "obscureMusic")]
+        obscure_music: bool,
+        access: Vec<AccessRecord>,
+    }
+
+    #[derive(Deserialize)]
+    struct AccessRecord {
+        #[serde(rename = "agentId")]
+        agent_id: String,
+        flags: u32,
+        expires: i32,
+    }
+
+    fn uuid(text: &str) -> Uuid {
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    /// The stored parcel, rebuilt from the record the oracle took before the
+    /// edit. The fields the record does not carry (the area, the claim, the
+    /// bounding box) take neutral values: the edit reads and writes none of
+    /// them, and the comparison covers none of them.
+    fn parcel_from(record: &LandRecord) -> Parcel {
+        Parcel {
+            id: uuid(&record.global_id),
+            local_id: record.local_id,
+            owner: uuid(&record.owner_id),
+            group: uuid(&record.group_id),
+            group_owned: record.is_group_owned,
+            name: record.name.clone(),
+            description: record.description.clone(),
+            area: 0,
+            simwide_area: 0,
+            auction: 0,
+            category: record.category,
+            claim_date: 0,
+            claim_price: 0,
+            sale_price: record.sale_price,
+            status: 0,
+            flags: record.flags,
+            landing_type: record.landing_type,
+            media_auto_scale: record.media_auto_scale,
+            media_id: uuid(&record.media_id),
+            media_url: record.media_url.clone(),
+            music_url: record.music_url.clone(),
+            pass_hours: record.pass_hours,
+            pass_price: record.pass_price,
+            snapshot: uuid(&record.snapshot_id),
+            dwell: 0.0,
+            media_type: record.media_type.clone(),
+            media_description: record.media_description.clone(),
+            media_size: [record.media_width, record.media_height],
+            media_loop: record.media_loop,
+            obscure_media: record.obscure_media,
+            obscure_music: record.obscure_music,
+            see_avs: record.see_avs,
+            any_av_sounds: record.any_av_sounds,
+            group_av_sounds: record.group_av_sounds,
+            location: record.user_location,
+            look_at: record.user_look_at,
+            aabb_min: [0.0; 3],
+            aabb_max: [0.0; 3],
+            auth_buyer: uuid(&record.auth_buyer_id),
+            other_clean_time: record.other_clean_time,
+            environment: None,
+            environment_version: 0,
+            access: record
+                .access
+                .iter()
+                .map(|entry| LandAccess {
+                    agent: uuid(&entry.agent_id),
+                    flags: entry.flags,
+                    expires: entry.expires,
+                })
+                .collect(),
+        }
+    }
+
+    /// The packet's arguments, mirroring the oracle's `Args`: every field the
+    /// case did not set echoes the stored value, and the media and avatar
+    /// fields the UDP packet does not carry stay at the defaults with
+    /// `without_media_details` true.
+    fn args_from(update: Option<&Update>, land: &LandRecord) -> LandUpdateArgs {
+        fn echo(sent: Option<&str>, stored: &str) -> String {
+            sent.unwrap_or(stored).to_owned()
+        }
+        LandUpdateArgs {
+            auth_buyer: update
+                .and_then(|u| u.auth_buyer_id.as_deref())
+                .map(uuid)
+                .unwrap_or_else(|| uuid(&land.auth_buyer_id)),
+            category: update
+                .and_then(|u| u.category)
+                .unwrap_or(land.category as u8),
+            desc: echo(update.and_then(|u| u.desc.as_deref()), &land.description),
+            group: update
+                .and_then(|u| u.group_id.as_deref())
+                .map(uuid)
+                .unwrap_or_else(|| uuid(&land.group_id)),
+            landing_type: update
+                .and_then(|u| u.landing_type)
+                .unwrap_or(land.landing_type),
+            media_auto_scale: update
+                .and_then(|u| u.media_auto_scale)
+                .unwrap_or(land.media_auto_scale),
+            media_id: update
+                .and_then(|u| u.media_id.as_deref())
+                .map(uuid)
+                .unwrap_or_else(|| uuid(&land.media_id)),
+            media_url: echo(update.and_then(|u| u.media_url.as_deref()), &land.media_url),
+            music_url: echo(update.and_then(|u| u.music_url.as_deref()), &land.music_url),
+            name: echo(update.and_then(|u| u.name.as_deref()), &land.name),
+            parcel_flags: update.and_then(|u| u.parcel_flags).unwrap_or(land.flags),
+            pass_hours: update.and_then(|u| u.pass_hours).unwrap_or(land.pass_hours),
+            pass_price: update.and_then(|u| u.pass_price).unwrap_or(land.pass_price),
+            sale_price: update.and_then(|u| u.sale_price).unwrap_or(land.sale_price),
+            snapshot: update
+                .and_then(|u| u.snapshot_id.as_deref())
+                .map(uuid)
+                .unwrap_or_else(|| uuid(&land.snapshot_id)),
+            user_location: update
+                .and_then(|u| u.user_location)
+                .unwrap_or(land.user_location),
+            user_look_at: update
+                .and_then(|u| u.user_look_at)
+                .unwrap_or(land.user_look_at),
+            without_media_details: true,
             ..Default::default()
+        }
+    }
+
+    /// The region's answers for one case, derived the way the pin's module
+    /// derives them.
+    struct CaseContext {
+        memberships: Box<dyn Fn(Uuid) -> Option<u64>>,
+        contains: Box<dyn Fn(i32, i32) -> bool>,
+        administrator: bool,
+        estate_staff: bool,
+    }
+
+    fn context_from(users: &Users, input: &Input, before: &LandRecord, actor: Uuid) -> CaseContext {
+        let member = input.member;
+        let powers = input.powers;
+        // The groups proxy answers a membership for the parcel's own group and
+        // the group the update asks for, whatever the powers: the row's
+        // `member` flag stands in for the membership row's existence, which is
+        // all `IsMemberOf` (LandObject.cs 745-746) reads. The asked group is
+        // the update's `GroupID`, or the zero vector when the case does not
+        // set one.
+        let held = uuid(&before.group_id);
+        let asked = input
+            .update
+            .as_ref()
+            .and_then(|update| update.group_id.as_deref())
+            .filter(|text| !text.is_empty())
+            .map(uuid)
+            .unwrap_or_default();
+        let memberships = Box::new(move |group: Uuid| -> Option<u64> {
+            (member && (group == held || group == asked)).then_some(powers)
+        });
+
+        let settings = input.settings.clone().unwrap_or_default();
+        // Initialise (PermissionsModule.cs 157-168): forced grid gods only
+        // also forces grid admins on and drops the two region flags.
+        let allow_grid_admins = settings.force_grid_gods_only || settings.allow_grid_gods;
+        let region_owner_is_admin = !settings.force_grid_gods_only && settings.region_owner_is_god;
+        let region_manager_is_admin =
+            !settings.force_grid_gods_only && settings.region_manager_is_god;
+        // IsEstateManagerOrOwner (EstateSettings.cs 376-379): the estate
+        // owner, or a manager the case added.
+        let estate_staff = actor == uuid(&users.estate_owner)
+            || (input.estate_managers && actor == uuid(&users.manager));
+        // IsGridAdministrator (641-660): the oracle scene holds no presence,
+        // so the account service answers the case's user level. The oracle's
+        // Settings default serverside_object_permissions to true, so
+        // m_bypassPermissions is false and no case reaches the bypass branch.
+        let grid_admin = if settings.serverside_object_permissions {
+            allow_grid_admins && input.user_level >= 200
+        } else {
+            true
         };
+        // IsAdministrator (617-631).
+        let administrator = !actor.is_nil()
+            && ((region_owner_is_admin && actor == uuid(&users.estate_owner))
+                || (region_manager_is_admin && estate_staff)
+                || grid_admin);
+
+        // ContainsPoint (LandObject.cs 399-409) over the case's bitmap: a 256 m
+        // region, a 4 m cell, 64 cells a side.
+        let cells = input.cells.clone();
+        let case = input.id.clone();
+        let contains = Box::new(move |x: i32, y: i32| -> bool {
+            if x < 0 || y < 0 || x >= 256 || y >= 256 {
+                return false;
+            }
+            match cells.as_str() {
+                "all" => true,
+                "west" => x / 4 < 32,
+                "none" => false,
+                other => panic!("{case}: unknown cells {other}"),
+            }
+        });
+
+        CaseContext {
+            memberships,
+            contains,
+            administrator,
+            estate_staff,
+        }
+    }
+
+    fn edit_context<'a>(
+        input: &'a Input,
+        derived: &'a CaseContext,
+        actor: Uuid,
+    ) -> EditContext<'a> {
+        EditContext {
+            agent: actor,
+            memberships: derived.memberships.as_ref(),
+            administrator: derived.administrator,
+            estate_staff: derived.estate_staff,
+            allow_land_resell: input.allow_land_resell,
+            tax_free: input.tax_free,
+            deny_minors: input.deny_minors,
+            deny_anonymous: input.deny_anonymous,
+            contains: derived.contains.as_ref(),
+        }
+    }
+
+    /// Every fixture case: the port stores what the pin stored, answers the
+    /// same snap and overlay, and passes the same `landOptions` gate.
+    #[test]
+    fn every_case_matches_the_pin() {
+        let fixture = fixture();
+        assert!(
+            fixture.cases.len() >= 41,
+            "the fixture carries {} cases",
+            fixture.cases.len()
+        );
+        for row in &fixture.cases {
+            check_case(&fixture.users, row);
+        }
+    }
+
+    fn check_case(users: &Users, row: &Row) {
+        let case = &row.input.id;
+        assert_eq!(case, &row.observed.id, "the row's two halves agree");
+        let actor = match row.input.actor.as_str() {
+            "owner" => uuid(&users.parcel_owner),
+            "estate-owner" => uuid(&users.estate_owner),
+            "manager" => uuid(&users.manager),
+            "stranger" | "admin" | "member" => uuid(&users.stranger),
+            other => panic!("{case}: unknown actor {other}"),
+        };
+        let current = parcel_from(&row.observed.before);
+        let args = args_from(row.input.update.as_ref(), &row.observed.before);
+        let derived = context_from(users, &row.input, &row.observed.before, actor);
+        let ctx = edit_context(&row.input, &derived, actor);
+
         let outcome = update_land_properties(&current, &args, &ctx);
-        assert!(!outcome.stored);
-        assert!(!outcome.snap_selection);
-        assert!(!outcome.need_overlay);
-        assert!(outcome.parcel.is_none());
+
+        assert_eq!(outcome.stored, row.observed.updated, "{case}: stored");
+        assert_eq!(
+            outcome.snap_selection, row.observed.snap_selection,
+            "{case}: snap"
+        );
+        assert_eq!(
+            outcome.need_overlay, row.observed.need_overlay,
+            "{case}: overlay"
+        );
+        match (&row.observed.after, &outcome.parcel) {
+            (Some(expected), Some(parcel)) => {
+                assert_eq!(
+                    parcel.local_id, row.observed.stored_local_id,
+                    "{case}: stored local id"
+                );
+                assert_record(expected, parcel, case);
+            }
+            (None, None) => {
+                assert_eq!(row.observed.stored_local_id, -1, "{case}: nothing stored");
+            }
+            (Some(_), None) => panic!("{case}: the pin stored a parcel, the port did not"),
+            (None, Some(_)) => panic!("{case}: the port stored a parcel, the pin did not"),
+        }
+
+        // The `landOptions` gate `SetParcelOtherCleanTime` reads
+        // (LandManagementModule.cs 2384), computed after `UpdateLandObject`
+        // (252-275) replaced the land object's `LandData`.
+        let next = outcome.parcel.as_ref().unwrap_or(&current);
+        assert_eq!(
+            can_edit(&ctx, next, powers::LAND_OPTIONS, false),
+            row.observed.land_options,
+            "{case}: landOptions"
+        );
+    }
+
+    /// Every field the record covers, compared against the stored parcel.
+    fn assert_record(record: &LandRecord, parcel: &Parcel, case: &str) {
+        assert_eq!(parcel.id, uuid(&record.global_id), "{case}: id");
+        assert_eq!(parcel.local_id, record.local_id, "{case}: local id");
+        assert_eq!(parcel.owner, uuid(&record.owner_id), "{case}: owner");
+        assert_eq!(parcel.group, uuid(&record.group_id), "{case}: group");
+        assert_eq!(
+            parcel.group_owned, record.is_group_owned,
+            "{case}: group owned"
+        );
+        assert_eq!(&parcel.name, &record.name, "{case}: name");
+        assert_eq!(
+            &parcel.description, &record.description,
+            "{case}: description"
+        );
+        assert_eq!(parcel.flags, record.flags, "{case}: flags");
+        assert_eq!(parcel.category, record.category, "{case}: category");
+        assert_eq!(parcel.sale_price, record.sale_price, "{case}: sale price");
+        assert_eq!(
+            parcel.auth_buyer,
+            uuid(&record.auth_buyer_id),
+            "{case}: auth buyer"
+        );
+        assert_eq!(
+            parcel.landing_type, record.landing_type,
+            "{case}: landing type"
+        );
+        assert_eq!(
+            parcel.location, record.user_location,
+            "{case}: landing point"
+        );
+        assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
+        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
+        assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
+        assert_eq!(
+            parcel.media_auto_scale, record.media_auto_scale,
+            "{case}: media auto scale"
+        );
+        assert_eq!(parcel.pass_price, record.pass_price, "{case}: pass price");
+        assert_eq!(parcel.pass_hours, record.pass_hours, "{case}: pass hours");
+        assert_eq!(
+            parcel.snapshot,
+            uuid(&record.snapshot_id),
+            "{case}: snapshot"
+        );
+        assert_eq!(
+            parcel.other_clean_time, record.other_clean_time,
+            "{case}: clean time"
+        );
+        assert_eq!(parcel.see_avs, record.see_avs, "{case}: see avatars");
+        assert_eq!(
+            parcel.any_av_sounds, record.any_av_sounds,
+            "{case}: any av sounds"
+        );
+        assert_eq!(
+            parcel.group_av_sounds, record.group_av_sounds,
+            "{case}: group av sounds"
+        );
+        assert_eq!(&parcel.media_type, &record.media_type, "{case}: media type");
+        assert_eq!(
+            &parcel.media_description, &record.media_description,
+            "{case}: media description"
+        );
+        assert_eq!(
+            parcel.media_size,
+            [record.media_width, record.media_height],
+            "{case}: media size"
+        );
+        assert_eq!(parcel.media_loop, record.media_loop, "{case}: media loop");
+        assert_eq!(
+            parcel.obscure_media, record.obscure_media,
+            "{case}: obscure media"
+        );
+        assert_eq!(
+            parcel.obscure_music, record.obscure_music,
+            "{case}: obscure music"
+        );
+        let access: Vec<LandAccess> = record
+            .access
+            .iter()
+            .map(|entry| LandAccess {
+                agent: uuid(&entry.agent_id),
+                flags: entry.flags,
+                expires: entry.expires,
+            })
+            .collect();
+        assert_eq!(parcel.access, access, "{case}: access list");
+    }
+
+    /// A landing point that is not a number would send arriving visitors to a
+    /// place the parcel does not reach, so the pin stores the point only when
+    /// it is finite and on the parcel (LandObject.cs 619-632), and a look-at
+    /// that is not a number stores as the zero vector. JSON cannot carry NaN,
+    /// so both branches are hand-written here; the fixture carries the rest.
+    #[test]
+    fn non_finite_landing_values_follow_the_pin() {
+        let fixture = fixture();
+        let row = fixture
+            .cases
+            .iter()
+            .find(|row| row.input.id == "landing-inside")
+            .expect("the fixture carries the landing-inside case");
+        let users = &fixture.users;
+        let actor = uuid(&users.parcel_owner);
+        let current = parcel_from(&row.observed.before);
+        let derived = context_from(users, &row.input, &row.observed.before, actor);
+        let ctx = edit_context(&row.input, &derived, actor);
+
+        // A location that is not a number: neither branch of 621-626 holds, so
+        // the stored point, the look-at and the landing type all stay.
+        let mut args = args_from(row.input.update.as_ref(), &row.observed.before);
+        args.user_location = [f32::NAN, 8.0, 22.0];
+        let outcome = update_land_properties(&current, &args, &ctx);
+        let stored = outcome.parcel.expect("the owner's edit stores");
+        assert_eq!(stored.location, current.location, "the landing point stays");
+        assert_eq!(stored.look_at, current.look_at, "the look-at stays");
+        assert_eq!(
+            stored.landing_type, current.landing_type,
+            "the landing type stays"
+        );
+
+        // A finite location on the parcel with a look-at that is not a
+        // number: the point stores and the look-at becomes the zero vector
+        // (629).
+        let mut args = args_from(row.input.update.as_ref(), &row.observed.before);
+        args.user_location = [8.0, 8.0, 22.0];
+        args.user_look_at = [f32::NAN, 0.0, 0.0];
+        let outcome = update_land_properties(&current, &args, &ctx);
+        let stored = outcome.parcel.expect("the owner's edit stores");
+        assert_eq!(stored.location, [8.0, 8.0, 22.0], "the point stores");
+        assert_eq!(stored.look_at, [0.0; 3], "the look-at becomes zero");
     }
 }

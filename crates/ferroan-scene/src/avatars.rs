@@ -179,6 +179,13 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendParcelOverlay` (Q647): one 4 m-cell chunk of the region's parcel
+    /// map, built for this recipient (`LandManagementModule.SendParcelOverlay`
+    /// 1429+). The C# category is land, not avatar; this rides the avatar
+    /// feed the way `CreateUpdate` rides the asset one, because a post-edit
+    /// re-send has no other route to a seated viewer and the arrival path
+    /// only ever sends the circuit's staged copy.
+    ParcelOverlay { sequence_id: i32, data: [u8; 1024] },
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

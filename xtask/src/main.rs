@@ -397,6 +397,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask parcel-props generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask wind generate|verify

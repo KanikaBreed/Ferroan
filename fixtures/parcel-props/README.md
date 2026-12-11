@@ -4,8 +4,10 @@
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
 for 41 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
-over a real `RegionInfo`, the real `DefaultPermissionsModule` registered the
-way `PermissionsModule.cs` 273 does, a recording `ILandChannel` proxy that
+over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
+through `Initialise` and `AddRegion` — the path that wires
+`CanEditParcelProperties` into the scene's permission event
+(`PermissionsModule.cs` 241, 273) — a recording `ILandChannel` proxy that
 captures the `LandData` handed to `UpdateLandObject` (719), and a proxy
 `IClientAPI` that supplies `AgentId`. Nothing here reimplements the decision.
 

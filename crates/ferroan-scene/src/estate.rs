@@ -34,8 +34,9 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Estate owner, managers and the estate columns `SendLandProperties` and
-//! `EstateManagementModule.GetRegionFlags` read for one region.
+//! Estate owner, managers and the estate columns `SendLandProperties`,
+//! `EstateManagementModule.GetRegionFlags` and
+//! `LandObject.UpdateLandProperties` read for one region.
 //!
 //! `EstateDataService` (`Source/OpenSim.Services.EstateService/EstateDataService.cs`)
 //! reads `[DatabaseService] ConnectionString`, then `EstateConnectionString`,
@@ -63,8 +64,9 @@ use crate::settings::RegionSettings;
 /// `Constants.MaxEstateManagers` at the pin.
 pub const MAX_ESTATE_MANAGERS: usize = 20;
 
-/// Owner, managers and the estate columns `SendLandProperties` and
-/// `EstateManagementModule.GetRegionFlags` read. `owner` is `None` when the
+/// Owner, managers and the estate columns `SendLandProperties`,
+/// `EstateManagementModule.GetRegionFlags` and
+/// `LandObject.UpdateLandProperties` read. `owner` is `None` when the
 /// row has no usable id; the caller keeps its INI owner. A missing settings
 /// row leaves the flags at the fresh `EstateSettings` defaults the pin's
 /// `DoLoad` returns when its join reads no row: `AllowLandmark`,
@@ -88,6 +90,13 @@ pub struct EstateAccess {
     pub block_dwell: bool,
     /// `estate_settings.ResetHomeOnTeleport`. Nonzero is true.
     pub reset_home_on_teleport: bool,
+    /// `estate_settings.DenyMinors`. Nonzero is true.
+    /// `LandObject.UpdateLandProperties` forces it onto the parcel's flags
+    /// (LandObject.cs 688-693 at Pin10).
+    pub deny_minors: bool,
+    /// `estate_settings.DenyAnonymous`, forced onto the parcel's flags the
+    /// same way (694-699).
+    pub deny_anonymous: bool,
 }
 
 /// `EstateManagementModule.GetRegionFlags` (`EstateManagementModule.cs`
@@ -420,12 +429,14 @@ fn access_from<R: CellRow, M: CellRow>(
         allow_voice: estate_flag(row, "AllowVoice")?,
         block_dwell: estate_flag(row, "BlockDwell")?,
         reset_home_on_teleport: estate_flag(row, "ResetHomeOnTeleport")?,
+        deny_minors: estate_flag(row, "DenyMinors")?,
+        deny_anonymous: estate_flag(row, "DenyAnonymous")?,
     }))
 }
 
-const MYSQL_ESTATE_SQL: &str = "SELECT estate_settings.EstateID AS EstateID, estate_settings.EstateOwner AS EstateOwner, estate_settings.TaxFree AS TaxFree, estate_settings.AllowEnviromentOverride AS AllowEnviromentOverride, estate_settings.AllowLandmark AS AllowLandmark, estate_settings.AllowSetHome AS AllowSetHome, estate_settings.AllowVoice AS AllowVoice, estate_settings.BlockDwell AS BlockDwell, estate_settings.ResetHomeOnTeleport AS ResetHomeOnTeleport FROM estate_map LEFT JOIN estate_settings ON estate_map.EstateID = estate_settings.EstateID WHERE estate_settings.EstateID IS NOT NULL AND RegionID = ? LIMIT 1";
+const MYSQL_ESTATE_SQL: &str = "SELECT estate_settings.EstateID AS EstateID, estate_settings.EstateOwner AS EstateOwner, estate_settings.TaxFree AS TaxFree, estate_settings.AllowEnviromentOverride AS AllowEnviromentOverride, estate_settings.DenyMinors AS DenyMinors, estate_settings.DenyAnonymous AS DenyAnonymous, estate_settings.AllowLandmark AS AllowLandmark, estate_settings.AllowSetHome AS AllowSetHome, estate_settings.AllowVoice AS AllowVoice, estate_settings.BlockDwell AS BlockDwell, estate_settings.ResetHomeOnTeleport AS ResetHomeOnTeleport FROM estate_map LEFT JOIN estate_settings ON estate_map.EstateID = estate_settings.EstateID WHERE estate_settings.EstateID IS NOT NULL AND RegionID = ? LIMIT 1";
 
-const POSTGRES_ESTATE_SQL: &str = "SELECT estate_settings.\"EstateID\" AS \"EstateID\", estate_settings.\"EstateOwner\" AS \"EstateOwner\", estate_settings.\"TaxFree\" AS \"TaxFree\", estate_settings.\"AllowEnviromentOverride\" AS \"AllowEnviromentOverride\", estate_settings.\"AllowLandmark\" AS \"AllowLandmark\", estate_settings.\"AllowSetHome\" AS \"AllowSetHome\", estate_settings.\"AllowVoice\" AS \"AllowVoice\", estate_settings.\"BlockDwell\" AS \"BlockDwell\", estate_settings.\"ResetHomeOnTeleport\" AS \"ResetHomeOnTeleport\" FROM estate_map LEFT JOIN estate_settings ON estate_map.\"EstateID\" = estate_settings.\"EstateID\" WHERE estate_settings.\"EstateID\" IS NOT NULL AND estate_map.\"RegionID\" = $1 LIMIT 1";
+const POSTGRES_ESTATE_SQL: &str = "SELECT estate_settings.\"EstateID\" AS \"EstateID\", estate_settings.\"EstateOwner\" AS \"EstateOwner\", estate_settings.\"TaxFree\" AS \"TaxFree\", estate_settings.\"AllowEnviromentOverride\" AS \"AllowEnviromentOverride\", estate_settings.\"DenyMinors\" AS \"DenyMinors\", estate_settings.\"DenyAnonymous\" AS \"DenyAnonymous\", estate_settings.\"AllowLandmark\" AS \"AllowLandmark\", estate_settings.\"AllowSetHome\" AS \"AllowSetHome\", estate_settings.\"AllowVoice\" AS \"AllowVoice\", estate_settings.\"BlockDwell\" AS \"BlockDwell\", estate_settings.\"ResetHomeOnTeleport\" AS \"ResetHomeOnTeleport\" FROM estate_map LEFT JOIN estate_settings ON estate_map.\"EstateID\" = estate_settings.\"EstateID\" WHERE estate_settings.\"EstateID\" IS NOT NULL AND estate_map.\"RegionID\" = $1 LIMIT 1";
 
 const MYSQL_MANAGERS_SQL: &str =
     "SELECT uuid FROM estate_managers WHERE EstateID = ? ORDER BY uuid LIMIT ?";
@@ -478,8 +489,9 @@ fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
 }
 
 /// The `estate_settings` columns `read_estate` maps: the owner, tax-free, the
-/// environment override, and the five flags `GetRegionFlags` reads.
-type EstateSettingsRow = (String, i64, i64, i64, i64, i64, i64, i64);
+/// environment override, the two estate deny flags, and the five flags
+/// `GetRegionFlags` reads.
+type EstateSettingsRow = (String, i64, i64, i64, i64, i64, i64, i64, i64, i64);
 
 async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, EstateError> {
     let Some(sqlite) = pool.sqlite() else {
@@ -495,8 +507,9 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
         return Ok(None);
     };
     let settings: Option<EstateSettingsRow> = sqlx::query_as(
-        "SELECT EstateOwner, TaxFree, AllowEnviromentOverride, AllowLandmark, AllowSetHome, \
-         AllowVoice, BlockDwell, ResetHomeOnTeleport FROM estate_settings WHERE EstateID = ?1 LIMIT 1",
+        "SELECT EstateOwner, TaxFree, AllowEnviromentOverride, DenyMinors, DenyAnonymous, \
+         AllowLandmark, AllowSetHome, AllowVoice, BlockDwell, ResetHomeOnTeleport FROM estate_settings \
+         WHERE EstateID = ?1 LIMIT 1",
     )
     .bind(estate)
     .fetch_optional(sqlite)
@@ -510,23 +523,40 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
         owner,
         tax_free,
         allow_environment_override,
+        deny_minors,
+        deny_anonymous,
         allow_landmark,
         allow_set_home,
         allow_voice,
         block_dwell,
         reset_home_on_teleport,
     ) = match settings {
-        Some((text, tax, environment, landmark, set_home, voice, dwell, reset)) => (
+        Some((
+            text,
+            tax,
+            environment,
+            minors,
+            anonymous,
+            landmark,
+            set_home,
+            voice,
+            dwell,
+            reset,
+        )) => (
             parse_agent(&text),
             tax != 0,
             environment != 0,
+            minors != 0,
+            anonymous != 0,
             landmark != 0,
             set_home != 0,
             voice != 0,
             dwell != 0,
             reset != 0,
         ),
-        None => (None, false, false, true, true, true, false, false),
+        None => (
+            None, false, false, false, false, true, true, true, false, false,
+        ),
     };
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT uuid FROM estate_managers WHERE EstateID = ?1 ORDER BY uuid LIMIT ?2",
@@ -555,6 +585,8 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
         allow_voice,
         block_dwell,
         reset_home_on_teleport,
+        deny_minors,
+        deny_anonymous,
     }))
 }
 
@@ -575,7 +607,7 @@ mod tests {
             "INSERT INTO migrations (name, version) VALUES ('migrations', 1)",
             "INSERT INTO migrations (name, version) VALUES ('EstateStore', 13)",
             "CREATE TABLE estate_map (RegionID TEXT, EstateID INTEGER)",
-            "CREATE TABLE estate_settings (EstateID INTEGER PRIMARY KEY, EstateOwner TEXT, TaxFree INTEGER NOT NULL DEFAULT 0, AllowEnviromentOverride INTEGER NOT NULL DEFAULT 0, AllowLandmark INTEGER NOT NULL DEFAULT 0, AllowSetHome INTEGER NOT NULL DEFAULT 0, AllowVoice INTEGER NOT NULL DEFAULT 0, BlockDwell INTEGER NOT NULL DEFAULT 0, ResetHomeOnTeleport INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE estate_settings (EstateID INTEGER PRIMARY KEY, EstateOwner TEXT, TaxFree INTEGER NOT NULL DEFAULT 0, AllowEnviromentOverride INTEGER NOT NULL DEFAULT 0, DenyMinors INTEGER NOT NULL DEFAULT 0, DenyAnonymous INTEGER NOT NULL DEFAULT 0, AllowLandmark INTEGER NOT NULL DEFAULT 0, AllowSetHome INTEGER NOT NULL DEFAULT 0, AllowVoice INTEGER NOT NULL DEFAULT 0, BlockDwell INTEGER NOT NULL DEFAULT 0, ResetHomeOnTeleport INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE estate_managers (EstateID INTEGER, uuid TEXT)",
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
@@ -622,8 +654,8 @@ mod tests {
             .unwrap();
         sqlx::query(
             "INSERT INTO estate_settings (EstateID, EstateOwner, TaxFree, AllowEnviromentOverride, \
-             AllowLandmark, AllowSetHome, AllowVoice, BlockDwell, ResetHomeOnTeleport) \
-             VALUES (7, ?1, 1, 1, 0, 1, 0, 1, 0)",
+             DenyMinors, DenyAnonymous, AllowLandmark, AllowSetHome, AllowVoice, BlockDwell, \
+             ResetHomeOnTeleport) VALUES (7, ?1, 1, 1, 1, 0, 0, 1, 0, 1, 0)",
         )
         .bind(owner.as_hyphenated().to_string())
         .execute(&pool)
@@ -657,6 +689,8 @@ mod tests {
         assert!(!access.allow_voice);
         assert!(access.block_dwell);
         assert!(!access.reset_home_on_teleport);
+        assert!(access.deny_minors);
+        assert!(!access.deny_anonymous);
         assert!(
             open_estate(&connection, Uuid::from_u128(9))
                 .await
@@ -681,6 +715,8 @@ mod tests {
             allow_voice: false,
             block_dwell: true,
             reset_home_on_teleport: false,
+            deny_minors: false,
+            deny_anonymous: false,
         };
         let flags = estate_region_flags(None, Some(&estate));
         assert_eq!(flags, (1 << 2) | (1 << 9) | (1 << 18) | (1 << 26));
@@ -712,6 +748,8 @@ mod tests {
             allow_voice: false,
             block_dwell: true,
             reset_home_on_teleport: true,
+            deny_minors: false,
+            deny_anonymous: false,
         };
         let flags = estate_region_flags(None, Some(&estate));
         assert_eq!(flags & (1 << 5), 0, "AllowParcelAccessOverride");
@@ -805,6 +843,8 @@ mod tests {
             allow_voice: flag("allow_voice", true),
             block_dwell: flag("block_dwell", false),
             reset_home_on_teleport: flag("reset_home_on_teleport", false),
+            deny_minors: flag("deny_minors", false),
+            deny_anonymous: flag("deny_anonymous", false),
         }
     }
 

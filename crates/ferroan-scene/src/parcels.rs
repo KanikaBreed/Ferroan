@@ -444,9 +444,9 @@ impl ParcelMap {
         if x < 0 || y < 0 || x >= size_x || y >= size_y {
             return false;
         }
-        let cell =
-            usize::try_from(y / 4).expect("the bound above keeps y non-negative") * self.width
-                + usize::try_from(x / 4).expect("the bound above keeps x non-negative");
+        let cell = usize::try_from(y / 4).expect("the bound above keeps y non-negative")
+            * self.width
+            + usize::try_from(x / 4).expect("the bound above keeps x non-negative");
         self.cells
             .get(cell)
             .is_some_and(|id| *id == u32::try_from(local_id).unwrap_or(u32::MAX))

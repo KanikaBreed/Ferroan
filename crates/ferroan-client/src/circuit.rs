@@ -100,10 +100,11 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -423,6 +424,16 @@ pub enum SceneCall {
     /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
     /// before the handler.
     ObjectSaleInfo(Vec<(u32, u8, i32)>),
+    /// `ParcelPropertiesUpdate` (Q647). The parcel's local id and the packet's
+    /// fields as `LandUpdateArgs`, the pin's own handler builds them
+    /// (`LLClientView.cs` 10908-10930). One post, no answer.
+    ParcelPropertiesUpdate {
+        local_id: i32,
+        args: ferroan_scene::parcels::edit::LandUpdateArgs,
+    },
+    /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
+    /// check already covered the agent and the session.
+    ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1371,6 +1382,15 @@ impl State {
                         },
                     })?
                 }
+
+                // `SendParcelOverlay` (Q647): the same reliable, zero-coded
+                // encoding the arrival path stages with, per 1024-cell chunk.
+                AvatarPacket::ParcelOverlay { sequence_id, data } => {
+                    let mut message = ParcelOverlay::default();
+                    message.parcel_data.sequence_id = *sequence_id;
+                    message.parcel_data.data = data.to_vec();
+                    encode_payload(&message)?
+                }
             };
             self.pending_task.push_back(payload);
         }
@@ -2257,6 +2277,43 @@ impl State {
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
+            }
+        } else if packet.id == ParcelPropertiesUpdate::ID {
+            // HandleParcelPropertiesUpdate drops a session or agent mismatch
+            // (LLClientView.cs 10905-10907); NeedValidateIDs already did, and
+            // the arm checks again as the pin does. The four `Variable`
+            // strings are bounded before the frame copies them
+            // (`parcel.update-text`, docs/LIMITS.md).
+            if let Ok(request) = packet.decode::<ParcelPropertiesUpdate>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+                && update_text_within_bounds(&request.parcel_data.name, "Name")
+                && update_text_within_bounds(&request.parcel_data.desc, "Desc")
+                && update_text_within_bounds(&request.parcel_data.music_url, "MusicURL")
+                && update_text_within_bounds(&request.parcel_data.media_url, "MediaURL")
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelPropertiesUpdate {
+                        local_id: request.parcel_data.local_id,
+                        args: parcel_update_args(&request.parcel_data),
+                    },
+                );
+            }
+        } else if packet.id == ParcelSetOtherCleanTime::ID {
+            // HandleParcelSetOtherCleanTime reads no AgentData id;
+            // NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ParcelSetOtherCleanTime>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelSetOtherCleanTime {
+                        local_id: request.parcel_data.local_id,
+                        seconds: request.parcel_data.other_clean_time,
+                    },
+                );
             }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
@@ -3413,6 +3470,63 @@ fn rez_request(message: &ObjectAdd) -> AddedPrim {
         scale: data.scale.to_array(),
         rotation: data.rotation.to_array(),
         add_flags: data.add_flags,
+    }
+}
+
+/// The `parcel.update-text` bound (docs/LIMITS.md): the bytes one `Variable`
+/// string field of a `ParcelPropertiesUpdate` may carry. The pin bounds none;
+/// it stores whatever a reliable packet holds. The first field over the bound
+/// refuses the whole update, reported through `ferroan_diag`.
+/// The template gives the packet's four text fields a one-byte length
+/// (`Variable 1` in message_template.msg), so a decoded string can never
+/// exceed 255 bytes and the pin stores at most that. The check is a backstop
+/// at the copy site: if a template move widens a field, the update reports
+/// `parcel.update-text` instead of growing the parcel past the headroom
+/// `parcel.text` keeps (docs/LIMITS.md).
+const PARCEL_UPDATE_TEXT_MAX: usize = 255;
+
+fn update_text_within_bounds(bytes: &[u8], field: &'static str) -> bool {
+    if bytes.len() > PARCEL_UPDATE_TEXT_MAX {
+        ferroan_diag::refuse(
+            ferroan_diag::PARCEL_UPDATE_TEXT,
+            Kind::Hard,
+            PARCEL_UPDATE_TEXT_MAX as u64,
+            bytes.len() as u64,
+            field,
+        );
+        return false;
+    }
+    true
+}
+
+/// The args `LLClientView.HandleParcelPropertiesUpdate` (10908-10930) builds
+/// from the packet: every field is always set from it, the media details and
+/// the avatar settings are not in the packet so they stay at their defaults
+/// and the flag stays true. The packet's `Flags` field is not read by the
+/// handler (docs/found/Q647.md).
+fn parcel_update_args(
+    data: &ferroan_protocol::msgs::parcel_properties_update::ParcelData,
+) -> ferroan_scene::parcels::edit::LandUpdateArgs {
+    ferroan_scene::parcels::edit::LandUpdateArgs {
+        auth_buyer: data.auth_buyer_id,
+        category: data.category,
+        desc: field_str(&data.desc),
+        group: data.group_id,
+        landing_type: data.landing_type,
+        media_auto_scale: data.media_auto_scale,
+        media_id: data.media_id,
+        media_url: field_str(&data.media_url),
+        music_url: field_str(&data.music_url),
+        name: field_str(&data.name),
+        parcel_flags: data.parcel_flags,
+        pass_hours: data.pass_hours,
+        pass_price: data.pass_price,
+        sale_price: data.sale_price,
+        snapshot: data.snapshot_id,
+        user_location: data.user_location.to_array(),
+        user_look_at: data.user_look_at.to_array(),
+        without_media_details: true,
+        ..Default::default()
     }
 }
 
@@ -5346,6 +5460,8 @@ mod tests {
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectSaleInfo(_)
+                | SceneCall::ParcelPropertiesUpdate { .. }
+                | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

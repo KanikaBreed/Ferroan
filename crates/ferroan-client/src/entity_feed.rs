@@ -138,6 +138,12 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendParcelOverlay` (Q647): one 1024-cell chunk of the region's parcel
+    /// map for this recipient, `LandManagementModule.SendParcelOverlay`
+    /// (1429+). C# writes it on the task category as a reliable, zero-coded
+    /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
+    /// path stages its copies.
+    ParcelOverlay { sequence_id: i32, data: Vec<u8> },
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
