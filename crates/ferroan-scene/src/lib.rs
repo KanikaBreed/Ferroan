@@ -109,6 +109,7 @@ pub mod linkset_store;
 mod merge;
 pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
