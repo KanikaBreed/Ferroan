@@ -54,4 +54,44 @@ for an enabled module, and a disabled module's `AddRegion` guard leaves both
 the subscription and `m_scenes` unwired, which is what its silence verdict
 records. The findings are recorded in
 [docs/found/Q614.md](../../docs/found/Q614.md) and
-[docs/found/Q615.md](../../docs/found/Q615.md).
+[docs/found/Q615.md](../../docs/found/Q615.md); Q708's are
+[docs/found/Q708.md](../../docs/found/Q708.md).
+
+Q708 extends the recording with the upload cap's money path: every variant
+block carries `apply_upload_charge` (the shipped module's `ApplyUploadCharge`
+is empty — the call returns and leaves the balance), beside the `upload_charge`
+and `upload_covered` rows Q614 already recorded, and the oracle asserts the
+upload cap's flow line by line — `BunchOfCaps.cs`'s priced type set (479–483
+pinned as a whole: the gate's span from its `if` to its brace holds exactly
+the five spellings, over the `int cost = 0;` initialiser at 468, and the
+gate's body — bounded by its matching close brace — holds the registered-
+module read, the base-cost initialiser and the charge read, 510, 512, 514),
+the offer read (510–514), price (543), offer covered check (570, 573) and
+response write (634), the
+completion recheck (692, 694) and the call into the inventory (1171), and
+`Scene.Inventory.cs`'s `AddUploadedInventoryItem` (588–593), whose
+charge-before-add order (591 then 593) it asserts by the two lines'
+positions in the member, not only their presence; the completion
+recheck's ungated structure — the null-module test its only gate, no
+cost gate between the module read and the check, and the refusal
+following it before the type mapping — it asserts by positions in
+`UploadCompleteHandler`, so a pin that gates or reorders the recheck
+stops the oracle too. The two money refusals' field sets are pinned
+beside them: the `LLSDAssetUploadComplete` and `LLSDAssetUploadResponse`
+class declarations the refusals ride — the class-default ids and
+`upload_price` neither refusal path writes — the offer's funds refusal
+span (the error map and the fresh response, and no `upload_price`), and
+`uploaderCaps`' refusal shape: the request masks written from the
+constructor's values, the ids on the success branch alone, and the
+failure branch's error and `state` last before the serialisation, so a
+pin that changes any of them stops the oracle. The cap itself
+is not driven: it needs the whole listener, scene and asset stack, so the
+fixture carries the module's answers to the calls the cap makes through it
+and the source assertions pin the flow; the Rust side proves the cap reads
+those members through `crates/ferroan-region/src/fetch_caps.rs`'s tests.
+
+Build from the canonical path of the reference checkout. A root whose
+`OpenSim-Tranquillity` resolves through a symlink breaks the oracle's own
+compilation: the pin's transitive project references drop out of the
+reference set (CS0234, "OpenSim.Framework does not exist"), after the pin's
+chain has built. `readlink -f` the checkout and pass that root.
