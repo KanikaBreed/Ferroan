@@ -213,6 +213,23 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
+    // region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287, 20164
+    // and 21741; `OSSL_Api.cs` 3840). The scene holds it beside the damage door
+    // (Q572), and `the_stored_allow_damage_reaches_the_scene` drives it from a
+    // stored row. The write path is the estates plan's region-options row.
+    if let Some(settings) = settings {
+        match frame.allow_damage(Some(settings.allow_damage)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+            }
+        }
+    }
 }
 
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
@@ -1115,6 +1132,15 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // pin's `Initialise` runs before the first client.
     frame
         .set_money_config(config.money.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[NPC]` module (Q627): the same install point, as the pin's
+    // `NPCModule.Initialise` and `BotManager.Initialise` both run before the
+    // first region is added.
+    frame
+        .set_npc_config(config.npc.clone())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2470,6 +2496,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
                 }
+                ferroan_scene::AvatarPacket::Health(health) => {
+                    out.push(ferroan_client::AvatarPacket::Health(health));
+                }
             }
         }
         out
@@ -2978,6 +3007,93 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// The stored `AllowDamage` reaches the scene through the startup path the
+    /// region runs (Q572), in both directions: a row that stores the flag on is read
+    /// back by the frame's own request, the one the script rows will make, and a row
+    /// that stores it off writes it back off.
+    ///
+    /// The row is the region store fixture's, which stores `allow_damage = 1` for the
+    /// test region, and the install is `install_region_values`, the helper `serve`
+    /// calls with exactly these two values. The first direction is the one that
+    /// proves the install ran: the scene starts the flag false and so does the pin's
+    /// stored default (`RegionSettings.cs` 148–152), so a stored `false` reads back
+    /// `false` whether the install ran or not. The scene's own default is checked
+    /// first, so a scene that started the flag on would fail there rather than pass
+    /// by accident, and the loader's answer is checked between the two so a row the
+    /// loader read as off fails on the row and not on the scene. The second direction
+    /// runs on the same scene, which a moment ago read `true`, so it tells an install
+    /// that writes the row from one that writes a literal.
+    #[tokio::test]
+    async fn the_stored_allow_damage_reaches_the_scene() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-allow-damage");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the scene starts the flag off, as the pin's stored default does"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        assert!(
+            stored.allow_damage,
+            "the region store fixture must store the flag on"
+        );
+        install_region_values(&frame, &config, Some(stored), None).await;
+        assert!(
+            frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the flag the script rows read is the stored row's"
+        );
+
+        // The same scene and the same config, with the copied row's flag turned off.
+        // The scene read `true` a moment ago, so this is the install writing what the
+        // row says rather than a literal and rather the scene's own default.
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let turned =
+            sqlx::query("UPDATE regionsettings SET allow_damage = 0 WHERE regionuuid = ?1")
+                .bind("11111111-1111-1111-1111-111111111111")
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(turned.rows_affected(), 1, "the copied row was updated");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let off = load_stored_settings(&mut config).await.unwrap();
+        let off = off.as_deref().expect("the row is still there");
+        assert!(!off.allow_damage, "the copied row now stores the flag off");
+        install_region_values(&frame, &config, Some(off), None).await;
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the install writes the stored row's flag, not a literal"
+        );
     }
 
     /// The region process applies the document stored in a C#-written settings
