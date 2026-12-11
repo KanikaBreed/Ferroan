@@ -1179,6 +1179,11 @@ mod replay {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Fixture {
+        /// The pin's own `EstateSettings.m_ParentEstateID` field initialiser,
+        /// read off a default `EstateSettings` by the oracle. Every case sets
+        /// the field to the oracle's own `EstateId` before the run, so this is
+        /// the only place the recording observes what a stock region carries.
+        default_parent_estate_id: u32,
         enums: Enums,
         crc: FixtureCrc,
         text: TextCuts,
@@ -1413,6 +1418,21 @@ mod replay {
     fn fixture() -> Fixture {
         serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
             .expect("the give fixture parses")
+    }
+
+    /// `DEFAULT_PARENT_ESTATE_ID` is the pin's own field initialiser and not a
+    /// number chosen beside the frame, so the recording has to carry it: the
+    /// oracle sets `ParentEstateID` to its own `EstateId` in every case, and the
+    /// wire test that reads the packet compares this value rather than the
+    /// constant. Changing the constant to 0 or 2 fails here.
+    #[test]
+    fn the_default_parent_estate_id_is_the_pins_own_initialiser() {
+        let recorded = fixture().default_parent_estate_id;
+        assert_eq!(recorded, 1, "the pin declares `m_ParentEstateID = 1`");
+        assert_eq!(
+            DEFAULT_PARENT_ESTATE_ID, recorded,
+            "the frame installs the recording's number and nothing on the region side assigns it"
+        );
     }
 
     /// The packet's binary bucket, as the oracle builds it.

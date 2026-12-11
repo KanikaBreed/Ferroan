@@ -1,5 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "defaultParentEstateId": 1,
   "enums": {
     "dialog": {
       "inventoryOffered": 4,

@@ -229,6 +229,15 @@ static class Program
                 new
                 {
                     revision = args[3],
+                    // The pin's own field initialiser, read off a default
+                    // EstateSettings and not off a case: every case sets
+                    // ParentEstateID to EstateId before the run, so nothing
+                    // else in this recording observes the value a stock
+                    // region's outgoing instant message carries. The
+                    // parameterless constructor is empty and the field's only
+                    // other assignment is its property setter, so this is
+                    // EstateSettings.cs 80's initialiser and not a derived one.
+                    defaultParentEstateId = new EstateSettings().ParentEstateID,
                     enums = Enums(),
                     uuid = UuidBytes(),
                     crc = Crc(),

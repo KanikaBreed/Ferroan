@@ -18864,8 +18864,8 @@ mod tests {
     #[test]
     fn an_inventory_offer_travels_from_the_queue_to_the_viewer() {
         use crate::inventory_transfer::{
-            CopyInput, DEFAULT_PARENT_ESTATE_ID, GiveOutcome, GiveSource, OfferPacket, REFUSE_LINK,
-            bulk_update_element, copy_item,
+            CopyInput, GiveOutcome, GiveSource, OfferPacket, REFUSE_LINK, bulk_update_element,
+            copy_item,
         };
         use ferroan_types::PERM_ALL_AND_EXPORT;
 
@@ -19051,9 +19051,19 @@ mod tests {
         );
         assert_eq!(offered.message_block.timestamp, stamp);
         assert_eq!(offered.message_block.offline, 0, "256 and 262 write 0");
+        // The pin's own `EstateSettings.m_ParentEstateID` initialiser, read out
+        // of the recording rather than taken from the constant the frame fills:
+        // comparing the field against `DEFAULT_PARENT_ESTATE_ID` only proves the
+        // frame copied it, so a constant changed to 0 or 2 passed here.
+        let give_fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+                .expect("the give fixture parses");
         assert_eq!(
             offered.message_block.parent_estate_id,
-            DEFAULT_PARENT_ESTATE_ID
+            give_fixture["defaultParentEstateId"]
+                .as_u64()
+                .expect("the recording carries the pin's own initialiser") as u32,
+            "EstateSettings.cs 80's value, which a stock region's message carries"
         );
         assert_eq!(
             offered.message_block.region_id, region,
