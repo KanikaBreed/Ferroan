@@ -187,8 +187,12 @@ for a count at or below zero, so `sub_list(-1, 2)` answers the first two keys an
 `sub_list(int.MinValue, 2)` the same ([docs/found/Q601.md](../../docs/found/Q601.md)).
 A `count` below 1 means every key, as 210–211 and 236–237 do.
 
-`Count` and the merge are P5.50, and the `llLinksetData*` functions and the
-`linkset_data` event are P4.G4.1, P4.G4.2 and P4.G4.3. The
+`Count` 52–58 is not ported here and no one row owns it: three of its four
+callers at the pin are the `llLinksetData*` functions and the `linkset_data`
+event's own rows, P4.G4.1, P4.G4.2 and P4.G4.3, at `LSL_Api.cs` 21354 and
+`LSLSystemAPI.cs` 17123 and 17248, and the fourth is the link-merge path at
+`SceneObjectGroup.cs` 4335, in the same block that calls `MergeLinksetData`
+321–355 and so belonging to P5.50 with it. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
 twenty-two cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.

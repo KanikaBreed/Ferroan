@@ -62,10 +62,14 @@
 // The LLS functions are
 // `Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs` 21306–21553,
 // with the `linkset_data` event and the empty-value-is-a-delete rule, and so
-// is `Count` 52–58, which no method inside this file calls: its callers are
-// `llLinksetDataCountKeys` (21354) and the Phlox shim's
-// `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 17123 and 17248. Those rows
-// are P4.G4.1, P4.G4.2 and P4.G4.3 (Q440, Q441, Q442).
+// is part of `Count` 52–58, which no method inside this file calls: three of
+// its four callers are `llLinksetDataCountKeys` (21354) and the Phlox
+// shim's `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 17123 and 17248, and
+// those rows are P4.G4.1, P4.G4.2 and P4.G4.3 (Q440, Q441, Q442). The
+// fourth is the link-merge path at
+// `Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs` 4335, in the
+// same block that calls `MergeLinksetData` 321–355, and that one is P5.50
+// (Q667) with the merge. No row owns `Count` alone.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
