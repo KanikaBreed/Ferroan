@@ -3,6 +3,9 @@
     {
       "label": "absent-section",
       "config": "no [MediaOnAPrim] section",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
       "module_enabled": true,
       "scene_attached": true,
       "caps": [
@@ -22,6 +25,9 @@
     {
       "label": "enabled-true",
       "config": "[MediaOnAPrim] Enabled = true",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
       "module_enabled": true,
       "scene_attached": true,
       "caps": [
@@ -41,6 +47,9 @@
     {
       "label": "enabled-false",
       "config": "[MediaOnAPrim] Enabled = false",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
       "module_enabled": false,
       "scene_attached": false,
       "caps": [],
@@ -49,14 +58,53 @@
     {
       "label": "section-without-key",
       "config": "[MediaOnAPrim] with no Enabled key",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
       "module_enabled": false,
       "scene_attached": false,
       "caps": [],
       "paths_distinct": false
     },
     {
+      "label": "enabled-yes",
+      "config": "[MediaOnAPrim] Enabled = yes",
+      "initialise_threw": true,
+      "exception": "System.ArgumentException",
+      "message": "Alias value not found: yes. Add it to the Alias property.",
+      "module_enabled": null,
+      "scene_attached": null,
+      "caps": null,
+      "paths_distinct": null
+    },
+    {
+      "label": "enabled-1",
+      "config": "[MediaOnAPrim] Enabled = 1",
+      "initialise_threw": true,
+      "exception": "System.ArgumentException",
+      "message": "Alias value not found: 1. Add it to the Alias property.",
+      "module_enabled": null,
+      "scene_attached": null,
+      "caps": null,
+      "paths_distinct": null
+    },
+    {
+      "label": "enabled-empty",
+      "config": "[MediaOnAPrim] Enabled = ",
+      "initialise_threw": true,
+      "exception": "System.ArgumentException",
+      "message": "Alias value not found: . Add it to the Alias property.",
+      "module_enabled": null,
+      "scene_attached": null,
+      "caps": null,
+      "paths_distinct": null
+    },
+    {
       "label": "shipped-ini",
       "config": "data/RegionServerDefaults.ini [MediaOnAPrim]",
+      "initialise_threw": false,
+      "exception": null,
+      "message": null,
       "module_enabled": true,
       "scene_attached": true,
       "caps": [

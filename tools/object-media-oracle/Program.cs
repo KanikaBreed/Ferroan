@@ -116,8 +116,9 @@ public static class Program
 
     /// <summary>
     /// <c>MoapModule.Initialise</c>, <c>AddRegion</c>, <c>RegionLoaded</c> and
-    /// <c>OnRegisterCaps</c> for each shape of <c>[MediaOnAPrim]</c>, the last
-    /// one read from the shipped <c>RegionServerDefaults.ini</c>.
+    /// <c>OnRegisterCaps</c> for each shape of <c>[MediaOnAPrim]</c> the module
+    /// reads, plus the three non-boolean <c>Enabled</c> values Nini's getter
+    /// throws on, plus the shipped <c>RegionServerDefaults.ini</c>.
     /// </summary>
     static JsonArray Registration()
     {
@@ -127,6 +128,16 @@ public static class Program
             RegistrationCase("enabled-true", "MediaOnAPrim", ("Enabled", "true")),
             RegistrationCase("enabled-false", "MediaOnAPrim", ("Enabled", "false")),
             RegistrationCase("section-without-key", "MediaOnAPrim", null),
+            // The three shapes the review names whose value is not a boolean.
+            // Nini's GetBoolean answers only true and false and throws on the
+            // rest, so these rows record the throw rather than a module state:
+            // at the pin the region's startup ends here. "yes" stands for the
+            // words, "1" for the numeric truthy a looser reader accepts, and
+            // the empty value for the one a looser reader mistakes for an
+            // absent key.
+            RegistrationCase("enabled-yes", "MediaOnAPrim", ("Enabled", "yes")),
+            RegistrationCase("enabled-1", "MediaOnAPrim", ("Enabled", "1")),
+            RegistrationCase("enabled-empty", "MediaOnAPrim", ("Enabled", "")),
             RegistrationCase("shipped-ini", "SHIPPED", null),
         };
         return cases;
@@ -160,7 +171,39 @@ public static class Program
         }
 
         var module = new MoapModule();
-        module.Initialise(source);
+        string threw = null;
+        string message = null;
+        try
+        {
+            module.Initialise(source);
+        }
+        catch (Exception ex)
+        {
+            // Every exception type is recorded rather than filtered, so a pin
+            // that threw something other than Nini's ArgumentException shows up
+            // here as itself instead of failing the run; the Rust side asserts
+            // the type. Nothing between Initialise and the region's load
+            // catches this throw (RegionModulesControllerPlugin.cs 401,
+            // OpenSimBase.cs 457, LoadRegionsPlugin.cs 131), so the steps
+            // below never run at the pin and this row records no module state.
+            threw = ex.GetType().FullName;
+            message = ex.Message;
+        }
+        if (threw != null)
+        {
+            return new JsonObject
+            {
+                ["label"] = label,
+                ["config"] = described,
+                ["initialise_threw"] = true,
+                ["exception"] = threw,
+                ["message"] = message,
+                ["module_enabled"] = null,
+                ["scene_attached"] = null,
+                ["caps"] = null,
+                ["paths_distinct"] = null,
+            };
+        }
         bool enabled = (bool)EnabledField.GetValue(module);
         var scene = NewScene();
         module.AddRegion(scene);
@@ -206,6 +249,9 @@ public static class Program
         {
             ["label"] = label,
             ["config"] = described,
+            ["initialise_threw"] = false,
+            ["exception"] = null,
+            ["message"] = null,
             ["module_enabled"] = enabled,
             ["scene_attached"] = attached,
             ["caps"] = granted,

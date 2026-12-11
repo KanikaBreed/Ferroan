@@ -573,7 +573,7 @@ impl RegionConfig {
             library_enabled,
             library_name,
             library_file: None,
-            cap_grants: crate::caps_policy::cap_grants(server),
+            cap_grants: crate::caps_policy::cap_grants(server)?,
             monitoring: monitoring_settings(server)?,
             logs: ferroan_log::Settings::from_config(
                 "ferroan-region",

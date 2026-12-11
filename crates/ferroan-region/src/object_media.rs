@@ -58,6 +58,8 @@ use ferroan_diag::{self, Kind, OBJECT_MEDIA_LLSD};
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml_spaced};
 use ferroan_scene::{MediaFacts, TerrainFrame, media_face_osd};
 
+use crate::config::RegionConfigError;
+
 /// `[MediaOnAPrim]`, the section `MoapModule.Initialise` reads (64).
 const SECTION: &str = "MediaOnAPrim";
 /// The key `Initialise` reads inside that section (66).
@@ -93,26 +95,44 @@ const MIN_FACE_BYTES: usize = 642;
 const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
 
 /// `MoapModule.Initialise` (55–67). The field starts true, so an absent
-/// section leaves the module on. A section that exists reads `Enabled` with a
-/// false default, so a section without the key, or with a value that is not
-/// `true`, turns it off and `AddRegion` and `RegionLoaded` register nothing.
-pub fn enabled(config: &Config) -> bool {
+/// section leaves the module on. A section that exists reads `Enabled` through
+/// Nini's `GetBoolean(key, false)`, so a section without the key turns the
+/// module off and `AddRegion` and `RegionLoaded` register nothing.
+///
+/// Nini answers only the case-insensitive words `true` and `false` and throws
+/// `ArgumentException` on anything else — `yes`, `on`, `1`, the empty value
+/// alike — and nothing catches that throw on the way out:
+/// `RegionModulesControllerPlugin.cs` 401 calls `Initialise` with no `try`,
+/// `OpenSimBase.cs` 457 calls `AddRegionToModules` with none, and
+/// `LoadRegionsPlugin.cs` 131 calls `CreateRegion` with none. So at the pin
+/// `Enabled = 1` ends that region's startup rather than starting it with media
+/// off, and Ferroan refuses the same start with a structured config error
+/// (`RegionConfig::from_configs` through `RunError::Config`, `main.rs` 128)
+/// instead of reading the value as false. `tools/object-media-oracle` records
+/// the throw from the pinned assembly, and the fixture's `enabled-yes` row is
+/// what this refusal is compared against.
+pub fn enabled(config: &Config) -> Result<bool, RegionConfigError> {
     if !config.section_names().any(|name| name == SECTION) {
-        return true;
+        return Ok(true);
     }
-    config
-        .get(SECTION, ENABLED_KEY)
-        .is_some_and(|text| text.trim().eq_ignore_ascii_case("true"))
+    // The reader `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled` already use
+    // (`config.rs` `boolean_or`): Nini trims a value's whitespace edges at load
+    // and the config parser trims them at parse, so only the two words read,
+    // in any case, and anything else is the throw.
+    crate::config::boolean_or(config, SECTION, ENABLED_KEY, false)
 }
 
 /// Grant the two names `OnRegisterCaps` registers when the module is on. Each
 /// becomes a random path per agent, as `"/" + UUID.Random()` does (108, 114).
-pub fn grant(grants: &mut CapGrantSet, config: &Config) {
-    if !enabled(config) {
-        return;
+/// An `Err` is the Nini throw `enabled` reports: the region does not start, so
+/// there is no seed to grant into.
+pub fn grant(grants: &mut CapGrantSet, config: &Config) -> Result<(), RegionConfigError> {
+    if !enabled(config)? {
+        return Ok(());
     }
     grants.grant(MEDIA_CAP, CapTarget::Local);
     grants.grant(NAVIGATE_CAP, CapTarget::Local);
+    Ok(())
 }
 
 /// The media capability for one region. The scene is bound once the region has
@@ -341,18 +361,120 @@ mod tests {
 
     #[test]
     fn an_absent_section_leaves_the_module_on() {
-        assert!(enabled(&parsed("[Startup]\n")));
+        assert!(enabled(&parsed("[Startup]\n")).unwrap());
     }
 
     #[test]
     fn a_section_without_the_key_turns_the_module_off() {
-        assert!(!enabled(&parsed("[MediaOnAPrim]\n")));
+        assert!(!enabled(&parsed("[MediaOnAPrim]\n")).unwrap());
     }
 
     #[test]
     fn a_true_value_turns_the_module_on_and_a_false_value_off() {
-        assert!(enabled(&parsed("[MediaOnAPrim]\nEnabled = true\n")));
-        assert!(!enabled(&parsed("[MediaOnAPrim]\nEnabled = false\n")));
+        assert!(enabled(&parsed("[MediaOnAPrim]\nEnabled = true\n")).unwrap());
+        assert!(!enabled(&parsed("[MediaOnAPrim]\nEnabled = false\n")).unwrap());
+    }
+
+    /// Nini answers the two words case-insensitively, so `TRUE`, `True` and
+    /// `tRuE` all read as true. A reader that compared the word exactly, or
+    /// folded case with a culture rather than ASCII, is red here.
+    #[test]
+    fn the_two_words_read_in_any_case() {
+        for text in ["true", "TRUE", "True", "tRuE"] {
+            assert!(
+                enabled(&parsed(&format!("[MediaOnAPrim]\nEnabled = {text}\n"))).unwrap(),
+                "{text} reads as true at the pin"
+            );
+        }
+        for text in ["false", "FALSE", "False", "fAlSe"] {
+            assert!(
+                !enabled(&parsed(&format!("[MediaOnAPrim]\nEnabled = {text}\n"))).unwrap(),
+                "{text} reads as false at the pin"
+            );
+        }
+    }
+
+    /// A value that is neither word is Nini's throw, and at the pin the throw
+    /// ends that region's startup: nothing catches it between
+    /// `MoapModule.Initialise` (66) and `LoadRegionsPlugin` (131). Ferroan
+    /// refuses the same start with a structured config error naming the
+    /// section, the key and the reason.
+    ///
+    /// Reading the value as false — what this module did before — starts a
+    /// region the pin never builds, with the media capability silently absent;
+    /// reading `1` as true or an empty value as an absent key is the same
+    /// mistake in the other direction. Every value here is one the review
+    /// names, and `yes`, `1` and the empty value are the three shapes
+    /// `fixtures/object-media/cases.json` records the pinned assembly throwing
+    /// on, so the refusal is compared with the pin and not only with itself.
+    #[test]
+    fn a_non_boolean_enabled_value_refuses_the_region_start() {
+        for text in ["yes", "no", "on", "off", "1", "0", ""] {
+            let config = parsed(&format!("[MediaOnAPrim]\nEnabled = {text}\n"));
+            match enabled(&config) {
+                Err(RegionConfigError::Value {
+                    section,
+                    key,
+                    reason,
+                }) => {
+                    assert_eq!(section, SECTION, "{text:?}");
+                    assert_eq!(key, ENABLED_KEY, "{text:?}");
+                    assert_eq!(reason, "expected true or false", "{text:?}");
+                }
+                other => panic!("{text:?} answered {other:?}, not the config refusal"),
+            }
+            let mut grants = CapGrantSet::default();
+            assert!(
+                grant(&mut grants, &config).is_err(),
+                "{text:?} granted a seed for a region the pin never builds"
+            );
+            assert!(!grants.contains(MEDIA_CAP), "{text:?} granted {MEDIA_CAP}");
+            assert!(
+                !grants.contains(NAVIGATE_CAP),
+                "{text:?} granted {NAVIGATE_CAP}"
+            );
+        }
+    }
+
+    /// The refusal is the region's start and not only the module's gate:
+    /// `RegionConfig::from_configs` builds the seed through
+    /// `caps_policy::cap_grants`, and an `Err` there ends startup through
+    /// `RunError::Config` (`main.rs` 87 and 128) before the listener binds.
+    /// The same config with a boolean value builds, so the assertion is about
+    /// the value and not about the fixture.
+    #[test]
+    fn the_region_config_refuses_a_non_boolean_enabled_value() {
+        let regions = "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000001\n\
+                       Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+                       ExternalHostName=127.0.0.1\n";
+        for text in ["yes", "1", ""] {
+            let server = parsed(&format!(
+                "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+                 [Map]\nGenerateMaptiles=false\n[MediaOnAPrim]\nEnabled = {text}\n"
+            ));
+            match crate::config::RegionConfig::from_configs(&server, &parsed(regions)) {
+                Err(RegionConfigError::Value { section, key, .. }) => {
+                    assert_eq!(section, SECTION, "{text:?}");
+                    assert_eq!(key, ENABLED_KEY, "{text:?}");
+                }
+                Err(other) => panic!("{text:?} refused as {other:?}"),
+                Ok(_) => panic!("{text:?} built a region the pin never starts"),
+            }
+        }
+        let server = parsed(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n[MediaOnAPrim]\nEnabled = true\n"
+        ));
+        let config = crate::config::RegionConfig::from_configs(&server, &parsed(regions))
+            .expect("a boolean value builds the region");
+        assert!(config.cap_grants.contains(MEDIA_CAP));
+        assert!(config.cap_grants.contains(NAVIGATE_CAP));
     }
 
     /// The shipped `RegionServerDefaults.ini` sets `Enabled = true`
@@ -372,16 +494,17 @@ mod tests {
         assert_eq!(fields.next(), Some("MediaOnAPrim"));
         assert_eq!(fields.next(), Some("Enabled"));
         let value = fields.next().unwrap();
-        assert!(
-            enabled(&parsed(&format!("[MediaOnAPrim]\nEnabled = {value}\n"))),
-            "the shipped value is {value:?}"
-        );
+        match enabled(&parsed(&format!("[MediaOnAPrim]\nEnabled = {value}\n"))) {
+            Ok(true) => {}
+            Ok(false) => panic!("the shipped value is {value:?} and reads as false"),
+            Err(error) => panic!("the shipped value {value:?} refused: {error}"),
+        }
     }
 
     /// The config text each recorded registration row stands for. The row's
     /// `config` field is the oracle's own description of the shape and not ini
-    /// text, so the two tests that need the text share this mapping. The
-    /// shipped file has no text here: the pin reads the whole of it, and
+    /// text, so the tests that need the text share this mapping. The shipped
+    /// file has no text here: the pin reads the whole of it, and
     /// `the_shipped_config_enables_the_module` reads the same section out of
     /// the config oracle's resolution instead.
     fn registration_config(label: &str) -> Option<&'static str> {
@@ -390,9 +513,18 @@ mod tests {
             "enabled-true" => Some("[MediaOnAPrim]\nEnabled = true\n"),
             "enabled-false" => Some("[MediaOnAPrim]\nEnabled = false\n"),
             "section-without-key" => Some("[MediaOnAPrim]\n"),
+            "enabled-yes" => Some("[MediaOnAPrim]\nEnabled = yes\n"),
+            "enabled-1" => Some("[MediaOnAPrim]\nEnabled = 1\n"),
+            "enabled-empty" => Some("[MediaOnAPrim]\nEnabled = \n"),
             "shipped-ini" => None,
             other => panic!("no config text for {other}"),
         }
+    }
+
+    /// Whether the pinned `Initialise` threw on this row, in which case the
+    /// region's startup ended there and the row carries no module state.
+    fn initialise_threw(row: &Value) -> bool {
+        row["initialise_threw"].as_bool().unwrap()
     }
 
     /// `Initialise`, `AddRegion`, `RegionLoaded` and `OnRegisterCaps` at the
@@ -405,13 +537,44 @@ mod tests {
                 continue;
             };
             let config = parsed(text);
+            if initialise_threw(row) {
+                // The pinned `Initialise` threw on this value, so the region's
+                // startup ended at `MoapModule.cs` 66 and no module state was
+                // reached: the row records the throw and no `m_isEnabled`, no
+                // attached scene and no caps. What Ferroan owes for this row is
+                // the same refusal, and the two tests that assert it are
+                // `a_non_boolean_enabled_value_refuses_the_region_start` and
+                // `the_region_config_refuses_a_non_boolean_enabled_value`; this
+                // is the one that ties that refusal to the recorded throw
+                // rather than to itself.
+                assert_eq!(
+                    row["exception"].as_str().unwrap(),
+                    "System.ArgumentException",
+                    "{label}: the pinned getter threw something else"
+                );
+                assert!(row["module_enabled"].is_null(), "{label}");
+                match enabled(&config) {
+                    Err(RegionConfigError::Value {
+                        section,
+                        key,
+                        reason,
+                    }) => {
+                        assert_eq!(section, SECTION, "{label}");
+                        assert_eq!(key, ENABLED_KEY, "{label}");
+                        assert_eq!(reason, "expected true or false", "{label}");
+                    }
+                    Ok(value) => panic!("{label} read the value as {value}"),
+                    Err(other) => panic!("{label} refused as {other:?}"),
+                }
+                continue;
+            }
             assert_eq!(
-                enabled(&config),
+                enabled(&config).unwrap(),
                 row["module_enabled"].as_bool().unwrap(),
                 "{label}"
             );
             let mut grants = CapGrantSet::default();
-            grant(&mut grants, &config);
+            grant(&mut grants, &config).unwrap();
             let names: Vec<&str> = grants.iter().map(|(name, _)| name).collect();
             let pinned: Vec<&str> = row["caps"]
                 .as_array()
@@ -622,7 +785,14 @@ mod tests {
             let Some(text) = registration_config(label) else {
                 continue;
             };
-            let grants = crate::caps_policy::cap_grants(&parsed(text));
+            if initialise_threw(row) {
+                // The pin granted nothing because it never reached
+                // `OnRegisterCaps`; Ferroan refuses the start instead, which
+                // `the_region_config_refuses_a_non_boolean_enabled_value`
+                // asserts. There is no grant set to compare here.
+                continue;
+            }
+            let grants = crate::caps_policy::cap_grants(&parsed(text)).unwrap();
             let names: Vec<&str> = grants.iter().map(|(name, _)| name).collect();
             assert!(
                 names.contains(&"NewFileAgentInventory"),
@@ -649,7 +819,7 @@ mod tests {
     #[test]
     fn a_disabled_module_registers_nothing() {
         let mut grants = CapGrantSet::default();
-        grant(&mut grants, &parsed("[MediaOnAPrim]\nEnabled = false\n"));
+        grant(&mut grants, &parsed("[MediaOnAPrim]\nEnabled = false\n")).unwrap();
         assert!(!grants.contains(MEDIA_CAP));
         assert!(!grants.contains(NAVIGATE_CAP));
     }

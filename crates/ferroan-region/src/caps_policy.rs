@@ -40,9 +40,19 @@
 use ferroan_client::{CapGrantSet, CapTarget};
 use ferroan_config::Config;
 
+use crate::config::RegionConfigError;
+
 const SECTION: &str = "ClientStack.LindenCaps";
 
-pub fn cap_grants(config: &Config) -> CapGrantSet {
+/// The names a region grants, in the order the pin's modules register them.
+///
+/// An `Err` is a configuration value the pin's Nini getter throws on, which
+/// ends that region's startup at the pin rather than starting it without the
+/// module — `MoapModule.Initialise` (66) through `RegionModulesControllerPlugin`
+/// 401, `OpenSimBase` 457 and `LoadRegionsPlugin` 131, none of which catches.
+/// Ferroan refuses the same start instead of granting a seed for a region the
+/// pin would never have built.
+pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     let mut grants = CapGrantSet::default();
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
@@ -54,9 +64,9 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
-    crate::object_media::grant(&mut grants, config);
+    crate::object_media::grant(&mut grants, config)?;
     if !config.section_names().any(|name| name == SECTION) {
-        return grants;
+        return Ok(grants);
     }
     let descendents = cap_setting(config, "Cap_FetchInventoryDescendents2", "");
     if !descendents.is_empty() {
@@ -88,7 +98,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     let mesh2 = cap_setting(config, "Cap_GetMesh2", "");
     let asset = cap_setting(config, "Cap_GetAsset", "");
     if texture.is_empty() && mesh.is_empty() && mesh2.is_empty() && asset.is_empty() {
-        return grants;
+        return Ok(grants);
     }
     // GetTexture's external branch registers the string even when it is empty,
     // once another asset cap has enabled the module.
@@ -100,7 +110,7 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
     optional_asset(&mut grants, "GetMesh", mesh);
     optional_asset(&mut grants, "GetMesh2", mesh2);
     optional_asset(&mut grants, "ViewerAsset", asset);
-    grants
+    Ok(grants)
 }
 
 fn cap_setting<'a>(config: &'a Config, key: &str, default: &'a str) -> &'a str {
@@ -128,7 +138,7 @@ mod tests {
     use super::*;
 
     fn grants(text: &str) -> CapGrantSet {
-        cap_grants(&Config::parse(text).unwrap())
+        cap_grants(&Config::parse(text).unwrap()).unwrap()
     }
 
     #[test]
