@@ -7,7 +7,7 @@ cargo xtask login generate
 cargo xtask login verify
 ```
 
-Forty-three of the files are the Q36a recordings. The six the bot lane left (`README.md`, `request.xml`, `request.json`, `reply-refused.xml`, `reply-success.xml`, `reply-fault.xml`) are unchanged, and `reply-refused.xml` is byte-identical to `failed-user-problem.xml` — the same recording under two names, which the Rust tests assert so the two cannot drift.
+Forty-four of the files are the Q36a recordings. The five the bot lane left (`request.xml`, `request.json`, `reply-refused.xml`, `reply-success.xml`, `reply-fault.xml`) are unchanged, and `reply-refused.xml` is byte-identical to `failed-user-problem.xml` — the same recording under two names, which the Rust tests assert so the two cannot drift.
 
 - The eight `LLFailedLoginResponse` statics, each through both serializations: `failed-{user-problem,grid-problem,inventory-problem,dead-region-problem,login-blocked-problem,unverified-account-problem,already-logged-in-problem,internal-error}.{xml,llsd}` — `.xml` through `ToHashtable` over the response serializer, `.llsd` through `ToOSDMap` over the informal LLSD serialization.
 - The two handler failures the dispatch modes answer differently: `failed-credentials-xmlrpc.xml` (`FailedXMLRPCResponse`'s text) and `failed-credentials-llsd.llsd` (`FailedOSDResponse`'s text), both from the real handler over a request without `first`.
