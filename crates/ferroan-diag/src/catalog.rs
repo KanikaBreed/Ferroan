@@ -28,6 +28,8 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
+pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -43,6 +45,7 @@ pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
+pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -251,8 +254,18 @@ pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
+/// Floats one body-create descriptor carries that must be usable.
+pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
+/// A prim physics input the pin's non-finite guard refuses: a value that is
+/// not a finite number, or a size or half extent that is not strictly
+/// positive, refused before it is stored or cooked.
+pub const PHYSICS_PRIM_FINITE: &str = "physics.prim-finite";
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Maximum hits one sensor sweep cast or collide collector retains.
+pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
+/// Maximum sensor pairs one update's sweep mark set retains.
+pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 /// Unique bodies in one `jolt sensortest` overlap query window.
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
