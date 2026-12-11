@@ -213,6 +213,23 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
+    // region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287, 20164
+    // and 21741; `OSSL_Api.cs` 3840). The scene holds it beside the damage door
+    // (Q572), and `the_stored_allow_damage_reaches_the_scene` drives it from a
+    // stored row. The write path is the estates plan's region-options row.
+    if let Some(settings) = settings {
+        match frame.allow_damage(Some(settings.allow_damage)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
+            }
+        }
+    }
 }
 
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
@@ -1101,6 +1118,15 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[NPC]` module (Q627): the same install point, as the pin's
+    // `NPCModule.Initialise` and `BotManager.Initialise` both run before the
+    // first region is added.
+    frame
+        .set_npc_config(config.npc.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -1553,6 +1579,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
+        SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -1567,6 +1594,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             request_session,
             transaction_id,
         )),
+        SceneCall::RequestPayPrice { object_id } => {
+            queued(frame.request_pay_price(agent, object_id))
+        }
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2452,6 +2482,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
                 }
+                ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::Health(health) => {
+                    out.push(ferroan_client::AvatarPacket::Health(health));
+                }
             }
         }
         out
@@ -2960,6 +2996,93 @@ mod tests {
             config.root_reprioritization_distance,
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
+
+    /// The stored `AllowDamage` reaches the scene through the startup path the
+    /// region runs (Q572), in both directions: a row that stores the flag on is read
+    /// back by the frame's own request, the one the script rows will make, and a row
+    /// that stores it off writes it back off.
+    ///
+    /// The row is the region store fixture's, which stores `allow_damage = 1` for the
+    /// test region, and the install is `install_region_values`, the helper `serve`
+    /// calls with exactly these two values. The first direction is the one that
+    /// proves the install ran: the scene starts the flag false and so does the pin's
+    /// stored default (`RegionSettings.cs` 148–152), so a stored `false` reads back
+    /// `false` whether the install ran or not. The scene's own default is checked
+    /// first, so a scene that started the flag on would fail there rather than pass
+    /// by accident, and the loader's answer is checked between the two so a row the
+    /// loader read as off fails on the row and not on the scene. The second direction
+    /// runs on the same scene, which a moment ago read `true`, so it tells an install
+    /// that writes the row from one that writes a literal.
+    #[tokio::test]
+    async fn the_stored_allow_damage_reaches_the_scene() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-allow-damage");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the scene starts the flag off, as the pin's stored default does"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        assert!(
+            stored.allow_damage,
+            "the region store fixture must store the flag on"
+        );
+        install_region_values(&frame, &config, Some(stored), None).await;
+        assert!(
+            frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the flag the script rows read is the stored row's"
+        );
+
+        // The same scene and the same config, with the copied row's flag turned off.
+        // The scene read `true` a moment ago, so this is the install writing what the
+        // row says rather than a literal and rather the scene's own default.
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        let turned =
+            sqlx::query("UPDATE regionsettings SET allow_damage = 0 WHERE regionuuid = ?1")
+                .bind("11111111-1111-1111-1111-111111111111")
+                .execute(&pool)
+                .await
+                .unwrap();
+        assert_eq!(turned.rows_affected(), 1, "the copied row was updated");
+        ferroan_db::close_sqlx_pool(&pool).await;
+        let off = load_stored_settings(&mut config).await.unwrap();
+        let off = off.as_deref().expect("the row is still there");
+        assert!(!off.allow_damage, "the copied row now stores the flag off");
+        install_region_values(&frame, &config, Some(off), None).await;
+        assert!(
+            !frame.allow_damage(None).unwrap().wait().await.unwrap(),
+            "the install writes the stored row's flag, not a literal"
+        );
     }
 
     /// The region process applies the document stored in a C#-written settings
@@ -7403,6 +7526,91 @@ mod tests {
             money.is_empty(),
             "a disabled module answered with {money:?}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q615: the pay price answer travels the real circuit. A
+    /// `RequestPayPrice` for a stored part answers a `PayPriceReply` carrying
+    /// the root part's pay price and the requested id (`requestPayPrice`
+    /// 667–680 over `SendPayPrice` 2339–2371). A request for an unknown id
+    /// gets nothing — the part is missing (674–676).
+    #[tokio::test]
+    async fn a_pay_price_request_answers_on_an_open_circuit() {
+        use ferroan_protocol::msgs::{PayPriceReply, RequestPayPrice};
+
+        let part_uuid = Uuid::from_u128(0x6150_0007);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_uuid;
+        part.pay_price = [100, 200, 300, 400, 500];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = Arc::new(vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]);
+        let frame = Arc::new(TerrainFrame::with_objects(None, groups, None).unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = RequestPayPrice::default();
+        request.object_data.object_id = part_uuid;
+        send(&socket, &request, 3).await;
+
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == PayPriceReply::ID {
+                    return packet.decode::<PayPriceReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the pay price reply");
+        assert_eq!(reply.object_data.object_id, part_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 100);
+        let buttons: Vec<i32> = reply.button_data.iter().map(|b| b.pay_button).collect();
+        assert_eq!(buttons, [200, 300, 400, 500]);
+
+        // An unknown id: the part is missing, and nothing is sent. The
+        // first reply is reliable and this socket never acks, so its
+        // rewrites keep arriving; only a reply carrying the missing id
+        // would be an answer to the second request.
+        let missing_uuid = Uuid::from_u128(0x9999);
+        let mut missing = RequestPayPrice::default();
+        missing.object_data.object_id = missing_uuid;
+        send(&socket, &missing, 4).await;
+        let mut answered = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == PayPriceReply::ID {
+                    let decoded = packet.decode::<PayPriceReply>().unwrap();
+                    if decoded.object_data.object_id == missing_uuid {
+                        answered.push(missing_uuid);
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(answered.is_empty(), "a missing part answered");
         harness.finish().await.unwrap();
     }
 
