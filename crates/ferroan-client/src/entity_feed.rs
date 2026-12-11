@@ -60,8 +60,8 @@ use std::time::Duration;
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
-    CoarseLocationUpdate, ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation,
-    kill_object,
+    CoarseLocationUpdate, EconomyData, ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply,
+    ObjectUpdate, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -115,6 +115,13 @@ pub enum AvatarPacket {
     /// throttle category; Ferroan's circuit carries it with the other avatar
     /// packets on the task outbox (docs/found/Q213.md).
     CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendEconomyData` (Q614): the money module's answer to an
+    /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
+    /// flag; the packet class is zero-coded (3062–3088).
+    EconomyData(EconomyData),
+    /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
+    /// and reliable (`LLClientView.cs` 2320–2338).
+    MoneyBalanceReply(MoneyBalanceReply),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
