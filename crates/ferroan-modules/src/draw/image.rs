@@ -12,7 +12,7 @@
 //!
 //! * 999 tests `m_outboundUrlFilter.CheckAllowed(uri)` — the filter
 //!   `Initialise` builds at 231–233 — and a refused URL is logged and drawn as
-//!   the error box. **The fetch at 1011 is never reached**, which is the one
+//!   the error box. **The fetch at 1015 is never reached**, which is the one
 //!   thing P5.61's criterion names.
 //! * 1011–1012 build the redirect-following handler over the same filter, so a
 //!   redirect is checked at every hop rather than only at the first.
@@ -56,7 +56,7 @@ pub const URL_BYTES: usize = 8_192;
 /// The most bytes one fetched image body may hold
 /// (`modules.image-fetched-bytes`).
 ///
-/// The pin caps nothing: 1017 reads the whole body with
+/// The pin caps nothing: 1019 reads the whole body with
 /// `ReadAsByteArrayAsync().Result` and hands it to the decoder at whatever
 /// length the URL answered. Ferroan's bound is the same 16 MiB
 /// [docs/LIMITS.md](../../../../docs/LIMITS.md) gives `asset.remote-body`, the
@@ -66,7 +66,7 @@ pub const FETCHED_BYTES: usize = 16 * 1024 * 1024;
 
 /// The largest edge a decoded image may have (`modules.image-dimension`).
 ///
-/// The pin clamps the *canvas* to 1..=2048 (`Draw` 335–338) and clamps nothing
+/// The pin clamps the *canvas* to 1..=2048 (`Draw` 331–338, 349–356) and clamps nothing
 /// about the source image, so an image larger than the canvas is scaled into
 /// the destination rectangle and clipped by it. Ferroan refuses an edge past
 /// 4096: every image the canvas can show at full size, and every image one
@@ -136,9 +136,13 @@ impl Decoded {
 /// `ImageHttpRequest` (994–1028) with its HTTP client injected.
 ///
 /// `fetch` answers the URL with a stream, or with an error when the transport
-/// failed or the response was not a success status: 1019–1024 read the body
-/// only inside `if (response.IsSuccessStatusCode)`, so a refusal carries no
-/// body and is never decoded, and Ferroan answers that case the same way.
+/// failed or the response was not a success status. Neither is a divergence.
+/// 1017–1021 read the body only inside `if (response.IsSuccessStatusCode)`, so
+/// a refusal carries no body and is never decoded; and the `catch { }` at 1025
+/// swallows everything a transport throws, `GetAsync(url).Result` at 1015
+/// rethrowing it as an `AggregateException`, so the method reaches `return null`
+/// at 1027. Ferroan answers `Ok(None)` for both, which is that `null`, and both
+/// draw the error box.
 ///
 /// `Ok(None)` is the pin's `null` for a URL that is not an absolute URI and
 /// for a URL the filter refused; both draw the error box at 684–703 and neither
@@ -175,7 +179,7 @@ where
     if !matches!(allowed_absolute(filter, url, now_seconds, dns), Some(true)) {
         return Ok(None);
     }
-    // 1013–1019, read under the bound. `Take` stops the reader at the bound,
+    // 1015–1019, read under the bound. `Take` stops the reader at the bound,
     // so the buffer cannot grow past one byte more than it, and the extra byte
     // is what tells a body of exactly the bound from one past it.
     let opened = match fetch(url) {
