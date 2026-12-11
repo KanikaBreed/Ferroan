@@ -11,8 +11,11 @@
 //! [`Pending`] reply, a tokio oneshot the async caller awaits.
 //! [`TerrainFrame::object_say`] is the exception: the caller blocks on a
 //! standard-library channel, one call is in flight, and that wait is not the
-//! test-only `blocking_wait`. Each circuit has at most one
-//! [`Pending`] outstanding, so that channel is bounded by the circuits.
+//! test-only `blocking_wait`. A script's scene call (Q432c) waits the same
+//! way, on the script thread's own wait: one call is in flight per script
+//! thread, and the frame answers it from this loop, because the frame owns
+//! the scene state the call reads or writes (D39). Each circuit has at most
+//! one [`Pending`] outstanding, so that channel is bounded by the circuits.
 //! `AgentUpdate`, `SetAlwaysRun` and the
 //! child flag are posted with no answer on the bounded inbound queue, behind
 //! one coalesced wake. Every request first applies the posts already queued,
@@ -82,9 +85,10 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
-    ScriptThread,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -108,7 +112,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -1155,6 +1159,23 @@ enum Request {
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
     },
+    /// A scene call a script makes inline (Q432c): the frame reads or writes
+    /// the part the script belongs to and answers on the script thread's own
+    /// wait, the `ObjectSay` shape — a plain channel, because the script
+    /// thread blocks for the answer while the frame keeps answering its own
+    /// request loop (D39: the frame owns the scene state, and the writes the
+    /// calls make run here, in frame order).
+    ScriptScene {
+        call: SceneCall,
+        reply: Sender<SceneAnswer>,
+    },
+    /// The stored scale of one part, for the scene-call replay test
+    /// (Q432c). Test-only.
+    #[cfg(test)]
+    PartScale {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -1738,6 +1759,58 @@ impl FrameScriptClock {
     }
 }
 
+/// The scene-call bridge the region frame installs on the script thread at
+/// startup (Q432c): every call a script makes inline goes on the frame's own
+/// request channel and the answer comes back on the script thread's wait —
+/// the `object_say` shape, run from the other side. One call is in flight:
+/// the script thread is one, so a second concurrent caller is a misuse the
+/// bridge refuses rather than queues, the one-in-flight rule
+/// (`TerrainError::SayInFlight`) states for the object say. The refusal
+/// answers `Failed`, which stops the script with the text the way the pin's
+/// kill stops it; a frame that stopped answers the same.
+struct FrameBridge {
+    tx: Sender<Request>,
+    in_flight: AtomicBool,
+}
+
+impl SceneBridge for FrameBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        if self.in_flight.swap(true, Ordering::AcqRel) {
+            return SceneAnswer::Failed("a scene call is already in flight".into());
+        }
+        let answer = self.deliver(call);
+        self.in_flight.store(false, Ordering::Release);
+        answer
+    }
+}
+
+impl FrameBridge {
+    /// One call on the frame's request channel, blocked for the answer. The
+    /// frame answers every request on its own loop and never waits on the
+    /// script thread while a scene call is in flight (the fresh-start,
+    /// derez and clock handlers answer by completion, Q432c), so the wait
+    /// ends: an answer, or the frame's drop of the reply when it stopped.
+    fn deliver(&self, call: SceneCall) -> SceneAnswer {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ScriptScene {
+                call,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return SceneAnswer::Failed("the region frame has stopped".into());
+        }
+        match reply_rx.recv() {
+            Ok(answer) => answer,
+            Err(_) => {
+                SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
+            }
+        }
+    }
+}
+
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
     tx: Sender<Request>,
@@ -2004,6 +2077,10 @@ impl TerrainFrame {
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
+        // The frame's own handle on its request channel, for the scene-call
+        // bridge the script thread installs (Q432c): a script's inline scene
+        // call rides the channel the frame already answers.
+        let bridge_tx = tx.clone();
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
             .spawn(move || {
@@ -2016,6 +2093,7 @@ impl TerrainFrame {
                     ready_tx,
                     frame_physics,
                     ossl,
+                    bridge_tx,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -3495,6 +3573,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The scale one part reports, read the way a scene call reads it
+    /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
+    /// replay drives the script through the real path and reads the part's
+    /// state back through the frame, on the frame thread, after the write
+    /// the script made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_scale(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartScale { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4419,17 +4512,54 @@ fn answer(
             let _ = reply.send(());
         }
         Request::ScriptClock { reply } => {
-            let clock = match scene.script_clock.thread.as_ref() {
-                Some(thread) => RegionClock {
-                    sim_fps: thread.region_fps().unwrap_or(0.0),
-                    time_dilation: thread.region_time_dilation().unwrap_or(0.0),
-                },
-                None => RegionClock {
-                    sim_fps: 0.0,
-                    time_dilation: 0.0,
-                },
-            };
-            let _ = reply.send(clock);
+            // The read runs as a completion on the script thread, not a wait
+            // here (Q432c): the command waits for a drive to end, and a
+            // drive that makes a scene call must be answerable while it
+            // does — the answer to that call is this frame. A refused
+            // admission answers the zeros the absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.region_clock_async(Box::new(move |clock| {
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(clock);
+                        }
+                    }));
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: script clock: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(RegionClock {
+                                sim_fps: 0.0,
+                                time_dilation: 0.0,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionClock {
+                            sim_fps: 0.0,
+                            time_dilation: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+        Request::ScriptScene { call, reply } => {
+            // The frame's own scene-call handler (Q432c): the read or the
+            // write the marker names, answered per the pin's bodies, and the
+            // write applied to the stored scene here — the frame owns scene
+            // state (D39), and the viewers see the change with the frame's
+            // next offer, in frame order. The script thread blocks for the
+            // answer on its own wait; this loop is what answers it.
+            let answer = scene.scene_call(&call);
+            let _ = reply.send(answer);
+        }
+        #[cfg(test)]
+        Request::PartScale { local_id, reply } => {
+            let scale = scene.objects.part_scale(local_id);
+            let _ = reply.send(scale);
         }
         Request::RezScript {
             id,
@@ -4474,12 +4604,36 @@ fn answer(
             let _ = reply.send(consumed);
         }
         Request::DerezScript { id, reply } => {
-            let removed = scene
-                .script_clock
-                .thread
-                .as_ref()
-                .is_some_and(|thread| thread.derez(id).unwrap_or(false));
-            let _ = reply.send(removed);
+            // The derez runs as a completion on the script thread, as the
+            // script clock's does (Q432c): the command waits for a drive to
+            // end, and a drive that makes a scene call must be answerable
+            // while it does. A refused admission answers the false the
+            // absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.derez_async(
+                        id,
+                        Box::new(move |removed| {
+                            if let Some(reply) = take_reply(&done) {
+                                let _ = reply.send(removed);
+                            }
+                        }),
+                    );
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: derez script {id}: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(false);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
         }
         Request::StartRegionScript {
             item,
@@ -4493,30 +4647,70 @@ fn answer(
             // groups before the fetch, and the part or item may have moved
             // on since. A stopped or gone item is not started, and an empty
             // source is the pin's missing asset.
-            let outcome = match scene.script_clock.thread.as_ref() {
+            //
+            // The start itself runs as a completion on the script thread
+            // (Q432c): `state_entry` runs there and can make a scene call,
+            // and the answer to that call is this frame — a wait here would
+            // deadlock it. The re-read and the immediate outcomes stay on
+            // this thread.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
                     match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
-                        None => RegionScriptOutcome::Stopped,
-                        Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
-                        Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        None => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(stored) if !stored.running => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(_) if source.is_empty() => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::MissingAsset);
+                            }
+                        }
                         // The stored item's flags carry its saved engine
-                        // choice, read with the source and the layout.
-                        Some(stored) => decide(
-                            thread,
-                            item,
-                            &source,
-                            parcel_allows,
-                            sink,
-                            stored.flags,
-                            layout,
-                        ),
+                        // choice, read with the source and the layout. A
+                        // refused admission never reaches the script thread,
+                        // so the frame answers the hold with the refusal.
+                        Some(stored) => {
+                            let item_id = item.item_id;
+                            let done = Arc::clone(&held);
+                            let sent = decide_async(
+                                thread,
+                                item,
+                                &source,
+                                parcel_allows,
+                                sink,
+                                stored.flags,
+                                layout,
+                                Box::new(move |outcome| {
+                                    if let Some(reply) = take_reply(&done) {
+                                        let _ = reply.send(outcome);
+                                    }
+                                }),
+                            );
+                            if let Err(error) = sent {
+                                log::warn!("ferroan-scene: region start {item_id}: {error}");
+                                if let Some(reply) = take_reply(&held) {
+                                    let _ =
+                                        reply.send(RegionScriptOutcome::Refused(error.to_string()));
+                                }
+                            }
+                        }
                     }
                 }
-                None => RegionScriptOutcome::Refused(
-                    "the region's script thread is not open".to_owned(),
-                ),
-            };
-            let _ = reply.send(outcome);
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionScriptOutcome::Refused(
+                            "the region's script thread is not open".to_owned(),
+                        ));
+                    }
+                }
+            }
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -5495,6 +5689,7 @@ fn run(
     ready: Sender<()>,
     frame_physics: FramePhysics,
     ossl: OsslGate,
+    bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -5536,6 +5731,20 @@ fn run(
     match ScriptThread::start() {
         Ok(thread) => {
             install_ossl_gate(&thread, &ossl);
+            // The scene-call bridge (Q432c): the script thread answers every
+            // inline scene call of a session with an owner through this, on
+            // the frame's own request channel. Installed before the first
+            // request, as the gate is: a thread without one refuses every
+            // scene call with the entry's own text.
+            let bridge = FrameBridge {
+                tx: bridge_tx,
+                in_flight: AtomicBool::new(false),
+            };
+            if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
+                log::error!(
+                    "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -7861,6 +8070,111 @@ impl Scene {
         }
     }
 
+    /// One scene call a script made inline (Q432c): the frame's handler for
+    /// the id the binding names. The pin's body is the contract, cited per
+    /// handler; the write runs through the stored scene's own change path —
+    /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
+    /// the change reaches the viewers with this frame's offer, in frame
+    /// order (D39: the frame owns the scene state).
+    fn scene_call(&self, call: &SceneCall) -> SceneAnswer {
+        match call.func {
+            SCENE_GET_SCALE => self.scene_get_scale(call),
+            SCENE_SET_SCALE => self.scene_set_scale(call),
+            other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
+        }
+    }
+
+    /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
+    /// (`LSLSystemAPI.cs` 2033 at Pin10). The part the script belongs to
+    /// answers its own scale — a child part answers the child's, as the
+    /// pin's `m_host` is the part itself — and the gone part answers the
+    /// null host's <1, 1, 1>. The read is the stored scene's own, runtime
+    /// first as every live-state read is (Q71), and a hidden part reads as
+    /// gone.
+    fn scene_get_scale(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0]));
+        };
+        match self.objects.part_scale(local_id) {
+            Some(scale) => SceneAnswer::Value(SceneValue::Vector(scale)),
+            None => SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0])),
+        }
+    }
+
+    /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
+    /// 2039-2049. The null host returns; the physical prim does nothing
+    /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
+    /// `SceneObjectGroup.cs` 510-514 — the pin's `PhySleep` after it and
+    /// after the resize is a no-op at the harness's physics settings and
+    /// has no Ferroan counterpart); each axis is clamped into [0.01, 64]
+    /// and the part resizes. `Resize` (`SceneObjectPart.cs` 3304) clamps
+    /// again to the scene's nonphysical limits, which `apply_change` runs
+    /// with the same defaults (`Scene.cs` 206/211), and schedules the full
+    /// update, which `offer_edit` hands the viewers. The pin checks no
+    /// permission here, and the decision says so; the move and entry bits
+    /// do not apply to a scale-only change.
+    fn scene_set_scale(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and for the physical prim:
+        // nothing runs, and the call answers as it answers everywhere.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            // The part is gone or hidden: as the null host, nothing runs.
+            return gone;
+        };
+        if physical {
+            // A physical prim is not scaled (2043-2044).
+            return gone;
+        }
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its vector is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llSetScale arrived without its vector".into());
+        };
+        // The pin's clamp (2045-2047): each axis into [0.01, 64]. A NaN
+        // axis rides through it — .NET's `Math.Min` and `Math.Max` answer
+        // NaN when either argument is one — and the shared resize clamp
+        // below normalizes it to the limit exactly as the pin's
+        // `Utils.Clamp` (`Util.cs` 644-653, whose comparisons pass NaN
+        // through to `max`) does.
+        let scale = [
+            x.clamp(0.01, 64.0),
+            y.clamp(0.01, 64.0),
+            z.clamp(0.01, 64.0),
+        ];
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind: object_change::SCALE,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale,
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The local id a scene call's owner names: a region-start session's
+    /// part by UUID, a rezzed script's part by the local id the pin's
+    /// `TriggerRezScript` posts (`SceneObjectPartInventory.cs` 557-558).
+    /// `None` when no live part carries it; the handlers answer the pin's
+    /// null host for that (Q432c).
+    fn scene_owner_local(&self, owner: &SceneOwner) -> Option<u32> {
+        match owner {
+            SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
+            SceneOwner::Local(id) => u32::try_from(*id).ok(),
+        }
+    }
+
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
     /// 931–957 at Pin10), then `CrossAsyncCore`'s riderless path up to the
     /// send (1186–1328). A group already in transit ignores a second one. A
@@ -9332,6 +9646,7 @@ mod tests {
     mod cache_states;
     mod health_damage;
     mod probes;
+    mod scale_replay;
     mod stored_arrival;
     mod viewer_cache_fixture;
     use std::time::Duration;
