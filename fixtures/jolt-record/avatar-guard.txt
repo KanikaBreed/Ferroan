@@ -1,0 +1,74 @@
+format 1
+channel backend
+scenario avatar-guard
+baseline det-886e0886-linux-x64
+source JoltPhysicsBackend.cs 3954-3966
+source_record JoltPhysicsBackend.cs 5550-5554
+source_guard JoltPhysicsBackend.cs 2033-2041
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+desc_position 43000000 43000000 41F00000
+desc_orientation 00000000 00000000 00000000 3F800000
+desc_half_height 3EE66666
+desc_radius 3E99999A
+desc_mass 42A00000
+desc_friction 3F000000
+desc_max_slope 3F5F66F3
+desc_step_height 3EE66666
+desc_push_strength 3F800000
+desc_jump_speed 40800000
+desc_wants_contact_events 0
+desc_user_data 4242
+write finite
+  asked 404CCCCD 00000000 00000000
+  asked_jump 0
+  asked_flying 0
+  stored 404CCCCD 00000000 00000000
+  stored_jump 0
+  stored_flying 0
+  state_position 43000000 43000000 41F00000
+  state_velocity 00000000 00000000 00000000
+  state_supported 0
+write nan
+  asked FFC00000 00000000 00000000
+  asked_jump 1
+  asked_flying 1
+  stored 404CCCCD 00000000 00000000
+  stored_jump 0
+  stored_flying 0
+  state_position 43000000 43000000 41F00000
+  state_velocity 00000000 00000000 00000000
+  state_supported 0
+write nan-y
+  asked 404CCCCD FFC00000 00000000
+  asked_jump 1
+  asked_flying 1
+  stored 404CCCCD 00000000 00000000
+  stored_jump 0
+  stored_flying 0
+  state_position 43000000 43000000 41F00000
+  state_velocity 00000000 00000000 00000000
+  state_supported 0
+write positive-infinity
+  asked 7F800000 00000000 00000000
+  asked_jump 1
+  asked_flying 1
+  stored 404CCCCD 00000000 00000000
+  stored_jump 0
+  stored_flying 0
+  state_position 43000000 43000000 41F00000
+  state_velocity 00000000 00000000 00000000
+  state_supported 0
+write negative-infinity
+  asked FF800000 00000000 00000000
+  asked_jump 1
+  asked_flying 1
+  stored 404CCCCD 00000000 00000000
+  stored_jump 0
+  stored_flying 0
+  state_position 43000000 43000000 41F00000
+  state_velocity 00000000 00000000 00000000
+  state_supported 0

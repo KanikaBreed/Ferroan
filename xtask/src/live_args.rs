@@ -168,6 +168,9 @@ enum Command {
         urls: Vec<String>,
     },
     Gate,
+    /// `live experience`: the pinned C# Robust with
+    /// `ExperienceServiceConnector` on a MySQL `Experience` store (Q640).
+    Experience,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +289,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Fixture { kind, path } => fixture(kind, &path),
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
+        Command::Experience => crate::experience_live::run(),
     }
 }
 
@@ -437,6 +441,25 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
         ["gate"] => Ok(Command::Gate),
+        ["experience", rest @ ..] => {
+            let flags = flags(rest)?;
+            if flags.running
+                || flags.region_ferroan
+                || flags.bind.is_some()
+                || flags.rust_services.is_some()
+                || flags.backend.is_some()
+                || flags.basic_physics
+            {
+                return Err(ParseFail::Usage);
+            }
+            if flags.db_set && flags.db != Database::Mysql {
+                return Err(ParseFail::Message(
+                    "the experience service is MySQL only; the pin has no other Experience store"
+                        .to_string(),
+                ));
+            }
+            Ok(Command::Experience)
+        }
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -1153,6 +1176,43 @@ mod tests {
         assert!(parse(&["up", "grid"]).is_err());
         assert!(parse(&["compare"]).is_err());
         assert!(parse(&["assets", "grid"]).is_err());
+    }
+
+    /// Q640: `live experience` is the MySQL profile only. The bare form and
+    /// `--db mysql` parse; any other database names the pin's one store; the
+    /// grid-run flags stay usage errors.
+    #[test]
+    fn experience_takes_only_the_mysql_profile() {
+        assert_eq!(parse(&["experience"]).unwrap(), Command::Experience);
+        assert_eq!(
+            parse(&["experience", "--db", "mysql"]).unwrap(),
+            Command::Experience
+        );
+        for db in ["sqlite", "pgsql"] {
+            assert!(matches!(
+                parse(&["experience", "--db", db]),
+                Err(ParseFail::Message(text)) if text.contains("MySQL only")
+            ));
+        }
+        assert!(matches!(
+            parse(&["experience", "--db"]),
+            Err(ParseFail::Usage)
+        ));
+        for flag in [
+            vec!["--running"],
+            vec!["--region", "ferroan"],
+            vec!["--bind", "127.0.0.2"],
+            vec!["--rust", "assets"],
+            vec!["--backend", "xasset"],
+            vec!["--physics", "basicphysics"],
+        ] {
+            let mut args = vec!["experience"];
+            args.extend(flag.iter());
+            assert!(
+                matches!(parse(&args), Err(ParseFail::Usage)),
+                "accepted {args:?}"
+            );
+        }
     }
 
     #[test]

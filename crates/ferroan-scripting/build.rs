@@ -156,12 +156,13 @@ fn env_optional(key: &str) -> Option<PathBuf> {
     }
 }
 
-/// Scans `src/bindings` and writes the three generated files of Q432b under
-/// `OUT_DIR`: the C++ include the shim compiles (the ids, the binding
-/// fragments and `register_pure`), the Rust `PURE_*` constants and the Rust
-/// dispatch `ferroan_pure_call` includes. A repeated id, a repeated name, a
-/// second definition of a trampoline or a name registered twice on one
-/// table fails the build here, before anything compiles.
+/// Scans `src/bindings` and writes the generated files of Q432b and Q432c
+/// under `OUT_DIR`: the C++ include the shim compiles (the ids, the binding
+/// fragments, `register_pure` and `register_scene`), the Rust `PURE_*` and
+/// `SCENE_*` constants and the Rust dispatches `ferroan_pure_call` and
+/// `ferroan_scene_call` include. A repeated id, a repeated name, a second
+/// definition of a trampoline or a name registered twice on one table fails
+/// the build here, before anything compiles.
 fn generate_bindings(manifest: &Path, out: &Path) -> Result<(), Fail> {
     // The generators are included into this script, and the bindings
     // directory is what they scan: an edit to either re-runs the scan.
@@ -177,6 +178,14 @@ fn generate_bindings(manifest: &Path, out: &Path) -> Result<(), Fail> {
         (
             "ferroan_pure_dispatch.rs",
             bindings_gen::generate_dispatch(&files),
+        ),
+        (
+            "ferroan_scene_ids.rs",
+            bindings_gen::generate_scene_ids(&files),
+        ),
+        (
+            "ferroan_scene_dispatch.rs",
+            bindings_gen::generate_scene_dispatch(&files),
         ),
     ];
     for (name, text) in generated {
