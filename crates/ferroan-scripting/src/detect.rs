@@ -13,12 +13,18 @@
 //! P4.5 (Q239) implements the detect parameters against this file, and its
 //! expected values are the recording. This test matches the file now: this
 //! set's own digest (`detect.sha256`, Q432's per-set convention) covers it, the
-//! script hash ties it to `detect.lsl`, one touch carries one detect record and
-//! the link message the empty array — told apart from a post that carried none
-//! at all, as `link.txt` records it — the script's touch reads are the record's
-//! keys and link numbers exactly, and the out-of-range reads of the empty array
-//! are face −1 and touch ST and UV (−1, −1, 0). Ferroan's own detect records
-//! come with P4.5; until then this is the recording side of the match.
+//! recorded revision is the project's Pin10, the script hash ties it to
+//! `detect.lsl`, one touch carries one detect record and the link message the
+//! empty array — told apart from a post that carried none at all, as `link.txt`
+//! records it — the record's face, ST and UV are the surface data the run
+//! injected and its key and owner the toucher's agent id, the script's touch
+//! reads are the record's keys and link numbers exactly, and the out-of-range
+//! reads of the empty array are face −1 and touch ST and UV (−1, −1, 0). The
+//! revision, the surface data and the toucher are inputs `Sets/Detect.cs`
+//! writes, not values read back out of the recording, so a run that stopped
+//! injecting them fails here rather than regenerating a consistent file.
+//! Ferroan's own detect records come with P4.5; until then this is the
+//! recording side of the match.
 
 #![cfg(test)]
 
@@ -86,6 +92,11 @@ mod tests {
         assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         let mut engine = None;
+        let mut pin = None;
+        // Typed as `link_message.rs` types its own: the slice pattern hands
+        // `&&str`, and the annotation is what makes it a `&str` here.
+        let mut prim: Option<(&str, &str)> = None;
+        let mut toucher: Option<&str> = None;
         let mut script_hash = None;
         let mut events: Vec<String> = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -95,7 +106,9 @@ mod tests {
         for line in text.lines() {
             let words: Vec<&str> = line.split(' ').collect();
             match words.as_slice() {
-                ["pin", _] | ["prim" | "toucher", ..] => {}
+                ["pin", revision] => pin = Some(*revision),
+                ["prim", _, id, "owner", owner, "at", ..] => prim = Some((id, owner)),
+                ["toucher", id, "at", ..] => toucher = Some(id),
                 ["engine", name] => engine = Some(*name),
                 ["script", hash] => script_hash = Some(*hash),
                 ["event", name, outcome] => events.push(format!("{name} {outcome}")),
@@ -169,9 +182,15 @@ mod tests {
             }
         }
 
-        // The run is the pin's Phlox on P4.5's script. The script has no
-        // state_entry handler, so Phlox dropped that event; the two events the
-        // row names ran.
+        // The run is the pin's Phlox on P4.5's script: the recorded revision is
+        // the project's Pin10 (docs/REFERENCES.md), the checkout the oracle runs,
+        // so the recording is tied to the reference record and not only to its
+        // own shape. The script has no state_entry handler, so Phlox dropped that
+        // event; the two events the row names ran.
+        assert_eq!(
+            pin.expect("the recording names no pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
         assert_eq!(engine, Some("InWorldz.Phlox"));
         assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
         assert_eq!(
@@ -206,6 +225,66 @@ mod tests {
         assert!(looks_like_key(&touch.key));
         assert!(looks_like_key(&touch.owner));
         assert!(looks_like_key(&touch.group));
+
+        // The surface data the run itself gave the scene's grab path: face 2, ST
+        // (0.25, 0.75, 0), UV (0.5, 0.25, 0), written in `Sets/Detect.cs` and
+        // copied into the record by DetectParams' write-only setter. These are
+        // inputs, not values read back out of the recording. The checks further
+        // down compare the script's reads with the record's fields, and both sides
+        // of those come from this one file: a run that stopped passing the surface
+        // args would record the TOUCH_INVALID defaults (face −1, ST and UV
+        // (−1, −1, 0)) and regenerate a consistent file, and that cross-check
+        // would still pass. Pinning the inputs is what tells the copy path from
+        // the out-of-range path apart, and what P4.5 implements against.
+        assert_eq!(
+            touch.face, 2,
+            "the touch record does not carry the grab's face"
+        );
+        assert_eq!(
+            touch.st,
+            [0.25, 0.75, 0.0],
+            "the record's ST is not the grab's"
+        );
+        assert_eq!(
+            touch.uv,
+            [0.5, 0.25, 0.0],
+            "the record's UV is not the grab's"
+        );
+
+        // The record's key and owner are the toucher's agent id: the scene knows
+        // the toucher as a presence, so BuildTouchDetectParams takes them from it
+        // and not from the object touched (Helpers.cs Populate). The prim line
+        // names that object and its own owner, and neither is the toucher, so a
+        // record built from the prim or from a null presence does not match.
+        let (prim_id, prim_owner) = prim.expect("the recording names no prim");
+        let touched = toucher.expect("the recording names no toucher");
+        assert!(
+            looks_like_key(prim_id),
+            "the prim id is not a key: {prim_id}"
+        );
+        assert!(
+            looks_like_key(prim_owner),
+            "the prim's owner is not a key: {prim_owner}"
+        );
+        assert!(
+            looks_like_key(touched),
+            "the toucher id is not a key: {touched}"
+        );
+        assert_ne!(prim_id, touched, "the toucher is the prim, not a presence");
+        assert_ne!(
+            prim_owner, touched,
+            "the toucher is the prim's owner, not a presence"
+        );
+        assert_eq!(
+            touch.key.as_str(),
+            touched,
+            "the record's key is not the toucher's agent id"
+        );
+        assert_eq!(
+            touch.owner.as_str(),
+            touched,
+            "the record's owner is not the toucher's agent id"
+        );
 
         // The script's touch reads are the record's fields: keys and link
         // numbers exactly, and the face, ST and UV it holds.
