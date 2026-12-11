@@ -5683,6 +5683,15 @@ impl RegionScene {
         if let Some(part) = held.weld.as_mut() {
             part.linear = linear;
         }
+        // The pin's field is the actor's alone and takes the value whatever
+        // the part's kind; only the push is gated on `_isPhysical
+        // (`JoltPrim.cs` 1571–1592, beside 1594–1605 for the spin). For a
+        // part with no dynamic body this is the retained motion a later
+        // toggle to physical carries onto the new body, and `prim_state`
+        // answers it while the part is static — a speed set while static
+        // reaches the body when the part turns physical again, exactly as
+        // the angular setter's does.
+        held.motion.velocity = linear;
         let id = held.id;
         let _guard = system_lock();
         // SAFETY:
@@ -26927,10 +26936,12 @@ mod tests {
     /// falls a dynamic body first, then runs it off and on again and holds the
     /// recreated body to exactly what the removed one held, bit for bit — and
     /// the actor readout to the same values while the part is static. A second
-    /// part covers the setter's own write: a spin set while the part is static
-    /// is not pushed (the `_isPhysical` gate), is retained, and reaches the
-    /// body the toggle to physical makes, because the pin's field is the
-    /// actor's alone (`JoltPrim.cs` 1594–1605).
+    /// part covers the setters' own write, both halves of the actor's cache: a
+    /// spin and a speed set while the part is static are each not pushed (the
+    /// `_isPhysical` gate), each retained, and each reaches the body the toggle
+    /// to physical makes, because the pin's field is the actor's alone and takes
+    /// the value whatever the part's kind (`JoltPrim.cs` 1571–1592 and
+    /// 1594–1605).
     #[test]
     fn a_toggle_carries_the_motion_the_static_phase_retained() {
         let _hold = hold_jolt();
@@ -27027,8 +27038,9 @@ mod tests {
                 recreated.angular, fell.angular,
                 "the new dynamic body answers the retained spin"
             );
-            // The setter's own cache: a spin set while the part is static is
-            // not pushed, is retained, and reaches the body the toggle makes.
+            // The setters' own cache: a spin and a speed set while the part is
+            // static are each not pushed, each retained, and each reaches the
+            // body the toggle makes.
             let still = crate::ScenePrim {
                 local: 8203,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -27050,16 +27062,29 @@ mod tests {
                 scene.set_prim_angular(8203, [0.0, 0.0, 1.5]),
                 "the spin lands"
             );
+            assert!(
+                scene.set_prim_linear(8203, [2.5, 0.0, 0.0]),
+                "the speed lands"
+            );
             let static_spun = scene.prim_body_state(8203).expect("the static body");
             assert_eq!(
                 static_spun.angular, [0.0; 3],
                 "the static body is not pushed"
+            );
+            assert_eq!(
+                static_spun.velocity, [0.0; 3],
+                "the static body's speed is not pushed either"
             );
             let actor_spun = scene.prim_state(8203).expect("the placed part");
             assert_eq!(
                 actor_spun.angular,
                 [0.0, 0.0, 1.5],
                 "the readout answers the spin the setter retained"
+            );
+            assert_eq!(
+                actor_spun.velocity,
+                [2.5, 0.0, 0.0],
+                "the readout answers the speed the setter retained"
             );
             let on_still = scene
                 .set_prim_physical(8203, true, None)
@@ -27070,6 +27095,11 @@ mod tests {
                 recreated_still.angular,
                 [0.0, 0.0, 1.5],
                 "the new dynamic body answers the setter's retained spin"
+            );
+            assert_eq!(
+                recreated_still.velocity,
+                [2.5, 0.0, 0.0],
+                "the new dynamic body answers the setter's retained speed"
             );
             Ok(())
         })
