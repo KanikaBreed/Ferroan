@@ -497,4 +497,53 @@ mod tests {
         let refused = client.post(&url).body(to_xml(&short)).send().await.unwrap();
         assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
     }
+
+    /// The production arrangement: `main.rs` registers this service ahead of the
+    /// viewer-bake and fetch caps
+    /// (`compose(parcel_caps.service(), compose(bakes.service(), fetch.service()))`),
+    /// so the composition must answer this cap itself and pass every other name
+    /// on to the fallback. `compose` has no test of its own, and a composition
+    /// that swallowed a miss would take the bake and fetch caps down with it:
+    /// this cap is the only one of the three a viewer asks for rarely.
+    #[tokio::test]
+    async fn the_composition_answers_this_cap_and_passes_the_rest_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let fallback: CapService = Arc::new(move |_exchange: CapExchange| {
+            let counter = Arc::clone(&counter);
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                CapAnswer {
+                    handled: true,
+                    status: StatusCode::OK,
+                    content_type: "text/plain".to_owned(),
+                    body: b"fallback".to_vec(),
+                    content_range: None,
+                }
+            })
+        });
+        let composed = crate::viewer_bakes::compose(Arc::new(caps(None)).service(), fallback);
+
+        // This cap is answered here, with the recorded reply, and the fallback
+        // never runs for it.
+        let answer = composed(exchange("POST", to_xml(&body_region_id(4.0, 8.0, REGION)))).await;
+        assert!(answer.handled);
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-0400-000008000000</uuid></map></llsd>"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // A name this service does not own reaches the fallback, which answers
+        // it: a composition that dropped the miss would leave it unanswered.
+        let mut other = exchange("POST", to_xml(&body_region_id(4.0, 8.0, REGION)));
+        other.name = "UploadBakedTexture".to_owned();
+        let answer = composed(other).await;
+        assert!(answer.handled);
+        assert_eq!(answer.body, b"fallback");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
 }
