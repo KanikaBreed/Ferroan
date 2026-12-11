@@ -70,8 +70,7 @@
 //! reads, beside the pin's own three: `LLClientView.cs` 5126, which drops an
 //! update for a group the presence does not list, `BunchOfCaps.cs` 1590, and
 //! `CameraOnlyModeModule.cs` 141 (Q571a). The group-side half the readers query
-//! is
-//! `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
+//! is `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
 //! point it carries is the root's one-byte `Shape.State` (445–458). The
 //! module's config section, disable gate and console commands are P2.13b, the
 //! attach path P2.13c and the packet compare P2.13g.
