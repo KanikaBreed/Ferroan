@@ -6708,7 +6708,11 @@ async fn the_offer_message_takes_the_pins_bytes_to_string() {
         bytes
     };
 
-    // (input bytes, the string Utils.BytesToString returns for them).
+    // (input bytes, the string Utils.BytesToString returns for them). Every
+    // one of these is asserted equal to the recording's `bytesToString` block
+    // below, and the packet posted through `handle_packet` is asserted against
+    // the same block, so the table cannot drift from the pin on its own and the
+    // probe that produced it is not needed to re-check it.
     let cases: &[(&[u8], &str)] = &[
         // No trailing NUL: the field is the text.
         (b"plain", "plain"),

@@ -2771,7 +2771,7 @@ impl TerrainFrame {
                         );
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
-                        log::warn!(
+                        tracing::warn!(
                             "ferroan-scene: no give worker; item {} was not given to {}",
                             job.item_id,
                             job.offer.recipient
