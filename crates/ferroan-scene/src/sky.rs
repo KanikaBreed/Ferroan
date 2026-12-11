@@ -129,13 +129,17 @@ pub enum FrameError {
     /// A count the cell refuses to grow past its maximum, reported through
     /// `ferroan_diag` under `region.environment-track-entries` for a track list
     /// and `region.environment-frame-entries` for a frame dictionary. The pin
-    /// has no cap on either. The count is the document's, taken before any
-    /// element is examined, so the bound of 1,048,576 is below five of the six
-    /// worst-case counts the byte caps reach, and a document dense in empty
-    /// elements is refused here where `ViewerDaycycle.cs` 227-269 parses it,
-    /// skips every element and accepts it. The divergence is deliberate, and
-    /// `MAX_CELL_ENTRIES`'s comment and both `docs/LIMITS.md` rows record what
-    /// raising the bound and counting only the stored entries would each cost.
+    /// has no cap on either. The count is of the entries the cell stores,
+    /// checked before each push or frame build, so a document dense in the
+    /// elements and entries the pin skips is accepted here exactly as
+    /// `ViewerDaycycle.cs` 227-269 and 203-219 accept it, and the bound sits
+    /// above every byte-capped document's stored count: only a document that
+    /// would store past it is refused, where the pin — having no cap — would
+    /// store it. An earlier draft counted the document's entries before any
+    /// element was examined and refused documents the pin accepts; the
+    /// first-pass review of 11 December 2026 named that divergence and this
+    /// count now answers it. `MAX_CELL_ENTRIES`'s comment and both
+    /// `docs/LIMITS.md` rows carry the arithmetic.
     #[error("the day cycle holds {observed} {what}, past the bound of {maximum}")]
     TooManyEntries {
         what: &'static str,

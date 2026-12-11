@@ -174,23 +174,22 @@ impl DayCycle {
 
     fn apply_osd(&mut self, map: &[(String, Osd)]) -> Modelled {
         if let Some(Osd::Map(frames)) = field(map, "frames") {
-            // Before the loop, so a document past the bound builds no frame
-            // struct at all. The count is the one the document carries, which
-            // is an upper bound on what the dictionary grows by: an entry with
-            // no `type`, or one whose type is neither `sky` nor `water`, is
-            // skipped and never stored.
-            if !admit_entries(frames.len(), REGION_ENVIRONMENT_FRAME_ENTRIES) {
-                return Err(Failed);
-            }
-            // Pin10 assigns every entry into one of two `Dictionary`s
+            // The bound counts what the cell stores, not what the document
+            // carries: the pin stores an entry only when its `type` reads
+            // `water` or `sky` (`ViewerDaycycle.cs` 203-219) and skips every
+            // other one, so a document dense in skipped entries — `'a':{}` is
+            // 6 bytes, 7 with the map's separator — parses here and stores
+            // nothing exactly as the pin does. The check is per entry and
+            // before its frame struct is built, so a refused document has
+            // built at most the bound's worth.
+            //
+            // Pin10 assigns every stored entry into one of two `Dictionary`s
             // (`ViewerDaycycle.cs` 60-61, assigned at 210 and 216), so finding
             // a key's place is O(1) and a repeated key keeps the place its
             // first assignment gave it. Indexing the frames by key keeps that
             // shape. Rescanning the vector per entry instead made the parse
-            // quadratic in the frame count. The count is bounded here, before
-            // the loop builds a frame struct for any of them, by
-            // `region.environment-frame-entries`; `region.environment-frames`
-            // is counted later, in `store_on_region`, at a far lower 2,048, and
+            // quadratic in the frame count. `region.environment-frames` is
+            // counted later, in `store_on_region`, at a far lower 2,048, and
             // the row beside it in `docs/LIMITS.md` records why the parse does
             // not refuse at that number. The two indices start empty because
             // the only caller replaces the cycle with a fresh one first
@@ -208,12 +207,31 @@ impl DayCycle {
                 };
                 let kind = as_string(kind);
                 if kind == "water" {
+                    // A repeated key keeps its place and adds no entry, so it
+                    // cannot grow the dictionary past the bound; only a key
+                    // the dictionary does not hold yet is counted.
+                    if !water_at.contains_key(key.as_str())
+                        && !admit_entries(
+                            self.water_frames.len() + 1,
+                            REGION_ENVIRONMENT_FRAME_ENTRIES,
+                        )
+                    {
+                        return Err(Failed);
+                    }
                     let mut water = crate::water::WaterData::default();
                     water
                         .from_osd(key, &osd_to_llsd(value))
                         .map_err(|_| Failed)?;
                     set_entry(&mut self.water_frames, &mut water_at, key, water);
                 } else if kind == "sky" {
+                    if !sky_at.contains_key(key.as_str())
+                        && !admit_entries(
+                            self.sky_frames.len() + 1,
+                            REGION_ENVIRONMENT_FRAME_ENTRIES,
+                        )
+                    {
+                        return Err(Failed);
+                    }
                     let mut sky = crate::sky::SkyData::default();
                     sky.from_osd(key, &osd_to_llsd(value)).map_err(|_| Failed)?;
                     set_entry(&mut self.sky_frames, &mut sky_at, key, sky);
@@ -225,17 +243,26 @@ impl DayCycle {
             None => Some("DayCycle".to_owned()),
         };
         if let Some(Osd::Array(tracks)) = field(map, "tracks") {
+            // The pin stores an element only when it carries both keys
+            // (`ViewerDaycycle.cs` 239, 241), so the bound counts what the
+            // cell stores and checks before each push: a document dense in
+            // elements the pin skips — `{}` is 2 bytes, 3 with the array's
+            // separator — parses here and stores nothing exactly as the pin
+            // does, and no list grows past the bound.
             if let Some(Osd::Array(first)) = tracks.first()
                 && !first.is_empty()
             {
-                if !admit_entries(first.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
-                    return Err(Failed);
-                }
                 for element in first {
                     let Osd::Map(element) = element else {
                         return Err(Failed);
                     };
                     if let Some(entry) = track_entry(element)? {
+                        if !admit_entries(
+                            self.water_track.len() + 1,
+                            REGION_ENVIRONMENT_TRACK_ENTRIES,
+                        ) {
+                            return Err(Failed);
+                        }
                         self.water_track.push(entry);
                     }
                 }
@@ -244,14 +271,17 @@ impl DayCycle {
             if let Some(Osd::Array(second)) = tracks.get(1)
                 && !second.is_empty()
             {
-                if !admit_entries(second.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
-                    return Err(Failed);
-                }
                 for element in second {
                     let Osd::Map(element) = element else {
                         return Err(Failed);
                     };
                     if let Some(entry) = track_entry(element)? {
+                        if !admit_entries(
+                            self.sky_track0.len() + 1,
+                            REGION_ENVIRONMENT_TRACK_ENTRIES,
+                        ) {
+                            return Err(Failed);
+                        }
                         self.sky_track0.push(entry);
                     }
                 }
@@ -264,17 +294,20 @@ impl DayCycle {
                 if track.is_empty() {
                     continue;
                 }
-                // Before the `with_capacity`, which would allocate the whole
-                // track at the document's count.
-                if !admit_entries(track.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
-                    return Err(Failed);
-                }
-                let mut entries = Vec::with_capacity(track.len());
+                // `Vec::new()`, not `with_capacity(track.len())`: the
+                // document's count is not the stored count, and a list dense
+                // in elements the pin skips would allocate the whole document
+                // count for nothing. The list grows one stored entry at a
+                // time and the check before each push bounds what it holds.
+                let mut entries = Vec::new();
                 for element in track {
                     let Osd::Map(element) = element else {
                         return Err(Failed);
                     };
                     if let Some(entry) = track_entry(element)? {
+                        if !admit_entries(entries.len() + 1, REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                            return Err(Failed);
+                        }
                         entries.push(entry);
                     }
                 }
@@ -347,13 +380,12 @@ impl DayCycle {
     /// which is the crate's public entry.
     fn apply_wlosd(&mut self, array: &[Osd]) -> Result<(), FrameError> {
         if let Some(Osd::Array(sky_tracks)) = array.get(1) {
-            if !admit_entries(sky_tracks.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
-                return Err(FrameError::TooManyEntries {
-                    what: "keyframes in the WindLight sky track",
-                    maximum: MAX_CELL_ENTRIES as u64,
-                    observed: sky_tracks.len() as u64,
-                });
-            }
+            // The pin skips an entry that is not an array (77-78's cast
+            // answers null for it) and stores every entry that is one, so the
+            // bound counts the pushes and checks before each: a slot dense in
+            // non-array entries parses here and stores nothing exactly as the
+            // pin does, and an entry that is an array but holds fewer than two
+            // elements throws at 80 before the bound of a later entry matters.
             for setting in sky_tracks {
                 let Osd::Array(inner) = setting else {
                     continue;
@@ -361,6 +393,13 @@ impl DayCycle {
                 let (Some(time), Some(name)) = (inner.first(), inner.get(1)) else {
                     return Err(FrameError::ShortTrackEntry);
                 };
+                if !admit_entries(self.sky_track0.len() + 1, REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                    return Err(FrameError::TooManyEntries {
+                        what: "keyframes in the WindLight sky track",
+                        maximum: MAX_CELL_ENTRIES as u64,
+                        observed: (self.sky_track0.len() + 1) as u64,
+                    });
+                }
                 self.sky_track0.push(TrackEntry {
                     time: as_real(time) as f32,
                     frame_name: as_string(name),
@@ -372,14 +411,20 @@ impl DayCycle {
         }
         let mut sky_at: HashMap<&str, usize> = HashMap::new();
         if let Some(Osd::Map(frames)) = array.get(2) {
-            if !admit_entries(frames.len(), REGION_ENVIRONMENT_FRAME_ENTRIES) {
-                return Err(FrameError::TooManyEntries {
-                    what: "entries in the WindLight sky frames",
-                    maximum: MAX_CELL_ENTRIES as u64,
-                    observed: frames.len() as u64,
-                });
-            }
             for (key, value) in frames {
+                // The pin stores every entry of slot 2 (90-98), so each entry
+                // is counted before its frame is built; a repeated key keeps
+                // its place and adds no entry, so only a key the dictionary
+                // does not hold yet is counted.
+                if !sky_at.contains_key(key.as_str())
+                    && !admit_entries(self.sky_frames.len() + 1, REGION_ENVIRONMENT_FRAME_ENTRIES)
+                {
+                    return Err(FrameError::TooManyEntries {
+                        what: "entries in the WindLight sky frames",
+                        maximum: MAX_CELL_ENTRIES as u64,
+                        observed: (self.sky_frames.len() + 1) as u64,
+                    });
+                }
                 let mut sky = crate::sky::SkyData::default();
                 sky.from_wlosd(key, &osd_to_llsd(value))?;
                 set_entry(&mut self.sky_frames, &mut sky_at, key, sky);
@@ -688,38 +733,36 @@ pub(crate) const ANGLE_TOLERANCE: f32 = 1e-3;
 pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
 
 /// The most keyframes one of the five track lists holds and the most entries
-/// one of the two frame dictionaries holds. Checked before the cell allocates,
-/// which is the only place the parse-side count is bounded:
-/// `region.environment-frames` (2,048) is counted in `store_on_region` on the
-/// finished cell, and the row at `docs/LIMITS.md` records why a parse-side
-/// refusal at *that* number would make Ferroan reject an archive the pin
-/// accepts.
+/// one of the two frame dictionaries holds. The count is of what the cell
+/// stores, checked before each push or frame build — never of what the document
+/// carries — so a document dense in the elements and entries the pin skips
+/// (`{}` is 3 bytes with the array's separator, and `ViewerDaycycle.cs`
+/// 227-269 and 203-219 store nothing for it) parses here and stores nothing
+/// exactly as the pin does.
 ///
-/// 1,048,576 is **not** above every byte-capped input the cell can receive, and
-/// the first three drafts of this comment and of both `docs/LIMITS.md` rows said
-/// it was. The count is the document's, taken before any element is examined —
-/// `each_of_the_five_track_lists_is_refused_past_the_bound` builds its list of
-/// `Osd::Undef` to prove exactly that — so the cheapest thing the bound counts is
-/// the cheapest a notation document can carry, not the cheapest the port stores:
-/// `{}` in an array, 2 bytes, 3 with the array's separator; `'a':{}` in a map, 6
-/// bytes, 7 with the map's. A 16,777,215-byte cell therefore holds at most
-/// 5,592,405 counted track elements and 2,396,745 counted frame entries, an 8
-/// MiB cap body 2,796,203 and 1,198,372, and a 4 MiB OAR member 1,398,101 and
-/// 599,186, and the bound is below five of those six. A document dense in empty
-/// elements is therefore refused here where `ViewerDaycycle.cs` 227-269 parses
-/// it, skips every one of them for want of `key_name`, stores nothing and accepts
-/// it. The divergence is deliberate and both rows record it. Raising the bound
-/// above 5,592,405 would let one such document reach the `Vec::with_capacity` at
-/// 272 with the document's own count, about 179 MB of `TrackEntry` from a 16.7 MB
-/// input; counting only the elements the port stores would move the check inside
-/// the loop, after the allocation it exists to precede. The smallest element the
-/// port does store is `{'key_keyframe':r0,'key_name':''}`, 33 bytes, 34 with the
-/// separator, or 493,447 of them, and a document that dense is stored rather than
-/// refused. The other caps are smaller: `oar.settings-bytes` is 4 MiB, and
-/// `region.cap-body-bytes` is 8 MiB for the path a `Llsd` arrives on directly.
-/// `llsd.parsed-bytes` at 128 MiB is above all of these, but no capped path
-/// feeds it a cell. What the bound does reach is a value with no byte count at
-/// all, which is the case a count bound exists for.
+/// The bound is above every byte-capped input's stored count: the smallest
+/// element the cell stores, `{'key_keyframe':r0,'key_name':''}`, is 33 bytes,
+/// 34 with the separator, so the 16,777,215-byte cap holds at most 493,447 of
+/// them, and the smallest stored frames entry, `'a':{'type':'sky'}`, 18 bytes,
+/// 19 with the map's, gives 883,011 — both below 1,048,576, and the other caps
+/// are smaller: `oar.settings-bytes` is 4 MiB and `region.cap-body-bytes` is
+/// 8 MiB for the path a `Llsd` arrives on directly. What the bound reaches is
+/// a document with no byte count at all, which is the case a count bound exists
+/// for: it refuses only a document that would store past the bound, where the
+/// pin — having no cap — would store it. `region.environment-frames` (2,048) is
+/// counted later, in `store_on_region`, on the finished cell, and the row
+/// beside it at `docs/LIMITS.md` records why the parse does not refuse at
+/// *that* number.
+///
+/// The first drafts of this comment and of both `docs/LIMITS.md` rows counted
+/// the document's entries before any element was examined, and the bound then
+/// sat below five of the six worst-case counts the byte caps reach: a document
+/// dense in empty elements was refused here where the pin accepts it. The
+/// first-pass review of 11 December 2026 named that divergence, and the count
+/// now moves to the stored entries. The check sits before each push, and the
+/// three altitude slots grow from `Vec::new()` rather than a reserve at the
+/// document's count, so no allocation grows past the bound and a refused
+/// document has built at most the bound's worth.
 pub(crate) const MAX_CELL_ENTRIES: usize = 1_048_576;
 
 /// The most `track_altitudes` entries the cell reads. `ViewerEnvironment.cs`
@@ -730,14 +773,17 @@ pub(crate) const MAX_CELL_ENTRIES: usize = 1_048_576;
 pub(crate) const MAX_TRACK_ALTITUDES: usize = 3;
 
 /// Admit one more keyframe into a track list or one more entry into a frame
-/// dictionary, before the cell allocates it. `false` is the refusal, reported.
+/// dictionary, before the push or the frame build that would store it.
+/// `false` is the refusal, reported.
 ///
 /// The bound is admitted, not refused: a list of exactly [`MAX_CELL_ENTRIES`]
 /// is let through and the one above it is not, which is the convention
 /// `environment.rs` uses for `MAX_ENVIRONMENT_FRAMES` and the reading both
 /// `docs/LIMITS.md` rows and the `maximum` this reports take. Refusing the
 /// bound itself would leave a list one entry shorter than every document and
-/// readout calls the limit.
+/// readout calls the limit. The `held` a caller passes is the count the list
+/// would reach with the new entry — its `len() + 1` — because the count is of
+/// what the cell stores, and the refusal's `observed` is that same number.
 fn admit_entries(held: usize, id: &'static str) -> bool {
     if held <= MAX_CELL_ENTRIES {
         return true;
@@ -2713,22 +2759,51 @@ mod tests {
     }
     /// One element past the bound the cell's counts are checked against.
     ///
-    /// The bound is 1,048,576 because every byte-capped input the cell can
-    /// receive stays under it, so a test at the real value has to build the
-    /// value the bound exists for: a document with no byte count at all. The
-    /// elements are the cheapest there is, because the check reads the count
-    /// and not what the count is counting.
+    /// The bound is 1,048,576 because the cheapest forms the cell stores keep
+    /// every byte-capped document under it, so a test at the real value has to
+    /// build the value the bound exists for: a document with no byte count at
+    /// all. The elements are the cheapest the cell *stores*, because the check
+    /// counts what would be stored and not what the document carries — a
+    /// document dense in the elements the pin skips no longer reaches the
+    /// bound, and
+    /// `a_document_dense_in_the_elements_the_pin_skips_is_accepted` pins that.
     fn past_the_bound() -> usize {
         MAX_CELL_ENTRIES + 1
     }
 
-    fn over_long_list() -> Vec<Osd> {
-        (0..past_the_bound()).map(|_| Osd::Undef).collect()
+    /// A track-list element the pin stores: both keys, the cheapest form,
+    /// `{'key_keyframe':r0,'key_name':''}` at 33 bytes, 34 with the array's
+    /// separator.
+    fn stored_keyframe() -> Osd {
+        Osd::Map(vec![
+            ("key_keyframe".to_owned(), Osd::Real(0.0)),
+            ("key_name".to_owned(), Osd::String(String::new())),
+        ])
     }
 
+    fn over_long_list() -> Vec<Osd> {
+        (0..past_the_bound()).map(|_| stored_keyframe()).collect()
+    }
+
+    /// A frames-map entry the pin stores: `type` `water`, the cheaper of the
+    /// two frame structs. The keys are distinct because a repeated key keeps
+    /// its place and adds no entry, so it cannot reach the bound.
     fn over_long_frames() -> Vec<(String, Osd)> {
         (0..past_the_bound())
-            .map(|_| (String::new(), Osd::Undef))
+            .map(|index| {
+                (
+                    format!("f{index}"),
+                    Osd::Map(vec![("type".to_owned(), Osd::String("water".to_owned()))]),
+                )
+            })
+            .collect()
+    }
+
+    /// A WindLight slot-1 entry the pin stores: an array of two elements, the
+    /// form 80-81 builds a `TrackEntry` from.
+    fn over_long_wl_track() -> Vec<Osd> {
+        (0..past_the_bound())
+            .map(|_| Osd::Array(vec![Osd::Real(0.5), Osd::String(String::new())]))
             .collect()
     }
 
@@ -2771,6 +2846,13 @@ mod tests {
         assert_eq!(hits() - before, 1, "the refusal reports the id once");
     }
 
+    /// The bound counts what the cell stores and checks before each push, so
+    /// a list past the bound holds exactly the bound's worth of keyframes when
+    /// the element past it is refused, and no other list is touched. The
+    /// elements are the cheapest the pin stores, because a document dense in
+    /// the elements it skips never reaches the bound —
+    /// `a_document_dense_in_the_elements_the_pin_skips_is_accepted` pins that
+    /// half, and this test the other.
     #[test]
     fn each_of_the_five_track_lists_is_refused_past_the_bound() {
         let _limits = crate::parcels::limits_lock();
@@ -2784,21 +2866,29 @@ mod tests {
                 cycle.apply_osd(&tracks_document(hot)).is_err(),
                 "the list at slot {hot} is past the bound"
             );
-            // Nothing was pushed, and for slots 2 to 4 nothing was allocated:
-            // the check is before the loop and before the `with_capacity` that
-            // would have taken the document's count.
-            assert!(
-                cycle.water_track.is_empty(),
-                "slot {hot} pushed no water keyframe"
-            );
-            assert!(
-                cycle.sky_track0.is_empty(),
-                "slot {hot} pushed no sky keyframe"
-            );
-            assert!(
-                cycle.sky_tracks.iter().all(Option::is_none),
-                "slot {hot} allocated no altitude list"
-            );
+            // Slots 0 and 1 push onto fields the cycle holds, so the bound's
+            // worth is observable there. Slots 2 to 4 fill a local list the
+            // refusal discards before the slot is assigned, so the slot stays
+            // `None` and reads as zero. Either way nothing past the bound is
+            // stored.
+            let counts = [
+                cycle.water_track.len(),
+                cycle.sky_track0.len(),
+                cycle.sky_tracks[0].as_deref().map_or(0, <[TrackEntry]>::len),
+                cycle.sky_tracks[1].as_deref().map_or(0, <[TrackEntry]>::len),
+                cycle.sky_tracks[2].as_deref().map_or(0, <[TrackEntry]>::len),
+            ];
+            for (index, count) in counts.iter().enumerate() {
+                if index == hot && index < 2 {
+                    assert_eq!(
+                        *count,
+                        MAX_CELL_ENTRIES,
+                        "slot {index} stored exactly the bound's worth"
+                    );
+                } else {
+                    assert_eq!(*count, 0, "slot {index} stored nothing");
+                }
+            }
             assert_eq!(
                 crate::parcels::limit_hits(
                     ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES,
@@ -2816,9 +2906,11 @@ mod tests {
         let before =
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse");
         let mut cycle = DayCycle::new();
+        // Slot 1 stores every entry that casts to an array (77-81), so the hot
+        // list is past_the_bound() two-element arrays.
         let array = vec![
             Osd::Undef,
-            Osd::Array(over_long_list()),
+            Osd::Array(over_long_wl_track()),
             Osd::Map(Vec::new()),
             Osd::Map(Vec::new()),
         ];
@@ -2836,7 +2928,11 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(cycle.sky_track0.is_empty(), "slot 1 pushed no keyframe");
+        assert_eq!(
+            cycle.sky_track0.len(),
+            MAX_CELL_ENTRIES,
+            "slot 1 stored exactly the bound's worth"
+        );
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse")
                 - before,
@@ -2847,6 +2943,8 @@ mod tests {
         let before =
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse");
         let mut cycle = DayCycle::new();
+        // Slot 2 stores every entry of the map (90-98), so the hot map is
+        // past_the_bound() entries the pin stores.
         let array = vec![
             Osd::Undef,
             Osd::Array(Vec::new()),
@@ -2857,10 +2955,21 @@ mod tests {
             .apply_wlosd(&array)
             .expect_err("slot 2 is past the bound");
         assert!(
-            matches!(error, FrameError::TooManyEntries { .. }),
+            matches!(
+                error,
+                FrameError::TooManyEntries {
+                    observed,
+                    maximum,
+                    ..
+                } if observed == MAX_CELL_ENTRIES as u64 + 1 && maximum == MAX_CELL_ENTRIES as u64
+            ),
             "{error:?}"
         );
-        assert!(cycle.sky_frames.is_empty(), "slot 2 built no frame");
+        assert_eq!(
+            cycle.sky_frames.len(),
+            MAX_CELL_ENTRIES,
+            "slot 2 stored exactly the bound's worth"
+        );
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse")
                 - before,
@@ -2869,8 +2978,14 @@ mod tests {
         );
     }
 
+    /// The frames bound fires on what the cell would store: the check is per
+    /// entry and before its frame struct is built, so the dictionary holds
+    /// exactly the bound's worth when the entry past it is refused, and the
+    /// refusal reports the id once. The entries are water-typed, the cheaper
+    /// of the two frame structs, and distinct-keyed, because a repeated key
+    /// keeps its place and adds no entry.
     #[test]
-    fn the_frame_dictionary_is_refused_past_the_bound_before_a_frame_is_built() {
+    fn the_frame_dictionary_is_refused_at_the_bound_and_stores_exactly_the_bound() {
         let _limits = crate::parcels::limits_lock();
         let before =
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse");
@@ -2880,15 +2995,135 @@ mod tests {
             cycle.apply_osd(&document).is_err(),
             "the frames dictionary is past the bound"
         );
-        // The check is before the loop, so no `SkyData` or `WaterData` was
-        // built for any of the 1,048,577 entries.
+        // The 1,048,577th entry is the refusal: the bound's worth of water
+        // frames was built and stored before it, and it built nothing.
+        assert_eq!(
+            cycle.water_frames.len(),
+            MAX_CELL_ENTRIES,
+            "the bound's worth is stored"
+        );
         assert!(cycle.sky_frames.is_empty(), "no sky frame was built");
-        assert!(cycle.water_frames.is_empty(), "no water frame was built");
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse")
                 - before,
             1,
             "the frames dictionary reports the id once"
+        );
+    }
+
+    /// A `tracks` document whose element `hot` holds `past_the_bound()` empty
+    /// maps — `{}`, the cheapest element a notation document carries in a track
+    /// list (2 bytes, 3 with the array's separator) and one the pin skips for
+    /// want of `key_name` at `ViewerDaycycle.cs` 239 and 241, storing nothing.
+    fn skipped_tracks_document(hot: usize) -> Vec<(String, Osd)> {
+        let mut slots: Vec<Osd> = (0..5).map(|_| Osd::Array(Vec::new())).collect();
+        slots[hot] = Osd::Array((0..past_the_bound()).map(|_| Osd::Map(Vec::new())).collect());
+        vec![("tracks".to_owned(), Osd::Array(slots))]
+    }
+
+    /// The pin skips every element it does not store and accepts the document:
+    /// a track-list element is stored only when it carries both `key_keyframe`
+    /// and `key_name` (`ViewerDaycycle.cs` 239, 241), a frames entry only when
+    /// its `type` reads `water` or `sky` (203-219), and a WindLight sky-track
+    /// entry only when it casts to an array (77-78). A document dense in the
+    /// skipped form therefore parses, stores nothing and is accepted — so the
+    /// bound counts what the cell stores and refuses none of them. The counts
+    /// the document carries are above the bound: 16,777,215 bytes hold at most
+    /// 5,592,405 `{}` elements and 2,396,745 `'a':{}` entries, both past
+    /// 1,048,576, which is why these documents are worth building at the real
+    /// value and not at a scaled one.
+    #[test]
+    fn a_document_dense_in_the_elements_the_pin_skips_is_accepted() {
+        let _limits = crate::parcels::limits_lock();
+        let tracks_before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse");
+        let frames_before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse");
+
+        // The five track lists, each dense in empty-map elements. The pin
+        // assigns an altitude slot's list before filling it (282), so a slot
+        // whose every element is skipped holds an empty list, not a null; the
+        // two field lists simply stay empty.
+        for hot in 0..5 {
+            let mut cycle = DayCycle::new();
+            let document = skipped_tracks_document(hot);
+            assert!(
+                cycle.apply_osd(&document).is_ok(),
+                "slot {hot}: the pin parses a list dense in skipped elements and accepts it"
+            );
+            assert!(
+                cycle.water_track.is_empty(),
+                "slot {hot} stored no water keyframe"
+            );
+            assert!(
+                cycle.sky_track0.is_empty(),
+                "slot {hot} stored no sky keyframe"
+            );
+            assert!(
+                cycle.sky_tracks.iter().all(|slot| slot
+                    .as_deref()
+                    .is_none_or(<[TrackEntry]>::is_empty)),
+                "slot {hot} stored no altitude keyframe"
+            );
+            if hot >= 2 {
+                assert!(
+                    cycle.sky_tracks[hot - 2].as_deref().is_some_and(<[TrackEntry]>::is_empty),
+                    "slot {hot} holds the empty list 282 assigns"
+                );
+            }
+        }
+
+        // The frames map, dense in entries with no `type` and in entries whose
+        // type the pin does not know. Neither form is stored (203-219), so
+        // neither dictionary grows and the bound is never reached.
+        let mut cycle = DayCycle::new();
+        let frames: Vec<(String, Osd)> = (0..past_the_bound())
+            .map(|index| {
+                let value = if index % 2 == 0 {
+                    Osd::Map(Vec::new())
+                } else {
+                    Osd::Map(vec![(
+                        "type".to_owned(),
+                        Osd::String("ground".to_owned()),
+                    )])
+                };
+                (format!("f{index}"), value)
+            })
+            .collect();
+        let document = vec![("frames".to_owned(), Osd::Map(frames))];
+        assert!(
+            cycle.apply_osd(&document).is_ok(),
+            "the pin parses a frames map dense in skipped entries and accepts it"
+        );
+        assert!(cycle.sky_frames.is_empty(), "no sky frame was built");
+        assert!(cycle.water_frames.is_empty(), "no water frame was built");
+
+        // The WindLight sky-track slot, dense in entries that are not arrays:
+        // 77-78's cast answers null for each and the loop skips it.
+        let mut cycle = DayCycle::new();
+        let array = vec![
+            Osd::Undef,
+            Osd::Array((0..past_the_bound()).map(|_| Osd::Real(0.5)).collect()),
+            Osd::Map(Vec::new()),
+            Osd::Map(Vec::new()),
+        ];
+        assert!(
+            cycle.apply_wlosd(&array).is_ok(),
+            "the pin skips every non-array entry of slot 1 and accepts the array"
+        );
+        assert!(cycle.sky_track0.is_empty(), "slot 1 stored no keyframe");
+
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse")
+                - tracks_before,
+            0,
+            "no skipped element reports the track bound"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse")
+                - frames_before,
+            0,
+            "no skipped entry reports the frame bound"
         );
     }
 

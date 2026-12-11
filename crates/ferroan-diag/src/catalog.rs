@@ -119,10 +119,10 @@ pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
-/// The keyframes in one of the five track lists, counted before the list grows.
+/// The keyframes in one of the five track lists, counted as they are pushed.
 pub const REGION_ENVIRONMENT_TRACK_ENTRIES: &str = "region.environment-track-entries";
 pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
-/// The entries in one of the two frame dictionaries, counted before it grows.
+/// The entries in one of the two frame dictionaries, counted as they are stored.
 pub const REGION_ENVIRONMENT_FRAME_ENTRIES: &str = "region.environment-frame-entries";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
