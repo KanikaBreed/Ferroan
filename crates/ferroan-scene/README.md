@@ -205,7 +205,7 @@ P4.G4.2, which are also the rows that put a store on a part: nothing in this
 crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
 outside the recording. The
 [linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-twenty-two cases under `fixtures/linkset-data`, and
+twenty-three cases under `fixtures/linkset-data`, and
 `cargo xtask linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC

@@ -50,7 +50,7 @@ identical bytes.
 
 ## What the recording holds
 
-Twenty-two cases, each a fresh store and a list of steps, with the pin's answer
+Twenty-three cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -71,6 +71,7 @@ of the C#. The cases that carry the row's evidence:
 | `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, every later write answers 1, and `json-reload` records what the pin's own `DeserializeLinksetData` makes of the over-cap document — the account and the entry count, not the 131 KiB text |
 | `key-order` | the pin's cultural key order, recorded beside the culture it came from |
 | `load-bytes-used-only` | a column document carrying `BytesUsed` but no `BytesFree`: the parameterless constructor's `BytesFree = LINKSETDATA_MAX` survives the deserialisation, `LinksetDataOverLimit` is false on both sides and the store re-serialises with the constructor's figure — the withdrawn D195's match, as a recorded figure |
+| `write-onto-corrupted-account` | a cell no writer produces — `BytesUsed` i32::MAX with the whole account free — loads verbatim, and the next write's charge wraps the way the pin's unchecked `int` does: `BytesUsed` -2147483643, `BytesFree` clamped at 0, the over-limit verdict flipping, and the document re-serialised with the wrapped figures |
 
 The six Q667 cases each run a second store beside the first — the incoming
 store `SceneObjectGroup.LinkPartsToGroup` 4345 hands to

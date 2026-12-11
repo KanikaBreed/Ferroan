@@ -564,6 +564,30 @@ static class Program
             S("over-limit"),
             S("json"),
         ]);
+
+        // A cell no writer produces and the pin still reads: an account of
+        // i32::MAX used with the whole account free, loaded verbatim because
+        // `BytesUsed` is present. The next write passes the over-limit test
+        // and charges its 6 bytes onto that figure. Both sides then wrap the
+        // way C# unchecked `int` does — the pin's `BytesUsed += delta` and
+        // `LINKSETDATA_MAX - BytesUsed` at 385–391, with no
+        // `CheckForOverflowUnderflow` anywhere in the pin — and clamp
+        // `BytesFree` at 0, so the wrapped figures are recorded rather than
+        // argued: a plain `+` in the port would panic in a debug build where
+        // the pin silently wraps, and no earlier case reached past
+        // `LINKSETDATA_MAX` into the wrap.
+        yield return ("write-onto-corrupted-account",
+        [
+            LR(
+                """
+                {"Data":{"k":{"Password":"","Value":"v"}},"BytesFree":131072,"BytesUsed":2147483647}
+                """
+            ),
+            S("over-limit"),
+            W("z", "value", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
     }
 
     static Step W(string key, string value, string pass) => new()
