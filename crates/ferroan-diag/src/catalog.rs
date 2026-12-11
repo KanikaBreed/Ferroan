@@ -126,6 +126,20 @@ pub const ROOT_BYPASS: &str = "region.root-bypass";
 /// gate is `m_MaxNumberNPCperScene > 0` (162–166), so a configured 0 and a
 /// negative value are both unlimited (Q627).
 pub const NPC_CAP: &str = "region.npc-cap";
+/// Visual-parameter and baked-texture bytes one NPC create or NPC appearance
+/// change may carry in total (Q628). The pin's module reads no cap off the
+/// `AvatarAppearance` it copies (`NPCModule.cs` 137–139, 204–212); Ferroan
+/// bounds the bytes before it keeps them, at the same 1 MiB the avatar service
+/// puts on stored appearance rows (`avatar.row-bytes`).
+pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
+/// Bytes one NPC name or group title may carry at the create door (Q628). The
+/// pin's module reads no cap. 255 is the class the pin itself writes these
+/// strings in: `SendAgentDataUpdate` carries first, last and group title
+/// through `Util.StringToBytes256`, which truncates at 255
+/// (`LLClientView.cs` 3174–3178, `Util.cs` 2880–2883). The avatar block's
+/// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
+/// text with no bound would eventually wrap the block it lands in.
+pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -139,6 +153,9 @@ pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
+pub const GROUPS_REQUEST_BYTES: &str = "groups.request-bytes";
+pub const GROUPS_QUERY_BYTES: &str = "groups.query-bytes";
+pub const GROUPS_REPLY_ROWS: &str = "groups.reply-rows";
 pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
