@@ -128,6 +128,31 @@ fn record_field<'a>(line: &'a str, marker: &str) -> &'a str {
     &line[at..end]
 }
 
+/// The document's vector or rotation attribute as the engine's own string constructors render it:
+/// every field parsed as a double and printed at six decimals, which is what `LSL_Types.Vector3`'s
+/// and `Quaternion`'s string constructors do (`LSL_Types.cs` 95 and 490) and therefore what the
+/// script's `(string)p` prints. The document holds `<10.5, 20.25, 30.125>` and a record line holds
+/// `<10.500000, 20.250000, 30.125000>`, so the comparison is against the rendering and not against
+/// the document's own text.
+fn lsl_rendered(attr: &str) -> String {
+    let inner = attr
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .unwrap_or_else(|| {
+            panic!("a vector or rotation attribute that is not wrapped in angle brackets: {attr}")
+        });
+    let fields: Vec<String> = inner
+        .split(',')
+        .map(|field| {
+            let value: f64 = field.trim().parse().unwrap_or_else(|error| {
+                panic!("a vector field that is not a number: {field}: {error}")
+            });
+            format!("{value:.6}")
+        })
+        .collect();
+    format!("<{}>", fields.join(", "))
+}
+
 // ── The fixture documents, read as the reader reads them ──────────────────────
 
 /// One `<detect>` element of a document: its attributes in the order it writes them and the key
@@ -854,6 +879,25 @@ fn the_restored_queue_recording_is_what_the_row_names() {
             detect.attr("linkNum"),
             "{name} record {rank}'s link number"
         );
+        // The four fields the five comparisons above do not reach, which are the same four values
+        // the `qdetect` listing is asserted against above — `position`, `velocity`, the document's
+        // `pos` as the grab, and `rotation` — rendered by the engine's own string constructors. The
+        // recording carries all nine of them and the match compared five, so a record line carrying
+        // a `grab` from somewhere other than the document would have matched. The rendering is the
+        // document's text at six decimals, not the document's text, which is why this compares
+        // against `lsl_rendered` and not against `detect.attr` directly.
+        for (marker, attribute) in [
+            (" pos ", "position"),
+            (" vel ", "velocity"),
+            (" grab ", "pos"),
+            (" rot ", "rotation"),
+        ] {
+            assert_eq!(
+                record_field(line, marker),
+                lsl_rendered(detect.attr(attribute)),
+                "a record line's {marker} field is not the document's {attribute} rendered"
+            );
+        }
         rank += 1;
     }
     assert_eq!(
