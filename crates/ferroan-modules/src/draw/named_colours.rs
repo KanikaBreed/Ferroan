@@ -175,16 +175,20 @@ pub const NAMED_COLOURS: &[(&str, u32)] = &[
 /// pure ASCII, so for an ASCII name `eq_ignore_ascii_case` answers what the pin's
 /// comparer answers, in either case.
 ///
-/// For a name carrying a non-ASCII letter it does **not**, and this is a
-/// divergence rather than an equivalence: `StringComparer.OrdinalIgnoreCase`
-/// folds each character through the invariant uppercase mapping, which carries
-/// some non-ASCII characters onto ASCII letters — U+0131 and U+017F among them
-/// — so `bgcolor:ındigo` resolves to Indigo on the pin and falls back to white
-/// here. It is not fixed in this row and no recorded case covers it. Reproducing
-/// the fold needs a pin-derived case to check a candidate against, and a fold
-/// that is close but not equal would be a worse divergence than a narrow one
-/// that is written down; [docs/found/Q602.md](../../../../docs/found/Q602.md)
-/// records it for the row that adds the case.
+/// For a name carrying a non-ASCII letter the two also agree, and that was
+/// measured rather than read. `StringComparer.OrdinalIgnoreCase` does not fold
+/// every non-ASCII character onto an ASCII one: on .NET 10.0.114, a
+/// `Dictionary<string, uint>` over that comparer and seeded with the 141
+/// recorded names resolves none of 79,580,160 in-place substitutions of a
+/// non-ASCII BMP code point into any position of any name, with two controls
+/// that do resolve — a name, its invariant upper and its lower, 423 of 423, and
+/// a position replaced by its own character in the opposite case, 1256 of 1256.
+/// U+0131 does not become `I` under that comparer and U+017F does not become
+/// `S`, so a `bgcolor:` name carrying one answers the caller's default here as
+/// it answers there. An earlier version of this paragraph claimed the opposite,
+/// from a reading of the invariant uppercase mapping rather than from a run; the
+/// scan withdrew it and [docs/found/Q602.md](../../../../docs/found/Q602.md)
+/// carries the measurement and the controls that certify it.
 #[must_use]
 pub fn lookup(name: &str) -> Option<SkColor> {
     for (key, value) in NAMED_COLOURS {
@@ -209,5 +213,22 @@ mod tests {
         assert_eq!(lookup("NotAColour"), None);
         assert_eq!(lookup(""), None);
         assert_eq!(NAMED_COLOURS.len(), 141);
+        // The two queries the self-review named, and the agreement they check is
+        // measured rather than assumed: no non-ASCII BMP code point substituted
+        // into any position of any of the 141 recorded names resolves in a
+        // `Dictionary<string, uint>` over `StringComparer.OrdinalIgnoreCase`,
+        // 79,580,160 of them, with two controls that do resolve. Both are
+        // `None` here and both are `None` on the pin.
+        //
+        // What these two assert is that the port keeps answering `None`. A fold
+        // through `char::to_uppercase` is the obvious fix for a reader who takes
+        // the invariant uppercase mapping to be the comparer's fold, and that
+        // fold would start matching both: Rust's `to_uppercase` sends U+0131 to
+        // U+0049 and U+017F to U+0053, checked with `char::from_u32` rather than
+        // assumed, and folding the first query through it yields `INDIGO`. The
+        // pin answers `None` for it. These two assertions are the wrong
+        // implementation's failure.
+        assert_eq!(lookup("\u{0131}ndigo"), None);
+        assert_eq!(lookup("\u{017F}now"), None);
     }
 }
