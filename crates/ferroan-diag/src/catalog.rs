@@ -136,8 +136,8 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// pin's module reads no cap. 255 is the class the pin itself writes these
 /// strings in: `SendAgentDataUpdate` carries first, last and group title
 /// through `Util.StringToBytes256`, which truncates at 255
-/// (`LLClientView.cs` 3175–3179, `Util.cs` 2880–2883). The avatar block's
-/// NameValue is a two-byte length field (`LLClientView.cs` 7498–7500), so
+/// (`LLClientView.cs` 3174–3178, `Util.cs` 2880–2883). The avatar block's
+/// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";

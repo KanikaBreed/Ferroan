@@ -23,14 +23,14 @@
 // Q628 extends the doubles past the cap gate: the create recordings run the
 // whole of `CreateNPC`, `SetNPCAppearance` and `DeleteNPC`, so the world they
 // reach through is doubled too. `Scene` mirrors `AddNewAgent` (Scene.cs
-// 3382-3445), `CloseAgent` (5286-5355) and `RemoveClient` (4009-4128) in the
+// 3382-3479), `CloseAgent` (5286-5355) and `RemoveClient` (4009-4129) in the
 // parts the recording reads back — the circuit lookup, the seat, the root
 // branch's kill and the cleanup; `ScenePresence` mirrors the constructor's
-// identity members (1180-1210), the `PresenceType`/`IsNPC` setter (131-137),
+// identity members (1180-1254), the `PresenceType`/`IsNPC` setter (131-137),
 // `Grouptitle` (704-709) and the two things `CompleteMovement` (2325) does the
-// recording reads: `MakeRootAgent`'s promotion (2382) and the NPC attachments
-// rez (2530-2545); `AuthenticateHandler` mirrors `AgentCircuitManager` (85-157);
-// and `NPCAvatar` mirrors the two constructors (74-96), `Name` (596-600) and
+// recording reads: `MakeRootAgent`'s promotion (2375) and the NPC attachments
+// rez (2531-2546); `AuthenticateHandler` mirrors `AgentCircuitManager` (85-157);
+// and `NPCAvatar` mirrors the two constructors (74-99), `Name` (597-600) and
 // `Close` (1025-1033). What the doubles leave out is noted at each member and
 // carries no recording.
 
@@ -56,7 +56,7 @@ namespace OpenSim.Framework
         /// <summary>
         /// On for a create probe only. `CreateNPC` logs one line when the avatar
         /// constructor throws (NPCModule.cs 190-194), the collision refusal logs
-        /// one (173-174) and `DeleteNPC` logs the removal (444); the recording
+        /// one (173-174) and `DeleteNPC` logs the removal (440-441); the recording
         /// needs them to tell a refusal at the cap test (165) from a create that
         /// failed after passing it (193), and to read the refusal and the removal
         /// back. `Initialise` logs nothing, so a configuration recording that
@@ -94,8 +94,9 @@ namespace OpenSim.Framework
     }
 
     /// <summary>
-    /// The region info NPCModule.cs reads (202, 261): RegionName, and the
-    /// scope id NPCAvatar's constructor stores. Source/OpenSim.Framework/
+    /// The region info NPCModule.cs reads (174): RegionName, and the
+    /// scope id NPCAvatar's constructor stores (NPCAvatar.cs 82).
+    /// Source/OpenSim.Framework/
     /// RegionInfo.cs.
     /// </summary>
     public class RegionInfo
@@ -322,12 +323,12 @@ namespace OpenSim.Region.Framework.Scenes
 
         /// <summary>
         /// The constructor `CreateAndAddChildScenePresence` runs (Scene.cs
-        /// 3425): the presence is seated a child (1184), carries the client's
-        /// id and name (1198-1202), takes the circuit data's appearance (the
+        /// 3436): the presence is seated a child (1185), carries the client's
+        /// id and name (1200-1203), takes the circuit data's appearance (the
         /// parameter) and allocates its local id from the scene (1204). The
         /// `PresenceType` setter (130-137) sets `IsNPC`. `Grouptitle` stays
         /// null (the `m_groupTitle` field, 704-709) until CreateNPC's 235
-        /// stores it. The draw distance (1191-1197), the user-account lookup
+        /// stores it. The draw distance (1190-1197), the user-account lookup
         /// (1208+) and the animator carry no recording.
         /// </summary>
         public ScenePresence(NPCAvatar client, Scene scene, AvatarAppearance appearance, PresenceType type)
@@ -399,10 +400,10 @@ namespace OpenSim.Region.Framework.Scenes
         /// <summary>
         /// The two things the recording reads back from
         /// `ScenePresence.CompleteMovement` (2325): the root promotion
-        /// `MakeRootAgent` performs (2382) — an NPC is root from here, which
+        /// `MakeRootAgent` performs (2375) — an NPC is root from here, which
         /// is what `SetNPCAppearance`'s child test (123-125) and
         /// `RemoveClient`'s root branch (4080-4091) read — and the attachments
-        /// rez (2530-2545), gated on the module's presence and, for an NPC,
+        /// rez (2531-2546), gated on the module's presence and, for an NPC,
         /// run on a thread-pool thread by `Util.FireAndForget`; the stub calls
         /// inline and the recording reads the call, not the thread. The look
         /// computation (2354-2372), the landing-point check (2377-2380), the
@@ -489,14 +490,14 @@ namespace OpenSim.Region.Framework.Scenes
         public uint AllocateLocalId() => ++m_lastAllocatedLocalId;
 
         /// <summary>
-        /// `Scene.AddNewAgent` (3382-3445): the circuit the create registered
+        /// `Scene.AddNewAgent` (3382-3479): the circuit the create registered
         /// is looked up by the client's circuit code, and a missing one seats
-        /// nothing (3393-3403). The presence is created from the circuit data's
-        /// appearance (3425), which the circuit then drops (3426), and the
-        /// client is added to the client manager (3423). The pin returns an
+        /// nothing (3395-3405). The presence is created from the circuit data's
+        /// appearance (3436), which the circuit then drops (3437), and the
+        /// client is added to the client manager (3433). The pin returns an
         /// `ISceneAgent` and updates the stats, the subscriptions and the event
         /// manager; none of that is a recording reads back. The
-        /// existing-presence branch (3445+) is unreachable in a recorded
+        /// existing-presence branch (3443+) is unreachable in a recorded
         /// scenario: CreateNPC's collision test (171-176) refuses the second
         /// add.
         /// </summary>
@@ -544,7 +545,7 @@ namespace OpenSim.Region.Framework.Scenes
         }
 
         /// <summary>
-        /// `Scene.RemoveClient` (4009-4128) in the parts the recording reads
+        /// `Scene.RemoveClient` (4009-4129) in the parts the recording reads
         /// back: the circuit lookup first, and a missing circuit aborts with
         /// nothing removed (4011-4022); a missing presence removes the circuit
         /// and stops (4030-4043); the root branch derezzes the attachments —

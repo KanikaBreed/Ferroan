@@ -31,15 +31,15 @@
 //      `SetNPCAppearance` 121–149, `DeleteNPC` 417–449, `IsNPC` 108–119,
 //      `GetNPC` 406–415 and `GetOwner` 394–404)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
-//     (the two constructors 74–96, `AgentId` 570–574, `Name` 596–600,
+//     (the two constructors 74–99, `AgentId` 571–575, `Name` 597–600,
 //      `Born`/`ActiveGroupId`/`CircuitCode`/`OwnerID`/`SenseAsAgent`)
 //   Source/OpenSim.Region.Framework/Scenes/AgentCircuitData.cs and
 //     Source/OpenSim.Framework/AgentCircuitManager.cs (`AddNewCircuit` 85–96,
 //      `GetAgentCircuitData` 142–157, `RemoveCircuit` 111–140)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`AddNewAgent` 3382,
-//      `CloseAgent` 5286–5355, `RemoveClient` 4009–4128)
+//      `CloseAgent` 5286–5355, `RemoveClient` 4009–4129)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
-//     (`CompleteMovement` 2325, the NPC attachment rez 2530–2545,
+//     (`CompleteMovement` 2325, the NPC attachment rez 2531–2546,
 //      `LocalId = m_scene.AllocateLocalId()` 1204, `Grouptitle` 704–709)
 //   Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs
 //     (`NPCOptionsFlags` 35–43, the `INPCModule` surface 100–200)
@@ -85,7 +85,7 @@
 //! the agent-id collision refusal (171–176), the seat `AddNewAgent` makes
 //! (228), the arrival `CompleteMovement` gives it (234 — root promotion and
 //! the announcement every other viewer gets), the attachments rez the arrival
-//! runs through the [`NpcAttachments`] door (2530–2545, `None` until the
+//! runs through the [`NpcAttachments`] door (2531–2546, `None` until the
 //! attachments rows P2.13a–g install one), and the in-memory record the
 //! module keeps (232–236). The frame's delete door is the close:
 //! `CloseAgent` and the record's removal (417–449). Nothing either writes
@@ -259,7 +259,7 @@ pub(crate) const NAME_BYTES: usize = 255;
 
 /// The appearance an [`NpcCreate`] or an appearance change carries: the fields
 /// `CreateAvatarUpdateBlock` and `SendAppearanceToAgentNF` read off
-/// `ScenePresence.Appearance` (`LLClientView.cs` 7510–7556,
+/// `ScenePresence.Appearance` (`LLClientView.cs` 7524,
 /// `ScenePresence.cs` 4571–4600). The pin copies the whole `AvatarAppearance`
 /// (`new AvatarAppearance(appearance, true)`, `NPCModule.cs` 137–139,
 /// 204–212); Ferroan's stand-in carries the four appearance fields the packets
@@ -294,9 +294,9 @@ pub struct NpcCreate {
     /// `position` (159): the pose the seat is built with, before the arrival's
     /// `CompleteMovement` landing-point rule runs on it.
     pub position: [f32; 3],
-    /// `owner` (159): stored on the record (`NPCAvatar.cs` 88, 95).
+    /// `owner` (159): stored on the record (`NPCAvatar.cs` 88, 96).
     pub owner: Uuid,
-    /// `senseAsAgent` (160): stored on the record (`NPCAvatar.cs` 89, 96).
+    /// `senseAsAgent` (160): stored on the record (`NPCAvatar.cs` 89, 97).
     pub sense_as_agent: bool,
     /// `groupTitle` (159): the group title the presence carries, set on it
     /// after the arrival announces (`NPCModule.cs` 235 — the arrival's block
@@ -311,8 +311,8 @@ pub struct NpcCreate {
 
 /// The module's in-memory record for one NPC: the `m_avatars` entry
 /// (`NPCModule.cs` 45, 236) and the fields `NPCAvatar` carries for the
-/// module's own reads — `OwnerID` (`NPCAvatar.cs` 88, 95, read by `GetOwner`
-/// at 394–404 and `CheckPermissions` at 482–486), `SenseAsAgent` (89, 96),
+/// module's own reads — `OwnerID` (`NPCAvatar.cs` 88, 96, read by `GetOwner`
+/// at 394–404 and `CheckPermissions` at 482–486), `SenseAsAgent` (89, 97),
 /// `Born` (`NPCModule.cs` 232), `CircuitCode` (198) and `ActiveGroupId`
 /// (233). The appearance and the local id ride the presence instead, as
 /// `ScenePresence.Appearance` and `ScenePresence.LocalId` do
@@ -343,7 +343,7 @@ pub struct NpcRecord {
 /// `SetNPCAppearance` reaches `scene.AttachmentsModule`
 /// (`NPCModule.cs` 132–133, 142–143) and the arrival rez's an NPC's
 /// attachments through `Scene.AttachmentsModule.RezAttachments`
-/// (`ScenePresence.cs` 2530–2545). The pin gates both on the module's
+/// (`ScenePresence.cs` 2531–2546). The pin gates both on the module's
 /// presence; Ferroan's frame holds `None` until the attachments rows
 /// (P2.13a–g, Q571) install one, and both paths then run the pin's
 /// null-module case: no attachment is rezzed or removed, and the create and
@@ -357,7 +357,7 @@ pub struct NpcRecord {
 pub trait NpcAttachments: Send + Sync {
     /// `IAttachmentsModule.RezAttachments` (`IAttachmentsModule.cs` 52–60):
     /// rez the presence's attachments from its appearance. The create's
-    /// arrival calls it (`ScenePresence.cs` 2530–2545) and an appearance
+    /// arrival calls it (`ScenePresence.cs` 2531–2546) and an appearance
     /// change calls it after the replacement (`NPCModule.cs` 142–143).
     fn rez_attachments(&self, agent: Uuid);
     /// `IAttachmentsModule.DeRezAttachments` (`IAttachmentsModule.cs` 62–71):

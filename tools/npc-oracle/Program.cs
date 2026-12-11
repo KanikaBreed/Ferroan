@@ -297,7 +297,7 @@ static class NpcOracle
     static NPCAvatar StandinViewer(Scene scene, UUID agentId, out AvatarAppearance appearance)
     {
         // A viewer stand-in: the circuit a login registers and the User-type
-        // presence `AddNewAgent` (3382-3445) seats from it.
+        // presence `AddNewAgent` (3382-3479) seats from it.
         var client = new NPCAvatar("Viewer", "Standin", agentId, ScenarioPosition, UUID.Random(), false, scene);
         client.CircuitCode = (uint)Random.Shared.Next(0, int.MaxValue);
         appearance = new AvatarAppearance();
@@ -325,7 +325,7 @@ static class NpcOracle
         // The chosen-id create (158-244): the id comes back, the seat holds
         // the owner, the sense flag, the born instant and the active group,
         // the group title is stored after the arrival, the appearance is the
-        // copy `AddNewAgent`'s circuit data carries (204-212, Scene.cs 3425),
+        // copy `AddNewAgent`'s circuit data carries (204-212, Scene.cs 3436),
         // and the arrival ran with `ground` false (234).
         ("create-chosen", run =>
         {
@@ -580,10 +580,10 @@ static class NpcOracle
         }),
 
         // `DeleteNPC` (417-449): the close runs `CloseAgent(agentID, false)`
-        // (435) — `RemoveClient` (Scene.cs 4009-4128): the root's attachments
+        // (435) — `RemoveClient` (Scene.cs 4009-4129): the root's attachments
         // derez (4083) and the kill of the local id on every client
         // (4085-4091) — and the record goes after (436-439), the removal
-        // logged (444).
+        // logged (440-441).
         ("delete-full", run =>
         {
             var log = new CallLog();

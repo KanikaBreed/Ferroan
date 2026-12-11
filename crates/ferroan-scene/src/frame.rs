@@ -407,14 +407,14 @@ const CHILD_DEFAULT_HEIGHT: f32 = 1.9;
 const CHILD_VIEW_MIN: f32 = 96.0;
 const CHILD_VIEW_MAX: f32 = 255.0;
 /// The look-at a fresh NPC's arrival turns to (`ScenePresence.cs`
-/// 2364–2372): the zero `CameraAtAxis` normalizes to zero — OpenMetaverse's
+/// 2357–2367): the zero `CameraAtAxis` normalizes to zero — OpenMetaverse's
 /// `Vector3.Normalize` leaves a zero vector alone — so the look falls through
 /// the zero-velocity test to the pin's fallback `(0.99, 0.042, 0)`, and
 /// `RotateToLookAt` (2298–2315) turns it to a small yaw.
 const NPC_LOOK_AT: [f32; 3] = [0.99, 0.042, 0.0];
 /// `RegionInfo.DefaultLandingPoint`'s field initial (`RegionInfo.cs` 117),
 /// the landing point `CompleteMovement` substitutes for the (128, 128, 22.5)
-/// sentinel (`ScenePresence.cs` 2377–2380) on an NPC create's position (Q628).
+/// sentinel (`ScenePresence.cs` 2371–2373) on an NPC create's position (Q628).
 const DEFAULT_NPC_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
 
 /// Which neighbour pass the region task should run.
@@ -1075,7 +1075,7 @@ enum Request {
     },
     /// Install the attachments door the NPC paths reach through (Q628). `None`
     /// removes it: the pin's null-module case, `NPCModule.cs` 132–133 and
-    /// 142–143 and `ScenePresence.cs` 2530–2545.
+    /// 142–143 and `ScenePresence.cs` 2531–2546.
     SetNpcAttachments {
         attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
         reply: oneshot::Sender<()>,
@@ -1404,7 +1404,7 @@ struct Avatar {
 /// `CreateAndAddChildScenePresence(client, aCircuit.Appearance, type)`) — and
 /// `ScenePresence.LocalId` (`ScenePresence.cs` 1204, `Scene.AllocateLocalId`),
 /// the id `RemoveClient` kills the presence with (`Scene.cs` 4083–4091) and
-/// the avatar block carries (`LLClientView.cs` 7513). The look's title is
+/// the avatar block carries (`LLClientView.cs` 7517). The look's title is
 /// empty until the create stores the group title after the arrival announces
 /// (`NPCModule.cs` 234–235), exactly as the pin's arrival block reads an
 /// unset `Grouptitle` (`ScenePresence.cs` 704–709, null at 234).
@@ -1469,11 +1469,11 @@ struct Scene {
     /// ([`crate::npc::NpcAttachments`]). `None` until the attachments rows
     /// (P2.13a–g, Q571) install one: the create and the appearance change
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
-    /// 142–143; `ScenePresence.cs` 2530–2545).
+    /// 142–143; `ScenePresence.cs` 2531–2546).
     npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
     /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), the landing
     /// point `CompleteMovement` substitutes for the (128, 128, 22.5) sentinel
-    /// (`ScenePresence.cs` 2377–2380) — on an NPC create's position too, as
+    /// (`ScenePresence.cs` 2371–2373) — on an NPC create's position too, as
     /// the check carries no `IsNPC` gate. The default is the pin's field
     /// initial; the region installs a configured one when a row carries it.
     default_landing: [f32; 3],
@@ -2820,7 +2820,7 @@ impl TerrainFrame {
     /// every other open viewer — the full update, its appearance and its
     /// animations, `SendInitialAvatarDataToAllAgents` and the appearance loop
     /// (`ScenePresence.cs` 2497–2527) — rez's its attachments through the
-    /// [`crate::npc::NpcAttachments`] door when one is installed (2530–2545;
+    /// [`crate::npc::NpcAttachments`] door when one is installed (2531–2546;
     /// `None` until the attachments rows, so nothing rezzes and the create
     /// still completes), and keeps the module's in-memory record (232–236).
     /// The group title is stored on the look after the announcement, as the
@@ -2869,10 +2869,10 @@ impl TerrainFrame {
     /// answer is `true` when the module knew the id: `CloseAgent(agentID,
     /// false)` (435) runs first — `Scene.CloseAgent` (5286–5355) closes the
     /// controlling client, and for an NPC that is `RemoveClient`
-    /// (`Scene.cs` 4009–4128): the root is killed on every viewer
+    /// (`Scene.cs` 4009–4129): the root is killed on every viewer
     /// (`SendKillObject`, 4083–4091) and the presence, the circuit and the
     /// client record go (4104–4117, an NPC keeping its caps untouched at
-    /// 4110–4113) — and the record is removed after (436–439). An unknown id
+    /// 4113–4117) — and the record is removed after (436–439). An unknown id
     /// answers `false` and closes nothing. Nothing is written to the region
     /// store.
     pub fn delete_npc(&self, agent: Uuid) -> Result<Pending<bool>, TerrainError> {
@@ -6001,7 +6001,7 @@ impl Scene {
     /// reads the presences, the seat and its look go in where `AddNewCircuit`
     /// and `AddNewAgent` (227–228) put them, `CompleteMovement` (234) makes the
     /// presence root and announces it, the attachments door rez's through the
-    /// arrival's gate (2530–2545), and the group title (235) and the record
+    /// arrival's gate (2531–2546), and the group title (235) and the record
     /// (232–236) are stored last — so the announcement's block reads an empty
     /// title, exactly as the pin's does.
     fn create_npc(&mut self, input: &crate::npc::NpcCreate) -> Option<Uuid> {
@@ -6075,11 +6075,12 @@ impl Scene {
         .unwrap_or(i64::MAX);
         let circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
         // `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
-        // 2377–2380): the (128, 128, 22.5) sentinel becomes the region's
+        // 2371–2373): the (128, 128, 22.5) sentinel becomes the region's
         // default landing point, and the check carries no `IsNPC` gate. The
-        // deeper `MakeRootAgent` placement — the illegal-position clamp and the
-        // ground lift (1526–1550) — is the arrival layer's, which the viewer
-        // path also leaves to its callers; an NPC create rides it as they do.
+        // deeper `MakeRootAgent` placement — the illegal-position clamp
+        // (1518–1534) and the ground lift (1536–1550) — is the arrival
+        // layer's, which the viewer path also leaves to its callers; an NPC
+        // create rides it as they do.
         let mut position = input.position;
         if position[0] == 128.0 && position[1] == 128.0 && position[2] == 22.5 {
             position = self.default_landing;
@@ -6119,7 +6120,7 @@ impl Scene {
         // appearance loop (`ScenePresence.cs` 2497–2527). A fresh NPC's look-at
         // is the zero `CameraAtAxis` normalized (`ScenePresence.cs` 648–655),
         // which OpenMetaverse leaves zero, so the look falls through the
-        // velocity test to the pin's fallback `(0.99, 0.042, 0)` (2364–2372)
+        // velocity test to the pin's fallback `(0.99, 0.042, 0)` (2360–2367)
         // and `RotateToLookAt` (2298–2315) turns it to a small yaw.
         if let Some(avatar) = self.presences.get_mut(&agent_id) {
             arrive_at_rest(avatar);
@@ -6130,7 +6131,7 @@ impl Scene {
         self.stamp_arrival_parcel(agent_id);
         self.announce(agent_id);
         // The attachments rez the arrival runs (`ScenePresence.cs`
-        // 2530–2545), gated on the module's presence: with no door installed —
+        // 2531–2546), gated on the module's presence: with no door installed —
         // the case until P2.13a–g (Q571) — nothing rezzes and the create
         // completes. The pin rez's on a thread-pool thread
         // (`Util.FireAndForget`, 2536–2541); the frame thread calls the door
@@ -6262,7 +6263,7 @@ impl Scene {
         // `scene.CloseAgent(agentID, false)` (435) → `Scene.CloseAgent`
         // (5286–5355): the presence runs, an NPC's lifecycle state passes, and
         // `sp.ControllingClient.Close(force, force)` is `NPCAvatar.Close` →
-        // `Scene.RemoveClient(AgentId, false)` (`Scene.cs` 4009–4128). The
+        // `Scene.RemoveClient(AgentId, false)` (`Scene.cs` 4009–4129). The
         // circuit lookup comes first (4011–4020) and the record is this
         // circuit in Ferroan; it is still here, the removal at 438 running
         // after this call, so the lookup succeeds. A presence that is somehow
@@ -6286,10 +6287,11 @@ impl Scene {
         }
         // The cleanup (4104–4117): the presence left the graph above, the
         // circuit is the record removed below, and the client record — an NPC
-        // has none. An NPC keeps its caps untouched (4110–4113); Ferroan's NPC
+        // has none. An NPC keeps its caps untouched (4113–4117); Ferroan's NPC
         // never had any. `RemoveUser` (5348–5349) is the user management
         // module's in-memory table, which Ferroan does not hold, and
-        // `FlushAppearanceSaveOnClose` (3866) finds no queued row: an NPC's
+        // `FlushAppearanceSaveOnClose` (AvatarFactoryModule.cs 132) finds no
+        // queued row: an NPC's
         // appearance change queues no save.
         //
         // `m_avatars.Remove(agentID)` (436–439), after the close: the
@@ -6303,7 +6305,7 @@ impl Scene {
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
     /// `existing.Name`): the seat's look or the viewer's look, as the pin's
     /// `ScenePresence.Name` is the client's first and last
-    /// (`ScenePresence.cs` 1201–1202). A presence with neither look — a view
+    /// (`ScenePresence.cs` 1200–1203). A presence with neither look — a view
     /// child seated before any attach — logs empty, as the pin's `Name` would
     /// log its own empty parts.
     fn presence_name(&self, agent: Uuid, avatar: &Avatar) -> String {
@@ -7160,7 +7162,7 @@ impl Scene {
         }
         let mut shown = 0_usize;
         // `SendOtherAgentsAvatarFullToMe` walks `ForEachRootScenePresence`
-        // (`ScenePresence.cs` 4400–4402): every root presence, an NPC root
+        // (`ScenePresence.cs` 4430): every root presence, an NPC root
         // included (Q628). An NPC has no circuit, so the viewer order never
         // holds one; the NPC roots join it here in local-id order, the same
         // allocator having supplied both ids.
@@ -13392,7 +13394,7 @@ mod tests {
     }
 
     /// Q628: `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
-    /// 2377–2380): the (128, 128, 22.5) sentinel becomes
+    /// 2371–2373): the (128, 128, 22.5) sentinel becomes
     /// `RegionInfo.DefaultLandingPoint` (`RegionInfo.cs` 117), with no
     /// `IsNPC` gate. Any other position stays as given.
     #[test]
@@ -13660,7 +13662,7 @@ mod tests {
     }
 
     /// Q628: with the door installed, the create's arrival rez's
-    /// (`ScenePresence.cs` 2530–2545), the appearance change deletes with
+    /// (`ScenePresence.cs` 2531–2546), the appearance change deletes with
     /// `silent: false` (133) and rez's (143), and the close derez's
     /// (`Scene.cs` 4083) — in the pin's order.
     #[test]
@@ -13785,7 +13787,7 @@ mod tests {
 
     /// Q628: a viewer that logs in after the create sees the NPC —
     /// `SendOtherAgentsAvatarFullToMe` walks `ForEachRootScenePresence`
-    /// (`ScenePresence.cs` 4400–4402), an NPC root included — and its full
+    /// (`ScenePresence.cs` 4430), an NPC root included — and its full
     /// update reads the stored group title the arrival's own block predates.
     #[test]
     fn a_viewer_that_logs_in_later_sees_an_existing_npc() {
@@ -14138,7 +14140,7 @@ mod tests {
                 seat.look.first_name == "Probe" && seat.look.last_name == "Npc",
                 "{s}: name_matches"
             );
-            // The pin's copy verdicts (211, Scene.cs 3425): Ferroan's
+            // The pin's copy verdicts (211, Scene.cs 3436): Ferroan's
             // counterpart is the look carrying the input's values.
             let values = seat.look.visual_params == appearance.visual_params
                 && seat.look.texture == appearance.texture
@@ -14668,7 +14670,7 @@ mod tests {
 
     /// Q628: the oracle's `DeleteNPC` scenarios (417–449) through the door.
     /// The pin's close is `CloseAgent(agentID, false)` → `RemoveClient`
-    /// (Scene.cs 4009–4128): the root's derez, the kill of the local id on
+    /// (Scene.cs 4009–4129): the root's derez, the kill of the local id on
     /// every client, and the cleanup — Ferroan's counterparts are the
     /// attachments recorder, the viewer feeds' kill packets and the dropped
     /// presence and record. `removed_logged` is the pin's log wording and
