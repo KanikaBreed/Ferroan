@@ -153,6 +153,9 @@ try
         case "environment-apply" when args.Length == 2:
             EnvironmentApply(args[1]);
             return 0;
+        case "environment-cell" when args.Length == 2:
+            EnvironmentCell(args[1]);
+            return 0;
         case "reopen-seed" when args.Length == 4:
             ReopenSeed(args[1], args[2], args[3]);
             return 0;
@@ -2566,6 +2569,345 @@ static void EnvironmentApply(string pin)
     Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     Console.Out.Write('\n');
 }
+
+// ---------------------------------------------------------------------------
+// Q569b (P5.80b): the cell's own observations.
+//
+// The stored text and its round trip, the five tracks in the order
+// `CompareTrackEntries` gives, `FindTrack` and `FindSkies` at three altitudes
+// and four day fractions, and the sun and moon direction and rotation at each.
+// Every float is recorded as its raw bits: `FindSkies` 661-664 is float
+// arithmetic and the row's "sign of a zero" clause turns on its last bit, so a
+// decimal rendering would hide what is being checked.
+// ---------------------------------------------------------------------------
+
+static string CellBits(float value) =>
+    BitConverter.ToUInt32(BitConverter.GetBytes(value), 0).ToString("x8");
+
+static JsonNode CellVec3(Vector3 value) =>
+    new JsonArray { CellBits(value.X), CellBits(value.Y), CellBits(value.Z) };
+
+static JsonNode CellQuat(Quaternion value) =>
+    new JsonArray { CellBits(value.X), CellBits(value.Y), CellBits(value.Z), CellBits(value.W) };
+
+static JsonNode CellTrack(DayCycle.TrackEntry entry) => new JsonObject
+{
+    ["time"] = CellBits(entry.time),
+    ["name"] = entry.frameName,
+};
+
+static JsonNode CellTrackList(List<DayCycle.TrackEntry> track)
+{
+    JsonArray list = new();
+    if (track != null)
+    {
+        foreach (DayCycle.TrackEntry entry in track)
+            list.Add(CellTrack(entry));
+    }
+    return list;
+}
+
+/// One of the two frames `FindSkies` answers with. The name is what the
+/// dictionary key was and the rotation is what identifies it, because a row
+/// that names the wrong frame must not pass.
+static JsonNode CellSky(SkyData sky) =>
+    sky == null
+        ? null
+        : new JsonObject { ["name"] = sky.Name, ["sun_rotation"] = CellQuat(sky.sun_rotation) };
+
+/// One keyframe as `DayCycle.ToOSD` 327-336 writes it.
+static OSDMap CellKeyframe(float time, string name) => new OSDMap
+{
+    ["key_keyframe"] = time,
+    ["key_name"] = name,
+};
+
+/// One of the sample cell's three sky frames. Each has its own rotation and its
+/// own `cloud_scale`, so a row that names the wrong frame cannot pass, and none
+/// is the identity, so `Xrot` and `Slerp` both have work to do.
+static OSDMap CellSkyFrame(string name, float[] sun, float[] moon, float scale)
+{
+    OSDArray sunRotation = new();
+    foreach (float part in sun)
+        sunRotation.Add(part);
+    OSDArray moonRotation = new();
+    foreach (float part in moon)
+        moonRotation.Add(part);
+    return new OSDMap
+    {
+        ["type"] = "sky",
+        ["name"] = name,
+        ["cloud_scale"] = scale,
+        ["sun_rotation"] = sunRotation,
+        ["moon_rotation"] = moonRotation,
+    };
+}
+
+/// The sample cell, in the shape `ViewerEnvironment.FromOSD` reads. Three
+/// things in it are out of order on purpose, because each order is the row's:
+/// the sky-track keyframes (79's sort with `CompareTrackEntries`), the
+/// altitudes (`SortAltitudes` 370-388 reorders them and swaps the three
+/// sky-track lists beside each swap, so the slot a `FindTrack` answer comes
+/// from is not the slot the document named it by), and the empty middle slot
+/// (`FindTrack` 586-591 falls through it and keeps the last assignment).
+static OSDMap CellSampleMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.75f, "Dusk"));
+    sky0.Add(CellKeyframe(0.25f, "Dawn"));
+    sky0.Add(CellKeyframe(0.5f, "Noon"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.1f, "Dawn"));
+    slot0.Add(CellKeyframe(0.9f, "Dusk"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.4f, "Noon"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray { CellKeyframe(0f, "SampleWater") });
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(new OSDArray());
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["Dawn"] = CellSkyFrame(
+        "Dawn",
+        new[] { 0f, -0.3826834f, 0f, 0.9238795f },
+        new[] { 0f, 0.9238795f, 0f, 0.3826834f },
+        0.42f);
+    frames["Noon"] = CellSkyFrame("Noon", new[] { 0f, 0f, 0f, 1f }, new[] { 0.3826834f, 0f, 0f, 0.9238795f }, 1.25f);
+    frames["Dusk"] = CellSkyFrame(
+        "Dusk",
+        new[] { 0f, 0f, 0.7071068f, 0.7071068f },
+        new[] { 0f, 0.7071068f, 0f, -0.7071068f },
+        2.5f);
+    frames["SampleWater"] = new OSDMap { ["type"] = "water" };
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-sample";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 1;
+    map["env_version"] = 7;
+    map["track_altitudes"] = new OSDArray { 3300f, 1100f, 2200f };
+    return map;
+}
+
+static JsonObject CellObservations(ViewerEnvironment env)
+{
+    string text = ViewerEnvironment.ToOSDString(env);
+    if (string.IsNullOrEmpty(text))
+        throw new InvalidOperationException("the cell did not serialize");
+    ViewerEnvironment again = ViewerEnvironment.FromOSDString(text);
+    if (again == null)
+        throw new InvalidOperationException("the cell did not parse back");
+    string twice = ViewerEnvironment.ToOSDString(again);
+
+    JsonObject dump = new()
+    {
+        ["text"] = text,
+        ["round_trip_text"] = twice,
+        ["stable"] = twice == text,
+        ["version"] = env.version,
+        ["day_length"] = env.DayLength,
+        ["day_offset"] = env.DayOffset,
+        ["flags"] = env.Flags,
+        ["altitudes"] = new JsonArray
+        {
+            CellBits(env.Altitudes[0]),
+            CellBits(env.Altitudes[1]),
+            CellBits(env.Altitudes[2]),
+        },
+    };
+
+    // The five tracks as `ToOSD` 323-369 writes them: water, skyTrack0, then
+    // the three altitude slots. This is the shape and the order the Rust
+    // `to_osd` has to reproduce, and the times are the clamped ones, because
+    // 330-333, 343-346 and 360-363 each write `0f` for a negative keyframe.
+    OSDMap body = (OSDMap)env.ToOSD();
+    OSDMap cycle = (OSDMap)body["day_cycle"];
+    dump["cycle_name"] = cycle["name"].AsString();
+    JsonArray frameNames = new();
+    foreach (KeyValuePair<string, OSD> kvp in (OSDMap)cycle["frames"])
+        frameNames.Add(kvp.Key);
+    dump["frames"] = frameNames;
+    JsonArray trackList = new();
+    foreach (OSD entry in (OSDArray)cycle["tracks"])
+    {
+        JsonArray one = new();
+        foreach (OSD item in (OSDArray)entry)
+        {
+            OSDMap keyframe = (OSDMap)item;
+            one.Add(new JsonObject
+            {
+                ["time"] = CellBits((float)keyframe["key_keyframe"].AsReal()),
+                ["name"] = keyframe["key_name"].AsString(),
+            });
+        }
+        trackList.Add(one);
+    }
+    dump["tracks"] = trackList;
+
+    // The same five lists as the cell holds them, before `ToOSD` writes them.
+    // The two differ exactly where 330-333, 343-346 and 360-363 clamp a
+    // negative keyframe time to `0f`: the windlight case's water marker is
+    // `-1f` in the field (108 builds it) and `0f` in the text. Recording both
+    // keeps the clamp observable and lets a port's own fields be compared
+    // against the pin's rather than against its output.
+    // `Cycle` is private at ViewerEnvironment.cs 78 with no public accessor. The
+    // file's `Private` helper at 3518 is a static member of `DumpPart`, a data
+    // class, so this block reads the field itself rather than reach across it.
+    FieldInfo cycleField = typeof(ViewerEnvironment).GetField(
+        "Cycle", BindingFlags.Instance | BindingFlags.NonPublic);
+    if (cycleField == null)
+        throw new InvalidOperationException("ViewerEnvironment has no Cycle field");
+    DayCycle cellCycle = (DayCycle)cycleField.GetValue(env);
+    List<List<DayCycle.TrackEntry>> fields = new()
+    {
+        cellCycle.waterTrack,
+        cellCycle.skyTrack0,
+        cellCycle.skyTracks[0],
+        cellCycle.skyTracks[1],
+        cellCycle.skyTracks[2],
+    };
+    JsonArray fieldTrackList = new();
+    foreach (List<DayCycle.TrackEntry> track in fields)
+        fieldTrackList.Add(CellTrackList(track));
+    dump["field_tracks"] = fieldTrackList;
+
+    // Four altitudes and four day fractions. The fixed case's altitudes are
+    // 1100, 2200 and 3300. 500 is below the first and takes `skyTrack0` at
+    // 575-576; 1500 lands in the gap the sample's empty slot leaves, because
+    // 282 keeps `skyTracks[0]` null when the array it read is empty, so
+    // `FindTrack` answers null and 602 throws on it; 2500 reaches slot 1 and
+    // answers it; 5000 runs the walk at 586-591 off the end and answers the
+    // last slot. The windlight case leaves all three slots null, so 1500, 2500
+    // and 5000 all answer null there. -0.0f is the day fraction the row's
+    // "sign of a zero" clause is about: it reaches 664 as -1.5 and
+    // `Utils.Clamp` answers the minimum's `+0.0`. 1.5f is past the last
+    // keyframe, so 623-629 adds a whole day to the first frame's time.
+    float[] altitudes = { 500f, 1500f, 2500f, 5000f };
+    float[] dayfractions = { -0.0f, 0.25f, 0.75f, 1.5f };
+    JsonArray found = new();
+    JsonArray geometry = new();
+    foreach (float altitude in altitudes)
+    {
+        List<DayCycle.TrackEntry> track = env.FindTrack(altitude);
+        found.Add(new JsonObject
+        {
+            ["altitude"] = CellBits(altitude),
+            // `null` and empty are different answers: 602 reads `track.Count`
+            // on a null track and throws `NullReferenceException`, and 677-678
+            // refuses one before `getPositions` answers, while a port that
+            // models both as "no track" cannot tell them apart.
+            ["null"] = track == null,
+            ["track"] = CellTrackList(track),
+        });
+        foreach (float dayfrac in dayfractions)
+        {
+            JsonObject one = new()
+            {
+                ["altitude"] = CellBits(altitude),
+                ["dayfrac"] = CellBits(dayfrac),
+            };
+            // 602 indexes `track[0]` with no count check, so a null or empty
+            // track throws here. The outcome is recorded rather than assumed.
+            string outcome;
+            float skyfrac = dayfrac;
+            SkyData sky1 = null;
+            SkyData sky2 = null;
+            try
+            {
+                outcome =
+                    env.FindSkies(track, dayfrac, out skyfrac, out sky1, out sky2) ? "true" : "false";
+            }
+            catch (Exception error)
+            {
+                outcome = "threw:" + error.GetType().Name;
+            }
+            one["find_skies"] = outcome;
+            if (outcome is "true" or "false")
+            {
+                one["skyfrac"] = CellBits(skyfrac);
+                one["sky1"] = CellSky(sky1);
+                one["sky2"] = CellSky(sky2);
+            }
+            // 668-674 presets the four outs to `Vector3.Zero` and
+            // `Quaternion.Identity` and 677-678 refuses before touching them,
+            // so a refused row records those defaults rather than nothing.
+            bool positions = env.getPositions(
+                altitude,
+                dayfrac,
+                out Vector3 sundir,
+                out Vector3 moondir,
+                out Quaternion sunrot,
+                out Quaternion moonrot);
+            one["positions"] = positions;
+            one["sundir"] = CellVec3(sundir);
+            one["moondir"] = CellVec3(moondir);
+            one["sunrot"] = CellQuat(sunrot);
+            one["moonrot"] = CellQuat(moonrot);
+            // The four narrow forms answer the same values, and 700-785 is
+            // where a port can drop one of them.
+            one["sundir_narrow"] = env.getPositions_sundir(altitude, dayfrac, out Vector3 narrowSun);
+            one["narrow_sundir"] = CellVec3(narrowSun);
+            one["sunrot_narrow"] = env.getPositions_sunrot(altitude, dayfrac, out Quaternion narrowSunRot);
+            one["narrow_sunrot"] = CellQuat(narrowSunRot);
+            one["moondir_narrow"] = env.getPositions_moondir(altitude, dayfrac, out Vector3 narrowMoon);
+            one["narrow_moondir"] = CellVec3(narrowMoon);
+            one["moonrot_narrow"] = env.getPositions_moonrot(altitude, dayfrac, out Quaternion narrowMoonRot);
+            one["narrow_moonrot"] = CellQuat(narrowMoonRot);
+            geometry.Add(one);
+        }
+    }
+    dump["find_track"] = found;
+    dump["geometry"] = geometry;
+    return dump;
+}
+
+/// The cell's observations for one fixed environment and for the same cell
+/// through a legacy WindLight array. The array is the pin's own: `ToWLOSD`
+/// 123-129 writes it from the fixed cell and a fresh cell reads it at 111-121,
+/// so the recording carries no hand-built WindLight body.
+static void EnvironmentCell(string pin)
+{
+    ViewerEnvironment fixedCell = new();
+    fixedCell.FromOSD(CellSampleMap());
+    JsonObject sample = CellObservations(fixedCell);
+    sample["name"] = "fixed";
+    sample["input"] = OSDParser.SerializeLLSDNotationFull(CellSampleMap());
+
+    UUID message = new("22222222-2222-2222-2222-222222222222");
+    UUID region = new("11111111-1111-1111-1111-111111111111");
+    OSD array = fixedCell.ToWLOSD(message, region);
+    string arrayText = OSDParser.SerializeLLSDNotationFull(array);
+
+    ViewerEnvironment windlight = new();
+    windlight.FromWLOSD(array);
+    JsonObject legacy = CellObservations(windlight);
+    legacy["name"] = "windlight";
+    legacy["input"] = arrayText;
+    // `ToWLOSD` again, so a port that writes the array can be compared against
+    // the pin's, and the second write is the one a viewer is sent.
+    legacy["wlosd_text"] = OSDParser.SerializeLLSDNotationFull(windlight.ToWLOSD(message, region));
+
+    JsonObject dump = new()
+    {
+        ["pin"] = pin,
+        ["cases"] = new JsonArray { sample, legacy },
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    Console.Out.Write('\n');
+}
+
 
 static void WriteEnvironment(string pin, string region, string settings)
 {

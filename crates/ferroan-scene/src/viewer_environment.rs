@@ -83,21 +83,33 @@
 //! units; the scans here count `char`s, which differs only for astral
 //! characters inside a component.
 //!
-//! `SkyData.Name` and `WaterData.Name` exist in the C# but no observable step
-//! of the load path reads them (`ToOSD` writes the frames under their
-//! dictionary keys), so the fields are not modelled. The three `bool`/`string`
-//! fields the pin writes and never reads are in the same class and are not
-//! modelled either: `ViewerEnvironment.IsLegacy` (86, assigned at 366),
-//! `ViewerEnvironment.DayCycleName` (87, never assigned or read anywhere in the
-//! pinned tree) and `ViewerDaycycle.IsStaticDayCycle` (55, assigned at 114 from
-//! a sky track of exactly one keyframe at `-1f`). Nothing in the pinned tree
-//! reads any of the three and no serialized form carries them, so a port that
-//! modelled them would carry a field no observable step can reach. `docs/found/
-//! Q569b.md` records the scan.
+//! Three fields the pin writes and no observable step reads are not modelled:
+//! `ViewerEnvironment.IsLegacy` (86, assigned `false` at 366, read nowhere in
+//! the pinned tree), `ViewerEnvironment.DayCycleName` (87, never assigned or
+//! read anywhere) and `ViewerDaycycle.IsStaticDayCycle` (55, assigned at 114
+//! from a sky track of exactly one keyframe at `-1f`, read nowhere). No
+//! serialized form carries any of the three, so a port that modelled them would
+//! carry a field no observable step can reach. `docs/found/Q569b.md` records
+//! the scan.
+//!
+//! The two `Name` fields are a different case, and this file's earlier draft
+//! put them in the same class and was wrong: both are reachable and `docs/found/
+//! Q569b.md` records the correction. `SkyData.Name` (153, default `"DefaultSky"`)
+//! is written into the frame map by `ToWLOSD` 254, so `crate::sky::SkyData::name`
+//! exists to reproduce that byte; `ToOSD` 262 does not write it. `WaterData.Name`
+//! (`ViewerWater.cs` 49) is written by neither of its serializers but read by
+//! `ViewerEnvironment.FromLightShare` 259-260, which keys the water frames and
+//! the water track by it. Neither is read back out of a document: `FromWLOSD`
+//! 227 and `FromOSD` 451 take the sky name from their argument, which
+//! `ViewerDaycycle` supplies from the frame's own dictionary key.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_ENVIRONMENT_ALTITUDES, REGION_ENVIRONMENT_FRAME_ENTRIES,
+    REGION_ENVIRONMENT_TRACK_ENTRIES, hit, refuse,
+};
 use ferroan_llsd::{Llsd, Map, format_real, to_notation_full};
 use uuid::Uuid;
 
@@ -162,16 +174,25 @@ impl DayCycle {
 
     fn apply_osd(&mut self, map: &[(String, Osd)]) -> Modelled {
         if let Some(Osd::Map(frames)) = field(map, "frames") {
+            // Before the loop, so a document past the bound builds no frame
+            // struct at all. The count is the one the document carries, which
+            // is an upper bound on what the dictionary grows by: an entry with
+            // no `type`, or one whose type is neither `sky` nor `water`, is
+            // skipped and never stored.
+            if !admit_entries(frames.len(), REGION_ENVIRONMENT_FRAME_ENTRIES) {
+                return Err(Failed);
+            }
             // Pin10 assigns every entry into one of two `Dictionary`s
             // (`ViewerDaycycle.cs` 60-61, assigned at 210 and 216), so finding
             // a key's place is O(1) and a repeated key keeps the place its
             // first assignment gave it. Indexing the frames by key keeps that
             // shape. Rescanning the vector per entry instead made the parse
-            // quadratic in the frame count, and nothing on the parse side
-            // bounds that count: `region.environment-frames` is counted later,
-            // in `store_on_region`, the 4 MiB `oar.settings-bytes` member cap
-            // admits far more frames than that, and `llsd.parsed-bytes` only
-            // refuses past about 60,000. The two indices start empty because
+            // quadratic in the frame count. The count is bounded here, before
+            // the loop builds a frame struct for any of them, by
+            // `region.environment-frame-entries`; `region.environment-frames`
+            // is counted later, in `store_on_region`, at a far lower 2,048, and
+            // the row beside it in `docs/LIMITS.md` records why the parse does
+            // not refuse at that number. The two indices start empty because
             // the only caller replaces the cycle with a fresh one first
             // (`ViewerEnvironment::apply_osd`).
             let mut water_at: HashMap<&str, usize> = HashMap::new();
@@ -207,6 +228,9 @@ impl DayCycle {
             if let Some(Osd::Array(first)) = tracks.first()
                 && !first.is_empty()
             {
+                if !admit_entries(first.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                    return Err(Failed);
+                }
                 for element in first {
                     let Osd::Map(element) = element else {
                         return Err(Failed);
@@ -220,6 +244,9 @@ impl DayCycle {
             if let Some(Osd::Array(second)) = tracks.get(1)
                 && !second.is_empty()
             {
+                if !admit_entries(second.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                    return Err(Failed);
+                }
                 for element in second {
                     let Osd::Map(element) = element else {
                         return Err(Failed);
@@ -236,6 +263,11 @@ impl DayCycle {
                 };
                 if track.is_empty() {
                     continue;
+                }
+                // Before the `with_capacity`, which would allocate the whole
+                // track at the document's count.
+                if !admit_entries(track.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                    return Err(Failed);
                 }
                 let mut entries = Vec::with_capacity(track.len());
                 for element in track {
@@ -315,6 +347,13 @@ impl DayCycle {
     /// which is the crate's public entry.
     fn apply_wlosd(&mut self, array: &[Osd]) -> Result<(), FrameError> {
         if let Some(Osd::Array(sky_tracks)) = array.get(1) {
+            if !admit_entries(sky_tracks.len(), REGION_ENVIRONMENT_TRACK_ENTRIES) {
+                return Err(FrameError::TooManyEntries {
+                    what: "keyframes in the WindLight sky track",
+                    maximum: MAX_CELL_ENTRIES as u64,
+                    observed: sky_tracks.len() as u64,
+                });
+            }
             for setting in sky_tracks {
                 let Osd::Array(inner) = setting else {
                     continue;
@@ -333,6 +372,13 @@ impl DayCycle {
         }
         let mut sky_at: HashMap<&str, usize> = HashMap::new();
         if let Some(Osd::Map(frames)) = array.get(2) {
+            if !admit_entries(frames.len(), REGION_ENVIRONMENT_FRAME_ENTRIES) {
+                return Err(FrameError::TooManyEntries {
+                    what: "entries in the WindLight sky frames",
+                    maximum: MAX_CELL_ENTRIES as u64,
+                    observed: frames.len() as u64,
+                });
+            }
             for (key, value) in frames {
                 let mut sky = crate::sky::SkyData::default();
                 sky.from_wlosd(key, &osd_to_llsd(value))?;
@@ -353,6 +399,46 @@ impl DayCycle {
         });
         self.name = Some("WLDaycycle".to_owned());
         Ok(())
+    }
+
+    /// `DayCycle.ToWLOSD`, 117-137, writing slots 1 to 3 of the array its
+    /// caller built. Slot 0 is the caller's message-and-region map, and a slot
+    /// the pin leaves alone stays whatever the caller put there.
+    ///
+    /// The one case where the pin leaves a slot null is 130-135: a non-empty
+    /// `waterTrack` whose first entry names a frame the dictionary does not
+    /// hold falls out of the `if` without an `else`, so slot 3 keeps the
+    /// caller's null. This models that null as [`Llsd::Undef`], which is the
+    /// closest value [`Llsd`] has; what a C# null element serializes to is not
+    /// measured, and the Pin10 fixture's cell does not reach it — its water
+    /// track names the frame the dictionary holds, so slot 3 is written.
+    fn write_wlosd(&self, array: &mut [Llsd; 4]) {
+        let mut track = Vec::with_capacity(self.sky_track0.len());
+        for entry in &self.sky_track0 {
+            track.push(Llsd::Array(vec![
+                real(entry.time),
+                Llsd::String(entry.frame_name.clone()),
+            ]));
+        }
+        array[1] = Llsd::Array(track);
+
+        let mut frames = Map::new();
+        for (key, sky) in &self.sky_frames {
+            frames.insert(key.clone(), sky.to_wlosd());
+        }
+        array[2] = Llsd::Map(frames);
+
+        array[3] = match self.water_track.first().and_then(|entry| {
+            self.water_frames
+                .iter()
+                .find(|(key, _)| *key == entry.frame_name)
+                .map(|(_, water)| water.to_wlosd())
+        }) {
+            Some(water) => water,
+            // 136: an empty water track writes an empty map.
+            None if self.water_track.is_empty() => Llsd::Map(Map::new()),
+            None => Llsd::Undef,
+        };
     }
 }
 
@@ -456,6 +542,23 @@ impl ViewerEnvironment {
         self.cycle.apply_wlosd(array)
     }
 
+    /// `ViewerEnvironment.ToWLOSD`, 123-129: the legacy WindLight array, with
+    /// slot 0 the message and region map the caller supplies and slots 1 to 3
+    /// the day cycle's.
+    ///
+    /// `Cycle` is a private field of the C# class with no accessor, so this is
+    /// the only way a caller outside the class reads the cycle, and
+    /// `EnvironmentModule.cs` 703 is what sends it: `ToCapWLBytes` 494-511
+    /// serializes the result and caches it.
+    pub fn to_wlosd(&self, message: Uuid, region: Uuid) -> Llsd {
+        let mut header = Map::new();
+        header.insert("messageID".to_owned(), Llsd::Uuid(message));
+        header.insert("regionID".to_owned(), Llsd::Uuid(region));
+        let mut array = [Llsd::Map(header), Llsd::Undef, Llsd::Undef, Llsd::Undef];
+        self.cycle.write_wlosd(&mut array);
+        Llsd::Array(array.to_vec())
+    }
+
     fn apply_osd(&mut self, body: &Osd) -> Modelled {
         let Osd::Map(map) = body else {
             return Ok(());
@@ -478,7 +581,21 @@ impl ViewerEnvironment {
             None => self.version += 1,
         }
         if let Some(Osd::Array(items)) = field(map, "track_altitudes") {
-            for (index, item) in items.iter().take(3).enumerate() {
+            // 360 copies at most three, and this reads at most three with it.
+            // Past that the pin truncates silently, so the truncation is the
+            // only thing worth reporting and the answer stays the pin's.
+            if items.len() > MAX_TRACK_ALTITUDES {
+                hit(&Hit {
+                    id: REGION_ENVIRONMENT_ALTITUDES,
+                    kind: Kind::Hard,
+                    configured: MAX_TRACK_ALTITUDES as u64,
+                    observed: items.len() as u64,
+                    action: Action::Truncate,
+                    route: "region",
+                    agent_id: None,
+                });
+            }
+            for (index, item) in items.iter().take(MAX_TRACK_ALTITUDES).enumerate() {
                 self.altitudes[index] = as_real(item) as f32;
             }
             self.sort_altitudes();
@@ -558,6 +675,49 @@ pub(crate) const ANGLE_TOLERANCE: f32 = 1e-3;
 /// `1e-6` exactly is left alone and one float above it is divided, so the test
 /// is strict. See [`normalize3`] and [`normalize_quat`].
 pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
+
+/// The most keyframes one of the five track lists holds and the most entries
+/// one of the two frame dictionaries holds. Checked before the cell allocates,
+/// which is the only place the parse-side count is bounded:
+/// `region.environment-frames` (2,048) is counted in `store_on_region` on the
+/// finished cell, and the row at `docs/LIMITS.md` records why a parse-side
+/// refusal at *that* number would make Ferroan reject an archive the pin
+/// accepts.
+///
+/// 1,048,576 is above every byte-capped input the cell can receive, so no
+/// archive the pin accepts is refused here either. The largest is
+/// `region.environment-bytes` at 16,777,215, and the smallest element a
+/// notation document can carry inside it is `'a':{'type':'x'}` at 18 bytes with
+/// its separator, which is 932,067 of them; a keyframe is `'a':{'key_keyframe':r0}`
+/// at 30, which is 559,240. The other caps are smaller: `oar.settings-bytes` is
+/// 4 MiB, and `region.cap-body-bytes` is 8 MiB for the path a `Llsd` arrives on
+/// directly. `llsd.parsed-bytes` at 128 MiB is above this one, but no capped
+/// path feeds it a cell. What the bound does reach is a value with no byte count
+/// at all, which is the case a count bound exists for.
+pub(crate) const MAX_CELL_ENTRIES: usize = 1_048_576;
+
+/// The most `track_altitudes` entries the cell reads. `ViewerEnvironment.cs`
+/// 356-364 copies at most three (`for(int i = 0; i < alt.Count && i < 3; ++i)`)
+/// and `SortAltitudes` 370-388 sorts those three, so the count the cell
+/// allocates is fixed and no refusal is added for it: a document carrying more
+/// is read exactly as the pin reads it, and the truncation is reported.
+pub(crate) const MAX_TRACK_ALTITUDES: usize = 3;
+
+/// Admit one more keyframe into a track list or one more entry into a frame
+/// dictionary, before the cell allocates it. `false` is the refusal, reported.
+fn admit_entries(held: usize, id: &'static str) -> bool {
+    if held < MAX_CELL_ENTRIES {
+        return true;
+    }
+    refuse(
+        id,
+        Kind::Hard,
+        MAX_CELL_ENTRIES as u64,
+        held as u64,
+        "region",
+    );
+    false
+}
 
 /// The `NaN` bits `MathF.Asin` answers outside its domain.
 pub(crate) const NET_ASIN_NAN: f32 = f32::from_bits(0x7fc0_0000);
@@ -888,9 +1048,13 @@ impl ViewerEnvironment {
     /// by the difference and clamps through [`clamp`], which is where a negative
     /// day fraction becomes a `+0.0`.
     ///
-    /// An empty track answers `None`. The pin indexes `track[0]` at 604 without
-    /// a count check, so it throws; every caller it has (677, 705, 727, 750,
-    /// 770) refuses an empty track first, so the throw is unreachable from them.
+    /// An empty track answers `None`. The pin reads `track.Count` at 602 and
+    /// then `track[0]` on the same line with no guard, so an empty track throws
+    /// `ArgumentOutOfRangeException` there and a null one throws
+    /// `NullReferenceException` on the property read. Every caller it has
+    /// refuses both first — 677, 705, 727, 748 and 770 each test
+    /// `track is null || track.Count == 0` — so neither throw is reachable from
+    /// them, and the recording's throws are all the null case.
     pub fn find_skies(&self, track: &[TrackEntry], dayfrac: f32) -> Option<Skies<'_>> {
         let first_entry = track.first()?;
         if track.len() == 1 || first_entry.time < 0.0 {
@@ -1186,9 +1350,10 @@ fn real(value: f32) -> Llsd {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameError, HashMap, LERP_DOT_MIN, TrackEntry, ViewerEnvironment, approx_equal, as_string,
-        clamp, compare_times, convert_to_angles, dotnet_asin, normalize_quat, normalize3,
-        parse_uuid_ignoring_tail, slerp, x_rot,
+        DayCycle, FrameError, HashMap, LERP_DOT_MIN, MAX_CELL_ENTRIES, Osd, TrackEntry,
+        ViewerEnvironment, admit_entries, approx_equal, as_string, clamp, compare_times,
+        convert_to_angles, dotnet_asin, normalize_quat, normalize3, parse_uuid_ignoring_tail,
+        slerp, x_rot,
     };
     use ferroan_llsd::{Llsd, Map};
 
@@ -2249,5 +2414,720 @@ mod tests {
         assert!(environment.cycle.sky_track0.is_empty());
         assert_eq!(environment.cycle.name, None);
         assert!(environment.cycle.water_frames.is_empty());
+    }
+    /// One element past the bound the cell's counts are checked against.
+    ///
+    /// The bound is 1,048,576 because every byte-capped input the cell can
+    /// receive stays under it, so a test at the real value has to build the
+    /// value the bound exists for: a document with no byte count at all. The
+    /// elements are the cheapest there is, because the check reads the count
+    /// and not what the count is counting.
+    fn past_the_bound() -> usize {
+        MAX_CELL_ENTRIES + 1
+    }
+
+    fn over_long_list() -> Vec<Osd> {
+        (0..past_the_bound()).map(|_| Osd::Undef).collect()
+    }
+
+    fn over_long_frames() -> Vec<(String, Osd)> {
+        (0..past_the_bound())
+            .map(|_| (String::new(), Osd::Undef))
+            .collect()
+    }
+
+    /// A `tracks` document whose element `hot` holds the over-long list. Slot 0
+    /// is the water track, slot 1 `skyTrack0` and slots 2 to 4 the three
+    /// altitude lists.
+    fn tracks_document(hot: usize) -> Vec<(String, Osd)> {
+        let mut slots: Vec<Osd> = (0..5).map(|_| Osd::Array(Vec::new())).collect();
+        slots[hot] = Osd::Array(over_long_list());
+        vec![("tracks".to_owned(), Osd::Array(slots))]
+    }
+
+    #[test]
+    fn the_count_bound_admits_one_below_and_refuses_at_it() {
+        let _limits = crate::parcels::limits_lock();
+        let hits = |id: &str| crate::parcels::limit_hits(id, "refuse");
+        let before = hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES);
+        assert!(
+            admit_entries(
+                MAX_CELL_ENTRIES - 1,
+                ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES
+            ),
+            "one below the bound is admitted"
+        );
+        assert_eq!(
+            hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES),
+            before,
+            "one below the bound must not report"
+        );
+        assert!(
+            !admit_entries(
+                MAX_CELL_ENTRIES,
+                ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES
+            ),
+            "the bound itself is refused"
+        );
+        assert_eq!(
+            hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES) - before,
+            1,
+            "the refusal reports the id"
+        );
+    }
+
+    #[test]
+    fn each_of_the_five_track_lists_is_refused_past_the_bound() {
+        let _limits = crate::parcels::limits_lock();
+        for hot in 0..5 {
+            let before = crate::parcels::limit_hits(
+                ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES,
+                "refuse",
+            );
+            let mut cycle = DayCycle::new();
+            assert!(
+                cycle.apply_osd(&tracks_document(hot)).is_err(),
+                "the list at slot {hot} is past the bound"
+            );
+            // Nothing was pushed, and for slots 2 to 4 nothing was allocated:
+            // the check is before the loop and before the `with_capacity` that
+            // would have taken the document's count.
+            assert!(
+                cycle.water_track.is_empty(),
+                "slot {hot} pushed no water keyframe"
+            );
+            assert!(
+                cycle.sky_track0.is_empty(),
+                "slot {hot} pushed no sky keyframe"
+            );
+            assert!(
+                cycle.sky_tracks.iter().all(Option::is_none),
+                "slot {hot} allocated no altitude list"
+            );
+            assert_eq!(
+                crate::parcels::limit_hits(
+                    ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES,
+                    "refuse"
+                ) - before,
+                1,
+                "the list at slot {hot} reports the id once"
+            );
+        }
+    }
+
+    #[test]
+    fn the_windlight_track_and_frames_are_refused_past_the_bound() {
+        let _limits = crate::parcels::limits_lock();
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse");
+        let mut cycle = DayCycle::new();
+        let array = vec![
+            Osd::Undef,
+            Osd::Array(over_long_list()),
+            Osd::Map(Vec::new()),
+            Osd::Map(Vec::new()),
+        ];
+        let error = cycle
+            .apply_wlosd(&array)
+            .expect_err("slot 1 is past the bound");
+        assert!(
+            matches!(
+                error,
+                FrameError::TooManyEntries {
+                    observed,
+                    maximum,
+                    ..
+                } if observed == MAX_CELL_ENTRIES as u64 + 1 && maximum == MAX_CELL_ENTRIES as u64
+            ),
+            "{error:?}"
+        );
+        assert!(cycle.sky_track0.is_empty(), "slot 1 pushed no keyframe");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_TRACK_ENTRIES, "refuse")
+                - before,
+            1,
+            "slot 1 reports the id once"
+        );
+
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse");
+        let mut cycle = DayCycle::new();
+        let array = vec![
+            Osd::Undef,
+            Osd::Array(Vec::new()),
+            Osd::Map(over_long_frames()),
+            Osd::Map(Vec::new()),
+        ];
+        let error = cycle
+            .apply_wlosd(&array)
+            .expect_err("slot 2 is past the bound");
+        assert!(
+            matches!(error, FrameError::TooManyEntries { .. }),
+            "{error:?}"
+        );
+        assert!(cycle.sky_frames.is_empty(), "slot 2 built no frame");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse")
+                - before,
+            1,
+            "slot 2 reports the id once"
+        );
+    }
+
+    #[test]
+    fn the_frame_dictionary_is_refused_past_the_bound_before_a_frame_is_built() {
+        let _limits = crate::parcels::limits_lock();
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse");
+        let mut cycle = DayCycle::new();
+        let document = vec![("frames".to_owned(), Osd::Map(over_long_frames()))];
+        assert!(
+            cycle.apply_osd(&document).is_err(),
+            "the frames dictionary is past the bound"
+        );
+        // The check is before the loop, so no `SkyData` or `WaterData` was
+        // built for any of the 1,048,577 entries.
+        assert!(cycle.sky_frames.is_empty(), "no sky frame was built");
+        assert!(cycle.water_frames.is_empty(), "no water frame was built");
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_FRAME_ENTRIES, "refuse")
+                - before,
+            1,
+            "the frames dictionary reports the id once"
+        );
+    }
+
+    #[test]
+    fn a_fourth_altitude_is_read_as_the_pin_reads_it_and_reports() {
+        let _limits = crate::parcels::limits_lock();
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_ALTITUDES, "truncate");
+        let mut environment = ViewerEnvironment::new();
+        let body = Osd::Map(vec![(
+            "track_altitudes".to_owned(),
+            Osd::Array(vec![
+                Osd::Real(3300.0),
+                Osd::Real(1100.0),
+                Osd::Real(2200.0),
+                Osd::Real(4400.0),
+            ]),
+        )]);
+        environment.apply_osd(&body).expect("the document reads");
+        // 356-364 copies three and 370-388 sorts them, so the fourth is
+        // dropped and the answer is the pin's. Only the report is new.
+        assert_eq!(
+            environment.altitudes,
+            [1100.0, 2200.0, 3300.0],
+            "the fourth altitude is dropped and the three sorted"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_ALTITUDES, "truncate")
+                - before,
+            1,
+            "the truncation reports the id once"
+        );
+        // Three is the bound, so a document that carries exactly three does
+        // not report.
+        let before =
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_ALTITUDES, "truncate");
+        let mut environment = ViewerEnvironment::new();
+        let body = Osd::Map(vec![(
+            "track_altitudes".to_owned(),
+            Osd::Array(vec![
+                Osd::Real(3300.0),
+                Osd::Real(1100.0),
+                Osd::Real(2200.0),
+            ]),
+        )]);
+        environment.apply_osd(&body).expect("the document reads");
+        assert_eq!(
+            environment.altitudes,
+            [1100.0, 2200.0, 3300.0],
+            "three altitudes read the same"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_ENVIRONMENT_ALTITUDES, "truncate"),
+            before,
+            "three altitudes do not report"
+        );
+    }
+    /// The Pin10 recording of the cell's own observations, written by
+    /// `cargo xtask regionstore environment-cell` from
+    /// `tools/regionstore-oracle/Program.cs`'s `EnvironmentCell`.
+    ///
+    /// A second fixture beside `fixtures/regionstore/environment-apply.json`,
+    /// which stays at Pin9 because `stored_environment_matches_the_pin9_apply_fixture`
+    /// in `environment.rs` asserts that pin and a Pin10 regeneration would fail
+    /// the DONE tests in that file. The row records that disposition and asks
+    /// the manager only whether the Pin9 file eventually moves.
+    fn cell_fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/environment-cell.json");
+        let text = std::fs::read_to_string(&path).expect("the fixture reads");
+        serde_json::from_str(&text).expect("the fixture parses")
+    }
+
+    /// One recorded float as eight hex digits, the form the oracle writes.
+    fn bits(value: f32) -> String {
+        format!("{:08x}", value.to_bits())
+    }
+
+    /// A recorded float's bits, or a panic naming the field.
+    fn recorded(value: &serde_json::Value, what: &str) -> u32 {
+        let text = value
+            .as_str()
+            .unwrap_or_else(|| panic!("{what} is not a string"));
+        u32::from_str_radix(text, 16).unwrap_or_else(|error| panic!("{what} is not hex: {error}"))
+    }
+
+    /// A run of floats as its bits, in the order the oracle writes them.
+    fn bits_run<const N: usize>(values: [f32; N]) -> Vec<u32> {
+        values.iter().map(|part| part.to_bits()).collect()
+    }
+
+    /// A recorded run of floats as bits.
+    fn recorded_run(value: &serde_json::Value, what: &str) -> Vec<u32> {
+        value
+            .as_array()
+            .unwrap_or_else(|| panic!("{what} is not an array"))
+            .iter()
+            .enumerate()
+            .map(|(index, one)| recorded(one, &format!("{what}[{index}]")))
+            .collect()
+    }
+
+    /// A recorded `[f32; 3]`, the two direction forms `getPositions` returns.
+    fn recorded_vec3(value: &serde_json::Value, what: &str) -> [f32; 3] {
+        let parts = recorded_run(value, what);
+        assert_eq!(parts.len(), 3, "{what} holds three floats");
+        [
+            f32::from_bits(parts[0]),
+            f32::from_bits(parts[1]),
+            f32::from_bits(parts[2]),
+        ]
+    }
+
+    /// A recorded `[f32; 4]`, the two rotation forms `getPositions` returns.
+    fn recorded_vec4(value: &serde_json::Value, what: &str) -> [f32; 4] {
+        let parts = recorded_run(value, what);
+        assert_eq!(parts.len(), 4, "{what} holds four floats");
+        [
+            f32::from_bits(parts[0]),
+            f32::from_bits(parts[1]),
+            f32::from_bits(parts[2]),
+            f32::from_bits(parts[3]),
+        ]
+    }
+
+    /// The five track lists in `ToOSD`'s order: water, skyTrack0, then the
+    /// three altitude slots. `DayCycle` holds the slots as `Option`s, so a slot
+    /// the pin left null reads as an empty list here and the oracle's
+    /// `CellTrackList` records it the same way; the `find_track` rows' `null`
+    /// flag is what tells a null slot from an empty one.
+    fn five_tracks(cycle: &DayCycle) -> [Vec<TrackEntry>; 5] {
+        [
+            cycle.water_track.clone(),
+            cycle.sky_track0.clone(),
+            cycle.sky_tracks[0].clone().unwrap_or_default(),
+            cycle.sky_tracks[1].clone().unwrap_or_default(),
+            cycle.sky_tracks[2].clone().unwrap_or_default(),
+        ]
+    }
+
+    /// One recorded run of five tracks against the five a cell holds.
+    fn assert_tracks(want: &[serde_json::Value], held: &[Vec<TrackEntry>], name: &str, what: &str) {
+        assert_eq!(want.len(), 5, "{name} {what}: five tracks");
+        for (index, one) in want.iter().enumerate() {
+            let want = one
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} {what}: track {index}"));
+            let held = &held[index];
+            assert_eq!(held.len(), want.len(), "{name} {what}: track {index}");
+            for (entry, keyframe) in held.iter().zip(want) {
+                assert_eq!(
+                    bits(entry.time),
+                    recorded_str(&keyframe["time"], "a keyframe time"),
+                    "{name} {what}: track {index} time"
+                );
+                assert_eq!(
+                    entry.frame_name,
+                    recorded_str(&keyframe["name"], "a keyframe name"),
+                    "{name} {what}: track {index} name"
+                );
+            }
+        }
+    }
+
+    fn recorded_str<'a>(value: &'a serde_json::Value, what: &str) -> &'a str {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("{what} is not a string"))
+    }
+
+    /// Build the cell the recording describes. The `fixed` case goes through
+    /// `FromOSDString`, which is the shape a stored cell arrives in; the
+    /// `windlight` case goes through `FromWLOSD`, which is the only way a cell
+    /// carries a legacy array's shape.
+    fn fixture_cell(case: &serde_json::Value) -> ViewerEnvironment {
+        let name = recorded_str(&case["name"], "the case name");
+        let input = recorded_str(&case["input"], "the recorded input");
+        if name == "windlight" {
+            let body =
+                ferroan_llsd::from_notation(input.as_bytes()).expect("the recorded array parses");
+            let mut environment = ViewerEnvironment::new();
+            environment
+                .from_wlosd(&body)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            environment
+        } else {
+            ViewerEnvironment::from_osd_string(input)
+                .unwrap_or_else(|| panic!("{name}: the recorded document parses"))
+        }
+    }
+
+    #[test]
+    fn the_cell_is_the_bytes_the_pin_wrote() {
+        let dump = cell_fixture();
+        let pin = recorded_str(&dump["pin"], "the fixture pin");
+        assert!(pin.starts_with("7dbaf74dd6"), "the fixture is at {pin}");
+        let cases = dump["cases"].as_array().expect("two cases");
+        assert_eq!(cases.len(), 2);
+
+        for case in cases {
+            let name = recorded_str(&case["name"], "the case name");
+            let environment = fixture_cell(case);
+            let want = recorded_str(&case["text"], "the recorded text");
+
+            // The acceptance clause, first half: `ToOSDString` of the cell is
+            // byte-identical to the pin's, for a fixed environment and for a
+            // WindLight array alike.
+            let text = environment.to_osd_string();
+            assert_eq!(text, want, "{name}: ToOSDString");
+
+            // Then `FromOSDString` and `ToOSDString` again. The recording says
+            // the two texts differ for both cases, and the reason is the pin's:
+            // `ViewerSky.cs` 335 reads the second element of `absorption_config`
+            // into `abscoef_a` again, so a cell carrying sky frames is not a
+            // fixed point of its own text form. The test asserts the recorded
+            // answer, not a stability the pin does not have.
+            let back = ViewerEnvironment::from_osd_string(&text)
+                .unwrap_or_else(|| panic!("{name}: the recorded text parses back"));
+            let twice = back.to_osd_string();
+            assert_eq!(
+                twice,
+                recorded_str(&case["round_trip_text"], "the round trip"),
+                "{name}: FromOSDString then ToOSDString"
+            );
+            assert_eq!(
+                case["stable"].as_bool(),
+                Some(twice == text),
+                "{name}: the stability flag"
+            );
+            assert!(!case["stable"].as_bool().expect("a flag"), "{name}");
+
+            // The scalars, which `FromWLOSD` leaves at the fresh defaults and
+            // `FromOSD` reads from the document.
+            assert_eq!(
+                environment.version,
+                case["version"].as_i64().expect("version") as i32
+            );
+            assert_eq!(
+                environment.day_length,
+                case["day_length"].as_i64().expect("day_length") as i32
+            );
+            assert_eq!(
+                environment.day_offset,
+                case["day_offset"].as_i64().expect("day_offset") as i32
+            );
+            assert_eq!(
+                environment.flags,
+                case["flags"].as_i64().expect("flags") as i32
+            );
+            assert_eq!(
+                bits_run(environment.altitudes),
+                recorded_run(&case["altitudes"], "the altitudes"),
+                "{name}: the altitudes, sorted by SortAltitudes"
+            );
+            assert_eq!(
+                environment.cycle.name.as_deref(),
+                Some(recorded_str(&case["cycle_name"], "the cycle name")),
+                "{name}: the cycle name"
+            );
+            let frames: Vec<&str> = case["frames"]
+                .as_array()
+                .expect("the frame names")
+                .iter()
+                .map(|one| recorded_str(one, "a frame name"))
+                .collect();
+            let held: Vec<&str> = environment
+                .cycle
+                .water_frames
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .chain(
+                    environment
+                        .cycle
+                        .sky_frames
+                        .iter()
+                        .map(|(key, _)| key.as_str()),
+                )
+                .collect();
+            assert_eq!(held, frames, "{name}: the frames, water first then sky");
+
+            // The five tracks the cell holds, in the order `ToOSD` writes them
+            // and in the order `CompareTrackEntries` left each one. The two
+            // recorded lists differ exactly where 330-333, 343-346 and 360-363
+            // write `0f` for a keyframe time below zero: the windlight case's
+            // water marker is `-1f` in the field, because 108 builds it that
+            // way, and `0f` once the cell has been through its own text form.
+            // Comparing both lists is what makes that clamp observable rather
+            // than assumed.
+            assert_tracks(
+                case["field_tracks"].as_array().expect("the field tracks"),
+                &five_tracks(&environment.cycle),
+                name,
+                "the cell's fields",
+            );
+            assert_tracks(
+                case["tracks"].as_array().expect("the written tracks"),
+                &five_tracks(&back.cycle),
+                name,
+                "FromOSDString of ToOSDString",
+            );
+        }
+    }
+
+    #[test]
+    fn find_track_answers_the_track_the_pin_answers() {
+        let dump = cell_fixture();
+        for case in dump["cases"].as_array().expect("two cases") {
+            let name = recorded_str(&case["name"], "the case name");
+            let environment = fixture_cell(case);
+            let want = case["find_track"].as_array().expect("the find_track rows");
+            assert!(!want.is_empty(), "{name}: the recording holds rows");
+            for row in want {
+                let altitude = f32::from_bits(recorded(&row["altitude"], "an altitude"));
+                let got = environment.find_track(altitude);
+                // `null` and empty are different answers: 677-678 refuses a
+                // null track and `FindSkies` 602 dereferences an empty one, so
+                // a port that folds the two cannot tell them apart.
+                assert_eq!(
+                    got.is_some(),
+                    !row["null"].as_bool().expect("the null flag"),
+                    "{name} at {altitude}: FindTrack"
+                );
+                let got = got.unwrap_or(&[]);
+                let want_track = row["track"].as_array().expect("the track");
+                assert_eq!(
+                    got.len(),
+                    want_track.len(),
+                    "{name} at {altitude}: the count"
+                );
+                for (entry, one) in got.iter().zip(want_track) {
+                    assert_eq!(
+                        bits(entry.time),
+                        recorded_str(&one["time"], "a keyframe time"),
+                        "{name} at {altitude}: the time"
+                    );
+                    assert_eq!(
+                        entry.frame_name,
+                        recorded_str(&one["name"], "a keyframe name"),
+                        "{name} at {altitude}: the name"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sun_and_moon_are_the_pins_bit_for_bit() {
+        let dump = cell_fixture();
+        let mut rows = 0;
+        let mut refused = 0;
+        let mut thrown = 0;
+        for case in dump["cases"].as_array().expect("two cases") {
+            let name = recorded_str(&case["name"], "the case name");
+            let environment = fixture_cell(case);
+            let want = case["geometry"].as_array().expect("the geometry rows");
+            assert!(!want.is_empty(), "{name}: the recording holds rows");
+            for row in want {
+                let altitude = f32::from_bits(recorded(&row["altitude"], "an altitude"));
+                let dayfrac = f32::from_bits(recorded(&row["dayfrac"], "a day fraction"));
+                rows += 1;
+
+                // `FindSkies` 602 indexes `track[0]` with no count check, so a
+                // null or empty track throws there. The recording names the
+                // exception and the port answers `None`.
+                let track = environment.find_track(altitude);
+                let outcome = recorded_str(&row["find_skies"], "the FindSkies outcome");
+                let skies = track.and_then(|entries| environment.find_skies(entries, dayfrac));
+                match outcome {
+                    "threw:NullReferenceException" => {
+                        thrown += 1;
+                        assert!(
+                            track.is_none() || track.is_some_and(<[TrackEntry]>::is_empty),
+                            "{name} at {altitude}, {dayfrac}: the pin threw on a track the port holds"
+                        );
+                        assert!(skies.is_none(), "{name}: a refused FindSkies answers None");
+                    }
+                    "true" => {
+                        let skies = skies.unwrap_or_else(|| {
+                            panic!("{name} at {altitude}, {dayfrac}: FindSkies answered")
+                        });
+                        assert_eq!(
+                            skies.skyfrac.to_bits(),
+                            recorded(&row["skyfrac"], "skyfrac"),
+                            "{name} at {altitude}, {dayfrac}: skyfrac"
+                        );
+                        assert_eq!(
+                            skies.sky1.name,
+                            recorded_str(&row["sky1"]["name"], "sky1"),
+                            "{name}: sky1"
+                        );
+                        assert_eq!(
+                            bits_run(skies.sky1.sun_rotation),
+                            recorded_run(&row["sky1"]["sun_rotation"], "sky1 sun_rotation"),
+                            "{name}: sky1 sun_rotation"
+                        );
+                        match row["sky2"].is_null() {
+                            true => assert!(skies.sky2.is_none(), "{name}: sky2 is absent"),
+                            false => {
+                                let sky2 = skies
+                                    .sky2
+                                    .unwrap_or_else(|| panic!("{name}: sky2 is present"));
+                                assert_eq!(
+                                    sky2.name,
+                                    recorded_str(&row["sky2"]["name"], "sky2"),
+                                    "{name}: sky2"
+                                );
+                            }
+                        }
+                    }
+                    other => panic!("{name}: unrecorded FindSkies outcome {other}"),
+                }
+
+                // `getPositions` 668-674 presets the four outs and 677-678
+                // refuses before touching them, so a refused row records
+                // `Vector3.Zero` and `Quaternion.Identity` rather than nothing.
+                let positions = environment.get_positions(altitude, dayfrac);
+                let answered = row["positions"].as_bool().expect("positions");
+                assert_eq!(
+                    positions.is_some(),
+                    answered,
+                    "{name} at {altitude}, {dayfrac}"
+                );
+                if !answered {
+                    refused += 1;
+                    for key in ["sundir", "moondir"] {
+                        assert!(
+                            recorded_run(&row[key], key).iter().all(|part| *part == 0),
+                            "{name}: the refused {key} is Vector3.Zero"
+                        );
+                    }
+                    for key in ["sunrot", "moonrot"] {
+                        assert_eq!(
+                            recorded_run(&row[key], key),
+                            vec![0, 0, 0, 0x3f80_0000],
+                            "{name}: the refused {key} is Quaternion.Identity"
+                        );
+                    }
+                    continue;
+                }
+                let positions = positions.expect("the row answered");
+                for (key, got) in [
+                    ("sundir", positions.sun_dir),
+                    ("moondir", positions.moon_dir),
+                ] {
+                    assert_eq!(
+                        bits_run(got),
+                        recorded_run(&row[key], key),
+                        "{name} at {altitude}, {dayfrac}: {key}"
+                    );
+                }
+                for (key, got) in [
+                    ("sunrot", positions.sun_rot),
+                    ("moonrot", positions.moon_rot),
+                ] {
+                    assert_eq!(
+                        bits_run(got),
+                        recorded_run(&row[key], key),
+                        "{name} at {altitude}, {dayfrac}: {key}"
+                    );
+                }
+                // The four narrow forms answer the same four values, and
+                // 700-785 is where a port can drop one of them.
+                assert_eq!(
+                    environment.get_positions_sundir(altitude, dayfrac),
+                    Some(positions.sun_dir)
+                );
+                assert_eq!(
+                    environment.get_positions_sunrot(altitude, dayfrac),
+                    Some(positions.sun_rot)
+                );
+                assert_eq!(
+                    environment.get_positions_moondir(altitude, dayfrac),
+                    Some(positions.moon_dir)
+                );
+                assert_eq!(
+                    environment.get_positions_moonrot(altitude, dayfrac),
+                    Some(positions.moon_rot)
+                );
+                for (key, got, want) in [
+                    (
+                        "narrow_sundir",
+                        environment.get_positions_sundir(altitude, dayfrac),
+                        recorded_vec3(&row["narrow_sundir"], "narrow_sundir"),
+                    ),
+                    (
+                        "narrow_moondir",
+                        environment.get_positions_moondir(altitude, dayfrac),
+                        recorded_vec3(&row["narrow_moondir"], "narrow_moondir"),
+                    ),
+                ] {
+                    assert_eq!(got, Some(want), "{name} at {altitude}, {dayfrac}: {key}");
+                }
+                for (key, got, want) in [
+                    (
+                        "narrow_sunrot",
+                        environment.get_positions_sunrot(altitude, dayfrac),
+                        recorded_vec4(&row["narrow_sunrot"], "narrow_sunrot"),
+                    ),
+                    (
+                        "narrow_moonrot",
+                        environment.get_positions_moonrot(altitude, dayfrac),
+                        recorded_vec4(&row["narrow_moonrot"], "narrow_moonrot"),
+                    ),
+                ] {
+                    assert_eq!(got, Some(want), "{name} at {altitude}, {dayfrac}: {key}");
+                }
+            }
+        }
+        // The row asks for four day fractions and three altitudes, and the
+        // recording holds every combination of the four it sweeps.
+        assert!(rows >= 24, "only {rows} geometry rows recorded");
+        assert!(refused > 0, "no refused row recorded");
+        assert!(thrown > 0, "no FindSkies throw recorded");
+    }
+
+    #[test]
+    fn the_windlight_array_round_trips_through_to_wlosd() {
+        let dump = cell_fixture();
+        let case = dump["cases"]
+            .as_array()
+            .expect("two cases")
+            .iter()
+            .find(|one| one["name"].as_str() == Some("windlight"))
+            .expect("the windlight case");
+        let environment = fixture_cell(case);
+        let message =
+            uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").expect("a uuid");
+        let region = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("a uuid");
+        // `ToCapWLBytes` 494-511 serializes this and caches it, so the bytes
+        // are what a viewer is sent.
+        assert_eq!(
+            ferroan_llsd::to_notation_full(&environment.to_wlosd(message, region)),
+            recorded_str(&case["wlosd_text"], "the recorded array"),
+            "the WindLight array"
+        );
     }
 }

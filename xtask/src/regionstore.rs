@@ -35,6 +35,7 @@ const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root
 const REGION: &str = "11111111-1111-1111-1111-111111111111";
 const SCALE_FIXTURE: &str = "fixtures/prim-scale/pin8-scales.txt";
 const INERTIA_FIXTURE: &str = "fixtures/regionstore/inertia.json";
+const ENVIRONMENT_CELL_FIXTURE: &str = "fixtures/regionstore/environment-cell.json";
 struct RegionstoreRun {
     mysql_name: String,
     mysql_port: u16,
@@ -323,6 +324,58 @@ pub fn environment_apply() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: wrote {}", path.display());
+    ExitCode::SUCCESS
+}
+
+/// Record the cell's own observations at the pin (Q569b / P5.80b): the stored
+/// text and its round trip, the five tracks in `CompareTrackEntries` order,
+/// `FindTrack` and `FindSkies` at three altitudes and four day fractions, and
+/// the sun and moon direction and rotation at each, every float as raw bits.
+///
+/// A second fixture beside `environment-apply.json`, which stays at Pin9: that
+/// file's pin is asserted inside `stored_environment_matches_the_pin9_apply_fixture`
+/// in `crates/ferroan-scene/src/environment.rs`, so regenerating it would fail
+/// the DONE tests in that file. The row records the disposition in
+/// `docs/found/Q569.md` and asks the manager only whether the Pin9 file
+/// eventually moves.
+pub fn environment_cell(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let text = match oracle_stdout(&dll, &["environment-cell", &pin]) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(ENVIRONMENT_CELL_FIXTURE);
+    if writing {
+        if let Err(error) = fs::write(&path, &text) {
+            eprintln!("{LABEL}: could not write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+        println!("{LABEL}: wrote {ENVIRONMENT_CELL_FIXTURE}");
+        return ExitCode::SUCCESS;
+    }
+    let committed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if committed != text.as_bytes() {
+        eprintln!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} differs from the pin");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: {ENVIRONMENT_CELL_FIXTURE} matches the pin");
     ExitCode::SUCCESS
 }
 

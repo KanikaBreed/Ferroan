@@ -87,6 +87,14 @@
 //! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
 //! the pin's `Vector3 * Quaternion` operator against the matrix-form
 //! transcription `crates/ferroan-scene/src/obb.rs` ports.
+//! `regionstore environment-cell` writes the environment cell fixture: the
+//! stored text of one fixed environment and of one WindLight array, the five
+//! tracks as the cell holds them and as `ToOSD` writes them, `FindTrack` and
+//! `FindSkies` at four altitudes and four day fractions, and the sun and moon
+//! direction and rotation at each, and `regionstore environment-cell-verify`
+//! checks it. `crates/ferroan-scene/src/viewer_environment.rs` reads the same
+//! fixture, so `cargo xtask check` compares the port against it without the
+//! .NET SDK; the verify task is the one that re-runs the pin.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -322,6 +330,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
        cargo xtask regionstore environment
+       cargo xtask regionstore environment-cell
+       cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
        cargo xtask regionstore serialize
@@ -676,6 +686,8 @@ fn main() -> ExitCode {
         ["regionstore", "parcels"] => regionstore::parcels(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
+        ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
+        ["regionstore", "environment-cell-verify"] => regionstore::environment_cell(false),
         ["regionstore", "coalesced"] => regionstore::coalesced(),
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),

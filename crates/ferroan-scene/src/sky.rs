@@ -126,6 +126,17 @@ pub enum FrameError {
     /// than reading a default.
     #[error("a WindLight sky track entry holds fewer than two elements")]
     ShortTrackEntry,
+    /// A count the cell refuses to grow past its maximum, reported through
+    /// `ferroan_diag` under `region.environment-track-entries` for a track list
+    /// and `region.environment-frame-entries` for a frame dictionary. The pin
+    /// has no cap on either; the bound is above every byte-capped input the cell
+    /// can receive, so it refuses nothing an archive the pin accepts carries.
+    #[error("the day cycle holds {observed} {what}, past the bound of {maximum}")]
+    TooManyEntries {
+        what: &'static str,
+        maximum: u64,
+        observed: u64,
+    },
 }
 
 /// `SkyData.AbsCoefData`, `ViewerSky.cs` 35-73.
