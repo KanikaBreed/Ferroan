@@ -1488,7 +1488,13 @@ mod tests {
         let root_id = scene.groups[0].parts[0].local_id;
         let child_id = scene.groups[0].parts[1].local_id;
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
-        let point = 0x12u8.rotate_right(4);
+        // The pin's nibble swap written out as the byte it produces, not as the
+        // swap recomputed: `LLClientView.cs` 7181–7182 takes
+        // `attachPoint = 0xff & ParentGroup.AttachmentPoint` and writes
+        // `(byte)(attachPoint << 4 | attachPoint >> 4)`, so the root's state
+        // `0x12` comes out `0x21`. `a_tree_writes_its_species_and_its_group_position`
+        // above does the same with state 3 and `0x30`. (Q571a)
+        let point = 0x21u8;
         feed.offer_terse(1, child_id);
         let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
             panic!("child terse missing");
@@ -1560,11 +1566,10 @@ mod tests {
         let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
             panic!("root terse missing");
         };
-        assert_eq!(
-            block[4],
-            0x12u8.rotate_right(4),
-            "byte 4 is still the point"
-        );
+        // `0x21`, the byte `LLClientView.cs` 7182's nibble swap produces from
+        // the state `0x12` set above, and not `0x12.rotate_right(4)` recomputed
+        // with the operation `prim_block` is being checked against. (Q571a)
+        assert_eq!(block[4], 0x21, "byte 4 is still the point");
         assert_eq!(
             [
                 f32::from_le_bytes(block[6..10].try_into().unwrap()),
