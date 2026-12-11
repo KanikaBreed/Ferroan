@@ -133,6 +133,13 @@
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
 //!
+//! `oar-save generate` and `verify` rebuild the save-side oracle and diff
+//! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
+//! on an in-process scene, reads the archive it wrote back with the pinned
+//! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
+//! the `ArchiveConstants` member names. The command does not start the live
+//! harness.
+//!
 //! `iar generate` and `verify` rebuild the IAR load oracle and diff
 //! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
 //! synthetic archives, with the console command and the read request each
@@ -344,6 +351,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
+       cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -497,6 +505,8 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
+        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),

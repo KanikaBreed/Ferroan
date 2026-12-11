@@ -36,7 +36,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! OAR control file and the region a path belongs to.
+//! OAR control file, the region a path belongs to, and the archive a save writes.
 //!
 //! `load_oar` is `FindAndLoadControlFile` plus the `GetRegionFromPath` test
 //! `DearchiveRegion` applies to every later member. The walk decides from the
@@ -52,12 +52,21 @@
 //! row for the deferred tick. A throw reports an empty scene list. The regions
 //! parsed before a throw that happens after the control file stay on the
 //! report.
+//!
+//! [`save_oar`] is the other direction: `ArchiveWriteRequest.ArchiveRegion`, the
+//! control file, the member layout and the tar and gzip writer. The bodies of
+//! the `settings/`, `landdata/`, `terrains/` and `objects/` members belong to
+//! P5.64, P5.65 and P5.66, so the writer takes each one from the caller and
+//! [`member_plan`] is the layout on its own.
 
 mod assets;
 mod console;
 mod control;
+mod save;
+mod save_console;
 mod settings;
 pub(crate) mod tar;
+mod tar_writer;
 mod xml_text;
 
 pub use assets::{
@@ -65,6 +74,13 @@ pub use assets::{
     load_oar_assets,
 };
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
+pub use save::{
+    ASSETS_PATH, CONTROL_FILE_PATH, LANDDATA_PATH, MemberKind, OBJECTS_PATH, REGIONS_PATH,
+    SETTINGS_PATH, SaveError, SaveMember, SaveObject, SaveRegion, SaveReport, ScenesGroup,
+    TERRAINS_PATH, create_control_file, land_data_path, member_plan, object_filename, object_path,
+    save_oar, save_oar_to_file,
+};
+pub use save_console::{SaveOarOptions, SaveOarParse, parse_save_oar};
 pub use settings::{
     OarEstateWrite, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome,
     load_oar_settings,
