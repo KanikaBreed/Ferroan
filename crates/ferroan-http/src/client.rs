@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! reqwest calls that post a Robust form or an LLSD XML body and read the reply.
 //!

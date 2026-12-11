@@ -10,7 +10,7 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs (CharacterDesc.Default)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -91,7 +91,7 @@ fn capsule_volume(size: [f32; 3]) -> f32 {
 }
 
 /// `MathF.Max`. A NaN on either side is returned. `Max(-0, +0)` is `+0`.
-fn at_least(floor: f32, value: f32) -> f32 {
+pub(crate) fn at_least(floor: f32, value: f32) -> f32 {
     if floor != value {
         if !floor.is_nan() {
             if value < floor { floor } else { value }
@@ -106,7 +106,7 @@ fn at_least(floor: f32, value: f32) -> f32 {
 }
 
 /// `MathF.Min`. A NaN on either side is returned. `Min(-0, +0)` is `-0`.
-fn lesser(left: f32, right: f32) -> f32 {
+pub(crate) fn lesser(left: f32, right: f32) -> f32 {
     if left != right {
         if !left.is_nan() {
             if left < right { left } else { right }

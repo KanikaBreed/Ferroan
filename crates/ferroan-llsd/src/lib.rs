@@ -28,7 +28,7 @@
 // This file is a clean rewrite for the MIT relicense (Q405) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! LLSD (Linden Lab Structured Data): the value type, and readers and writers
 //! for its XML, binary and notation forms, byte for byte as OpenMetaverse
@@ -57,6 +57,8 @@ use uuid::Uuid;
 
 pub use binary::{from_binary, from_binary_local, to_binary, to_binary_framed};
 pub use notation::{from_notation, to_notation};
+// `OSD.AsString` of a real, reused by ports that model the OSD layer (Q222).
+pub use number::format_real;
 pub use xml_llsd::{
     from_xml, from_xml_element, to_pretty_xml_string, to_serialized_xml, to_xml, to_xml_formal,
     to_xml_string,

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Rest through sleep, the lift, and the wake for rest-ground and rest-platform
 // (RestingContactAndBounceTests.cs 62-78 and 93-112). The same scene then

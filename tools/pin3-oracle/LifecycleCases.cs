@@ -32,7 +32,7 @@
 // and Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs unchanged.
 // KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
 using System.Net;

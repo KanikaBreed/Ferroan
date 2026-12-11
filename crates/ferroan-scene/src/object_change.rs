@@ -62,7 +62,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `MultipleObjectUpdate` for one linkset.
 //!
@@ -71,8 +71,9 @@
 //! `ClientChangeObject` rewrites two group-scale types when the viewer can
 //! edit, and otherwise keeps a group move or rotation only when the viewer
 //! can move the object. `doChangeObject` then writes the linkset. A position
-//! outside the region does not move the root. Crossing that object is a later
-//! row.
+//! outside the region does not move the root: the `AbsolutePosition` setter
+//! (`SceneObjectGroup.cs` 931–957 at Pin10) starts a crossing instead, and
+//! [`Applied::cross`] names the position the crossing is for.
 
 /// `ObjectChangeType.Position`.
 const POSITION: u8 = 0x01;
@@ -139,6 +140,10 @@ pub(crate) enum Offer {
 pub(crate) struct Applied {
     pub offers: Vec<Offer>,
     pub changed: bool,
+    /// The root position outside the region that the `AbsolutePosition`
+    /// setter refused. The frame starts a crossing to it. An attachment never
+    /// crosses (`IsAttachmentCheckFull`).
+    pub cross: Option<[f32; 3]>,
 }
 
 /// `HandleMultipleObjUpdate`'s switch. `None` is an unknown type or a block
@@ -233,6 +238,7 @@ pub(crate) fn apply(
         return Applied {
             offers: Vec::new(),
             changed: false,
+            cross: None,
         };
     };
     change.kind = kind;
@@ -240,13 +246,15 @@ pub(crate) fn apply(
         return Applied {
             offers: Vec::new(),
             changed: false,
+            cross: None,
         };
     };
     let mut offers = Vec::new();
     let mut changed = false;
+    let mut cross = None;
     let group = change.kind & GROUP != 0;
     if group {
-        apply_group(
+        cross = apply_group(
             parts,
             &change,
             decision.can_entry,
@@ -257,7 +265,7 @@ pub(crate) fn apply(
             &mut changed,
         );
     } else if index == 0 {
-        apply_root(
+        cross = apply_root(
             parts,
             &change,
             limits,
@@ -277,7 +285,14 @@ pub(crate) fn apply(
             &mut changed,
         );
     }
-    Applied { offers, changed }
+    if attachment {
+        cross = None;
+    }
+    Applied {
+        offers,
+        changed,
+        cross,
+    }
 }
 
 /// `ClientChangeObject`. Two group-scale types become single-prim scales.
@@ -309,14 +324,15 @@ fn apply_group(
     attachment: bool,
     offers: &mut Vec<Offer>,
     changed: &mut bool,
-) {
+) -> Option<[f32; 3]> {
+    let mut cross = None;
     let pose = change.kind & (ROTATION | POSITION) != 0;
     if pose && change.kind & ROTATION != 0 {
         update_rotation(&mut parts[0], change.rotation, attachment, offers, changed);
     }
     if pose && change.kind & POSITION != 0 {
         if attachment || can_entry {
-            set_root_position(parts, change.position, region);
+            cross = set_root_position(parts, change.position, region);
             *changed = true;
         }
         // The position was refused: the terse update snaps the viewer back.
@@ -328,6 +344,7 @@ fn apply_group(
         schedule_group_full(parts, offers);
         *changed = true;
     }
+    cross
 }
 
 fn apply_root(
@@ -338,14 +355,15 @@ fn apply_root(
     attachment: bool,
     offers: &mut Vec<Offer>,
     changed: &mut bool,
-) {
+) -> Option<[f32; 3]> {
+    let mut cross = None;
     if change.kind & ROTATION != 0 {
         update_root_rotation(parts, change.rotation);
         schedule_group_full(parts, offers);
         *changed = true;
     }
     if change.kind & POSITION != 0 {
-        update_root_position(parts, change.position, region);
+        cross = update_root_position(parts, change.position, region);
         schedule_group_terse(parts, attachment, offers);
         *changed = true;
     }
@@ -354,6 +372,7 @@ fn apply_root(
         schedule(offers, Offer::Full(parts[0].local_id), attachment, false);
         *changed = true;
     }
+    cross
 }
 
 fn apply_child(
@@ -387,19 +406,39 @@ fn apply_child(
     }
 }
 
-fn update_root_position(parts: &mut [LinkPart], new_pos: [f32; 3], region: [f32; 2]) {
+/// `UpdateRootPosition`: the children's offsets move before the setter runs,
+/// so a crossing root sends them already shifted, as C# does.
+fn update_root_position(
+    parts: &mut [LinkPart],
+    new_pos: [f32; 3],
+    region: [f32; 2],
+) -> Option<[f32; 3]> {
     let old = add(parts[0].position, parts[0].offset);
     let diff = vec_mul_quat(sub(old, new_pos), quat_inverse(parts[0].rotation));
     for child in parts.iter_mut().skip(1) {
         child.offset = add(child.offset, diff);
     }
-    set_root_position(parts, new_pos, region);
+    set_root_position(parts, new_pos, region)
 }
 
-fn set_root_position(parts: &mut [LinkPart], new_pos: [f32; 3], region: [f32; 2]) {
+/// The `AbsolutePosition` setter. Outside the region the root stays where it
+/// is, and a position `PositionIsInCurrentRegion` refuses is returned for the
+/// crossing. A NaN coordinate is neither: the root stays and nothing crosses.
+fn set_root_position(
+    parts: &mut [LinkPart],
+    new_pos: [f32; 3],
+    region: [f32; 2],
+) -> Option<[f32; 3]> {
     if in_region(new_pos, region) {
         parts[0].position = new_pos;
+        return None;
     }
+    past_border(new_pos, region).then_some(new_pos)
+}
+
+/// `!Scene.PositionIsInCurrentRegion` (`Scene.cs` 3074–3085 at Pin10).
+fn past_border(position: [f32; 3], region: [f32; 2]) -> bool {
+    position[0] < 0.0 || position[0] >= region[0] || position[1] < 0.0 || position[1] >= region[1]
 }
 
 fn update_root_rotation(parts: &mut [LinkPart], rot: [f32; 4]) {
@@ -673,6 +712,7 @@ mod tests {
         assert_eq!(parts[0].position, [10.0, 0.0, 0.0]);
         assert!(applied.changed);
         assert_eq!(applied.offers, vec![Offer::Terse(1)]);
+        assert_eq!(applied.cross, Some([300.0, 10.0, 0.0]));
     }
 
     #[test]
@@ -790,5 +830,38 @@ mod tests {
         let applied = run(&mut parts, 9, &le3([8.0, 2.0, 3.0]), allowed, NONPHYS);
         assert_eq!(parts[0].position, [8.0, 2.0, 3.0]);
         assert_eq!(applied.offers, vec![Offer::Terse(1)]);
+    }
+
+    #[test]
+    fn a_group_move_past_the_edge_asks_for_a_crossing_and_keeps_the_root() {
+        let mut parts = [
+            root([130.0, 128.0, 40.0], [1.0; 3]),
+            child([1.0, 2.0, 0.5], [1.0; 3]),
+        ];
+        let applied = run(&mut parts, 9, &le3([264.0, 128.0, 40.0]), edit(), NONPHYS);
+        assert_eq!(parts[0].position, [130.0, 128.0, 40.0]);
+        assert_eq!(parts[1].offset, [1.0, 2.0, 0.5]);
+        assert_eq!(applied.cross, Some([264.0, 128.0, 40.0]));
+        let applied = run(&mut parts, 9, &le3([255.9, 128.0, 40.0]), edit(), NONPHYS);
+        assert_eq!(applied.cross, None);
+        assert_eq!(parts[0].position, [255.9, 128.0, 40.0]);
+    }
+
+    #[test]
+    fn a_refused_entry_or_an_attachment_never_crosses() {
+        let refused = EditDecision {
+            can_edit: false,
+            can_move: true,
+            can_entry: false,
+        };
+        let mut parts = [root([1.0, 2.0, 3.0], [1.0; 3])];
+        let applied = run(&mut parts, 9, &le3([-8.0, 2.0, 3.0]), refused, NONPHYS);
+        assert_eq!(applied.cross, None);
+        let change = decode(9, &le3([-8.0, 2.0, 3.0])).unwrap();
+        let applied = apply(&mut parts, 1, change, edit(), NONPHYS, REGION, true);
+        assert_eq!(applied.cross, None);
+        let applied = run(&mut parts, 9, &le3([f32::NAN, 2.0, 3.0]), edit(), NONPHYS);
+        assert_eq!(applied.cross, None);
+        assert_eq!(parts[0].position, [1.0, 2.0, 3.0]);
     }
 }

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares ferroan-config with the key/value sets `tools/config-oracle` wrote
 //! from Nini. Cases under `region-ref` and `grid-ref` read the pinned

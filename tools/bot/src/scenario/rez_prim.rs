@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The estate owner rezzes a default box and selects it. An observer sees
 //! the new prim. Pin8 `c401bceecd` places a coincident ray at `RayEnd` plus

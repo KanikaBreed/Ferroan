@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! OTLP/HTTP JSON export. Nothing is sent unless `[Monitoring] OtlpEndpoint`
 //! is set. Records are dropped when the queue is full so the server never

@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Vehicles/IVehicleBody.cs

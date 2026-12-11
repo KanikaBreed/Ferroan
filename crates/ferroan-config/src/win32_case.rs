@@ -9,7 +9,7 @@
 //   System.Globalization.CharUnicodeInfo.ToUpper(UInt32) for supplementary scalars
 // Identity mappings are omitted.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The two .NET 10.0.14 uppercase mappings `FileSystemName` uses when case is
 //! ignored (Windows and macOS hosts).

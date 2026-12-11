@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned JoltScene.NoteDilationSample (JoltScene.cs 2928-2942) and records
 // the private dilation window. The same capture compiles JoltCharacter's capsule,
@@ -15,6 +15,9 @@
 // then calls CrossingFailure and LeaveOutOfBounds,
 // then calls VehicleController type, preset and parameter mutation,
 // then calls the jolt console formatters and the charframe handler,
+// then calls the pinned SensorTest through HandleJoltConsole with a
+// scripted presence and backend and records the console text and the
+// OverlapSphere and TryGetBodyState calls,
 // then runs one physics-off interval and one enabled frame,
 // then calls HalcyonBasicForces.MoveToVelocity, HeightAbove and Hover,
 // then records FloatZeroOneToushort of each stored dilation,
@@ -96,6 +99,8 @@ static class FileOracle
             || first.Vehicle != second.Vehicle
             || first.VehicleStep != second.VehicleStep
             || first.Console != second.Console
+            || first.SensorCalls != second.SensorCalls
+            || first.SensorResult != second.SensorResult
             || first.PhysicsEnabled != second.PhysicsEnabled
             || first.Sculpt != second.Sculpt
             || first.Targets != second.Targets
@@ -124,6 +129,8 @@ static class FileOracle
         RejectMachinePaths(first.Vehicle, reference);
         RejectMachinePaths(first.VehicleStep, reference);
         RejectMachinePaths(first.Console, reference);
+        RejectMachinePaths(first.SensorCalls, reference);
+        RejectMachinePaths(first.SensorResult, reference);
         RejectMachinePaths(first.PhysicsEnabled, reference);
         RejectMachinePaths(first.Sculpt, reference);
         RejectMachinePaths(first.Targets, reference);
@@ -182,6 +189,7 @@ static class FileOracle
         manifest.Append("vehicle\n");
         manifest.Append("vehicle-step\n");
         manifest.Append("console\n");
+        manifest.Append("sensor\n");
         manifest.Append("physics-enabled\n");
         manifest.Append("sculpt\n");
         manifest.Append("targets\n");
@@ -246,6 +254,10 @@ static class FileOracle
         string consoleDir = Path.Combine(directory, "console");
         Directory.CreateDirectory(consoleDir);
         File.WriteAllText(Path.Combine(consoleDir, "commands.txt"), first.Console);
+        string sensorDir = Path.Combine(directory, "sensor");
+        Directory.CreateDirectory(sensorDir);
+        File.WriteAllText(Path.Combine(sensorDir, "calls.txt"), first.SensorCalls);
+        File.WriteAllText(Path.Combine(sensorDir, "result.txt"), first.SensorResult);
         string enabledDir = Path.Combine(directory, "physics-enabled");
         Directory.CreateDirectory(enabledDir);
         File.WriteAllText(Path.Combine(enabledDir, "interval.txt"), first.PhysicsEnabled);
@@ -324,6 +336,7 @@ static class FileOracle
         string vehicle = VehicleParamsOracle.Capture();
         string vehicleStep = VehicleStepOracle.Capture();
         string console = ConsoleOracle.Capture();
+        SensorOracle.Texts sensor = SensorOracle.Capture();
         string physicsEnabled = PhysicsEnabledOracle.Capture();
         string sculpt = SculptOracle.Capture();
         string targets = TargetsOracle.Capture();
@@ -332,7 +345,7 @@ static class FileOracle
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, vehicleStep, console, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, vehicleStep, console, sensor.Calls, sensor.Result, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -840,7 +853,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string VehicleStep, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string VehicleStep, string Console, string SensorCalls, string SensorResult, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
 
     static string AnalyticText(string directory)
     {

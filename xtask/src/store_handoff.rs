@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A viewer on each region implementation reads the same committed SQLite scene.
 //! Pin8 c401bceecd: Scene.HandleEditCommand, SceneObjectPart.Resize and Copy,

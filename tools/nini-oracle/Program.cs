@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Nini oracle for the Ferroan library reader (Q400).
 //
@@ -8,7 +8,7 @@
 // and the .NET name and encoding tables, and records every verdict. The
 // Rust side compares its library reader against the recorded verdicts:
 // crates/ferroan-region/tests/library_review.rs and the name-table test in
-// crates/ferroan-region/src/library.rs read fixtures/nini/round.txt.
+// crates/ferroan-services/src/library.rs read fixtures/nini/round.txt.
 //
 // It writes fixtures/nini/round.txt; ordinary `cargo xtask check` does not
 // run it. See README.md.

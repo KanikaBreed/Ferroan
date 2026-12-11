@@ -18,7 +18,7 @@
 //     IsValidCanonical, ParseNonCanonical)
 // The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Whether `new Uri(text, UriKind.RelativeOrAbsolute)` accepts a string.
 //!

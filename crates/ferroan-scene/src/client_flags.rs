@@ -431,7 +431,7 @@ mod tests {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
                 .unwrap();
-        assert_eq!(fixture.cases.len(), 83);
+        assert_eq!(fixture.cases.len(), 88);
         let template = part_with_item();
         let (agent, owner, group) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         for case in &fixture.cases {

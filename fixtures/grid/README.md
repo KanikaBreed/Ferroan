@@ -1,0 +1,30 @@
+# Grid regions fixtures
+
+`null.json` is the recorded sequence of the pinned
+`OpenSim.Data.Null.NullRegionData` provider at
+[Pin10](../../docs/REFERENCES.md) `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+`cargo xtask grid generate` writes it and `cargo xtask grid verify` compares a
+repeat run byte for byte. Every step carries its arguments and its result, so a
+provider that answered a different value, or threw where the pin threw, cannot
+match the file.
+
+Three instances are recorded in one process: a `"!static"` instance built first,
+then two default ones. The first step is a flag list on the `"!static"` instance
+while no process `Instance` exists, which the pin answers with a
+`NullReferenceException` because `NullRegionData.cs` 286–289 has no
+`m_useStaticInstance` guard. The rest cover a store and the row it was given, a
+read under a second scope, a read of a row the caller changed after storing it,
+a 200-character name that is not truncated, the position and box searches, eight
+name patterns, `GetSpecific`, the five flag lists, a delete that misses and one
+that hits, the slot a removal frees for the next insert, and the flag lists
+over malformed cells, which carry the pin's own exception names — `KeyNotFoundException`
+over a row with no `flags` cell, `FormatException` over a cell that is not an integer, and
+`OverflowException` over each cell outside `Int32`, every throwing row deleted before the
+next is stored — beside the pin's list answers for the padded, negative and null cells,
+which the replay compares whole. The replay checks each pinned exception before returning
+Ferroan's own lists (D161, TB268).
+
+`three_null_providers_match_the_pin10_sequence` in
+`crates/ferroan-services/tests/regions_null.rs` replays the file. The MySQL
+cross-read has no fixture: `cargo xtask grid cross mysql` runs the pinned plugin
+and the Rust provider against one database and compares them in both directions.

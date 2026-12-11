@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract circuit evidence from the local, pinned C# grid's UDP capture.
 //! Identity folding is exactly the P0.10d protocol scrubber. Packet headers,

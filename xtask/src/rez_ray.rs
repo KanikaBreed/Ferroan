@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A ground ray and a scene-trace ray, each with the owner's two full updates
 //! and the observer's block. The coincident anchor is not published. Repeated

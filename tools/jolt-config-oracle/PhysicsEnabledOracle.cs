@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls the pinned region constructor, JoltScene.RegionLoaded, the estate debug
 // handler and the console physics key, then one Scene.Update frame with physics
@@ -418,7 +418,7 @@ static class PhysicsEnabledOracle
         return presence;
     }
 
-    static void Quiet(Scene scene)
+    internal static void Quiet(Scene scene)
     {
         if (scene == null)
             return;

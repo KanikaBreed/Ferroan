@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The asset routes against a copy of Tranquillity's AssetStore SQLite file.
 //! The file is schema only; the rows are inserted through the HTTP store.

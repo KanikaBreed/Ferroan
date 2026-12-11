@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Viewer camera rays cast against live bodies on the stock rate-0 harness.
 // Setup places two static boxes, a static sphere and 32 coincident static

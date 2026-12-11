@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Full ObjectData blocks from Pin8 LLClientView.CreatePrimUpdateBlock.
 //! Keep the stored fields and verify runtime identities before redacting them.

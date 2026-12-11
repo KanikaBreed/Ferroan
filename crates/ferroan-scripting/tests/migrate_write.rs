@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The writer against the pinned capture. `fixtures/yengine-values/cases.json`
 //! holds the bytes `tools/yengine-values-oracle` wrote with the pin's

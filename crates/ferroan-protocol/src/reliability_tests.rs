@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Reliability window tests. C# `UnackedPacketCollection.GetExpiredPackets`
 //! treats a packet as expired once `now - sent >= timeout`; the bounded

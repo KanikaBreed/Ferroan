@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls Tranquillity's ServerUtils and writes the strings it returns.
 // tools/http-oracle does not copy that C# source.

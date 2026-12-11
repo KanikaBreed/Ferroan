@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Arrival probes follow `ScenePresence.SendInitialData` with culling off.
 //! `cacheEmpty = (flags & 2) != 0`. A cachable group is `UpdateProbe`. A

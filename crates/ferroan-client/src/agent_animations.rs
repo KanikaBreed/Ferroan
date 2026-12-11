@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The animator fields `AgentData` carries between regions. The region frame
 //! owns the animator; these only carry its state across the circuit: out in a

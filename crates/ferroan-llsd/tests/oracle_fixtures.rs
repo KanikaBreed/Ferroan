@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Every LLSD fixture from the OpenMetaverse oracle: the decoded value matches
 //! `manifest.json`, and a round trip (or the known source value, when C# itself

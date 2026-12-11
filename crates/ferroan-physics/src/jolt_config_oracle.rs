@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares [`crate::load`] with the field bits and warnings
 //! `tools/jolt-config-oracle` wrote from the pinned `JoltConfig.FromConfig`.

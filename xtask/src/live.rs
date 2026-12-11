@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `cargo xtask live` builds and starts the pinned Tranquillity region.
 //!
@@ -1211,6 +1211,7 @@ pub(crate) fn harness(
             })
         }),
         stored_visual_params: None,
+        home_ferroan: false,
     })
 }
 

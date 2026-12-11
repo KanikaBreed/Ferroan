@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compare inventory and asset capabilities on the C# neighbour and the Ferroan
 //! home region. Seed URLs differ by port, so the check is the name set and that

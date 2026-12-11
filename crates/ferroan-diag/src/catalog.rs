@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Stable limit ids. `docs/LIMITS.md` must list every one, and `cargo xtask
 //! check` fails when a const here is missing from that file or from a call site.
@@ -17,11 +17,19 @@ pub const HTTP_XML_DEPTH: &str = "http.xml-depth";
 pub const HTTP_QUERY_BYTES: &str = "http.query-bytes";
 pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
+pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
 pub const INVENTORY_FETCH_LLSD: &str = "inventory.fetch-llsd";
 pub const INVENTORY_REPLY: &str = "inventory.reply";
+pub const INVENTORY_ROWS: &str = "inventory.rows";
+pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
+pub const INVENTORY_FIELDS: &str = "inventory.fields";
+pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
+pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
+pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
@@ -37,6 +45,7 @@ pub const UDP_WEARABLES_PENDING: &str = "udp.wearables-pending";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
+pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -83,6 +92,8 @@ pub const OTLP_ENDPOINT_BYTES: &str = "otlp.endpoint-bytes";
 pub const LLSD_PARSED_BYTES: &str = "llsd.parsed-bytes";
 pub const LLSD_BINARY_DEPTH: &str = "llsd.binary-depth";
 pub const LLSD_XML_DEPTH: &str = "llsd.xml-depth";
+pub const LLSD_XML_ATTRS: &str = "llsd.xml-attrs";
+pub const LLSD_XML_NS_DECLS: &str = "llsd.xml-ns-decls";
 pub const LLSD_NOTATION_DEPTH: &str = "llsd.notation-depth";
 pub const DB_POOL: &str = "db.pool";
 pub const DB_TIMEZONE: &str = "db.timezone";
@@ -99,9 +110,11 @@ pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
+pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
@@ -116,9 +129,15 @@ pub const REGION_PARCELS: &str = "region.parcels";
 pub const REGION_SPAWN_POINTS: &str = "region.spawn-points";
 pub const GROUPS_MEMBERSHIP_ROWS: &str = "groups.membership-rows";
 pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
+pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
+pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
+pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -129,10 +148,14 @@ pub const OBJECT_UPDATE_FIELD: &str = "object.update-field";
 pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
+pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
+/// Appearance save jobs the frame has made due and the region's save worker
+/// has not taken yet (`region.appearance-saves`).
+pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
@@ -145,6 +168,22 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Rows one `Friends` read may return. C#'s plugins return every row the query
+/// finds; Ferroan refuses past this, because the reply copies every row.
+pub const FRIENDS_ROWS: &str = "friends.rows";
+
+/// Total column text one `Friends` read may keep.
+pub const FRIENDS_ROW_BYTES: &str = "friends.row-bytes";
+
+/// Rows one `MuteList` read may return, which is also the number of entries one
+/// mute-list reply may carry.
+pub const MUTELIST_ROWS: &str = "mutelist.rows";
+
+/// Total column text one `MuteList` read may keep, and so the bytes one mute
+/// list reply may carry before it is base64-encoded.
+pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
+
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
@@ -169,10 +208,13 @@ pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
+pub const PHYSICS_SCENE_CHARACTERS: &str = "physics.scene-characters";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
+/// Entries one material-setter batch may carry: the scene's box slots.
+pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
@@ -212,8 +254,20 @@ pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 
+/// Floats one body-create descriptor carries that must be usable.
+pub const PHYSICS_BODY_FINITE: &str = "physics.body-finite";
+/// A prim physics input the pin's non-finite guard refuses: a value that is
+/// not a finite number, or a size or half extent that is not strictly
+/// positive, refused before it is stored or cooked.
+pub const PHYSICS_PRIM_FINITE: &str = "physics.prim-finite";
 /// Maximum retained hits in a scene ray response.
 pub const PHYSICS_SCENE_RAY_HITS: &str = "physics.scene-ray-hits";
+/// Maximum hits one sensor sweep cast or collide collector retains.
+pub const PHYSICS_SENSOR_SWEEP_HITS: &str = "physics.sensor-sweep-hits";
+/// Maximum sensor pairs one update's sweep mark set retains.
+pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
+/// Unique bodies in one `jolt sensortest` overlap query window.
+pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -236,6 +290,11 @@ pub const LSL_HTTP_BODY_BYTES: &str = "lsl-http.body-bytes";
 pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
 pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
+pub const XMLRPC_BODY_BYTES: &str = "xmlrpc.body-bytes";
+pub const XMLRPC_VALUE_BYTES: &str = "xmlrpc.value-bytes";
+pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
+pub const XMLRPC_PENDING: &str = "xmlrpc.pending";
+pub const XMLRPC_OUTBOUND: &str = "xmlrpc.outbound";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
@@ -245,6 +304,7 @@ pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
+pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
@@ -256,6 +316,40 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
+pub const SCRIPT_JSON_DEPTH: &str = "script.json-depth";
+pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
+pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
+pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
+pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
+pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The memory limit one restored payload may carry: the engine default,
+/// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
+pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
+pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
+pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
+pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
+pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
+pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
+pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
+pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
+/// Binary operations the `script-fuzz` eval case will run in one chunk.
+pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+
+/// UTF-16 code units in an `iwParseString2List` source.
+pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
+/// Total entries in the three `iwParseString2List` list arguments.
+pub const SCRIPT_PARSE_LIST_ENTRIES: &str = "script.parse-list-entries";
+/// Running UTF-16 units of the delimiter texts built from those lists.
+pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
+/// Entries in the `iwParseString2List` result list.
+pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
+/// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
+pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Estimated heap bytes a list match and edit result may hold.
+pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
+pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
+pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -278,6 +372,29 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
 
+/// Bytes of scan and substitution work one `Config::expand` pass may spend.
+/// The charge is on the scan, taken before the two searches run, so a value
+/// carrying no token is charged its whole length once.
+pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
+
+/// Bytes in one INI file, and in the text one substitution pass holds.
+pub const CONFIG_INI_BYTES: &str = "config.ini-bytes";
+/// Sections one parsed INI file holds, and the sections one merged configuration
+/// holds.
+pub const CONFIG_SECTIONS: &str = "config.sections";
+/// Keys in one section of one parsed INI file, and in one section of one merged
+/// configuration.
+pub const CONFIG_KEYS: &str = "config.keys";
+/// Substitution steps one value may take before the pass gives up on it.
+pub const CONFIG_EXPAND_STEPS: &str = "config.expand-steps";
+/// Distinct files one configuration load reads, master and includes together.
+pub const CONFIG_INCLUDE_FILES: &str = "config.include-files";
+
+/// Bytes in one `*.migrations` resource read from a directory.
+pub const DB_MIGRATION_FILE_BYTES: &str = "db.migration-file-bytes";
+/// Bytes one directory scan of `*.migrations` resources reads in total.
+pub const DB_MIGRATION_TOTAL_BYTES: &str = "db.migration-total-bytes";
+
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
 
@@ -286,6 +403,23 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Rows in one Robust Experience store read.
+pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
+
+/// Column entries one PostgreSQL regions realm's field-type map holds.
+pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
 
 /// Rows one profiles list read keeps.
 pub const PROFILES_ROWS: &str = "profiles.rows";

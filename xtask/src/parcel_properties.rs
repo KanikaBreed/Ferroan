@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pin8 `ParcelProperties` elements. The fixture is the original `<map>` element.
 //! The poll id stays in the captured response and is not written. The extractor

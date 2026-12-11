@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Checked form calls fail on the final HTTP status before reading the body.
 //! Unchecked calls parse that body. The policy is chosen per call.

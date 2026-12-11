@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Encodes and decodes through the pinned libopenmetaverse checkout. This file is
 // not a port; the C# library remains the encoder under test.

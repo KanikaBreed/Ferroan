@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // In-process Harness.Run for the pinned `drop` scenario, on the deterministic linux-x64 joltc
 // the pin records (origin Rebuilt, joltc 886e0886, Jolt e77f1755).
@@ -26,12 +26,60 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes keyframed.txt: repeated position sets moved over the covered
+// time of a substepping heartbeat, a heartbeat that takes no step, a jump, a
+// follow-band hold and a turn past the jump angle (KeyframedOracle.cs).
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
-// mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// mesh, and a two-hull linkset compound, and for each cell case the real
+// Build acceptance over the same rings (HullCellsOracle.cs).
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes linkset.txt: a two-part linkset through the deferred weld,
+// its unequal densities and turned child, the mass-weighted centre, the
+// spinning-child delink and the shape counts (LinksetOracle.cs).
+// It also writes linkset-cyl.txt: the same walk over two uncut cylinders, the
+// one analytic shape the pin cooks with a non-identity axis correction, so the
+// rotation and centre of mass a part's correction turns are compared
+// (LinksetCylOracle.cs).
+// It also writes prim-cells.txt: the hole two physical default-type prims
+// keep, the rays down them on the Static|Dynamic filter, the convex
+// contrast that fills the hole, and each actor's mass bits
+// (PrimCellsOracle.cs).
+// It also writes linkset-cells.txt: a two-metre cut child welded into a box
+// root, the shape density the weld writes per hull through MakeShapePrivate —
+// which first re-cooks the child's cells at its own size, because the scaled
+// record it was placed with takes no density — the mass sum the welded
+// linkset carries, and rays whose answers name the struck child while the cut
+// hole stays open inside the compound (LinksetCellsOracle.cs).
+// It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
+// JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
+// (CutRayOracle.cs).
+// It also writes convex.txt: one explicit convex hull of a physical cut-box
+// part of shape type CONVEX, its non-zero mass and its rest through sleep
+// (ConvexOracle.cs).
+// It also writes materials.txt: the four live setters on one rate-0 scene,
+// the preset tables and the guards' refusals, and the sleep-and-wake cases
+// (MaterialsOracle.cs).
+// It also writes float-on-water.txt: the real compiled
+// SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
+// run and a called run that must be bit-identical, submerged and not
+// submerged at their own SetWaterLevel, and the probes that pin the no-op
+// setter (FloatOnWaterOracle.cs).
+// It also writes avatar-stand.txt, avatar-walk.txt and
+// avatar-stand-up-inside.txt (Q394): the harness scenarios of those names at
+// physics rate 0, the character's per-heartbeat state, the query marker's
+// synced pose and the terrain the avatar stands on. The stand-up-inside
+// avatar arrives mid-run and its recording carries the heartbeats before it.
+// It also writes avatar-pushes.txt (Q394): not a scenario — the pinned
+// backend driven directly, recording what `ApplyPushes` (4031-4062) returns
+// and writes for vectors chosen so the quadratic's root, the cap, the flying
+// branch, the slow-only clamp and the allowance refill are each observable,
+// under three caps (5, 0 and NaN).
+// It also writes inertia.txt: a stored PhysicsActor inertia override beside a
+// control body, with the mass, free flight, one rotational impulse and the
+// actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -171,6 +219,7 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("keyframed").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
         manifest.Append("camera-fall").Append('\n');
@@ -180,6 +229,31 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("linkset").Append('\n');
+        manifest.Append("linkset-cyl").Append('\n');
+        manifest.Append("prim-cells").Append('\n');
+        manifest.Append("linkset-cells").Append('\n');
+        manifest.Append("cut-ray").Append('\n');
+        manifest.Append("convex").Append('\n');
+        manifest.Append("materials").Append('\n');
+        manifest.Append("resize-cells").Append('\n');
+        manifest.Append("landing-ray").Append('\n');
+        manifest.Append("rez-ray").Append('\n');
+        manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("float-on-water").Append('\n');
+        manifest.Append("ray-budgets").Append('\n');
+        manifest.Append("avatar-stand").Append('\n');
+        manifest.Append("avatar-walk").Append('\n');
+        manifest.Append("avatar-stand-up-inside").Append('\n');
+        manifest.Append("avatar-pushes").Append('\n');
+        manifest.Append("avatar-run").Append('\n');
+        manifest.Append("avatar-buoyancy-1").Append('\n');
+        manifest.Append("avatar-buoyancy-half").Append('\n');
+        manifest.Append("avatar-fly-buoyancy").Append('\n');
+        manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        manifest.Append("sit-ray").Append('\n');
+        manifest.Append("inertia").Append('\n');
+        manifest.Append("fast-body").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -227,6 +301,9 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string keyframed = KeyframedText();
+        RejectMachinePaths(keyframed, reference);
+        File.WriteAllText(Path.Combine(directory, "keyframed.txt"), keyframed);
         string cameraCast = CameraCastText();
         RejectMachinePaths(cameraCast, reference);
         File.WriteAllText(Path.Combine(directory, "camera-cast.txt"), cameraCast);
@@ -254,6 +331,81 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string linkset = LinksetText();
+        RejectMachinePaths(linkset, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
+        string linksetCyl = LinksetCylText();
+        RejectMachinePaths(linksetCyl, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cyl.txt"), linksetCyl);
+        string primCells = PrimCellsText();
+        RejectMachinePaths(primCells, reference);
+        File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
+        string linksetCells = LinksetCellsText();
+        RejectMachinePaths(linksetCells, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
+        string cutRay = CutRayText();
+        RejectMachinePaths(cutRay, reference);
+        File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
+        string convex = ConvexText();
+        RejectMachinePaths(convex, reference);
+        File.WriteAllText(Path.Combine(directory, "convex.txt"), convex);
+        string materials = MaterialsText();
+        RejectMachinePaths(materials, reference);
+        File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string resizeCells = ResizeCellsText();
+        RejectMachinePaths(resizeCells, reference);
+        File.WriteAllText(Path.Combine(directory, "resize-cells.txt"), resizeCells);
+        string landingRay = LandingRayText();
+        RejectMachinePaths(landingRay, reference);
+        File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string rezRay = RezRayText();
+        RejectMachinePaths(rezRay, reference);
+        File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string hullFallback = HullFallbackText();
+        RejectMachinePaths(hullFallback, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string floatOnWater = FloatOnWaterText();
+        RejectMachinePaths(floatOnWater, reference);
+        File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
+        string rayBudgets = RayBudgetsText();
+        RejectMachinePaths(rayBudgets, reference);
+        File.WriteAllText(Path.Combine(directory, "ray-budgets.txt"), rayBudgets);
+        string avatarStand = AvatarStandText();
+        RejectMachinePaths(avatarStand, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand.txt"), avatarStand);
+        string avatarWalk = AvatarWalkText();
+        RejectMachinePaths(avatarWalk, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-walk.txt"), avatarWalk);
+        string avatarStandUpInside = AvatarStandUpInsideText();
+        RejectMachinePaths(avatarStandUpInside, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand-up-inside.txt"), avatarStandUpInside);
+        string avatarPushes = AvatarPushesText();
+        RejectMachinePaths(avatarPushes, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-pushes.txt"), avatarPushes);
+        string avatarRun = AvatarRunText();
+        RejectMachinePaths(avatarRun, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-run.txt"), avatarRun);
+        string avatarBuoyancyOne = AvatarBuoyancyText("avatar-buoyancy-1");
+        RejectMachinePaths(avatarBuoyancyOne, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-1.txt"), avatarBuoyancyOne);
+        string avatarBuoyancyHalf = AvatarBuoyancyText("avatar-buoyancy-half");
+        RejectMachinePaths(avatarBuoyancyHalf, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-half.txt"), avatarBuoyancyHalf);
+        string avatarFlyBuoyancy = AvatarFlyBuoyancyText();
+        RejectMachinePaths(avatarFlyBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy.txt"), avatarFlyBuoyancy);
+        string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
+        RejectMachinePaths(avatarFlyNoBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        string sitRay = SitRayText();
+        RejectMachinePaths(sitRay, reference);
+        File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
+        string inertia = InertiaText();
+        RejectMachinePaths(inertia, reference);
+        File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
+        string fastBody = FastBodyText();
+        RejectMachinePaths(fastBody, reference);
+        File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
     }
 
 

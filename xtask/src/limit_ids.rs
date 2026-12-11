@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `docs/LIMITS.md` must list every id in `catalog.rs`, and each const must be
 //! named from a Rust file outside `ferroan-diag`.

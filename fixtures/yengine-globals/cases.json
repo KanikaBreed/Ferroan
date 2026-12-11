@@ -1,0 +1,13 @@
+{
+  "runtime": "10.0.14",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "name": "all-types",
+      "source": "integer gCount = 99;\nfloat gScale = 2.5;\nstring gLabel = \u0022init\u0022;\nkey gId;\nvector gPos = \u003C0, 0, 0\u003E;\nquaternion gSpin = \u003C0, 0, 0, 1\u003E;\nlist gItems = [];\ndefault {\n    state_entry() {\n        llSay(0, \u0022count=\u0022 \u002B (string)gCount\n              \u002B \u0022;scale=\u0022 \u002B (string)(gScale == 1.5)\n              \u002B \u0022;label=\u0022 \u002B gLabel\n              \u002B \u0022;id=\u0022 \u002B (string)gId\n              \u002B \u0022;pos=\u0022 \u002B (string)(gPos == \u003C1.5, -2.0, 0.25\u003E)\n              \u002B \u0022;spin=\u0022 \u002B (string)(gSpin == \u003C0, 0, 0.5, 0.5\u003E)\n              \u002B \u0022;items=\u0022 \u002B (string)llGetListLength(gItems)\n              \u002B \u0022,\u0022 \u002B llList2String(gItems, 0));\n    }\n}",
+      "bytes": "00000902646f010000000a38df06000000f83f0902696e010000000cfbffffff09026c69010000000509026f62020000000307000000040d0474657874000902726f01000000060000000000000000000000000000000070be0d000000e03f000000000000e03f09027374020000000d066c6f616465640d2430303030303030302d666666662d666666662d666666662d30303030303030303030303109027665010000000838df06000000f83f00000000000000c0000000000000d03f0000",
+      "held": "gCount (i32 -5)\ngScale (f64 3FF800000006DF38)\ngLabel (str 0 \u0022loaded\u0022)\ngId (str 1 \u002200000000-ffff-ffff-ffff-000000000001\u0022)\ngPos (vec 3FF800000006DF38 C000000000000000 3FD0000000000000)\ngSpin (rot 0000000000000000 0000000000000000 3FE00000000DBE70 3FE0000000000000)\ngItems (list 2 (lslint 7) (lslstr (str 3 \u0022text\u0022)))\n",
+      "say": "count=-5;scale=1;label=loaded;id=00000000-ffff-ffff-ffff-000000000001;pos=1;spin=1;items=2,7"
+    }
+  ]
+}

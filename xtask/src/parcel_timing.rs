@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pin8 parcel arrivals. Keep original Land datagrams. Other messages contribute
 //! timing and sequence metadata only; no agent, session or capability is published.

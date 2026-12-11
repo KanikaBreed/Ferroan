@@ -39,6 +39,7 @@
     <Compile Remove="VehicleParamsOracle.cs" />
     <Compile Remove="VehicleStepOracle.cs" />
     <Compile Remove="ConsoleOracle.cs" />
+    <Compile Remove="SensorOracle.cs" />
     <Compile Remove="PhysicsEnabledOracle.cs" />
     <Compile Remove="CookSelectOracle.cs" />
     <Compile Remove="CameraOracle.cs" />
