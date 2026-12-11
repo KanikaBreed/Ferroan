@@ -1905,7 +1905,13 @@ impl StoredScene {
         }
         let &index = self.by_local_id.get(&local_id)?;
         let entry = self.parts.get(index)?;
-        let group = &self.groups[entry.group];
+        // The group index is admitted and immutable, so this `.get` cannot
+        // miss today; on a corrupt one it answers the missing part as `None`
+        // — the pin's null host — instead of panicking the frame thread, as
+        // `local_id_of_uuid` and `part_scale` beside it do.
+        let Some(group) = self.groups.get(entry.group) else {
+            return None;
+        };
         let root = group.parts.first()?;
         Some(root.flags & PHYSICS != 0)
     }
