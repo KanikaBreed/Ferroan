@@ -1,0 +1,5426 @@
+[
+  {
+    "name": "price-nonzero-refused",
+    "input": {
+      "name": "price-nonzero-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 5
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": [
+            {
+              "kind": "instant_message",
+              "flags": 64,
+              "seq": {
+                "seq": true
+              },
+              "from": "00000000-0000-0000-0000-000000000000",
+              "session": "00000000-0000-0000-0000-000000000000",
+              "from_group": false,
+              "to": "71110000-0000-4000-8000-0000000000aa",
+              "estate": 0,
+              "region": "00000000-0000-0000-0000-000000000000",
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "offline": 0,
+              "dialog": 1,
+              "im_session": "71110000-0000-4000-8000-0000000000aa",
+              "timestamp": {
+                "wall": true
+              },
+              "from_name": "",
+              "message": "Buying anything for a price other than zero is not implemented\u0000",
+              "bucket_len": 0,
+              "total_len": 185
+            }
+          ]
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "price-negative-refused",
+    "input": {
+      "name": "price-negative-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": -3
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": [
+            {
+              "kind": "instant_message",
+              "flags": 64,
+              "seq": {
+                "seq": true
+              },
+              "from": "00000000-0000-0000-0000-000000000000",
+              "session": "00000000-0000-0000-0000-000000000000",
+              "from_group": false,
+              "to": "71110000-0000-4000-8000-0000000000aa",
+              "estate": 0,
+              "region": "00000000-0000-0000-0000-000000000000",
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "offline": 0,
+              "dialog": 1,
+              "im_session": "71110000-0000-4000-8000-0000000000aa",
+              "timestamp": {
+                "wall": true
+              },
+              "from_name": "",
+              "message": "Buying anything for a price other than zero is not implemented\u0000",
+              "bucket_len": 0,
+              "total_len": 185
+            }
+          ]
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "sell-disabled-refused",
+    "input": {
+      "name": "sell-disabled-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": [
+            {
+              "kind": "instant_message",
+              "flags": 64,
+              "seq": {
+                "seq": true
+              },
+              "from": "00000000-0000-0000-0000-000000000000",
+              "session": "00000000-0000-0000-0000-000000000000",
+              "from_group": false,
+              "to": "71110000-0000-4000-8000-0000000000aa",
+              "estate": 0,
+              "region": "00000000-0000-0000-0000-000000000000",
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "offline": 0,
+              "dialog": 1,
+              "im_session": "71110000-0000-4000-8000-0000000000aa",
+              "timestamp": {
+                "wall": true
+              },
+              "from_name": "",
+              "message": "Buying is not implemented in this version\u0000",
+              "bucket_len": 0,
+              "total_len": 164
+            }
+          ]
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "SellDisabled",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "child-agent-bluebox-dropped",
+    "input": {
+      "name": "child-agent-bluebox-dropped",
+      "op": "buy",
+      "agent": "owner",
+      "child": true,
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "SellDisabled",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "module-disabled-silent",
+    "input": {
+      "name": "module-disabled-silent",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "ModuleDisabled",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "child-presence-throws",
+    "input": {
+      "name": "child-presence-throws",
+      "op": "buy",
+      "agent": "owner",
+      "child": true,
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": "NullReferenceException",
+    "detail": "Object reference not set to an instance of an object.",
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "deleted-presence-throws",
+    "input": {
+      "name": "deleted-presence-throws",
+      "op": "buy",
+      "agent": "owner",
+      "deleted_presence": true,
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": "NullReferenceException",
+    "detail": "Object reference not set to an instance of an object.",
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "missing-local-id-throws",
+    "input": {
+      "name": "missing-local-id-throws",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": 999999,
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": "NullReferenceException",
+    "detail": "Object reference not set to an instance of an object.",
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "child-part-silent",
+    "input": {
+      "name": "child-part-silent",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-child",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            },
+            {
+              "name": "a-child",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "local": 742002,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            },
+            {
+              "name": "a-child",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "local": 742002,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            },
+            {
+              "name": "a-child",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "position": [
+                126,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "deleted-group-throws",
+    "input": {
+      "name": "deleted-group-throws",
+      "op": "buy",
+      "agent": "owner",
+      "deleted_group": "a",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": "NullReferenceException",
+    "detail": "Object reference not set to an instance of an object.",
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "not-for-sale-alert",
+    "input": {
+      "name": "not-for-sale-alert",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 0,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/Object a-root is not for sale",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "price-mismatch-alert",
+    "input": {
+      "name": "price-mismatch-alert",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 777,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 777,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/Object a-root price does not match selected price",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 777,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "type-mismatch-alert",
+    "input": {
+      "name": "type-mismatch-alert",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 2,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/Object a-root sell type does not match selected type",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "two-blocks-one-packet",
+    "input": {
+      "name": "two-blocks-one-packet",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        },
+        {
+          "local": "b-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 777,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "uuid": "71110000-0000-4000-8000-000000000301",
+          "local": 742002,
+          "changed": false,
+          "members": [
+            {
+              "name": "b-root",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "local": 742002,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7422,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 777,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "uuid": "71110000-0000-4000-8000-000000000301",
+          "local": 742002,
+          "changed": true,
+          "members": [
+            {
+              "name": "b-root",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "local": 742002,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-0000000000aa",
+              "base_mask": 598016,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 10,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7424,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [
+            {
+              "local": 742002,
+              "flags": 2
+            }
+          ],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/Object a-root price does not match selected price",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 777,
+              "items": []
+            }
+          ]
+        },
+        {
+          "name": "b",
+          "parts": [
+            {
+              "name": "b-root",
+              "uuid": "71110000-0000-4000-8000-000000000301",
+              "position": [
+                132,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "original-buy-stranger-transfers",
+    "input": {
+      "name": "original-buy-stranger-transfers",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": true,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000ca",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-0000000000aa",
+              "base_mask": 598016,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 10,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7423,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000ca",
+                  "last_owner": "71110000-0000-4000-8000-0000000000aa",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [
+            {
+              "local": 742001,
+              "flags": 2
+            }
+          ],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "original-buy-deeded",
+    "input": {
+      "name": "original-buy-deeded",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000d1",
+              "group_id": "71110000-0000-4000-8000-0000000000d1",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": true,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 598016,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 10,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7423,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [
+            {
+              "local": 742001,
+              "flags": 2
+            }
+          ],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "deed",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": [],
+              "group_id": "71110000-0000-4000-8000-0000000000d1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "original-buy-same-owner",
+    "input": {
+      "name": "original-buy-same-owner",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": true,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-0000000000aa",
+              "base_mask": 598016,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 10,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7423,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [
+            {
+              "local": 742001,
+              "flags": 2
+            }
+          ],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "original-buy-no-transfer-refused",
+    "input": {
+      "name": "original-buy-no-transfer-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/This item doesn\u0027t appear to be for sale",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "propagate-off-items-keep-owner",
+    "input": {
+      "name": "propagate-off-items-keep-owner",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 1,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 1,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": true,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000ca",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-0000000000aa",
+              "base_mask": 598016,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 10,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7423,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [
+            {
+              "local": 742001,
+              "flags": 2
+            }
+          ],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": false,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 1,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "copy-buy-copies",
+    "input": {
+      "name": "copy-buy-copies",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 2,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 2,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 2,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [
+          {
+            "id": "r0",
+            "name": "a-root",
+            "description": "",
+            "type": 6,
+            "creator": "71110000-0000-4000-8000-0000000000c1",
+            "data_len": 5638,
+            "data_sha256": "7d0b0456cb73187641a83e8864cc8e9d05977c1feb81fbb6c8a020a6e5131fb3",
+            "xml": {
+              "sale_price": "10",
+              "sale_type": "0",
+              "click_action": "0",
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "parts": 1,
+              "items": 1
+            }
+          }
+        ],
+        "folders": [],
+        "items": [
+          {
+            "id": "r1",
+            "asset_id": "r0",
+            "folder": "71110000-0000-4000-8000-0000000000f1",
+            "name": "a-root",
+            "description": "",
+            "asset_type": 6,
+            "inv_type": 6,
+            "base": 532481,
+            "current": 532481,
+            "next": 532480,
+            "everyone": 0,
+            "group": 0,
+            "flags": 256,
+            "creator_id": "71110000-0000-4000-8000-0000000000c1",
+            "creator_data": "",
+            "owner": "71110000-0000-4000-8000-0000000000ca",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "sale_price": 0,
+            "sale_type": 0,
+            "creation_date": {
+              "wall": true
+            },
+            "experience_id": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "create_update",
+              "category": "Asset",
+              "agent": "71110000-0000-4000-8000-0000000000ca",
+              "sim_approved": true,
+              "transaction_id": "00000000-0000-0000-0000-000000000000",
+              "item": {
+                "item_id": "r1",
+                "folder": "71110000-0000-4000-8000-0000000000f1",
+                "callback_id": 0,
+                "creator": "71110000-0000-4000-8000-0000000000c1",
+                "owner": "71110000-0000-4000-8000-0000000000ca",
+                "group_id": "00000000-0000-0000-0000-000000000000",
+                "base_mask": 532481,
+                "owner_mask": 532481,
+                "group_mask": 0,
+                "everyone_mask": 0,
+                "next_owner_mask": 532480,
+                "group_owned": false,
+                "asset_id": "r0",
+                "type": 6,
+                "inv_type": 6,
+                "flags": 0,
+                "sale_type": 0,
+                "sale_price": 0,
+                "name": "a-root",
+                "description": "",
+                "creation_date": {
+                  "wall": true
+                },
+                "crc": {
+                  "random_ids": true
+                }
+              }
+            }
+          ],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 2,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 2,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "copy-buy-no-copy-mask-refused",
+    "input": {
+      "name": "copy-buy-no-copy-mask-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 2,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 532480,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 532480,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/This sale has been blocked by the permissions system",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 532480,
+              "owner_mask": 532480,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 2,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "copy-buy-no-transfer-refused",
+    "input": {
+      "name": "copy-buy-no-transfer-refused",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 2,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 2,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/This item doesn\u0027t appear to be for sale",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000aa"
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 540672,
+              "owner_mask": 540672,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 2,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "contents-buy-stranger-moves",
+    "input": {
+      "name": "contents-buy-stranger-moves",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 3,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                },
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000401",
+                  "name": "object-b",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 532480,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                },
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000402",
+                  "name": "script-a",
+                  "description": "",
+                  "type": 10,
+                  "inv_type": 10,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 532480,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000502",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": true,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 16777213,
+              "flags": 0,
+              "crc": 7423,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [
+          {
+            "id": "r0",
+            "name": "a-root",
+            "owner": "71110000-0000-4000-8000-0000000000ca",
+            "type": -1,
+            "parent": "71110000-0000-4000-8000-0000000000f3",
+            "version": 1
+          }
+        ],
+        "items": [
+          {
+            "id": "r1",
+            "asset_id": "71110000-0000-4000-8000-000000000500",
+            "folder": "r0",
+            "name": "card-a",
+            "description": "",
+            "asset_type": 6,
+            "inv_type": 6,
+            "base": 2147483647,
+            "current": 2147483647,
+            "next": 2147483647,
+            "everyone": 2147483647,
+            "group": 2147483647,
+            "flags": 256,
+            "creator_id": "71110000-0000-4000-8000-0000000000c1",
+            "creator_data": "",
+            "owner": "71110000-0000-4000-8000-0000000000ca",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "sale_price": 0,
+            "sale_type": 0,
+            "creation_date": {
+              "wall": true
+            },
+            "experience_id": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "id": "r2",
+            "asset_id": "71110000-0000-4000-8000-000000000501",
+            "folder": "r0",
+            "name": "object-b",
+            "description": "",
+            "asset_type": 6,
+            "inv_type": 6,
+            "base": 2147483647,
+            "current": 2147483647,
+            "next": 2147483647,
+            "everyone": 2147483647,
+            "group": 2147483647,
+            "flags": 256,
+            "creator_id": "71110000-0000-4000-8000-0000000000c1",
+            "creator_data": "",
+            "owner": "71110000-0000-4000-8000-0000000000ca",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "sale_price": 0,
+            "sale_type": 0,
+            "creation_date": {
+              "wall": true
+            },
+            "experience_id": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "id": "r3",
+            "asset_id": "71110000-0000-4000-8000-000000000502",
+            "folder": "r0",
+            "name": "script-a",
+            "description": "",
+            "asset_type": 10,
+            "inv_type": 10,
+            "base": 532480,
+            "current": 532480,
+            "next": 532480,
+            "everyone": 532480,
+            "group": 532480,
+            "flags": 256,
+            "creator_id": "71110000-0000-4000-8000-0000000000c1",
+            "creator_data": "",
+            "owner": "71110000-0000-4000-8000-0000000000ca",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "sale_price": 0,
+            "sale_type": 0,
+            "creation_date": {
+              "wall": true
+            },
+            "experience_id": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "descendents",
+              "category": "Asset",
+              "agent": "71110000-0000-4000-8000-0000000000ca",
+              "folder": "71110000-0000-4000-8000-0000000000f3",
+              "owner": "71110000-0000-4000-8000-0000000000ca",
+              "version": 1,
+              "descendents": 1,
+              "folder_data": [
+                {
+                  "folder_id": "r0",
+                  "parent_id": "71110000-0000-4000-8000-0000000000f3",
+                  "type": -1,
+                  "name": "a-root"
+                }
+              ],
+              "item_data": [
+                {
+                  "item_id": "00000000-0000-0000-0000-000000000000",
+                  "folder_id": "00000000-0000-0000-0000-000000000000",
+                  "creator": "00000000-0000-0000-0000-000000000000",
+                  "owner": "00000000-0000-0000-0000-000000000000",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 0,
+                  "owner_mask": 0,
+                  "group_mask": 0,
+                  "everyone_mask": 0,
+                  "next_owner_mask": 0,
+                  "group_owned": false,
+                  "asset_id": "00000000-0000-0000-0000-000000000000",
+                  "type": -1,
+                  "inv_type": 0,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "",
+                  "description": "",
+                  "creation_date": 0,
+                  "crc": 0,
+                  "null_block": true
+                }
+              ]
+            },
+            {
+              "kind": "descendents",
+              "category": "Asset",
+              "agent": "71110000-0000-4000-8000-0000000000ca",
+              "folder": "r0",
+              "owner": "71110000-0000-4000-8000-0000000000ca",
+              "version": 1,
+              "descendents": 3,
+              "folder_data": [
+                {
+                  "folder_id": "zero",
+                  "parent_id": "zero",
+                  "type": -1,
+                  "name": ""
+                }
+              ],
+              "item_data": [
+                {
+                  "item_id": "r1",
+                  "folder_id": "r0",
+                  "creator": "71110000-0000-4000-8000-0000000000c1",
+                  "owner": "71110000-0000-4000-8000-0000000000ca",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 2147483647,
+                  "owner_mask": 2147483647,
+                  "group_mask": 2147483647,
+                  "everyone_mask": 2147483647,
+                  "next_owner_mask": 2147483647,
+                  "group_owned": false,
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "card-a",
+                  "description": "",
+                  "creation_date": {
+                    "wall": true
+                  },
+                  "crc": {
+                    "wall": true
+                  }
+                },
+                {
+                  "item_id": "r2",
+                  "folder_id": "r0",
+                  "creator": "71110000-0000-4000-8000-0000000000c1",
+                  "owner": "71110000-0000-4000-8000-0000000000ca",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 2147483647,
+                  "owner_mask": 2147483647,
+                  "group_mask": 2147483647,
+                  "everyone_mask": 2147483647,
+                  "next_owner_mask": 2147483647,
+                  "group_owned": false,
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "object-b",
+                  "description": "",
+                  "creation_date": {
+                    "wall": true
+                  },
+                  "crc": {
+                    "wall": true
+                  }
+                },
+                {
+                  "item_id": "r3",
+                  "folder_id": "r0",
+                  "creator": "71110000-0000-4000-8000-0000000000c1",
+                  "owner": "71110000-0000-4000-8000-0000000000ca",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 532480,
+                  "owner_mask": 532480,
+                  "group_mask": 532480,
+                  "everyone_mask": 532480,
+                  "next_owner_mask": 532480,
+                  "group_owned": false,
+                  "asset_id": "71110000-0000-4000-8000-000000000502",
+                  "type": 10,
+                  "inv_type": 10,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "script-a",
+                  "description": "",
+                  "creation_date": {
+                    "wall": true
+                  },
+                  "crc": {
+                    "wall": true
+                  }
+                }
+              ]
+            }
+          ],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 3,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                },
+                {
+                  "name": "object-b",
+                  "uuid": "71110000-0000-4000-8000-000000000401",
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 532480,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                },
+                {
+                  "name": "script-a",
+                  "uuid": "71110000-0000-4000-8000-000000000402",
+                  "asset_id": "71110000-0000-4000-8000-000000000502",
+                  "type": 10,
+                  "inv_type": 10,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 532480,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "contents-buy-owner-takes",
+    "input": {
+      "name": "contents-buy-owner-takes",
+      "op": "buy",
+      "agent": "owner",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 3,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [
+          {
+            "id": "r0",
+            "name": "a-root",
+            "owner": "71110000-0000-4000-8000-0000000000aa",
+            "type": -1,
+            "parent": "71110000-0000-4000-8000-0000000000f2",
+            "version": 1
+          }
+        ],
+        "items": [
+          {
+            "id": "r1",
+            "asset_id": "71110000-0000-4000-8000-000000000500",
+            "folder": "r0",
+            "name": "card-a",
+            "description": "",
+            "asset_type": 6,
+            "inv_type": 6,
+            "base": 2147483647,
+            "current": 565248,
+            "next": 2147483647,
+            "everyone": 2147483647,
+            "group": 2147483647,
+            "flags": 0,
+            "creator_id": "71110000-0000-4000-8000-0000000000c1",
+            "creator_data": "",
+            "owner": "71110000-0000-4000-8000-0000000000aa",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "sale_price": 0,
+            "sale_type": 0,
+            "creation_date": {
+              "wall": true
+            },
+            "experience_id": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "descendents",
+              "category": "Asset",
+              "agent": "71110000-0000-4000-8000-0000000000aa",
+              "folder": "71110000-0000-4000-8000-0000000000f2",
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "version": 1,
+              "descendents": 2,
+              "folder_data": [
+                {
+                  "folder_id": "71110000-0000-4000-8000-0000000000f4",
+                  "parent_id": "71110000-0000-4000-8000-0000000000f2",
+                  "type": 6,
+                  "name": "Objects"
+                },
+                {
+                  "folder_id": "r0",
+                  "parent_id": "71110000-0000-4000-8000-0000000000f2",
+                  "type": -1,
+                  "name": "a-root"
+                }
+              ],
+              "item_data": [
+                {
+                  "item_id": "00000000-0000-0000-0000-000000000000",
+                  "folder_id": "00000000-0000-0000-0000-000000000000",
+                  "creator": "00000000-0000-0000-0000-000000000000",
+                  "owner": "00000000-0000-0000-0000-000000000000",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 0,
+                  "owner_mask": 0,
+                  "group_mask": 0,
+                  "everyone_mask": 0,
+                  "next_owner_mask": 0,
+                  "group_owned": false,
+                  "asset_id": "00000000-0000-0000-0000-000000000000",
+                  "type": -1,
+                  "inv_type": 0,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "",
+                  "description": "",
+                  "creation_date": 0,
+                  "crc": 0,
+                  "null_block": true
+                }
+              ]
+            },
+            {
+              "kind": "descendents",
+              "category": "Asset",
+              "agent": "71110000-0000-4000-8000-0000000000aa",
+              "folder": "r0",
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "version": 1,
+              "descendents": 1,
+              "folder_data": [
+                {
+                  "folder_id": "zero",
+                  "parent_id": "zero",
+                  "type": -1,
+                  "name": ""
+                }
+              ],
+              "item_data": [
+                {
+                  "item_id": "r1",
+                  "folder_id": "r0",
+                  "creator": "71110000-0000-4000-8000-0000000000c1",
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "base_mask": 2147483647,
+                  "owner_mask": 565248,
+                  "group_mask": 2147483647,
+                  "everyone_mask": 2147483647,
+                  "next_owner_mask": 2147483647,
+                  "group_owned": false,
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "sale_type": 0,
+                  "sale_price": 0,
+                  "name": "card-a",
+                  "description": "",
+                  "creation_date": {
+                    "wall": true
+                  },
+                  "crc": {
+                    "wall": true
+                  }
+                }
+              ]
+            }
+          ],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 3,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "contents-buy-refused-no-transfer-item",
+    "input": {
+      "name": "contents-buy-refused-no-transfer-item",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 3,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                },
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000401",
+                  "name": "locked-b",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 540672,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": [
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000400",
+                  "name": "card-a",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                },
+                {
+                  "item_id": "71110000-0000-4000-8000-000000000401",
+                  "name": "locked-b",
+                  "description": "",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 540672,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "71110000-0000-4000-8000-0000000000aa",
+                  "last_owner": "71110000-0000-4000-8000-000000000011",
+                  "group_id": "00000000-0000-0000-0000-000000000000",
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "creator_id": "71110000-0000-4000-8000-0000000000c1",
+                  "creator_data": "",
+                  "creation_date": 1600000000,
+                  "experience_id": "00000000-0000-0000-0000-000000000000"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [
+            {
+              "kind": "agent_alert",
+              "category": "Task",
+              "message": "/This item\u0027s inventory doesn\u0027t appear to be for sale",
+              "modal": false,
+              "agent": "71110000-0000-4000-8000-0000000000ca"
+            }
+          ],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 3,
+              "sale_price": 0,
+              "items": [
+                {
+                  "name": "card-a",
+                  "uuid": "71110000-0000-4000-8000-000000000400",
+                  "asset_id": "71110000-0000-4000-8000-000000000500",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 565248,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                },
+                {
+                  "name": "locked-b",
+                  "uuid": "71110000-0000-4000-8000-000000000401",
+                  "asset_id": "71110000-0000-4000-8000-000000000501",
+                  "type": 6,
+                  "inv_type": 6,
+                  "flags": 0,
+                  "base": 2147483647,
+                  "current": 540672,
+                  "next": 2147483647,
+                  "everyone": 2147483647,
+                  "group": 2147483647,
+                  "owner": "owner",
+                  "creation_date": 1600000000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "contents-buy-empty-tasks",
+    "input": {
+      "name": "contents-buy-empty-tasks",
+      "op": "buy",
+      "agent": "stranger",
+      "blocks": [
+        {
+          "local": "a-root",
+          "type": 3,
+          "price": 0
+        }
+      ]
+    },
+    "threw": null,
+    "before": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71110000-0000-4000-8000-000000000300",
+          "local": 742001,
+          "changed": false,
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "local": 742001,
+              "owner": "71110000-0000-4000-8000-0000000000aa",
+              "group_id": "00000000-0000-0000-0000-000000000000",
+              "last_owner": "71110000-0000-4000-8000-000000000011",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 3,
+              "sale_price": 0,
+              "click_action": 0,
+              "word": 0,
+              "flags": 0,
+              "crc": 7421,
+              "items": []
+            }
+          ]
+        }
+      ],
+      "services": {
+        "assets": [],
+        "folders": [],
+        "items": []
+      }
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        },
+        {
+          "who": "stranger",
+          "props": [],
+          "updates": [],
+          "packets": [],
+          "datagrams": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71110000-0000-4000-8000-0000000000aa",
+        "stranger": "71110000-0000-4000-8000-0000000000ca",
+        "deed": "71110000-0000-4000-8000-0000000000d1",
+        "region": "71110000-0000-4000-8000-000000000002"
+      },
+      "creator": "71110000-0000-4000-8000-0000000000c1",
+      "last_owner": "71110000-0000-4000-8000-000000000011",
+      "rezzer": "71110000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "local_id_base": 742000,
+      "region_handle": 1099511628032000,
+      "category_folder": "71110000-0000-4000-8000-0000000000f1",
+      "root_folder_owner": "71110000-0000-4000-8000-0000000000f2",
+      "root_folder_stranger": "71110000-0000-4000-8000-0000000000f3",
+      "objects_folder": "71110000-0000-4000-8000-0000000000f4",
+      "money": "Shipped",
+      "propagate": true,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71110000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "click_action": 0,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 3,
+              "sale_price": 0,
+              "items": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "inventory-crc-probes",
+    "op": "crc",
+    "probes": [
+      {
+        "name": "all-zero",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 0,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 0
+      },
+      {
+        "name": "sale-type-1",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 1,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 117911702
+      },
+      {
+        "name": "sale-type-3",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 3,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 353735106
+      },
+      {
+        "name": "inv-type-minus",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 0,
+          "inv_type": -1,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 4294967295
+      },
+      {
+        "name": "type-minus",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 0,
+          "inv_type": 0,
+          "type": -1,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 4294967295
+      },
+      {
+        "name": "creation-date-minus",
+        "args": {
+          "creation_date": -1,
+          "sale_type": 0,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 4294967295
+      },
+      {
+        "name": "sale-price-minus",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 0,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": -1,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 0,
+          "flags": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "owner_mask": 0
+        },
+        "crc": 4294967295
+      },
+      {
+        "name": "masks",
+        "args": {
+          "creation_date": 0,
+          "sale_type": 0,
+          "inv_type": 0,
+          "type": 0,
+          "asset_id": "00000000-0000-0000-0000-000000000000",
+          "group_id": "00000000-0000-0000-0000-000000000000",
+          "sale_price": 0,
+          "owner_id": "00000000-0000-0000-0000-000000000000",
+          "creator_id": "00000000-0000-0000-0000-000000000000",
+          "item_id": "00000000-0000-0000-0000-000000000000",
+          "folder_id": "00000000-0000-0000-0000-000000000000",
+          "everyone_mask": 286331153,
+          "flags": 572662306,
+          "next_owner_mask": 858993459,
+          "group_mask": 1145324612,
+          "owner_mask": 1431655765
+        },
+        "crc": 4294967295
+      },
+      {
+        "name": "ids",
+        "args": {
+          "creation_date": 1600000000,
+          "sale_type": 2,
+          "inv_type": 6,
+          "type": 10,
+          "asset_id": "71110000-0000-4000-8000-000000000601",
+          "group_id": "71110000-0000-4000-8000-000000000602",
+          "sale_price": 777,
+          "owner_id": "71110000-0000-4000-8000-000000000603",
+          "creator_id": "71110000-0000-4000-8000-000000000604",
+          "item_id": "71110000-0000-4000-8000-000000000605",
+          "folder_id": "71110000-0000-4000-8000-000000000606",
+          "everyone_mask": 2147483647,
+          "flags": 2097407,
+          "next_owner_mask": 2147483647,
+          "group_mask": 2147483647,
+          "owner_mask": 2147483647
+        },
+        "crc": 2836822080
+      }
+    ]
+  }
+]
