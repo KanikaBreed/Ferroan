@@ -50,7 +50,7 @@
 //! reason only reaches a log.
 //!
 //! The `sizeY` else-branch at 342–345 assigns `RegionSizeX`, not `RegionSizeY`
-//! (TB285): a registration without `sizeY` stores `sizeY` 0 and forces
+//! (TB303): a registration without `sizeY` stores `sizeY` 0 and forces
 //! `sizeX` to 256 whatever the request said. The wire result is kept.
 //!
 //! `ToKeyValuePairs` writes the sixteen keys in the pin's insertion order,
@@ -209,7 +209,7 @@ impl GridRegion {
             region.region_size_y = convert_cell_to_i32(cell.as_deref(), "sizeY")?;
         } else {
             // IGridService.cs 342–345 assigns RegionSizeX in the else-branch
-            // (TB285). The wire result is kept: sizeY stays zero and sizeX is
+            // (TB303). The wire result is kept: sizeY stays zero and sizeX is
             // forced to the default whatever it parsed to.
             region.region_size_x = REGION_SIZE;
         }
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn the_size_y_else_branch_forces_size_x_and_leaves_size_y_zero() {
-        // TB285, IGridService.cs 342–345: a request without sizeY stores
+        // TB303, IGridService.cs 342–345: a request without sizeY stores
         // sizeY 0 and sizeX 256 even when it asked for 512.
         let region = GridRegion::from_cells(&cells(&[
             ("uuid", Some("6ba7b810-9dad-11d1-80b4-00c04fd430c8")),

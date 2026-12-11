@@ -37,7 +37,7 @@
 //! `GridService` follows `GridService.cs` for the six operations the row
 //! names; the store underneath is Q29a's [`crate::regions`]. `GridRegion`
 //! keeps the dictionary constructor's failure shapes and the `sizeY`
-//! else-branch bug (TB285) as the pin's wire answers them. The handler
+//! else-branch bug (TB303) as the pin's wire answers them. The handler
 //! answers the two reply documents and every method as 200
 //! `application/xml`. The name lookups, the region lists, the flags, the
 //! extra features and the console commands are later parts of P1.6.

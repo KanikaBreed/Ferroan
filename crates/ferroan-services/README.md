@@ -107,7 +107,7 @@ registration, deregistration and the three id lookups. `register` and
 and the `get_*` methods answer the compact `BuildXmlResponse` document, all
 200 `application/xml`. The dictionary constructor keeps the pin's failure
 shapes: the `sizeY` else-branch that forces `RegionSizeX` to 256 and stores
-`RegionSizeY` zero (TB285), the `serverPort` null reference in
+`RegionSizeY` zero (TB303), the `serverPort` null reference in
 `ToKeyValuePairs`, and the conversion refusals that answer `Error
 communicating with grid service`. The registration refusals keep the pin's
 order and words: the zero UUID, the Y bound, the overlap box, the reservation

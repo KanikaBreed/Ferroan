@@ -7,7 +7,7 @@
 //! byte for byte against the pin's recorded replies; these tests pin the
 //! shapes the row names at the dispatch level: the two reply documents, the
 //! version check, the registration refusals in the pin's order, the `sizeY`
-//! else-branch wire result (TB285), the `get_*` documents, and the refusals
+//! else-branch wire result (TB303), the `get_*` documents, and the refusals
 //! `GridServiceBase`'s storage keys answer before a service opens.
 
 use std::sync::Arc;
@@ -184,7 +184,7 @@ async fn a_bad_field_answers_the_communication_failure() {
 #[tokio::test]
 async fn the_size_y_else_branch_keeps_the_pins_wire_result() {
     let service = service();
-    // TB285: a registration without sizeY stores sizeY 0 and forces sizeX to
+    // TB303: a registration without sizeY stores sizeY 0 and forces sizeX to
     // 256 whatever the request said.
     let body = register_body(17, 4352, 7680).replace("&sizeX=256&sizeY=256", "&sizeX=512");
     assert_eq!(dispatch(&service, &body).await, SUCCESS_XML);
