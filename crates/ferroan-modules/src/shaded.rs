@@ -47,11 +47,18 @@
 //! * The water branch's depth (244-252) is computed and never used. Line 256
 //!   writes `m_color_water` whatever the depth is, so the tile carries no
 //!   shading under water.
-//! * `ShadowDebugContinue` (88) is true unless the `catch (OverflowException)`
-//!   at 178 runs, and that catch cannot run: the project is not compiled with
-//!   `CheckForOverflowUnderflow`. Both `catch (ArgumentException)` arms (228 and
-//!   258) are unreachable too, because SkiaSharp refuses only an index outside
-//!   the bitmap and every index here comes from the heightmap's own dimensions.
+//! * `ShadowDebugContinue` (88) is a local of one `TerrainToBitmap` call, true
+//!   until the `catch (OverflowException)` at 178 runs, and the port carries it
+//!   as `shadow_debug_continue` because that catch **can** run. The conversion
+//!   at 164 is unchecked and saturates, but `Math.Abs(int.MinValue)` throws in
+//!   every compilation setting: it is an explicit guard in the base class
+//!   library and not a checked arithmetic operation, so the project's lack of
+//!   `CheckForOverflowUnderflow` does not prevent it. `shadow_term` answers
+//!   `None` for exactly that case, the term stays at the 0 the pin initialised
+//!   it to at 157, and the flag then gates the darken arm at 209 for the rest
+//!   of the tile. Both `catch (ArgumentException)` arms (228 and 258) are
+//!   unreachable, because SkiaSharp refuses only an index outside the bitmap and
+//!   every index here comes from the heightmap's own dimensions.
 //!
 //! The integer arithmetic below uses Rust's `wrapping_` forms, so the bits match
 //! the pin's unchecked arithmetic and `-C overflow-checks=on` cannot turn a wrap
@@ -84,6 +91,10 @@ pub fn render(terrain: &Terrain, water: Rgba) -> Result<Bitmap, TileFailure> {
     let mut map = Bitmap::new(width, height).ok_or(TileFailure::Dimensions { width, height })?;
     // `(float)m_scene.RegionInfo.RegionSettings.WaterHeight` (106).
     let water_height = terrain.water_height as f32;
+    // The pin's `ShadowDebugContinue` (88), a local of this one call: a cell
+    // whose shadow term threw stops every later cell darkening, and nothing sets
+    // it back. It is declared outside both loops for that reason.
+    let mut shadow_debug_continue = true;
 
     for x in 0..width {
         for y in 0..height {
@@ -113,18 +124,29 @@ pub fn render(terrain: &Terrain, water: Rgba) -> Result<Bitmap, TileFailure> {
 
                     // `Math.Abs((int)(hfdiff * 4.5f)) + 1` (164), plus the
                     // fraction term only when the difference has one (165-169).
-                    let hfdiffi = shadow_term(hfdiff).wrapping_add(if hfdiff % 1.0 != 0.0 {
-                        f32_to_i32((hfdiff % 1.0) * 5.0)
-                            .wrapping_sub(1)
-                            .wrapping_abs()
-                    } else {
-                        0
-                    });
+                    // The pin runs both inside one `try`, so when the first
+                    // term's `Abs` throws the second never runs and `hfdiffi`
+                    // keeps the 0 it was initialised to at 157.
+                    let hfdiffi = match shadow_term(hfdiff) {
+                        Some(term) => term.wrapping_add(if hfdiff % 1.0 != 0.0 {
+                            f32_to_i32((hfdiff % 1.0) * 5.0)
+                                .wrapping_sub(1)
+                                .wrapping_abs()
+                        } else {
+                            0
+                        }),
+                        None => {
+                            shadow_debug_continue = false;
+                            0
+                        }
+                    };
 
-                    if hfdiff < -0.3f32 {
+                    if hfdiff < -0.3f32 && shadow_debug_continue {
                         // This cell is lower than the north-east one, so the
                         // neighbour already drawn to its left and below is
-                        // blackened (211-223).
+                        // blackened (211-223) — unless an earlier cell's
+                        // `OverflowException` set the pin's flag false, which
+                        // gates this arm at 209 for the rest of the tile.
                         darken_neighbour(&mut map, x, yr, height, hfdiffi);
                     }
                 }
@@ -199,9 +221,27 @@ fn finite(value: f32) -> f32 {
     }
 }
 
-/// `Math.Abs((int)(value * 4.5f)) + 1` (164, 171).
-fn shadow_term(value: f32) -> i32 {
-    f32_to_i32(value * 4.5f32).wrapping_abs().wrapping_add(1)
+/// `Math.Abs((int)(value * 4.5f)) + 1` (164, 171), or `None` for the
+/// `OverflowException` the pin's `catch` at 178 takes.
+///
+/// The conversion is unchecked in both directions, so it saturates instead of
+/// throwing: `f32_to_i32` answers `i32::MIN` for a magnitude past `i32`'s
+/// range either way, the x64 hardware's integer indefinite value. `Math.Abs` is
+/// then handed `int.MinValue`, which has no representable negative and which the
+/// base class library guards explicitly rather than leaving to
+/// `CheckForOverflowUnderflow` — so the project's setting does not prevent the
+/// throw. A height difference of about 477,218,589 metres in either direction
+/// reaches it, `2^31 / 4.5`.
+///
+/// The pin's other two terms cannot throw, so `None` is the whole catch. The
+/// fraction term at 168 is `(hfdiff % 1f) * 5f - 1`, inside −6..4; the highlight
+/// term at 171 scales `hfdiff` by 0.18 before the same 4.5, so it saturates only
+/// where 164 already has and never runs.
+fn shadow_term(value: f32) -> Option<i32> {
+    match f32_to_i32(value * 4.5f32) {
+        i32::MIN => None,
+        scaled => Some(scaled.wrapping_abs().wrapping_add(1)),
+    }
 }
 
 /// `(byte)((component - delta > 0) ? component - delta : 0)` (217-220). The
@@ -368,6 +408,33 @@ mod tests {
         let map = render(&terrain_of(&[(2, 1, 30.0)], 5.0), WATER).unwrap();
         assert_eq!(map.as_bytes().len(), 4 * 4 * 4);
         assert_eq!(map.get_pixel(0, 3), Some(Rgba::rgb(20, 100, 20)));
+    }
+
+    // A height difference past `i32` range is the pin's `OverflowException`, and
+    // it stops the rest of the tile darkening.
+    #[test]
+    fn a_difference_past_int_range_stops_the_rest_of_the_tile_darkening() {
+        // `Math.Abs(int.MinValue)` throws in every compilation setting, so the
+        // catch at 178 runs for a cell whose difference reaches `2^31 / 4.5`,
+        // about 477,218,589 metres, and `ShadowDebugContinue` is false for the
+        // rest of the call. (2, 1) at 10 against (3, 2) at 1e9 gives a
+        // difference of about −1e9: the term is left at the 0 the pin
+        // initialised it to at 157 and the pixel at (1, 3) keeps the land colour
+        // it already had, where a wrapped `abs` would have written 0. (2, 2) at
+        // 10 against (3, 3) at 30 is an ordinary darkening by 91 one cell later
+        // in the same call, and it is skipped too — which is the half a per-cell
+        // reset would get wrong, since that pixel would be (0, 9, 0) rather than
+        // the (20, 100, 20) both cells were painted.
+        let map = render(
+            &terrain_of(
+                &[(2, 1, 10.0), (3, 2, 1.0e9), (2, 2, 10.0), (3, 3, 30.0)],
+                5.0,
+            ),
+            WATER,
+        )
+        .unwrap();
+        assert_eq!(map.get_pixel(1, 3), Some(Rgba::rgb(20, 100, 20)));
+        assert_eq!(map.get_pixel(1, 2), Some(Rgba::rgb(20, 100, 20)));
     }
 
     #[test]

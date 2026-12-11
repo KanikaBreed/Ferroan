@@ -234,7 +234,13 @@ impl Hsv {
 /// C#'s unchecked `float` to `int` conversion: NaN is 0, the value truncates
 /// toward zero, and a magnitude past `i32`'s range is the x64 hardware's
 /// `0x80000000`. Rust's own `as` saturates to `i32::MAX` on the positive side
-/// instead, so the two differ exactly where the pin's arithmetic cannot reach.
+/// instead, so the two differ there.
+///
+/// `toColor` never reaches that difference: its four components are clamped to
+/// 0..255 before they are scaled, so the largest value is 255. `shaded::shadow_term`
+/// does. A height difference of about 477,218,589 metres in either direction
+/// gives `i32::MIN` here and `Math.Abs(int.MinValue)` throws in the pin, which
+/// is why that function answers `Option` and carries the pin's `catch`.
 pub(crate) fn f32_to_i32(value: f32) -> i32 {
     if value.is_nan() {
         0
