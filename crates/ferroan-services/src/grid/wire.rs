@@ -664,10 +664,14 @@ pub fn parse_flags(previous: i32, spec: &str, warn: &mut dyn FnMut(&str)) -> i32
 }
 
 /// `Enum.Parse(typeof(RegionFlags), name)`, measured on the .NET the pin
-/// ships (the round-five probes, `docs/found/Q29c.md`): leading Unicode
-/// whitespace skips, then either a signed number or a member name. The number
-/// path takes ASCII digits within `i32` — leading zeros fine, an overflow
-/// refuses — and skips trailing ASCII whitespace (U+0009-U+000D and U+0020,
+/// ships (the round-five probes and the sign-and-`i32::MIN` probe of 10 Dec,
+/// `docs/found/Q29c.md`): leading Unicode whitespace skips, then either a
+/// signed number or a member name. The number path takes ASCII digits whose
+/// *signed* value fits `i32` — leading zeros fine, and an overflow at either
+/// width refuses — so `--2147483648` is accepted as `int.MinValue` while
+/// `++2147483648` and a bare `2147483648` refuse, the pin having parsed the
+/// sign and the digits together. It skips trailing ASCII whitespace
+/// (U+0009-U+000D and U+0020,
 /// the classes measured); NBSP and NEL after digits refuse. The name path
 /// skips trailing Unicode whitespace of every measured class before the case
 /// rule applies. A sign before a name, a sign with a space before its digits
@@ -683,13 +687,26 @@ fn parse_flag_name(name: &str, ignore_case: bool) -> Option<i32> {
     };
     let body = rest.trim_end_matches(['\t', '\n', '\u{b}', '\u{c}', '\r', ' ']);
     if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
-        // A digit string is the number path's: an i32 overflow refuses here
-        // and never reaches the name table.
-        return body.parse::<i32>().ok().map(|value| sign * value);
+        // A digit string is the number path's: an overflow at either width
+        // refuses here and never reaches the name table. The magnitude goes
+        // through `i64` and the sign is applied there, because the pin's
+        // `Enum.Parse` parses the *signed* text (GridService.cs 1096 over
+        // `RegionFlags : int`, RegionFlags.cs 38): a magnitude of 2147483648
+        // behind a `-` reaches `int.MinValue` and is accepted, while parsing
+        // the digits as a positive `i32` first overflows at exactly that
+        // magnitude and refuses a value the pin serves. Range-checking the
+        // signed result also keeps `sign * value` from overflowing at
+        // `i32::MIN`, which the positive-first parse could never produce.
+        let Ok(magnitude) = body.parse::<i64>() else {
+            return None;
+        };
+        return i32::try_from(i64::from(sign) * magnitude).ok();
     }
     if sign != 1 {
-        // A sign is only valid before a number: "- 5" refuses with the space
-        // and "+DefaultRegion" refuses with the name.
+        // A `-` is only valid before a number, so "- 5" refuses with the
+        // space. A stripped `+` leaves sign at 1 and never comes through
+        // here: "+DefaultRegion" refuses at the table below, because the
+        // lookup searches the trimmed span and the second sign is still in it.
         return None;
     }
     let name = trimmed.trim_end_matches(char::is_whitespace);
@@ -1174,6 +1191,24 @@ mod tests {
             assert_eq!(parse_flags(7, "--5", &mut warn), 4);
             // Leading zeros parse.
             assert_eq!(parse_flags(0, "007", &mut warn), 7);
+            // The sign and `i32::MIN` edges, probed on the .NET the pin ships
+            // on 10 Dec 2026. The caller strips one sign, so a second `-`
+            // reaches `Enum.Parse`'s signed number path, and a magnitude of
+            // 2147483648 behind it is `int.MinValue` and is accepted. `prev` is
+            // -1 for the clears, which `prev` 0 cannot show, and 0 for the ORs.
+            assert_eq!(parse_flags(-1, "--2147483648", &mut warn), 2147483647);
+            assert_eq!(parse_flags(0, "+-2147483648", &mut warn), -2147483648);
+            assert_eq!(parse_flags(-1, "--02147483648", &mut warn), 2147483647);
+            assert_eq!(parse_flags(0, "+-02147483648", &mut warn), -2147483648);
+            assert_eq!(
+                parse_flags(-1, "--00000000000000000002147483648", &mut warn),
+                2147483647
+            );
+            // The neighbours either side of that magnitude, which already
+            // agreed and stay pinned: 2147483647 fits, and the clear keeps
+            // every bit but the one the signed value sets.
+            assert_eq!(parse_flags(-1, "--2147483647", &mut warn), 2147483646);
+            assert_eq!(parse_flags(0, "+-2147483647", &mut warn), -2147483647);
         }
         assert_eq!(errors, Vec::<String>::new());
         errors.clear();
@@ -1189,6 +1224,25 @@ mod tests {
             assert_eq!(parse_flags(0, "-9999999999", &mut warn), 0);
             assert_eq!(parse_flags(0, "0x5", &mut warn), 0);
             assert_eq!(parse_flags(0, "5.0", &mut warn), 0);
+            // The same probe's refusals, and the two forms the self-review
+            // named. A sign before a name refuses on both sides: the caller
+            // leaves the second sign in the span, `Enum.Parse` takes a sign
+            // only on its number path and throws `ArgumentException` on
+            // "+DefaultRegion". A bare "-2147483648" refuses too, because the
+            // caller's own `-` is the clear marker and `Enum.Parse` is left a
+            // positive 2147483648, which overflows. What the probe added is
+            // that the magnitude refuses in every form except the signed one
+            // above, so the accepted set is exactly an inner `-` at 2147483648.
+            assert_eq!(parse_flags(0, "++DefaultRegion", &mut warn), 0);
+            assert_eq!(parse_flags(0, "--DefaultRegion", &mut warn), 0);
+            assert_eq!(parse_flags(0, "-2147483648", &mut warn), 0);
+            assert_eq!(parse_flags(0, "++2147483648", &mut warn), 0);
+            assert_eq!(parse_flags(0, "+2147483648", &mut warn), 0);
+            assert_eq!(parse_flags(0, "--2147483649", &mut warn), 0);
+            assert_eq!(parse_flags(0, "+-2147483649", &mut warn), 0);
+            assert_eq!(parse_flags(0, "--99999999999999999999", &mut warn), 0);
+            assert_eq!(parse_flags(0, "++-2147483648", &mut warn), 0);
+            assert_eq!(parse_flags(0, "--+2147483648", &mut warn), 0);
         }
         assert_eq!(
             errors,
@@ -1199,7 +1253,17 @@ mod tests {
                 "2147483648",
                 "-9999999999",
                 "0x5",
-                "5.0"
+                "5.0",
+                "++DefaultRegion",
+                "--DefaultRegion",
+                "-2147483648",
+                "++2147483648",
+                "+2147483648",
+                "--2147483649",
+                "+-2147483649",
+                "--99999999999999999999",
+                "++-2147483648",
+                "--+2147483648",
             ]
         );
     }
