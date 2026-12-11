@@ -199,8 +199,9 @@ pub struct ArchiveCandidate<'a> {
 }
 
 impl ArchiveCandidate<'_> {
-    /// `SceneObjectGroup.IsTemporary` (518–529): the root part's
-    /// `TemporaryOnRez` bit.
+    /// `SceneObjectGroup.IsTemporary` (518–529; the getter at 523–526 reads
+    /// `RootPart.Flags` alone): the root part's `TemporaryOnRez` bit — a
+    /// child part's does not make the group temporary.
     pub fn is_temporary(&self) -> bool {
         self.group
             .parts
@@ -659,6 +660,61 @@ mod tests {
         // the two unmarked are present, which no single-mark filter would
         // answer the same.
         assert_eq!(kept.len(), 2);
+    }
+
+    /// `a_child_part_carrying_the_bit_does_not_make_the_group_temporary`:
+    /// `SceneObjectGroup.IsTemporary` (SceneObjectGroup.cs 523–526) reads
+    /// `RootPart.Flags` alone, so a child part's `TemporaryOnRez` bit does
+    /// not make the group temporary — the pin keeps such a linkset and so
+    /// does the port. Every marked prim in the recording is a single-part
+    /// group, which is why this case is in memory: it pins the root-only
+    /// reading against the mutant that scans every part — and against the
+    /// one that never looks, which the filters recording already kills. The
+    /// review round that asked for a linkset recording claimed a divergence
+    /// the getter's source refutes; this is the coverage the claim named.
+    #[test]
+    fn a_child_part_carrying_the_bit_does_not_make_the_group_temporary() {
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x678_0001);
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x678_0002);
+        child.flags = TEMPORARY_ON_REZ;
+        let child_bit = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let mut marked_root = blank_part();
+        marked_root.uuid = Uuid::from_u128(0x678_0003);
+        marked_root.flags = TEMPORARY_ON_REZ;
+        let mut plain_child = blank_part();
+        plain_child.uuid = Uuid::from_u128(0x678_0004);
+        let root_bit = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![marked_root, plain_child],
+        };
+        let candidates = [
+            ArchiveCandidate {
+                group: &child_bit,
+                is_deleted: false,
+                is_attachment: false,
+                in_transit: false,
+            },
+            ArchiveCandidate {
+                group: &root_bit,
+                is_deleted: false,
+                is_attachment: false,
+                in_transit: false,
+            },
+        ];
+        let kept = archivable(&candidates, Uuid::nil(), None, None);
+        assert_eq!(
+            kept.len(),
+            1,
+            "the child's bit does not omit, the root's does"
+        );
+        assert_eq!(kept[0].parts[0].uuid, Uuid::from_u128(0x678_0001));
     }
 
     /// `the_recorded_perm_cases_answer_what_the_pin_answered`: every entity in
