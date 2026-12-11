@@ -62,10 +62,15 @@
 //! is 0, substitutes `"yyyy'-'MM'-'dd' 'HH':'mm':'ss"` for an empty or null
 //! format, and answers `date.ToString(format)`.
 //!
-//! The zone. chrono's `Local` reads the zone the C library resolves: the `TZ`
-//! environment variable over the system zone database, read once per process
-//! and cached, the same per-process caching `TimeZoneInfo.Local` does, so a
-//! region process and the oracle harness both pin their zone at start. The
+//! The zone. chrono's `Local` on Unix resolves the zone itself — it parses
+//! the `TZ` environment variable over the system zone database and rechecks
+//! at most once a second whether `TZ` or the zone file moved (chrono 0.4.45,
+//! `src/offset/local/unix.rs` 38-147), so a region whose host zone changes
+//! during uptime follows the new zone where .NET keeps its cached
+//! `TimeZoneInfo.Local`; a process that pins its `TZ` at start, as the oracle
+//! harness and the replay test do, feels no difference. On Windows chrono
+//! reads the system zone through `GetTimeZoneInformationForYear` and ignores
+//! `TZ` (`src/offset/local/windows.rs`), the way .NET on Windows does. The
 //! offset is the one in effect at the UTC instant asked for, which is what
 //! `GetUtcOffset` answers and what makes the two fall-back hours of a
 //! daylight change distinguishable: the same local wall time reads back under
@@ -90,13 +95,19 @@
 //!   literals and copy as they stand.
 //! - Every other format is *custom*: the specifiers `d` `f` `F` `h` `H` `m`
 //!   `M` `s` `t` `y` `z` `K` `g` with the counts the probes of 10 December
-//!   2026 record, `'...'` literals that toggle (an unterminated one throws
-//!   `Cannot find a matching quote character for the character '''.`),
+//!   2026 record, `'...'` and `"..."` literals that each close only on their
+//!   own character (an unterminated one throws
+//!   `Cannot find a matching quote character for the character` naming that
+//!   quote, wrapped in single quotes), `%x` formatting the next character as
+//!   a one-character specifier (a `%` at the end of the format, `%%` and
+//!   `%\` throw the generic text, and `%'` and `%"` throw the quote text),
 //!   `\x` escapes that work inside literals too (a trailing `\` throws the
 //!   generic text), the `:` and `/` separators, and every other character
-//!   copied to the output unchanged. `u` appends `Z` to the fields as they
-//!   stand and `U` converts to UTC first — the runtime's own asymmetry,
-//!   probed, not guessed.
+//!   copied to the output unchanged. A single `y` prints the year's last two
+//!   digits bare and two pad them; an `F` run that trims to no digit also
+//!   takes off a decimal point the output ends with. `u` appends `Z` to the
+//!   fields as they stand and `U` converts to UTC first — the runtime's own
+//!   asymmetry, probed, not guessed.
 //!
 //! The engine reads the format as bytes, and .NET's one-character rule reads
 //! it as UTF-16 units: a format of one unit takes the standard path, so a
@@ -121,12 +132,26 @@ use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeDelta, Timelike, Utc}
 /// (`LSLSystemAPI.cs` 1956).
 const DEFAULT_FORMAT: &[u8] = b"yyyy'-'MM'-'dd' 'HH':'mm':'ss";
 
-/// The two throw texts the pin's `DateTime.ToString` produces, with the
-/// wording exactly as .NET 10 spells it (probed 10 December 2026, and carried
-/// in the kill shout the recording holds).
+/// The throw texts the pin's `DateTime.ToString` produces, with the wording
+/// exactly as .NET 10 spells it (probed 10 December 2026, and carried in the
+/// kill shouts the recording holds): the generic one, and the quote one per
+/// quote character, each naming the character the walk died on wrapped in
+/// single quotes (probed: an unterminated `'` answers `'''` there and an
+/// unterminated `"` answers `'\"'`).
 const FORMAT_THROW: &str = "System.FormatException: Input string was not in a correct format.";
 const QUOTE_THROW: &str =
     "System.FormatException: Cannot find a matching quote character for the character '''.";
+const QUOTE_THROW_D: &str =
+    "System.FormatException: Cannot find a matching quote character for the character '\"'.";
+
+/// The quote throw's text for the quote character a literal opened with.
+fn quote_throw(quote: u8) -> &'static str {
+    if quote == b'"' {
+        QUOTE_THROW_D
+    } else {
+        QUOTE_THROW
+    }
+}
 
 /// The unreachable arm's own text, not a .NET one: an int32 second spans 1901
 /// to 2038, far inside both runtimes' ranges, so `DateTime::from_timestamp`
@@ -380,9 +405,9 @@ fn generic_pattern_into(out: &mut Vec<u8>, fields: &NaiveDateTime) {
     long_time(out, fields.time());
 }
 
-/// The custom walk: specifiers with their counts, toggled `'...'` literals,
-/// `\x` escapes anywhere, the two culture separators, and every other
-/// character copied unchanged.
+/// The custom walk: specifiers with their counts, toggled `'...'` and
+/// `"..."` literals, the `%x` one-character escape, `\x` escapes anywhere,
+/// the two culture separators, and every other character copied unchanged.
 fn custom_format(
     fields: &NaiveDateTime,
     offset_seconds: i64,
@@ -390,19 +415,22 @@ fn custom_format(
     format: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
-    let mut literal = false;
+    // The quote character an open literal stands under, if one is: each
+    // quote closes only on its own character (probed), so the walk has to
+    // remember which one opened.
+    let mut open_quote: Option<u8> = None;
     let mut i = 0;
     while i < format.len() {
         let b = format[i];
-        if literal {
-            if b == b'\'' {
-                literal = false;
+        if let Some(quote) = open_quote {
+            if b == quote {
+                open_quote = None;
                 i += 1;
                 continue;
             }
             if b == b'\\' {
-                // The escape works inside a literal too (probed: `'a\b'`
-                // renders `ab`).
+                // The escape works inside a literal too, under both quote
+                // characters (probed: `'a\b'` and `"a\b"` render `ab`).
                 i = escaped(&mut out, format, i)?;
                 continue;
             }
@@ -411,11 +439,33 @@ fn custom_format(
             continue;
         }
         match b {
-            b'\'' => {
-                // A quote toggles the literal mode; `''` is an empty literal,
-                // not an escaped quote (probed).
-                literal = true;
+            b'\'' | b'"' => {
+                // A quote opens the literal mode; `''` and `""` are empty
+                // literals, not escaped quotes (probed).
+                open_quote = Some(b);
                 i += 1;
+            }
+            b'%' => {
+                // The percent formats the next character as a one-character
+                // custom specifier (probed: `%H` renders the hour without a
+                // leading zero, `%M` the month, `%y` the year's last two
+                // digits bare, an unknown character copying once). A `%` at
+                // the end of the format, `%%` and `%\` throw the generic
+                // text, and `%'` and `%"` throw the quote text naming that
+                // quote character (probed 10 December 2026, .NET 10.0.14).
+                let next = i + 1;
+                if next >= format.len() {
+                    return Err(FORMAT_THROW);
+                }
+                let c = format[next];
+                if c == b'%' || c == b'\\' {
+                    return Err(FORMAT_THROW);
+                }
+                if c == b'\'' || c == b'"' {
+                    return Err(quote_throw(c));
+                }
+                emit_specifier(&mut out, c, 1, fields, offset_seconds, utc_kind)?;
+                i = next + 1;
             }
             b'\\' => {
                 i = escaped(&mut out, format, i)?;
@@ -438,8 +488,8 @@ fn custom_format(
             }
         }
     }
-    if literal {
-        return Err(QUOTE_THROW);
+    if let Some(quote) = open_quote {
+        return Err(quote_throw(quote));
     }
     Ok(out)
 }
@@ -487,7 +537,19 @@ fn emit_specifier(
                     .iter()
                     .rposition(|byte| *byte != b'0')
                     .map_or(0, |p| p + 1);
-                out.extend_from_slice(&digits[..end]);
+                if end == 0 {
+                    // No fraction digit to emit, so the run also takes off a
+                    // decimal point the output ends with, wherever that point
+                    // came from — a literal's or the format's own (probed:
+                    // `ss.FFF` at whole seconds answers `09`, `ss'.'FFF` the
+                    // same, `ss..FFF` answers `09.` — one point — and
+                    // `ss.xFF` keeps its point's place, `09.x`).
+                    if out.last() == Some(&b'.') {
+                        out.pop();
+                    }
+                } else {
+                    out.extend_from_slice(&digits[..end]);
+                }
             } else {
                 out.extend_from_slice(digits);
             }
@@ -512,7 +574,11 @@ fn emit_specifier(
             }
         }
         b'y' => match count {
-            1 | 2 => push_num(out, (date.year() % 100) as u32, 2),
+            // A single `y` prints the year's last two digits with no leading
+            // zero (probed: `d/M/y` at 2005-05-07 answers `7/5/5`); two pad
+            // them (`M/d/yy` answers `5/7/05`).
+            1 => push_num(out, (date.year() % 100) as u32, 0),
+            2 => push_num(out, (date.year() % 100) as u32, 2),
             3 | 4 => push_num(out, date.year() as u32, 4),
             // Five or more: the year zero-padded to the run's own length
             // (probed to twenty: `00000000000000002026`).
@@ -905,6 +971,136 @@ mod tests {
         // the custom path and the character copies as an unknown one (probed).
         assert_eq!(render(&d, 0, true, "\u{1F600}"), "\u{1F600}");
         assert_eq!(render(&d, 0, true, "\u{1F600}x"), "\u{1F600}x");
+    }
+
+    // ── The review round's rules (FIX 2 to 5, probed 10 December 2026) ──────
+
+    #[test]
+    fn the_percent_formats_one_character_as_the_probed_rule() {
+        let d = summer();
+        let d_local = at(2026, 7, 15, 15, 5, 9, 123_000_000);
+        // The specifiers at one character each, the unknown characters
+        // copying once and the separators standing.
+        assert_eq!(render(&d, 0, true, "%H"), "13");
+        assert_eq!(render(&d, 0, true, "%d"), "15");
+        assert_eq!(render(&d, 0, true, "%M"), "7");
+        assert_eq!(render(&d, 0, true, "%y"), "26");
+        assert_eq!(render(&d, 0, true, "%s"), "9");
+        assert_eq!(render(&d, 0, true, "%t"), "P");
+        assert_eq!(render(&d, 0, true, "%z"), "+0");
+        assert_eq!(render(&d, 0, true, "%K"), "Z");
+        assert_eq!(render(&d, 0, true, "%g"), "AD");
+        // The fraction digits at the whole-second instant the pin builds.
+        let whole = at(2026, 7, 15, 13, 5, 9, 0);
+        assert_eq!(render(&whole, 0, true, "%f"), "0");
+        assert_eq!(render(&whole, 0, true, "%ff"), "00");
+        assert_eq!(render(&d, 0, true, "%Q"), "Q");
+        assert_eq!(render(&d, 0, true, "%x"), "x");
+        assert_eq!(render(&d, 0, true, "% "), " ");
+        assert_eq!(render(&d, 0, true, "%:"), ":");
+        assert_eq!(render(&d, 0, true, "%/"), "/");
+        // The local branch reads the zone's own fields and offset.
+        assert_eq!(render(&d_local, 7200, false, "%H"), "15");
+        assert_eq!(render(&d_local, 7200, false, "%z"), "+2");
+        assert_eq!(render(&d_local, 7200, false, "%K"), "+02:00");
+        // The winter instant of the review's own example: `%H` at 13:00.
+        let winter_local = at(2026, 1, 15, 13, 0, 0, 0);
+        assert_eq!(render(&winter_local, 3600, false, "%H"), "13");
+        // Each percent stands alone: the runs after it are their own.
+        assert_eq!(render(&d, 0, true, "%H%H"), "1313");
+        assert_eq!(render(&d, 0, true, "%HH"), "1313");
+        assert_eq!(render(&d, 0, true, "%yyy"), "2626");
+        assert_eq!(render(&d, 0, true, "%zzz"), "+0+00");
+        assert_eq!(render(&d, 0, true, "%M%M"), "77");
+        assert_eq!(render(&d, 0, true, "%ss"), "99");
+        assert_eq!(render(&d, 0, true, "%K%K%K"), "ZZZ");
+        assert_eq!(render(&d, 0, true, "%d%d"), "1515");
+        // The throws: a percent at the end, `%%` and `%\` the generic text.
+        for format in ["x%", "%", "%%", "%%d", "%%H", "%\\", "%\\H", "y%", "%x%"] {
+            assert_eq!(
+                thrown(&d, 0, true, format),
+                super::FORMAT_THROW,
+                "format {format}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_double_quote_literal_and_its_throw_follow_the_runtime() {
+        let d = summer();
+        let d_local = at(2026, 7, 15, 15, 5, 9, 123_000_000);
+        // The double-quote literal copies its own characters and closes on
+        // its own character only; the single quotes inside stand.
+        assert_eq!(render(&d, 0, true, "HH\"h\"mm"), "13h05");
+        assert_eq!(render(&d_local, 7200, false, "HH\"h\"mm"), "15h05");
+        assert_eq!(render(&d, 0, true, "'HH\"mm\"'"), "HH\"mm\"");
+        assert_eq!(render(&d, 0, true, "\"HH'mm'\""), "HH'mm'");
+        assert_eq!(render(&d, 0, true, "HH'\"h\"'mm"), "13\"h\"05");
+        assert_eq!(render(&d, 0, true, "\"h\""), "h");
+        assert_eq!(render(&d, 0, true, "\"\""), "");
+        assert_eq!(render(&d, 0, true, "a\"b\"c"), "abc");
+        // The escape works inside the double-quote literal too (probed).
+        assert_eq!(render(&d, 0, true, "\"a\\b\""), "ab");
+        assert_eq!(render(&d, 0, true, "\"a'b\""), "a'b");
+        assert_eq!(render(&d, 0, true, "'a\\\"b'"), "a\"b");
+        // The unterminated ones throw the text naming their own character —
+        // the one that opened, whichever of the two it is (probed: `"'`
+        // dies on the `"` and `'"` on the `'`).
+        for format in ["\"x", "\"\"\"", "HH\"h\"mm\"x", "\"'"] {
+            assert_eq!(
+                thrown(&d, 0, true, format),
+                super::QUOTE_THROW_D,
+                "format {format}"
+            );
+        }
+        assert_eq!(thrown(&d, 0, true, "'\""), super::QUOTE_THROW);
+        // A percent before a quote throws the same texts — the percent
+        // rule's own edge (probed: `%'H'` and `%"H"` die with the walk's
+        // quote throw, not with a rendered literal).
+        assert_eq!(thrown(&d, 0, true, "%'"), super::QUOTE_THROW);
+        assert_eq!(thrown(&d, 0, true, "%\""), super::QUOTE_THROW_D);
+        assert_eq!(thrown(&d, 0, true, "%'H'"), super::QUOTE_THROW);
+        assert_eq!(thrown(&d, 0, true, "%\"H\""), super::QUOTE_THROW_D);
+    }
+
+    #[test]
+    fn the_single_y_and_the_empty_f_run_follow_the_probed_rule() {
+        // A single `y` prints the year's last two digits bare; two pad them.
+        let may2005 = at(2005, 5, 7, 0, 0, 0, 0);
+        assert_eq!(render(&may2005, 0, true, "d/M/y"), "7/5/5");
+        assert_eq!(render(&may2005, 0, true, "M/d/yy"), "5/7/05");
+        assert_eq!(render(&may2005, 0, true, "%y"), "5");
+        assert_eq!(render(&may2005, 0, true, "ddd, d MMM y"), "Sat, 7 May 5");
+        let min = at(1901, 12, 13, 20, 45, 52, 0);
+        assert_eq!(render(&min, 0, true, "d/M/y"), "13/12/1");
+        assert_eq!(render(&min, 0, true, "yy"), "01");
+        assert_eq!(render(&summer(), 0, true, "d/M/y"), "15/7/26");
+        // An `F` run that trims to no digit takes off a decimal point the
+        // output ends with, wherever the point came from. The pin builds
+        // whole seconds only, so every recorded instant fires this.
+        let whole = at(2026, 7, 15, 13, 5, 9, 0);
+        assert_eq!(render(&whole, 0, true, "ss.FFF"), "09");
+        assert_eq!(render(&whole, 0, true, "HH:mm:ss.FFF"), "13:05:09");
+        assert_eq!(render(&whole, 0, true, "ss'.'FFF"), "09");
+        assert_eq!(render(&whole, 0, true, "ss.F"), "09");
+        assert_eq!(render(&whole, 0, true, "ss.FF"), "09");
+        assert_eq!(render(&whole, 0, true, "ss.FFFFFFF"), "09");
+        assert_eq!(render(&whole, 0, true, "ss.xFF"), "09.x");
+        assert_eq!(render(&whole, 0, true, "ss..FFF"), "09.");
+        assert_eq!(render(&whole, 0, true, "'.'FFF"), "");
+        assert_eq!(render(&whole, 0, true, "ss.F.FFF"), "09");
+        assert_eq!(render(&whole, 0, true, "ss.F.F"), "09");
+        // A bare empty run has no point before it and answers nothing.
+        let winter = at(2026, 1, 15, 0, 5, 7, 0);
+        assert_eq!(render(&winter, 0, true, "FF"), "");
+        assert_eq!(render(&winter, 0, true, "FFF"), "");
+        // The lowercase family never empties and never touches the point.
+        assert_eq!(render(&whole, 0, true, "ss.ff"), "09.00");
+        assert_eq!(render(&whole, 0, true, "ss.fff"), "09.000");
+        assert_eq!(render(&whole, 0, true, "ss.f"), "09.0");
+        // A non-zero fraction keeps the point and trims as before.
+        assert_eq!(render(&summer(), 0, true, "ss.FFF"), "09.123");
+        assert_eq!(render(&summer(), 0, true, "ss.F"), "09.1");
     }
 
     // ── The standard path ───────────────────────────────────────────────────
