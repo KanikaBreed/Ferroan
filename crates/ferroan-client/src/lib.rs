@@ -46,8 +46,8 @@ pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
     LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery,
-    PermissionUpdate, RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneRefused,
-    SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
+    PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall, SceneDeparture,
+    SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert_message,
