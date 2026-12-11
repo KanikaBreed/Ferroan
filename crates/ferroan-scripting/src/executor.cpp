@@ -58,6 +58,24 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 // call is included here, once. build.rs links bcrypt for the two Windows
 // layouts; the other two platforms take it from libc.
 #if defined(_WIN32)
+// The SDK's bcrypt.h is not self-contained: its only include is
+// <winapifamily.h>, and it takes LONG, ULONG, PUCHAR, BOOLEAN and the CNG
+// handle types from winnt.h and windef.h. Its own NTSTATUS fallback needs
+// LONG too, so nothing earlier in this file can supply it and <windows.h>
+// must come first. WIN32_LEAN_AND_MEAN keeps the rest of the SDK out and
+// NOMINMAX stops windows.h's min and max macros from eating the
+// std::numeric_limits<int32_t>::max() and ::min() uses further down. The
+// pinned engine's own sources do the same two things before including it
+// (Executor/src/Scheduler.cpp and Analysis/src/TypedAllocator.cpp at the
+// engine pin), and mingw-w64's bcrypt.h has the same shape, so one order
+// covers both Windows layouts build.rs knows.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <bcrypt.h>
 #elif defined(__APPLE__)
 #include <stdlib.h> // arc4random_buf
@@ -1654,9 +1672,14 @@ int ll_frand(lua_State *L) {
 bool os_random_bytes(uint8_t *bytes, size_t len) {
 #if defined(_WIN32)
     // bcrypt's system-preferred RNG fills the caller's buffer. The one call
-    // site passes its own 16-byte frame array and the constant 16.
-    return BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
-                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+    // site passes its own 16-byte frame array and the constant 16. The
+    // answer is an NTSTATUS, and BCRYPT_SUCCESS is the SDK's own test for
+    // it, defined by bcrypt.h as (((NTSTATUS)(Status)) >= 0): a non-error
+    // code compares at or above zero and a failure code is negative.
+    // STATUS_SUCCESS says the same but <windows.h> does not declare it; it
+    // lives in ntstatus.h, which neither this file nor bcrypt.h includes.
+    return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG));
 #elif defined(__APPLE__)
     // arc4random_buf cannot fail and never falls back to a weak source.
     arc4random_buf(bytes, len);
