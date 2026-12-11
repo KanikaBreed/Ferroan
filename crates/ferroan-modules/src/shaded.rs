@@ -35,8 +35,10 @@
 //! and a cell that is higher than the one to its north-east darkens that
 //! neighbour.
 //!
-//! Four things in the pin have no effect on the output and are not carried
-//! over, each recorded here so a reader of the C# can see it was read:
+//! Three things in the pin have no effect on the output and are not carried
+//! over, each recorded here so a reader of the C# can see it was read. The
+//! fourth bullet below is not one of them and is not something the port drops:
+//! `ShadowDebugContinue` does change the output, and the port carries it.
 //!
 //! * `low` and `high` (92-104) are computed over the whole heightmap and never
 //!   used. The comment at 120-121 works out that the scale they were meant for
