@@ -1933,6 +1933,33 @@ impl StoredScene {
         Some(part.shape.scale)
     }
 
+    /// The part a scene call reads render materials and overrides from
+    /// (Q505): the live runtime part, the posed overlay over the admitted
+    /// snapshot, or the snapshot — the resolution [`Self::part_scale`] runs for
+    /// `llGetScale`, so a render material or override the part's own script
+    /// wrote reads back. A hidden or unknown part is absent, and the null host
+    /// answers for it.
+    pub(crate) fn script_part(&self, local_id: u32) -> Option<ObjectPart> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some((*part).clone())
+    }
+
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
     /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
     /// 510-514, cited by `llSetScale`'s physical-prim no-op,
@@ -2959,6 +2986,57 @@ impl StoredScene {
         }
         self.stamp_changed(&mut runtime, root, window);
         effect
+    }
+
+    /// Applies one render-material edit to a part (Q505): the entries and the
+    /// overrides [`crate::gltf`] moved, then the `MatOvrd` column re-serialized
+    /// from the override list the edit left, so the runtime part and the stored
+    /// column agree. A hidden or gone part is left alone, and an edit that
+    /// changed nothing leaves the part alone. `true` when the part changed, so
+    /// the caller offers the `MaterialOvr | FullUpdate` the pin's
+    /// `ScheduleOverrideUpdate` schedules. Render materials move no physics, so
+    /// this does not run the physical recount an appearance edit does.
+    pub(crate) fn apply_render_materials(
+        &self,
+        local_id: u32,
+        op: impl FnOnce(&mut ObjectPart) -> bool,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(view) = self.view(local_id) else {
+            return false;
+        };
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        if !op(&mut part) {
+            return false;
+        }
+        part.raw.mat_ovrd = crate::xml::materials_mat_ovrd(&part.shape.materials);
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return false;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        true
     }
 
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.

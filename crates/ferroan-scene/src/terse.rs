@@ -84,7 +84,7 @@ use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
     CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket, KILL,
-    QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
+    MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -1070,6 +1070,20 @@ impl ViewerFeed {
         let queued = self
             .queue()
             .enqueue(priority, local_id, FULL_UPDATE_WITH_ANIM);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.MaterialOvr | PrimUpdateFlags.FullUpdate)`
+    /// (Q505): a full prim update that also sends the part's material overrides,
+    /// the separate datagram `needMaterials` writes after the full block. The
+    /// `MATERIAL_OVR` bit is what `classify` reads to set `material_override`,
+    /// and `FULL_UPDATE` alone strips it, so the word carries both.
+    pub fn offer_material(&self, priority: u8, local_id: u32) {
+        let queued = self
+            .queue()
+            .enqueue(priority, local_id, FULL_UPDATE | MATERIAL_OVR);
         if queued {
             self.wake.notify_one();
         }

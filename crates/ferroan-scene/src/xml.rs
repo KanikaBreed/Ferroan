@@ -637,6 +637,41 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
     out
 }
 
+/// The render-material entries — the face and the material id — that the
+/// `0x80` MaterialsEP block of `extra_params` carries, in stored order. Empty
+/// when the part has none. This is `Primitive.RenderMaterials.entries`
+/// (`GetBytes`/the `RenderMaterials(byte[], pos, size)` reader), which the
+/// script render-material bindings read and write (Q505); the GLTF overrides
+/// ride the `MatOvrd` column and [`RenderMaterials`], not this block.
+pub(crate) fn material_entries(extra_params: &[u8]) -> Vec<(u8, Uuid)> {
+    decode_extras(extra_params).materials
+}
+
+/// Rewrites the `0x80` MaterialsEP block with `entries`, keeping every other
+/// extra parameter, and re-encodes the block under the same `MAX_EXTRA_BYTES`
+/// bound [`apply_extra_param`] runs. An empty `entries` clears the block, as
+/// `RenderMaterials.GetBytes` answers `[0]` for none.
+pub(crate) fn set_material_entries(
+    extra_params: &[u8],
+    entries: &[(u8, Uuid)],
+) -> Result<Vec<u8>, WireError> {
+    let mut extras = decode_extras(extra_params);
+    extras.materials = entries.to_vec();
+    let encoded = encode_extras(&extras);
+    if encoded.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(encoded.len()));
+    }
+    Ok(encoded)
+}
+
+/// The `MatOvrd` column bytes for `materials`: `None` when the materials
+/// object was never created (`RenderMaterialsOvrToRawBin` answers null), else
+/// [`materials_bin`] — `[0]` for a materials object with no overrides, kept so
+/// an outdated viewer cache updates, and the serialized list otherwise.
+pub(crate) fn materials_mat_ovrd(materials: &Option<RenderMaterials>) -> Option<Vec<u8>> {
+    materials.as_ref().map(materials_bin)
+}
+
 pub(crate) fn linkset_json(data: &LinksetData) -> Option<String> {
     let entries = data
         .entries
