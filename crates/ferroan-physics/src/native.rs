@@ -20162,10 +20162,13 @@ mod tests {
                 pin_peak.to_bits(),
                 "the peak rise against the pin's"
             );
-            // The envelope is the reference's own (AvatarJumpTests.cs 36-48),
-            // and it runs where the recording is authoritative: on the
-            // pinned host the replay answers the pin's bits, so both checks
-            // hold there exactly.
+            // The envelope's sampled-peak half (AvatarJumpTests.cs 45-48)
+            // runs where the recording is authoritative: on the pinned host
+            // the replay answers the pin's bits, so the rule holds there
+            // exactly. Off-host the rise carries D150's worst case — its two
+            // ends can each be 0.01 m off in opposite directions — wider
+            // than the rule's band, so the else branch's derived 0.02
+            // compare stands in for it there.
             //
             // The sampled peak rule: the analytic peak `v² / 2g` and the
             // sampling slack `g dt² / 8` plus 1 mm, in the test's own
@@ -20178,32 +20181,42 @@ mod tests {
                 peak - slack,
                 peak + 0.001f32
             );
-            // The ballistic-Z check: every sample after the launch and
-            // before it is about to land, within 2 mm of the launch-speed
-            // parabola, the test's f64 arithmetic and f32 cast included.
-            let cut = (2.0f32 * LAUNCH_SPEED / STANDARD_GRAVITY) as f64 - 0.05;
-            let mut checked = 0;
-            for (i, time) in replay.times.iter().enumerate() {
-                let t = *time - launch;
-                if t <= 0.0 || t >= cut {
-                    continue;
-                }
-                let expected =
-                    z0 + ((LAUNCH_SPEED as f64 * t - 0.5 * STANDARD_GRAVITY as f64 * t * t) as f32);
-                assert!(
-                    (replay.positions[i][2] - expected).abs() < 0.002,
-                    "{t:.3} s after launch: z {} the path gives {expected}",
-                    replay.positions[i][2]
-                );
-                checked += 1;
-            }
-            assert!(checked >= 5, "the arc has samples to check: {checked}");
         } else {
             assert!(
                 (peak_rise - pin_peak).abs() <= 0.02,
                 "the peak rise: {peak_rise} against the pin's {pin_peak}"
             );
         }
+        // The envelope's ballistic-Z half (AvatarJumpTests.cs 36-43) runs on
+        // every host, as the reference's own test runs it unconditionally.
+        // Its inputs are host-independent: the parabola hangs on the
+        // replay's own release sample `z0`, so a host's constant offset in
+        // the arc cancels; `LAUNCH_SPEED` is the recording's own
+        // `desc_jump_speed`, asserted equal above; `STANDARD_GRAVITY` is the
+        // settings', asserted equal above; and `launch` is computed. No
+        // recorded bit enters the check, so the pinned host's bit-for-bit
+        // answer is not what makes it hold — only the arc's shape does, and
+        // that is the same physics on every host. Every sample after the
+        // launch and before it is about to land stays within 2 mm of the
+        // launch-speed parabola, the reference's own bound, the test's f64
+        // arithmetic and f32 cast included.
+        let cut = (2.0f32 * LAUNCH_SPEED / STANDARD_GRAVITY) as f64 - 0.05;
+        let mut checked = 0;
+        for (i, time) in replay.times.iter().enumerate() {
+            let t = *time - launch;
+            if t <= 0.0 || t >= cut {
+                continue;
+            }
+            let expected =
+                z0 + ((LAUNCH_SPEED as f64 * t - 0.5 * STANDARD_GRAVITY as f64 * t * t) as f32);
+            assert!(
+                (replay.positions[i][2] - expected).abs() < 0.002,
+                "{t:.3} s after launch: z {} the path gives {expected}",
+                replay.positions[i][2]
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "the arc has samples to check: {checked}");
     }
 
     /// Q147 (P3.14a): the unsupported jump attempt, the recording's own. The
