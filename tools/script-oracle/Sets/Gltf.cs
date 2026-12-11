@@ -75,7 +75,10 @@
 //   verbatim data and empty answer, the `(byte)` cast both override reads
 //   apply to an out-of-range face (LSLSystemAPI.cs 21394, 22368) — `gmoalias`
 //   and `glgoalias` ask for face 256 and alias onto face zero's data, where a
-//   widened compare would answer nothing — the full-parameter override write —
+//   widened compare would answer nothing — and the ALL_SIDES short-circuit
+//   beside each cast, which `gmoall` pins for `llGetMaterialOverride` (the
+//   list read's half rides on `glgobreak` and `glgonull`) — the
+//   full-parameter override write —
 //   whose data string pins the whole ToData order and the round-to-even
 //   midpoint (metallic 0.0625 answers 0.062, where half-up would answer
 //   0.063) — and the two error paths, whose ShoutError texts are recorded as
@@ -263,6 +266,7 @@ internal static partial class Program
         ("gmostored", "GMO(0)"),
         ("gmonone", "GMO(1)"),
         ("gmoalias", "GMO(256)"),
+        ("gmoall", "GMO(ALL_SIDES)"),
         ("glgoparsed", "GLGO(LINK_ROOT, 0)"),
         ("glgoalias", "GLGO(LINK_ROOT, 256)"),
         ("unres", "UNRES()"),

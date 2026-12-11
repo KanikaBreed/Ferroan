@@ -75,6 +75,14 @@ const GLTF_MAT_NAME: &str = "Q505Mat";
 /// recording pins reads the asset type and the name alone.
 const GLTF_INV_TYPE_MATERIAL: i32 = 26;
 
+/// `AssetType.Material` — the item's asset type (libopenmetaverse
+/// `Enums.cs` 109, "Render material"). Hardcoded here rather than imported
+/// from `gltf::ASSET_TYPE_MATERIAL`: the resolver compares against the
+/// production constant, so a replay that built the item from the same
+/// constant would agree with a wrong value while real inventory rows never
+/// resolve.
+const GLTF_ASSET_TYPE_MATERIAL: i32 = 57;
+
 /// The section the parse is filling: every line but `pin` belongs to the
 /// section above it, and a line before any section fails the test.
 fn current_section(sections: &mut [GltfSection]) -> &mut GltfSection {
@@ -575,7 +583,7 @@ fn gltf_material_item() -> crate::objects::InventoryItem {
     let mut row = crate::xml::blank_item(1);
     row.item_id = Uuid::from_u128(GLTF_MAT_ITEM);
     row.inv_type = GLTF_INV_TYPE_MATERIAL;
-    row.asset_type = gltf::ASSET_TYPE_MATERIAL;
+    row.asset_type = GLTF_ASSET_TYPE_MATERIAL;
     row.name = GLTF_MAT_NAME.to_owned();
     row.asset_id = Uuid::from_u128(GLTF_MAT_ASSET);
     row
@@ -984,7 +992,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &read_materials(&frame, child_uuid),
     );
 
-    // The fifteen cases, in the script's order. Each answer is assembled the
+    // The sixteen cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
     // string, the read-back text.
     let mut answers: Vec<String> = Vec::new();
@@ -1206,6 +1214,23 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
             owner,
             args: SceneArgs {
                 ints: vec![256],
+                lists: vec![Vec::new()],
+                ..SceneArgs::default()
+            },
+        },
+    )));
+
+    // gmoall: ALL_SIDES. The pin short-circuits on it before the byte cast
+    // (LSLSystemAPI.cs 21394), so the read answers face zero's entry — the
+    // data `gmostored` answers — where a port without the short-circuit
+    // casts -1 to 255 and answers the empty string.
+    answers.push(text_of(&call(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_MATERIAL_OVERRIDE,
+            owner,
+            args: SceneArgs {
+                ints: vec![-1],
                 lists: vec![Vec::new()],
                 ..SceneArgs::default()
             },

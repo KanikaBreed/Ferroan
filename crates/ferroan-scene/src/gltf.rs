@@ -632,12 +632,18 @@ fn set_render_material_face(part: &mut ObjectPart, face: i32, material: Uuid) ->
 
     if changed {
         // A bound past `MAX_EXTRA_BYTES` leaves the block as it was, as a
-        // refused appearance write does; the entry then is not stored.
-        if let Ok(next) = set_material_entries(&part.shape.extra_params, &entries) {
-            part.shape.extra_params = next;
-        } else {
-            changed = false;
-        }
+        // refused appearance write does — and the entry and the override
+        // clear are one write in the pin, so a refused entry refuses the
+        // face too: the part stays as it was and the face's overrides
+        // survive. The refusal reports through `extra.bytes` where its
+        // error is built. The branch is defensive today — a parsed block
+        // re-encodes under the cap by construction, the materials count
+        // being the wire's single byte and every other block fixed-size,
+        // as `the_material_rewrite_stays_under_the_extra_bound` pins.
+        let Ok(next) = set_material_entries(&part.shape.extra_params, &entries) else {
+            return false;
+        };
+        part.shape.extra_params = next;
     }
 
     let mut ovr = get_override(part, face);
@@ -861,5 +867,35 @@ mod tests {
             GltfOverride::default()
         );
         assert_eq!(GltfOverride::from_data("[1,2,3]"), GltfOverride::default());
+    }
+
+    // The refusal branch in `set_render_material_face` is defensive: the
+    // largest block the reader accepts re-encodes under the cap by
+    // construction — the materials count is the wire's single byte, at most
+    // 255 entries of 17 bytes, and every other block is fixed-size — so
+    // `MAX_EXTRA_BYTES` cannot refuse a material rewrite. This pins that
+    // premise on the full-size blob: it parses to 255 entries, rewrites to
+    // the same bytes under the cap and reads back whole. A change that
+    // lets a block grow past the bound turns this red instead of leaving
+    // the defensive branch quietly wrong.
+    #[test]
+    fn the_material_rewrite_stays_under_the_extra_bound() {
+        // One materials block at its wire maximum: 255 entries of face and
+        // id, behind the count byte and the 4-byte size the pin writes.
+        let mut blob = vec![1u8];
+        blob.extend([0x80, 0x00]);
+        blob.extend((1u32 + 17 * 255).to_le_bytes());
+        blob.push(255);
+        for face in 0u8..255 {
+            blob.push(face);
+            blob.resize(blob.len() + 16, 0xab);
+        }
+        let entries = material_entries(&blob);
+        assert_eq!(entries.len(), 255, "the full-size block does not parse");
+        let rewritten =
+            set_material_entries(&blob, &entries).expect("the re-encode stays under the bound");
+        assert_eq!(rewritten, blob, "the full-size block round-trips");
+        assert!(rewritten.len() < ferroan_types::MAX_EXTRA_BYTES);
+        assert_eq!(material_entries(&rewritten).len(), 255);
     }
 }
