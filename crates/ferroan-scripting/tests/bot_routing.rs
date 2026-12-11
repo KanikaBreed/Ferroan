@@ -238,8 +238,8 @@ fn recording() -> Vec<(String, bool)> {
 /// have, a conversion LSL does not allow and one it does, a return type that
 /// does not assign, a name the table does not declare, and a name with the
 /// `bot` prefix cut. Each body compiles on Ferroan exactly when it compiled on
-/// Phlox, and each refusal is the pinned compiler's parse error on the body's
-/// own line.
+/// Phlox, and each case the pin refused is refused by Ferroan with a parse
+/// error on the body's own line.
 #[test]
 fn the_compile_cases_match_the_phlox_recording() {
     let cases = recording();
@@ -294,7 +294,7 @@ fn the_compile_cases_match_the_phlox_recording() {
                 "{name}: Phlox compiled it, Ferroan answered {result:?}"
             );
         } else {
-            // The refusal must be the pinned compiler's own, on the case's
+            // The refusal must be Ferroan's own parse error, on the case's
             // line (line 5 of the wrapper above), so that no other refusal —
             // a full queue, a memory fault, a stopped thread — can stand in
             // for Phlox's verdict.
@@ -327,9 +327,10 @@ fn the_bot_table_holds_the_full_names() {
         and ossl.botGetOwner == nil and iw.botGetOwner == nil\n\
         and ossl.GetOwner == nil\n\
         ll.Say(0, if apart then \"apart\" else \"mixed\")\n";
-    let worker = ScriptThread::start().unwrap();
+    let mut worker = ScriptThread::start().unwrap();
     let (say, _) = worker.run_script(source, false).unwrap();
     assert_eq!(say, said("apart"));
+    worker.stop().unwrap();
 }
 
 /// A compiled `bot*` call reaches the placeholder in the `bot` table: the
