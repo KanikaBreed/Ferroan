@@ -31,10 +31,12 @@
 // prelude: the private and public blocks with no line break after the end
 // marker (`privKeyTight`, `pubKeyTight`, the shape the glued-character cases
 // build), and one real `ENCRYPTED PRIVATE KEY` block over the same pair
-// (`encryptedPem`, generated once with `openssl pkcs8 -topk8` - OpenSSL
-// 4.1.1, PBES2 AES-256-CBC - and verified to decrypt back to a key with the
-// pair's public half; the .NET 10 runtime's RSA exports no encrypted-PKCS#8
-// PEM on this SDK). The scan never decodes the encrypted block and the pin's
+// (`encryptedPem`, encrypted once with this host's openssl - PBES2,
+// AES-256-CBC - and decrypt-verified back to a key with the pair's public
+// half; the exact commands, the throwaway passphrase and the recipe that
+// reproduces both from committed material are recorded at `EncPrivBody`
+// below, and the .NET 10 runtime's RSA exports no encrypted-PKCS#8 PEM on
+// this SDK). The scan never decodes the encrypted block and the pin's
 // `ImportPem` never decrypts it; its label and its body's base64 validity are
 // what the cases measure, and `docs/found/Q344.md` records the runtime source
 // that settles the count.
@@ -191,7 +193,7 @@ internal static partial class Program
         "cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB"
     };
 
-    /// <summary>The encrypted PKCS#8 body's 64-character lines, last one shorter. An `ENCRYPTED PRIVATE KEY` block over the same pair, generated once with `openssl pkcs8 -topk8` (OpenSSL 4.1.1, PBES2 AES-256-CBC, SHA-256 PRF) and verified to decrypt back to a key with the pair's public half; the file it came from is `.scratch/tmp/encgen/enc-priv.pem` of the round that added it, and the lines are pasted here so the recording stays reproducible. The scan never decodes the body and the pin never decrypts it: `ImportPem` throws on the label alone (`docs/found/Q344.md` records the runtime source and the probe).</summary>
+    /// <summary>The encrypted PKCS#8 body's 64-character lines, last one shorter. An `ENCRYPTED PRIVATE KEY` block over the same pair; the .NET 10 runtime's RSA exports no encrypted-PKCS#8 PEM on this SDK, so openssl wrote it, and this array is the committed copy. Generation and the decrypt verification reproduce from committed material alone, by the recipe below. Generation: take the row's PKCS#8 DER - the base64 decode of the committed `privKey` body in `fixtures/script-oracle/rsa-colour.lsl` - write it as `plain-priv.der`, and run `openssl pkcs8 -topk8 -inform DER -in plain-priv.der -outform PEM -passout pass:ferroan-q344`. The generating host's `openssl version` reports 4.1.1 (1 December 2026); no `-v2` flags are given, so the host's default KDF applies, and `openssl asn1parse` over the committed block reads PBES2, PBKDF2 with a 16-byte salt and 2048 iterations, the hmacWithSHA256 PRF and aes-256-cbc with a 16-byte IV - all of them parameters inside the committed body. The passphrase is a throwaway password for a throwaway disclosed key, not a credential. Verification: reassemble the block from this array (`-----BEGIN ENCRYPTED PRIVATE KEY-----`, the lines above, `-----END ENCRYPTED PRIVATE KEY-----`) and run `openssl pkcs8 -inform PEM -in <block> -passin pass:ferroan-q344 -outform DER`; on that line's openssl the output is PKCS#1, not PKCS#8, and `openssl pkey -inform DER -in <it> -pubout` matched `openssl pkey -inform DER -in plain-priv.der -pubout` byte for byte - the pair's public half - a comparison re-run from this array alone when the recipe was recorded. The scan never decodes the body and the pin never decrypts it: `ImportPem` throws on the label alone (`docs/found/Q344.md` records the runtime source and the probe).</summary>
     private static readonly string[] EncPrivBody =
     {
         "MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQZLbQZ8XCNUnQ9lKP",
