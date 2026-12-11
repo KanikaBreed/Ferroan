@@ -1594,6 +1594,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             request_session,
             transaction_id,
         )),
+        SceneCall::RequestPayPrice { object_id } => {
+            queued(frame.request_pay_price(agent, object_id))
+        }
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2480,6 +2483,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
+                }
+                ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
                 }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
@@ -7555,6 +7561,91 @@ mod tests {
             money.is_empty(),
             "a disabled module answered with {money:?}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q615: the pay price answer travels the real circuit. A
+    /// `RequestPayPrice` for a stored part answers a `PayPriceReply` carrying
+    /// the root part's pay price and the requested id (`requestPayPrice`
+    /// 667–680 over `SendPayPrice` 2339–2371). A request for an unknown id
+    /// gets nothing — the part is missing (674–676).
+    #[tokio::test]
+    async fn a_pay_price_request_answers_on_an_open_circuit() {
+        use ferroan_protocol::msgs::{PayPriceReply, RequestPayPrice};
+
+        let part_uuid = Uuid::from_u128(0x6150_0007);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_uuid;
+        part.pay_price = [100, 200, 300, 400, 500];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = Arc::new(vec![ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]);
+        let frame = Arc::new(TerrainFrame::with_objects(None, groups, None).unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = RequestPayPrice::default();
+        request.object_data.object_id = part_uuid;
+        send(&socket, &request, 3).await;
+
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == PayPriceReply::ID {
+                    return packet.decode::<PayPriceReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the pay price reply");
+        assert_eq!(reply.object_data.object_id, part_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 100);
+        let buttons: Vec<i32> = reply.button_data.iter().map(|b| b.pay_button).collect();
+        assert_eq!(buttons, [200, 300, 400, 500]);
+
+        // An unknown id: the part is missing, and nothing is sent. The
+        // first reply is reliable and this socket never acks, so its
+        // rewrites keep arriving; only a reply carrying the missing id
+        // would be an answer to the second request.
+        let missing_uuid = Uuid::from_u128(0x9999);
+        let mut missing = RequestPayPrice::default();
+        missing.object_data.object_id = missing_uuid;
+        send(&socket, &missing, 4).await;
+        let mut answered = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == PayPriceReply::ID {
+                    let decoded = packet.decode::<PayPriceReply>().unwrap();
+                    if decoded.object_data.object_id == missing_uuid {
+                        answered.push(missing_uuid);
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(answered.is_empty(), "a missing part answered");
         harness.finish().await.unwrap();
     }
 
