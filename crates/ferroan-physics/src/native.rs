@@ -20778,8 +20778,15 @@ mod tests {
         physics.heartbeat(f64::from(dt)).expect("settle beat");
         physics.heartbeat(f64::from(dt)).expect("settle beat");
         let states = physics.scene_character_states().expect("states");
+        // The state is pinned by name, in the recording's own vocabulary and
+        // the port's `ground_state_name` mapping of `JPH_GroundState`
+        // (`joltc.h` 300-308, the same order as `CharacterBase.h` 87-94:
+        // OnGround 0, OnSteepGround 1, NotSupported 2, InAir 3). A bare
+        // literal invites reading it in another enum's space, and the
+        // walkable state is exactly the one this test says it is not on.
         assert_eq!(
-            states[0].ground_state, 1,
+            ground_state_name(states[0].ground_state),
+            "OnSteepGround",
             "the steep face reports OnSteepGround, not OnGround"
         );
         // The press on the steep face: no launch.
@@ -20796,7 +20803,8 @@ mod tests {
             states[0].asked_velocity
         );
         assert_eq!(
-            states[0].ground_state, 1,
+            ground_state_name(states[0].ground_state),
+            "OnSteepGround",
             "it is still on the steep face: {:?}",
             states[0]
         );
