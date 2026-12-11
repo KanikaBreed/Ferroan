@@ -64,8 +64,8 @@ use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
 use ferroan_config::Config;
 use ferroan_diag::{
-    self, Kind, OBJECT_MEDIA_LLSD, OBJECT_MEDIA_UPDATE_BYTES, OBJECT_MEDIA_URL_BYTES,
-    OBJECT_MEDIA_WHITELIST_BYTES,
+    self, Kind, OBJECT_MEDIA_LLSD, OBJECT_MEDIA_UPDATE_BYTES, OBJECT_MEDIA_UPDATE_FACES,
+    OBJECT_MEDIA_URL_BYTES, OBJECT_MEDIA_WHITELIST_BYTES,
 };
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml_spaced};
 use ferroan_scene::{MediaFacts, MediaWrite, TerrainFrame, media_face_osd, media_face_wire};
@@ -107,11 +107,13 @@ const MIN_FACE_BYTES: usize = 642;
 const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
 /// One UPDATE's face text: every URL and whitelist string the request
 /// carries, charged before any of it is copied into a `MediaFace`. The
-/// request's list outlives the request — it becomes the stored list every
-/// later get answers — so the cap matches the get's reply bound: a body
-/// that could not have been answered as a reply is not accepted as a write.
-/// The request itself is already inside `region.cap-body-bytes`, and this
-/// is the text within it.
+/// request itself is already inside `region.cap-body-bytes`, and this is
+/// the text within it. The charge is the request's own text, not the reply
+/// the stored list would answer: the reply's per-face serialization
+/// overhead, its whitelist entry markup and text a stored list already
+/// carries are not charged, so a write just under this cap can leave a
+/// part whose get the reply bound refuses, where the pin — which caps
+/// nothing — answers that get (docs/found/Q609.md).
 const MAX_UPDATE_BYTES: usize = 2 * 1024 * 1024;
 /// One face's whitelist, total. A real whitelist is a handful of domains;
 /// the bound stops a stored list from growing one huge array per update,
@@ -122,6 +124,16 @@ const MAX_WHITELIST_BYTES: usize = 64 * 1024;
 /// kilobytes; the bound stops one field of one face from spending the
 /// whole update cap on its own.
 const MAX_URL_BYTES: usize = 16 * 1024;
+/// One UPDATE's face count. The pin refuses a request whose face list is
+/// longer than the part's side count, and the side count never passes nine
+/// — `the_side_count_is_bounded` in `crates/ferroan-scene/src/prim_appearance.rs`
+/// enumerates every equivalence class of the arithmetic's inputs and reaches
+/// both ends, −4 and 9 — so a longer list is always the pin's bad request,
+/// whatever the part holds. The charge skips a cleared entry's text
+/// and the parse budget can hold a million of them inside `region.cap-body-bytes`,
+/// so the handler refuses the count before the copy spends a per-entry
+/// vector the refusal discards.
+const MAX_UPDATE_FACES: usize = 9;
 
 /// `MoapModule.Initialise` (55–67). The field starts true, so an absent
 /// section leaves the module on. A section that exists reads `Enabled` through
@@ -349,6 +361,19 @@ impl ObjectMedia {
                 OBJECT_MEDIA_UPDATE_BYTES,
                 MAX_UPDATE_BYTES,
                 total,
+                &exchange.name,
+            );
+        }
+        if items.len() > MAX_UPDATE_FACES {
+            // The pin's own gate at 370–376 answers every list longer than
+            // the side count, and nine is the side count's bound, so this
+            // refusal is the pin's bad request — the last gate before the
+            // copy, because a cleared entry carries no text for the charge
+            // above and the count is all that bounds the vector's length.
+            return refuse_bound(
+                OBJECT_MEDIA_UPDATE_FACES,
+                MAX_UPDATE_FACES,
+                items.len(),
                 &exchange.name,
             );
         }
@@ -2020,6 +2045,64 @@ mod tests {
             refuse_count(&after, OBJECT_MEDIA_WHITELIST_BYTES),
             refuse_count(&before, OBJECT_MEDIA_WHITELIST_BYTES) + 1,
             "the refusal crossed the whitelist bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert!(urls.iter().all(Option::is_none));
+    }
+
+    /// The update's face count: a list of cleared entries carries no text
+    /// for the charge above, so its length is all that bounds the vector the
+    /// copy would spend. Ten `<undef />` entries are the pin's own
+    /// too-many-faces refusal — the side count never passes nine — and they
+    /// report the count id; nine entries against the six-sided part stay
+    /// under the bound and answer the pin's bad request from the write
+    /// itself, with no id, because the bound is the side count's ceiling and
+    /// not the part's.
+    #[tokio::test]
+    async fn an_update_past_the_face_count_is_refused_and_reported() {
+        let agent = Uuid::from_u128(326);
+        let uuid = Uuid::from_u128(327);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000001/old",
+            &[],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let body = |faces: usize| {
+            let entries = vec!["<undef />"; faces].concat();
+            format!(
+                "<llsd><map><key>verb</key><string>UPDATE</string>\
+                 <key>object_id</key><uuid>{uuid}</uuid>\
+                 <key>object_media_data</key><array>{entries}</array></map></llsd>"
+            )
+        };
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body(10))).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_UPDATE_FACES),
+            refuse_count(&before, OBJECT_MEDIA_UPDATE_FACES) + 1,
+            "the refusal crossed the count bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert!(urls.iter().all(Option::is_none));
+
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body(9))).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_UPDATE_FACES),
+            refuse_count(&before, OBJECT_MEDIA_UPDATE_FACES),
+            "nine faces are under the count bound; the write's own gate answers them"
         );
         let (version, urls) = read_back(&media, uuid).await;
         assert_eq!(version, "x-mv:0000000001/old");

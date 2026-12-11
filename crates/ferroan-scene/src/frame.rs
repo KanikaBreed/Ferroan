@@ -25841,11 +25841,23 @@ mod tests {
             let outcome = made.unwrap().blocking_wait().unwrap();
             match row["threw"].as_str() {
                 None => assert_eq!(outcome, Ok(()), "{label}"),
-                Some(exception) => assert_eq!(
-                    outcome,
-                    Err(crate::media_write::MediaError::FaceInvalid),
-                    "{label}: the pin threw {exception}"
-                ),
+                Some(exception) => {
+                    // The oracle records every exception type rather than
+                    // filtering, and the only class the recorded rows carry
+                    // is the face check's argument exception
+                    // (`CheckFaceParam`, 548–557). A pin that threw any
+                    // other class must fail the replay here, not fold into
+                    // the same Ferroan error and pass.
+                    assert_eq!(
+                        exception, "System.ArgumentException",
+                        "{label}: the pin threw {exception}, and the replay maps only the face check's argument exception"
+                    );
+                    assert_eq!(
+                        outcome,
+                        Err(crate::media_write::MediaError::FaceInvalid),
+                        "{label}"
+                    );
+                }
             }
             let facts = frame
                 .object_media(uuid)
