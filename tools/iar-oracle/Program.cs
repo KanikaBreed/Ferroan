@@ -1903,6 +1903,107 @@ static class CaseList
             });
         }
 
+        // 42–51. The option surface: every merge spelling the port's model
+        // answers from its runtime probe, plus the two lines where a trailing
+        // dash clears the flag again. Each drives the real handler, so the
+        // fixture pins the pin's NDesk answers and the replay compares the
+        // port against them. The merge state shows in the recorded tree: a
+        // merge resolves the seeded Loot by name and places the item inside,
+        // a plain load places a second Loot beside it.
+        foreach ((string[] command, string name, bool merge) in new (string[], string, bool)[]
+        {
+            (["load", "iar", "/merge", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-slash", true),
+            (["load", "iar", "-merge", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-dash-long", true),
+            (["load", "iar", "--merge=1", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-long-equals", true),
+            (["load", "iar", "--merge=", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-long-equals-empty", true),
+            (["load", "iar", "-m=1", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-short-equals", true),
+            (["load", "iar", "--merge+", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-long-plus", true),
+            (["load", "iar", "-m+", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-short-plus", true),
+            (["load", "iar", "-mm", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-short-twice", true),
+            (["load", "iar", "--merge", "--merge-", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-cleared-long", false),
+            (["load", "iar", "-m", "-m-", "Percy", "Shelley", "", Pw, Oracle.ArchiveName], "merge-cleared-short", false),
+        })
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            UUID loot = Ids.Folder(c, 1);
+            string creator = user.ToString();
+            UUID sourceLoot = Ids.SourceFolder(c, 1);
+            byte[] archive = Archive.Gzip(w =>
+            {
+                w.WriteFile("archive.xml", Archive.Control());
+                w.WriteDir(Archive.Dir("Loot", sourceLoot));
+                w.WriteFile(
+                    Archive.ItemFile(Archive.Dir("Loot", sourceLoot), "MergeItem", Ids.OldItem(c, 0)),
+                    Archive.ItemXml(Ids.OldItem(c, 0), "MergeItem", Ids.Asset(c, 0), creator));
+            });
+            cases.Add(new CaseSpec
+            {
+                Name = name,
+                User = user,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders =
+                {
+                    new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None },
+                    new FolderSpec { Id = loot, Owner = user, Name = "Loot", Parent = root },
+                },
+                Command = command,
+                InvPath = "",
+                Merge = merge,
+                BuildArchive = (_, _) => archive,
+            });
+        }
+
+        // 52–53. Bundles whose second character is unregistered leave the
+        // handler as OptionException whatever follows the bundle character.
+        foreach ((string[] command, string name) in new (string[], string)[]
+        {
+            (["load", "iar", "-m1", "Percy", "Shelley", "", Pw], "merge-bundle-digit"),
+            (["load", "iar", "-m-1", "Percy", "Shelley", "", Pw], "merge-bundle-dash-digit"),
+        })
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            cases.Add(new CaseSpec
+            {
+                Name = name,
+                User = user,
+                PartB = false,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = command,
+                BuildArchive = (_, _) => Array.Empty<byte>(),
+            });
+        }
+
+        // 54–57. Tokens the option parser leaves positional: the token becomes
+        // the first name, the lookup fails, and the console's overload of
+        // DearchiveInventory logs nothing beyond GetUserInfo's own line.
+        foreach ((string[] command, string name) in new (string[], string)[]
+        {
+            (["load", "iar", "-qm", "First", "Last", "inv", Pw], "positional-unknown-bundle"),
+            (["load", "iar", "--Merge", "First", "Last", "inv", Pw], "positional-case-matter"),
+            (["load", "iar", "--", "--merge", "First", "Last", "inv", Pw], "positional-double-dash"),
+            (["load", "iar", "-", "First", "Last", "inv", Pw], "positional-bare-dash"),
+        })
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            cases.Add(new CaseSpec
+            {
+                Name = name,
+                User = user,
+                PartB = false,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = command,
+                BuildArchive = (_, _) => Array.Empty<byte>(),
+            });
+        }
+
         return cases;
     }
 

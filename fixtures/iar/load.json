@@ -6559,6 +6559,2085 @@
         ]
       },
       "part_b": null
+    },
+    {
+      "name": "merge-slash",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "/merge",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByW32uDMBDH8\u002BxfEXy3XjT\u002BGKTpxmQgdHtan0XarHPTONSW9r8fqdppXzrGyib183DxjtxFvftC4mL5mmzFZJel6FIAAHieV68u7a0Ki9iIECAe2J5tWwgIWLaFMKABATXHdSCw2S5L8VYUZZLLqU4moGMhl/kqkeupvqleDF\u002BfcY3F9ZzgLH7Li\u002Bi4H3ScJbIbsXWuYczishRVGSVymW5WYsUf4rQUzDwNa8xsKnPtr3/FVZLIrZBVXuzNeZ5XUeQ0GK7rugb1PM/wfd83GqXeAAAxf1n/Si59/TtgE4QdNCBgmPqfmBPzdp7L9TyR7xc641z/iXPafyCOg/AcDQgYZv\u002BTn\u002Bj/URRrEVYiiyK7waCUUoOqTF9ldvbDRS8XI/\u002B\u002B/\u002Bf0T4H29W9ZjtL/YEQ0YP2zsB0A1U/OwoB/p6XMDAPOnuJM8OMwMPPgszt1xwsDrtLrEkfjK9Ov0\u002B6u0573H4KTJnpw1Au20faR3RcirvJisQgD3k7Roa5BlfFb9\u002BuYbsahUOej0cjIyAi6Pj4BAAD//wMAgee9KwASAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000290000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000290000",
+            "owner": "00000000-0000-4000-8000-000000290000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000290001",
+            "owner": "00000000-0000-4000-8000-000000290000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000290000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000290000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000290001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000290000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-000000290001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000290000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-000000290001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000290000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-000000290001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-dash-long",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-merge",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUU\u002BDMBDH\u002B8ynaHhnXKFQHrpO42JCMn1yz4RsdaJQDLBl\u002B/amA\u002BbYy4xxKhm/hx536V2Bu3/SuFi8JBs52mYpuhQAAIyx2vq0YzUOcREhQBi4zHUdBAQc10EYUI\u002BAmoPtCXyyzVK8kUWZ5GpskhGYWKpFvkzUamyuq2crMCfC4HE9JziLX/MiOuwHE2eJOo64pjAw5nFZyqqMErVI10u5FPdxWkpun4YNbjeVhfHXv\u002BIqSdRGqiovdvYsz6so8hos3/d9izLGrCAIAqtRagwAxP5h/Wu5dPXvESAIe6hHQD/1P7JH9s0sV6tZot4udMa5/hPvtP9APA/hGeoR0M/\u002BJ9/R/4MsVjKsZBZFboNFKaUW1ZmBzjzaDxe9XAz8\u002B/6f0z8F2tW/4/jMG\u002B5/vwEP2wHQ/RQ8nIqvtJTb4VTwxziT4jAM3N77/Fbf8cKp0Ol1icMS6KVbp91dpz3t3qUgTXTv6Bdso\u002B0jvytkXOXFfB5ORTtF\u002B7oW1UvQup/HHGfsCx19NBoYGBhA18cHAAAA//8DAMlI4msAEgAA",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002a0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002a0000",
+            "owner": "00000000-0000-4000-8000-0000002a0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002a0001",
+            "owner": "00000000-0000-4000-8000-0000002a0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002a0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002a0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002a0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002a0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002a0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002a0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002a0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002a0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002a0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-long-equals",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--merge=1",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUU\u002BDMBDH\u002B8ynaHhnXKFQHrpOIzEhmT7pM8GtTnQUA2zZvr3pgDn2MmOcSsbvocddelfg7p80KWYv6VqONtkSnQsAAMZYbX3asRqHuIgQIAxc5roOAgKO6yAMqEdAzd72BD7ZZEu8lkWZ5mpskhGYWKpZPk/VYmyuqmcrMCfC4Ek9JzhLXvMi3u8HE2epOoy4pjAw5klZyqqMUzVbruZyLm6TZSm5fRw2uN1UFsZf/4qLJFVrqaq82NrTPK/i2GuwfN/3LcoYs4IgCKxGqU8AQOwf1r\u002BWS1f/HgEHYQ/1COin/kf2yL6a5moxTdXbmc441X/iHfcfiOchPEU9AvrZ//Q7\u002Br\u002BTxUJGlczi2G2wKKXUojoz0JkH\u002B\u002BGsl4uBf9//U/qnQLv6dxyfseH\u002B9xvwqB0A3U/Bo1B8paXcjkLB75NMiv0wcHvn82t9x4tCodPrEvsl0Eu3Tru7TnvYvktBmujO0S/YRttHflPIpMqLx8coFO0U7epaVC9B634ec5ixK3Tw0WhgYGAAXR4fAAAA//8DAB5gZBMAEgAA",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002b0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002b0000",
+            "owner": "00000000-0000-4000-8000-0000002b0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002b0001",
+            "owner": "00000000-0000-4000-8000-0000002b0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002b0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002b0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002b0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002b0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002b0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002b0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002b0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002b0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002b0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-long-equals-empty",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--merge=",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUU\u002BDMBDH\u002B8ynaHhnXKFQHrpOIzEhmT65Z0K2OtFRDLBl\u002B/amA\u002BbYy4xxKhm/hx536V2Bu3/SpJi/pBs52mYrdCkAABhjtfVpx2oc4iJCgDBwmes6CAg4roMwoB4BNQfbE/hkm63wRhZlmquxSUZgYqnm\u002BSJVy7G5rp6twJwIgyf1nOAsec2L\u002BLAfTJyl6jjimsLAmCdlKasyTtV8tV7IhbhPVqXk9mnY4HZTWRh//SuuklRtpKryYmdP87yKY6/B8n3ftyhjzAqCILAapc4BgNg/rH8tl67\u002BPQIuwh7qEdBP/Y/skX0zzdVymqq3C51xrv/EO\u002B0/EM9DeIp6BPSz/\u002Bl39P8gi6WMKpnFsdtgUUqpRXVmoDOP9sNFLxcD/77/5/RPgXb17zgMyHD/\u002Bw141A6A7qfgUSi\u002B0lJuR6Hgj0kmxWEYuL33\u002Ba2\u002B40Wh0Ol1icMS6KVbp91dpz3t3qUgTXTv6Bdso\u002B0jvytkUuXFbBaFop2ifV2L6iVo3c9jjjP2hY4\u002BGg0MDAyg6\u002BMDAAD//wMAiZPPqQASAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002c0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002c0000",
+            "owner": "00000000-0000-4000-8000-0000002c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002c0001",
+            "owner": "00000000-0000-4000-8000-0000002c0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002c0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002c0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002c0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002c0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002c0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002c0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002c0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002c0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-short-equals",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-m=1",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUU\u002BDMBDH\u002B8ynaHhnXKFQHrpOIzEhmT65Z0K2OtFRDLBl\u002B/amA\u002BbYy4xxKhm/hx536V2Bu3/SpJi/pBs52mYrdCkAABhjtfVpx2oc4iJCgDBwmes6CAg4roMwoB4BNQfbE/hkm63wRhZlmquxSUZgYqnm\u002BSJVy7G5rp6twJwIgyf1nOAsec2L\u002BLAfTJyl6jjimsLAmCdlKasyTtV8tV7IhbhPVqXk9mnY4HZTWRh//SuuklRtpKryYmdP87yKY6/B8n3ftyhjzAqCILAapS4AgNg/rH8tl67\u002BPQIUYQ/1COin/kf2yL6Z5mo5TdXbhc4413/infYfiOchPEU9AvrZ//Q7\u002Bn\u002BQxVJGlczi2G2wKKXUojoz0JlH\u002B\u002BGil4uBf9//c/qnQLv6dxwG7nD/\u002Bw141A6A7qfgUSi\u002B0lJuR6Hgj0kmxWEYuL33\u002Ba2\u002B40Wh0Ol1icMS6KVbp91dpz3t3qUgTXTv6Bdso\u002B0jvytkUuXFbBaFop2ifV2L6iVo3c9jjjP2hY4\u002BGg0MDAyg6\u002BMDAAD//wMAVyqTpQASAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002d0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002d0000",
+            "owner": "00000000-0000-4000-8000-0000002d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002d0001",
+            "owner": "00000000-0000-4000-8000-0000002d0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002d0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002d0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002d0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002d0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002d0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002d0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002d0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002d0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-long-plus",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--merge\u002B",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByW30\u002BDMBDH\u002B7y/ouEduEKhPHSdxsWEZPqkz4RsdaKjGGDL9t\u002Bb8ku2lxnjomR8Hq700rsCd9\u002Bmcb58TXbS2qcbdCkAABhj9ejTo1HjEBcRAoSBy1zXQUDAcR2EAQ0IqOnGgcBn\u002B3SDdzIvkkxNDWKBgaVaZqtErafGtnwxA2MmJjyu\u002BwSn8VuWR916MHCaqL7HNcQEYx4XhSyLKFHLzXYlV\u002BI\u002B3hSS26fuCbebzGLy17/iKknUTqoyyw/2IsvKKPIaTN/3fZMyxswgCAKzUaoEAGL/sv61XI717xHwEPbQgIBh6t\u002ByLftmkan1IlHvF9rjXP2Jd1p/IJ6H8AINCBhm/ZOf6P9B5msZljKNIrfBpJRSk\u002BrIQEf21sNFLxcj/77\u002B5/RPgR7r33GYPv8HI6IB65\u002BHbQPoegoezsV3SsrtcC74Y5xK0TUDt6s5v9V3vHAudHidojOBNsd52tV12NPhQwrSeKuJfsHW2z7yu1zGZZY/P4dz0XZRldek2gTt9GubfkSVqPfRaGRkZARdH58AAAD//wMAJ8LDWAASAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002e0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002e0000",
+            "owner": "00000000-0000-4000-8000-0000002e0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002e0001",
+            "owner": "00000000-0000-4000-8000-0000002e0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002e0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002e0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002e0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002e0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002e0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002e0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002e0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002e0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002e0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-short-plus",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-m\u002B",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWTW\u002BDMAyGc\u002B6viLhTHAiEQ5puWjUJqdtpOyPUph1bCRPQqv33U8rHoJdO07oNlecQYyt2APuVEmWLl3gnx/tkgy4FAABjrLQe7ViNTRxECBAGDnMcGwEB27ERBtQjoKSxPYFP98kG72SWx6maGGQMBpZqkS5jtZ4Y22Jl\u002BsZUjHhUzglOotc0C5v9YOAkVu2IY4gRxjzKc1nkYawWm\u002B1SLsV9tMklt07DI25VlcXor3/FVRKrnVRFmh2seZoWYehWmJ7neSZljJm\u002B7/tmpdQVABDrh/Wv5dLVv0vAQ9hFPQL6qf\u002BxNbZu5qlaz2P1dqEzzvWfuKf9B\u002BK6CM9Rj4B\u002B9j/\u002Bjv4fZLaWQSGTMHQqTEopNanO9HVmaz9c9HIx8O/7f07/FGhX/7bNgA33v9\u002BAB/UA6H4KHszEV1rKrWAm\u002BGOUSNEMA7eOPr/Vd7xgJnR6WaJZfL1069S7y7Snw7sUpIoeHf2CdbR\u002B5HeZjIo0e34OZqKeomNdk\u002BrFr93PY9oZx0Ktj0YDAwMD6Pr4AAAA//8DAPDqRSAAEgAA",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000002f0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000002f0000",
+            "owner": "00000000-0000-4000-8000-0000002f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-0000002f0001",
+            "owner": "00000000-0000-4000-8000-0000002f0000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002f0000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002f0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000002f0001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-0000002f0000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000002f0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002f0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000002f0001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000002f0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000002f0001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-short-twice",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-mm",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": true,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWTW\u002BDMAyGc\u002BZXRNwpDgkfhzTdNDQJqdtpPSPUZh1bCRPQqv33U/jo2l46Tes2VJ6DQ6zYAexXclLMX9KNHG2zFboUAAC\u002B7zerx45WjUMoIgSID9Sn1EFAwKEOwoB6BDTs157AJ9tshTeyKNNcjU0yAhNLNc8XqVqOzXX1bAXmRBg8afoEZ8lrXsT782DiLFWHHmoKA2OelKWsyjhV89V6IRfiPlmVktunboPbbWZh/PWvuEpStZGqyoudPc3zKo7dFsvzPM9ivu9bQRAEVtPVVBti/7D\u002BtVyO9e\u002BCQxB2UY\u002BAfup/ZI/sm2multNUvV3ojnP1J\u002B5p/YG4LsJT1COgn/VPv6P/B1ksZVTJLI5pi8UYYxbTkYGOPDgPFx0uBv59/c/pnwE71r/juNQd5r/fgEddA\u002Bh6Ch6F4isl5XYUCv6YZFLsm4Hb9Z7f6hkvCoUOb1LsTaDNcZ7udBP2tHuXgrTeeqNfsPN2j/yukEmVF7NZFIqui\u002Bq8FtMm6Laf1xxG1IkOPhoNDAwMoOvjAwAA//8DAMf0Z10AEgAA",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000300000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000300000",
+            "owner": "00000000-0000-4000-8000-000000300000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000300001",
+            "owner": "00000000-0000-4000-8000-000000300000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000300000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000300000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000300001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000300000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-000000300001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000300000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-000000300001",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000300000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-000000300001",
+            "kind": "item",
+            "name": "MergeItem"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-cleared-long",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--merge",
+        "--merge-",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWUW\u002BCMBDH\u002B8ynaHhHrrRQHmrdMrKExO1pPhOinWOTsgAa/fZLRZz64rLMbUR\u002BDz3u0rsCd/\u002BkaTl9yVZqsM4X6FIAAHDOGxuwI2vwCEWEAOFAOaUeAgIe9RAG1CGgYW87ghit8wVeqbLKCj20yQBsrPS0mGV6PrSX9bMT2iNpibSZE5ynr0WZ7PeDjfNMH0aoLS2MRVpVqq6STE8Xy5mayft0USnhnoYt4e4qS\u002Buvf8VVkumV0nVRbtxxUdRJ4u9wgiAIHMY5d8IwDJ1mqikBAOL\u002BsP6NXI7174PnIeyjDgHd1P/AHbg340LPx5l\u002Bu9AZ5/pP/NP\u002BA/F9hMeoQ0A3\u002B599R/8PqpyruFZ5ktAdDmOMOcxkhibzYD9c9HLR8\u002B/7f07/DNix/j3Pp7y///0GIm4HwPRTijiSX2mpcONIisc0V3I/DMLd\u002BuLW3PHiSJr0psR\u002BCc1yXKfd3aQ9bd6VJLvo1jEv2EbbR3FXqrQuyskkjmQ7Rdu6DjNL2LqfxxxmbAsdfDTq6enpQdfHBwAAAP//AwAr06qbABIAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000310000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000310000",
+            "owner": "00000000-0000-4000-8000-000000310000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000310001",
+            "owner": "00000000-0000-4000-8000-000000310000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000310000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000310001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000310000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000310001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000310000",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000310000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:3\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000310000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000310000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000310000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000310001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-cleared-short",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-m",
+        "-m-",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002ByWTW\u002BDMAyGc\u002B6viLgDDgkfhzTdtGoSEttpPSPUZh0bhAlo1f77KaV0pZdO07oNlecQYyt2APuVkpTzl3QtrU2eoUsBAOD7fmM91rEah1BECBAfqE\u002Bpg4CAQx2EAfUIaDjYnsAnmzzDa1lWaaHGBrHAwFLNi0WqlmNjVT\u002BbgTERI540c4Lz5LUo48N\u002BMHCequMINcQIY55UlayrOFXzbLWQC3GfZJXk9ml4xO19ZTH6619xlaRqLVVdlFs7Koo6jt09pud5nsl83zeDIAjMZqqpAwDE/mH9a7l09e\u002BCQxF2UY\u002BAfurfsi37JirUMkrV24XOONd/4p72H4jrIhyhHgH97H/6Hf0/yHIpw1rmcUz3mIwxZjKdGejMo/1w0cvFwL/v/zn9M2Bd/TuOy8hw//sNeNgOgO6n4OFUfKWl3A6ngj8muRSHYeD2zue3\u002Bo4XToVOb0oclkAv3Trt7ibtafsuBdlHd45\u002BwTbaPvK7UiZ1Uc5m4VS0U7SrazK9BK37ecxxxq7Q0UejgYGBAXR9fAAAAP//AwCV2XWwABIAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000320000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000320000",
+            "owner": "00000000-0000-4000-8000-000000320000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000320001",
+            "owner": "00000000-0000-4000-8000-000000320000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000320000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000320001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000320000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000320001",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000320000",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000320000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:2\u003E",
+            "folder": "\u003Cuuid:1\u003E",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:3\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000320000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:0\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000320000",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "\u003Cuuid:0\u003E",
+            "name": "MergeItem",
+            "description": "",
+            "inv_type": 1,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-000000320000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__55555555-6666-4777-8888-000000320001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "\u003Cuuid:0\u003E",
+            "kind": "folder",
+            "name": "Loot"
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "merge-bundle-digit",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-m1",
+        "Percy",
+        "Shelley",
+        "",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000330000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000330000",
+            "owner": "00000000-0000-4000-8000-000000330000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [],
+        "option_exception": "Cannot bundle unregistered option \u0027-1\u0027.",
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000330000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "merge-bundle-dash-digit",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-m-1",
+        "Percy",
+        "Shelley",
+        "",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000340000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000340000",
+            "owner": "00000000-0000-4000-8000-000000340000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [],
+        "option_exception": "Cannot bundle unregistered option \u0027--\u0027.",
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000340000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "positional-unknown-bundle",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-qm",
+        "First",
+        "Last",
+        "inv",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000350000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000350000",
+            "owner": "00000000-0000-4000-8000-000000350000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive pw to inventory path Last for -qm First"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Failed to find user info for -qm First"
+          }
+        ],
+        "option_exception": null,
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000350000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "positional-case-matter",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--Merge",
+        "First",
+        "Last",
+        "inv",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000360000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000360000",
+            "owner": "00000000-0000-4000-8000-000000360000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive pw to inventory path Last for --Merge First"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Failed to find user info for --Merge First"
+          }
+        ],
+        "option_exception": null,
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000360000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "positional-double-dash",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "--",
+        "--merge",
+        "First",
+        "Last",
+        "inv",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000370000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000370000",
+            "owner": "00000000-0000-4000-8000-000000370000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive pw to inventory path Last for --merge First"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Failed to find user info for --merge First"
+          }
+        ],
+        "option_exception": null,
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000370000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
+    },
+    {
+      "name": "positional-bare-dash",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "-",
+        "First",
+        "Last",
+        "inv",
+        "pw"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000380000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000380000",
+            "owner": "00000000-0000-4000-8000-000000380000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive pw to inventory path Last for - First"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Failed to find user info for - First"
+          }
+        ],
+        "option_exception": null,
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000380000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": null
     }
   ]
 }
