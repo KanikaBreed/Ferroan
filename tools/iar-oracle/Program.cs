@@ -594,7 +594,11 @@ sealed class Oracle
                 break;
             case "item":
                 row["folder"] = JsonValue.Create(tokenizer.Fold(row["folder"]!.GetValue<string>()));
-                row["asset_id"] = JsonValue.Create(tokenizer.Fold(row["asset_id"]!.GetValue<string>()));
+                // Only a link item's asset id is the remapped target id the
+                // load minted; an ordinary item's asset id is the archive's
+                // own literal and compares as written.
+                if (row["asset_type"]!.GetValue<int>() == 24)
+                    row["asset_id"] = JsonValue.Create(tokenizer.Fold(row["asset_id"]!.GetValue<string>()));
                 break;
             default:
                 throw new InvalidOperationException($"unknown row kind {row["kind"]}");

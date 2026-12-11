@@ -34,8 +34,8 @@ use super::testrig::{
     CallRecord, DumpRow, MemoryInventory, RecordingInventory, TestAccounts, Tokenizer,
 };
 use super::{
-    IarFolder, IarInventory, IarItem, IarOutcome, IarUser, NodeKind, Notice, load_iar,
-    load_iar_command,
+    ASSET_TYPE_LINK, IarFolder, IarInventory, IarItem, IarOutcome, IarUser, NodeKind, Notice,
+    load_iar, load_iar_command,
 };
 
 /// The revision the fixture recorded.
@@ -473,9 +473,7 @@ fn dump_row_json(row: &DumpRow, tokenizer: &mut Tokenizer) -> Value {
             "name": name,
             "description": description,
             "inv_type": inv_type,
-            // A link item's asset id is the remapped target id, which the
-            // load minted: it folds like the other mintable fields.
-            "asset_id": tokenizer.fold(*asset_id),
+            "asset_id": fold_asset_id(tokenizer, *asset_type, *asset_id),
             "asset_type": asset_type,
             "sale_type": sale_type,
             "sale_price": sale_price,
@@ -492,6 +490,19 @@ fn dump_row_json(row: &DumpRow, tokenizer: &mut Tokenizer) -> Value {
             "creator_id": creator_id,
             "creator_data": creator_data,
         }),
+    }
+}
+
+/// The asset id folds only for a link item, whose asset id the load remaps
+/// to the minted target id (`LoadInventoryLinks`). An ordinary item's asset
+/// id is the archive's own literal — `LoadItem` mints the item's id but
+/// never touches its asset id — so it compares as written and a wrong write
+/// cannot hide behind a token's first-appearance order.
+fn fold_asset_id(tokenizer: &mut Tokenizer, asset_type: i32, asset_id: Uuid) -> Value {
+    if asset_type == ASSET_TYPE_LINK {
+        json!(tokenizer.fold(asset_id))
+    } else {
+        json!(asset_id.to_string())
     }
 }
 
@@ -514,9 +525,7 @@ fn item_json(item: &IarItem, tokenizer: &mut Tokenizer) -> Value {
         "name": item.name,
         "description": item.description,
         "inv_type": item.inv_type,
-        // A link item's asset id is the remapped target id, which the load
-        // minted: it folds like the other mintable fields.
-        "asset_id": tokenizer.fold(item.asset_id),
+        "asset_id": fold_asset_id(tokenizer, item.asset_type, item.asset_id),
         "asset_type": item.asset_type,
         "sale_type": item.sale_type,
         "sale_price": item.sale_price,
