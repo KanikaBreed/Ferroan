@@ -21,8 +21,12 @@
 //! records: the comparison is the pre-encode bitmap from a compiled C# call,
 //! flat fills match channel for channel, other non-text pixels pass within 2
 //! per channel and fail above 2, and text pixels use the font tolerance
-//! decided on 27 November 2026. Both sides name one font file, and that file's
-//! path and SHA-256 are recorded in the fixture.
+//! decided on 27 November 2026. Both sides name one font file: the pin's side
+//! through the `[VectorRender] font_name` key, and this side's when Q603
+//! (P5.61a) adds the font crate, because this crate has no font dependency yet
+//! and `Cargo.lock` holds no font crate. The fixture records the family, the
+//! file the pin resolved for it and that file's SHA-256, and the replay checks
+//! the family and the digest rather than trusting either.
 //!
 //! Q602 (P5.61) lands the draw-command parameters and the bitmap they size and
 //! clear. The codestream parameters and the font setting are P5.61a (Q603), the
