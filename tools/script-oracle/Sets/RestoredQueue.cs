@@ -96,9 +96,14 @@
 // value are in play, so the three are named apart rather than left to one citation. The
 // document's text is parsed into the held value by LSL_Types.Vector3's and Quaternion's
 // string constructors (LSL_Types.cs 95 and 490), which parse each field with
-// double.TryParse and do not normalize, so a well-formed value survives the round trip and a
-// malformed one would silently answer a zero vector or an identity rotation - the run
-// compares the held value against the document's text and would fail on either. What this
+// double.TryParse and do not normalize, so a well-formed value survives the round trip, a
+// malformed one would silently answer a zero vector or an identity rotation - except
+// a vector or rotation whose last separator is its final character, which reaches the
+// constructors' unguarded range (LSL_Types.cs 152-160 and 573-581) and throws
+// ArgumentOutOfRangeException instead, costing the record what an absent attribute
+// costs - the whole document for the unguarded read and itself plus every later
+// attribute for the guarded ones; the run compares the held value against the
+// document's text and would fail on either. What this
 // file then writes on the qdetect lines is not that constructor's text: it is this tool's own
 // Vec and Quat over Num, the double's round-trip format under the invariant culture, which
 // gives the document's own <10.5, 20.25, 30.125> back at itself. The six-decimal
