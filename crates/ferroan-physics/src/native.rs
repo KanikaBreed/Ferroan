@@ -387,6 +387,54 @@ fn create_system() -> Result<*mut JPH_PhysicsSystem, NativeError> {
 /// A body id joltc did not assign.
 pub(crate) const INVALID_BODY: u32 = u32::MAX;
 
+/// The floats one [`BoxBody`] create descriptor must carry usable, which
+/// `FlagWorld::add_box` checks before the native call: the three position
+/// components and the three half-extent components. `physics.body-finite`
+/// reports this as its configured value and the count that failed as its
+/// observed value.
+const BOX_DESCRIPTOR_FLOATS: u64 = 6;
+
+/// How many floats of one prim input fail the pin's rule for it:
+/// `NonFiniteGuard.Ok`, every component a finite number, or
+/// `NonFiniteGuard.OkSize` — finite and strictly positive on every axis — when
+/// `positive` selects the size rule (`NonFiniteGuard.cs` 44-53). The callers
+/// are the prim paths that refuse a value before they store it, cook it or
+/// hand it to Jolt, and each of them reports the refusal with
+/// [`report_prim_finite`].
+pub(crate) fn unusable_floats(values: &[f32], positive: bool) -> usize {
+    values
+        .iter()
+        .filter(|value| !value.is_finite() || (positive && **value <= 0.0))
+        .count()
+}
+
+/// Reports one refusal of that rule as `physics.prim-finite`
+/// ([`ferroan_diag::PHYSICS_PRIM_FINITE`]): `measured` is the number of floats
+/// the refused input carried, `failed` the number that broke the rule, and
+/// `route` names the path the value arrived on. Pin9 logs the same refusal
+/// through `NonFiniteGuard.Rejected`, a rate-limited line naming the actor and
+/// the property (`NonFiniteGuard.cs` 68-72, applied at `JoltPrim.cs` 1051,
+/// 1071, 1146, 1297, 1387, 1397, 1441 and 1599); this is Ferroan's readout of
+/// it. The value is still refused and still leaves whatever the scene or the
+/// step owner held, so a report never changes an outcome.
+pub(crate) fn report_prim_finite(measured: u64, failed: u64, route: &'static str) {
+    ferroan_diag::refuse(
+        ferroan_diag::PHYSICS_PRIM_FINITE,
+        ferroan_diag::Kind::Hard,
+        measured,
+        failed,
+        route,
+    );
+}
+
+/// The `route` a [`report_prim_finite`] report names, one per path a prim
+/// input arrives on: the region scene's own creates and re-cooks, a script
+/// value through a setter, and a body edit through the step owner. The route
+/// is what tells the two readouts of one value apart in a log line.
+pub(crate) const ROUTE_SCENE: &str = "physics.scene";
+pub(crate) const ROUTE_SCRIPT: &str = "physics.script";
+pub(crate) const ROUTE_BODY_EDIT: &str = "physics.body-edit";
+
 /// Object layers in `PhysicsLayer` order (`IPhysicsBackend.cs`). Ten members at Pin9.
 const REGION_LAYERS: u32 = 10;
 /// `BroadPhase.Count`.
@@ -2856,10 +2904,22 @@ impl RegionScene {
     /// gives nothing usable (`JoltScene.cs` 1262–1275).
     fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
         let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
-        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !prim.position.iter().all(|v| v.is_finite())
-            || !rotation.iter().all(|v| v.is_finite())
-        {
+        // `NonFiniteGuard` on the placed prim's own floats: the size by
+        // `OkSize`, finite and strictly positive (`JoltPrim.cs` 1146), the
+        // position and the rotation by `Ok` (1051 and 1071). The report is
+        // here and not at the callers, because both skip the prim without
+        // reading the error — `sync_prims` tests `place_prim(prim).is_ok()`
+        // and `recook_prims` does the same in its rebuild branch — while Pin9
+        // logs every refusal through `NonFiniteGuard.Rejected`.
+        let failed = unusable_floats(&size, true)
+            + unusable_floats(&prim.position, false)
+            + unusable_floats(&rotation, false);
+        if failed > 0 {
+            report_prim_finite(
+                (size.len() + prim.position.len() + rotation.len()) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         self.admit_body()?;
@@ -3253,10 +3313,20 @@ impl RegionScene {
     /// hold, and `Err` is a refusal.
     fn recook_prim(&mut self, prim: &ScenePrim, dirty: &mut Vec<u32>) -> Result<bool, NativeError> {
         let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
-        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !prim.position.iter().all(|v| v.is_finite())
-            || !rotation.iter().all(|v| v.is_finite())
-        {
+        // The same `NonFiniteGuard` rule as [`Self::place_prim`], on the
+        // `JoltPrim.Size` and `Shape` setter's own floats (`JoltPrim.cs`
+        // 1141-1168). [`Self::recook_prims`] notes this refusal in the call
+        // trace and leaves it out of the applied count; the report is what
+        // gives it a readout, as `NonFiniteGuard.Rejected` gives Pin9's.
+        let failed = unusable_floats(&size, true)
+            + unusable_floats(&prim.position, false)
+            + unusable_floats(&rotation, false);
+        if failed > 0 {
+            report_prim_finite(
+                (size.len() + prim.position.len() + rotation.len()) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         // The half extents the pin's `Size` setter leaves on `_size` before
@@ -3497,6 +3567,9 @@ impl RegionScene {
                 "Friction refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Friction`'s guard (`JoltPrim.cs` 1387) on one float,
+            // reported as `physics.prim-finite` the way Pin9 logs it.
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         self.set_contact_material(local, friction, stored.restitution)
@@ -3515,6 +3588,9 @@ impl RegionScene {
                 "Restitution refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Restitution`'s guard (`JoltPrim.cs` 1397), reported as
+            // the other four script-value setters are.
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         self.set_contact_material(local, stored.friction, restitution)
@@ -3593,6 +3669,8 @@ impl RegionScene {
                 "Density refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Density`'s guard (`JoltPrim.cs` 1297).
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         if stored.sim_density == clamped {
@@ -3704,6 +3782,8 @@ impl RegionScene {
                 "GravModifier refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.GravModifier`'s guard (`JoltPrim.cs` 1441).
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         if stored.gravity_modifier == clamped {
@@ -4461,7 +4541,12 @@ impl RegionScene {
     /// child has no body: its cache takes the value and a `delink` overwrites
     /// it (2011). False for a local the scene does not hold.
     pub(crate) fn set_prim_angular(&mut self, local: u32, angular: [f32; 3]) -> bool {
-        if !angular.iter().all(|value| value.is_finite()) {
+        // `JoltPrim.RotationalVelocity`'s guard (`JoltPrim.cs` 1599): the spin
+        // is not a number, so the part keeps its last one. The note is the call
+        // trace; the report is the readout, as the other four setters' are.
+        let failed = unusable_floats(&angular, false);
+        if failed > 0 {
+            report_prim_finite(angular.len() as u64, failed as u64, ROUTE_SCRIPT);
             self.note(format!("SetAngularVelocity refused local={local:X}"));
             return false;
         }
@@ -4541,10 +4626,22 @@ impl RegionScene {
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
         self.admit_body()?;
-        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !position.iter().all(|v| v.is_finite())
-            || !gravity_factor.is_finite()
-        {
+        // The box's own floats, on the pin's rule: the half extents by
+        // `OkSize` and the position by `Ok` (`JoltPrim.cs` 1146 and 1051),
+        // and the gravity factor by the `GravModifier` setter's `Ok` (1441).
+        // The gravity factor is the one field this rule covers that a create
+        // descriptor does not carry, so `physics.body-finite` cannot report
+        // it and this site reports it.
+        let failed = unusable_floats(&half, true)
+            + unusable_floats(&position, false)
+            + usize::from(!gravity_factor.is_finite());
+        if failed > 0 {
+            // The six box floats plus the gravity factor.
+            report_prim_finite(
+                (half.len() + position.len() + 1) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         let half_v = JPH_Vec3 {
@@ -8169,6 +8266,44 @@ impl FlagWorld {
 
     /// Adds one box, asleep. `INVALID_BODY` means the table did not take it.
     pub(crate) fn add_box(&mut self, body: &BoxBody) -> u32 {
+        // The create descriptor's usable floats, refused before any native
+        // call. Pin9's `CreateBody` refuses the whole create on a descriptor
+        // it cannot use: a position, orientation, linear velocity or angular
+        // velocity that is not finite throws before any creation settings are
+        // built (`JoltPhysicsBackend.cs` 2065-2070, its `IsFinite` at 2033).
+        // Of those four this guard takes the position, the one nothing else
+        // on this path checked; the orientation already falls back to identity
+        // in `native_rotation` and the two velocities are tested inside the
+        // native create, so neither needs it here. The half extents carry the
+        // size rule Pin9 applies at the `JoltPrim.Size` setter
+        // (`NonFiniteGuard.OkSize`, `NonFiniteGuard.cs` 52-53), which this
+        // crate's other box creates enforce before they reach here —
+        // `add_wood_box` and `place_prim` each refuse an extent that is not
+        // finite and strictly positive. This is the one boundary every box
+        // create in the step owner's world passes through, so a caller that
+        // skipped its own check is refused here instead of cooking a
+        // degenerate shape or seating a body at a position Jolt would carry
+        // as NaN. `physics.body-finite`.
+        let rejected = body
+            .position
+            .iter()
+            .filter(|value| !value.is_finite())
+            .count()
+            + body
+                .half
+                .iter()
+                .filter(|value| !value.is_finite() || **value <= 0.0)
+                .count();
+        if rejected > 0 {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_BODY_FINITE,
+                ferroan_diag::Kind::Hard,
+                BOX_DESCRIPTOR_FLOATS,
+                rejected as u64,
+                "physics.create-body",
+            );
+            return INVALID_BODY;
+        }
         // SAFETY:
         // Ownership: the shape and the creation settings are destroyed before
         // this returns. The body id, when valid, is owned by the system until
@@ -8178,7 +8313,11 @@ impl FlagWorld {
         // Threading: the caller is the physics thread, the same thread that
         // opened this world.
         // Bounds: `layer` is a `PhysicsLayer` value the caller already chose,
-        // in `0..10`. The convex radius is finite and at least 0.
+        // in `0..10`. The position is finite and each half extent is finite
+        // and strictly positive, so `JPH_BoxShape_Create` gets a real box and
+        // the convex radius derived from it is finite and at least 0. The
+        // damping, linear and angular velocities the native create also reads
+        // are checked inside it.
         unsafe { add_box(self.bodies, body) }
     }
 
