@@ -59,6 +59,24 @@
 //! here (below), so the pin's `!hovering` terms are inert in this port and the
 //! scale cannot reach a hovering avatar.
 //!
+//! Q146 (P3.13c) adds four more. `avatar-fly-up.txt` and
+//! `avatar-fly-down.txt` are the harness's straight-up and straight-down
+//! flights at the fly request: `JoltCharacter.DesiredVelocity`
+//! (`JoltCharacter.cs` 254-265) scales the whole intent by the fly factor and
+//! the downward part by the fly-down factor, the flying branch (4148-4164)
+//! reads no gravity, and the runs report Second Life's 16.00 and 22.87 m/s
+//! with no horizontal leak (`AvatarSpeedTests.cs` 63-68).
+//! `avatar-fly-to-walk.txt` is the fly scenario with ScenePresence's fly-off
+//! mid-run (`ScenePresence.cs` 2917-2921): `Flying` goes false and the walk
+//! request takes over at the first input at or after 1 s, the recording
+//! carries the beat as `walk_at`, and the avatar falls to the course and
+//! walks. `avatar-mass.txt` is a backend-direct probe of the controller mass
+//! switch (4256-4262): while the avatar flies the controller carries
+//! `FlyingCharacterMass` (4379, 0.001 kg) so it presses nothing it touches
+//! with its weight, and the record's own `Mass` — the real avatar mass the
+//! strike path would use (3630-3645, a later row's) — stays untouched by
+//! every step.
+//!
 //! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
@@ -660,6 +678,33 @@ impl RegionScene {
             .iter()
             .find(|entry| entry.handle == handle)
             .map(|entry| (entry.desired, entry.jump_requested, entry.flying))
+    }
+
+    /// Test read-out: the controller's mass (4260-4262's `ch.Mass`), the
+    /// record's own `Mass` and its `Flying` flag, or `None` when the scene
+    /// holds no such character. The pin's probe reflects the same three off
+    /// the record and the controller (`avatar-mass.txt`), so this is the only
+    /// way the recording's `mass_after`, `rec_mass` and `rec_flying` lines can
+    /// be met by what the port really carries instead of by a second
+    /// derivation of 4260 inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_mass(&self, handle: u32) -> Option<(f32, f32, bool)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // and is destroyed by `remove_character` or `Drop`; nothing
+                // else touches it between two steps.
+                // Lifetime: the getter copies a float out; no pointer escapes.
+                // Threading: the caller holds `system_lock`, so no step runs
+                // during the read.
+                // Bounds: one controller of this scene.
+                let mass = unsafe { JPH_CharacterVirtual_GetMass(entry.character) };
+                (mass, entry.mass, entry.flying)
+            })
     }
 
     /// The drain's readout (4079) for every character, in step order.
@@ -1710,5 +1755,56 @@ mod tests {
             "innerBodyIDOverride"
         );
         assert_eq!(direct.innerBodyLayer, init.innerBodyLayer, "innerBodyLayer");
+    }
+
+    /// Q146: the stick-to-floor sweep's floor and the step-up's clamp, the
+    /// two constants no scenario recording can reach. Every recorded avatar
+    /// carries the descriptor's `StepHeight` of 0.45 (`IPhysicsBackend.cs`
+    /// 346-357), so the pin's `-MathF.Max(0.05f, rec.StepHeight)` (4253) and
+    /// `MathF.Max(0f, rec.StepHeight)` (4251) both answer the step height
+    /// there and the 0.05 floor never binds: a port that dropped it, or the
+    /// step-up's clamp, would match every recorded bit. The expected values
+    /// below are the C# formula's at heights the recordings never take — the
+    /// floor's 0.05, the clamp's zero — not this port's `at_least` reads.
+    #[test]
+    fn the_stick_floor_and_the_step_clamp_are_the_pins() {
+        // (step height, stick-down, step-up) as 4251 and 4253 compute them.
+        let cases = [
+            (0.45f32, -0.45f32, 0.45f32),
+            (0.05, -0.05, 0.05),
+            (0.049, -0.05, 0.049),
+            (0.0, -0.05, 0.0),
+            (-0.2, -0.05, 0.0),
+        ];
+        for (step_height, down, up) in cases {
+            let ext = extended_update(step_height, true, true);
+            assert_same_bits("stick-to-floor step-down", ext.stickToFloorStepDown.z, down);
+            assert_same_bits(
+                "stick-to-floor step-down x",
+                ext.stickToFloorStepDown.x,
+                0.0,
+            );
+            assert_same_bits(
+                "stick-to-floor step-down y",
+                ext.stickToFloorStepDown.y,
+                0.0,
+            );
+            assert_same_bits("walk stairs step-up", ext.walkStairsStepUp.z, up);
+            assert_same_bits("walk stairs step-up x", ext.walkStairsStepUp.x, 0.0);
+            assert_same_bits("walk stairs step-up y", ext.walkStairsStepUp.y, 0.0);
+        }
+        // No stick, no pull (4249's false side); no step-up, no climb.
+        let ext = extended_update(0.45, true, false);
+        assert_eq!(
+            arr3(ext.stickToFloorStepDown),
+            [0.0f32; 3],
+            "an unstuck step pulls down"
+        );
+        let ext = extended_update(0.45, false, true);
+        assert_eq!(
+            arr3(ext.walkStairsStepUp),
+            [0.0f32; 3],
+            "a loose side steps up"
+        );
     }
 }

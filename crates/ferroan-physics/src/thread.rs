@@ -1065,6 +1065,20 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
     }
 
+    /// Test read-out: the controller's mass, the record's own `Mass` and its
+    /// `Flying` flag for one character (4260-4262), or `None` when the scene
+    /// holds no such character. The pin's mass probe reflects the same three
+    /// (`avatar-mass.txt`), so the recording's mass lines compare against
+    /// what the port carries instead of against a second derivation of 4260
+    /// inside the test.
+    #[cfg(test)]
+    pub fn scene_character_mass(
+        &self,
+        handle: u32,
+    ) -> Result<Option<(f32, f32, bool)>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_mass(handle)))
+    }
+
     /// `RemoveCharacter` (3760): the query marker, the controller and the
     /// two shapes leave the scene.
     pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
