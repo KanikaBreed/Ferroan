@@ -82,7 +82,7 @@ use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
-    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare,
+    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
@@ -852,7 +852,10 @@ enum Coding {
 struct Payload {
     bytes: Vec<u8>,
     coding: Coding,
-    /// False only for a task packet C# sends unreliable.
+    /// False for the packets C# sends unreliable: a task packet,
+    /// `CoarseLocationUpdate` and `SimStats`. The wind `LayerData` is
+    /// reliable: the pin constructs it with a header that carries
+    /// `Reliable = true` and never clears that bit.
     reliable: bool,
 }
 /// Distinct `ObjectImage` local ids remembered on one circuit.
@@ -952,6 +955,17 @@ struct State {
     staged_overlay: Vec<Payload>,
     /// Terrain patches for an eligible land pass, after the overlay.
     staged_land: Vec<Payload>,
+    /// The wind `LayerData` waiting for the wind bucket and a free reliable
+    /// slot, then sent reliable and zero-coded like the pin's.
+    ///
+    /// One slot, holding the newest: a newer update replaces the packet still
+    /// waiting. The pin queues every update on the Wind throttle instead
+    /// (`LLClientView.cs` 1948), so keeping only the newest is a Ferroan
+    /// choice — wind is a state broadcast, a superseded update carries nothing
+    /// the viewer still needs, and a packet that has already left is retried
+    /// from the reliable window until the viewer acknowledges it
+    /// (docs/found/Q570.md).
+    pending_wind: Option<Payload>,
     /// Avatar terse updates and `TeleportLocal`. `f6cc9597ad` puts the teleport
     /// on this queue, behind terse updates already built, so a moving avatar
     /// cannot snap back to the pre-teleport position.
@@ -1099,6 +1113,7 @@ impl State {
             udp: None,
             published_unacked: 0,
             pending_land: VecDeque::new(),
+            pending_wind: None,
             staged_overlay,
             staged_land,
             pending_task: VecDeque::new(),
@@ -1172,6 +1187,9 @@ impl State {
                 let throttle_now = self.throttle_clock.now_secs();
                 if !self.pending_land.is_empty() {
                     wait = wait.min(self.throttle.wait(LAND, throttle_now));
+                }
+                if self.pending_wind.is_some() {
+                    wait = wait.min(self.throttle.wait(WIND, throttle_now));
                 }
                 if !self.pending_task.is_empty() {
                     wait = wait.min(self.throttle.wait(TASK, throttle_now));
@@ -1261,6 +1279,8 @@ impl State {
         }
         self.take_initial_land();
         self.drain_land(sock, peer).await?;
+        self.take_wind();
+        self.drain_wind(sock, peer).await?;
         self.take_avatar_packets()?;
         self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
@@ -1463,6 +1483,73 @@ impl State {
                 break;
             }
             self.send_payload(sock, peer, payload, true).await?;
+        }
+        Ok(())
+    }
+
+    /// The frame's wind `LayerData` for this viewer, onto the wind slot.
+    /// `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded like the pin's, and a slot that
+    /// waits on the wind bucket is replaced by the next update: wind is a
+    /// state broadcast and the viewer keeps the newest. An encode failure
+    /// already reported (`UDP_DATAGRAM`); a 16×16 wind packet stays far under
+    /// the datagram bound.
+    fn take_wind(&mut self) {
+        let Some(feed) = self.feed.as_ref() else {
+            return;
+        };
+        let Some(packet) = feed.updates.take_wind() else {
+            return;
+        };
+        let mut message = LayerData::default();
+        message.layer_id.type_ = packet.kind;
+        message.layer_data.data = packet.data;
+        if let Ok(mut payload) = encode_payload(&message) {
+            // `SendWindData` sets `Header.Zerocoded = true` (LLClientView.cs
+            // 1937) although the template leaves LayerData unencoded — the
+            // spiral land path says "zero code is not as spec" (1783) and
+            // stays plain. `build_raw` keeps the flag only when zero-encoding
+            // is no larger, exactly as `SendPacketData` decides.
+            //
+            // The packet is reliable. `CreateLayerDataPacketStandardSize`
+            // constructs it with `new LayerDataPacket { ... }`
+            // (TerrainCompressor.cs 69) and that generated header carries
+            // `Reliable = true` with `Zerocoded = false` (measured on
+            // UtopiaSkye.OpenMetaverse 1.2.9, libopenmetaverse a3596616);
+            // `SendWindData` sets only the zero-code bit and never clears the
+            // reliable one, so `LLUDPServer.SendPacketData` reads
+            // `MSG_RELIABLE` out of the flag byte and installs
+            // `ResendUnacked` (LLUDPServer.cs 820–821). The wind oracle
+            // records the constructed header, and the circuit test asserts
+            // both flags on the datagram that leaves.
+            payload.coding = Coding::Zero;
+            payload.reliable = true;
+            self.pending_wind = Some(payload);
+        }
+    }
+
+    async fn drain_wind(
+        &mut self,
+        sock: &impl DatagramIo,
+        peer: SocketAddr,
+    ) -> Result<(), CircuitError> {
+        // Reliable, like the land path: the wind bucket gates the packet until
+        // it is waiting, and the retry window then decides when it may leave,
+        // stalling at `ACK_STALL` rather than answering `TooManyUnacked` from
+        // `send_payload` for a viewer that has stopped acknowledging.
+        while self.pending_wind.is_some() && self.unacked.len() <= ACK_STALL {
+            let Some(payload) = self.pending_wind.take() else {
+                break;
+            };
+            if !self.spend(WIND, &payload) {
+                self.pending_wind = Some(payload);
+                break;
+            }
+            // The payload carries the flag `take_wind` set from the pin's
+            // header, so a wrong value there leaves the wire wrong and the
+            // test red, as `drain_task` reads it too.
+            let reliable = payload.reliable;
+            self.send_payload(sock, peer, payload, reliable).await?;
         }
         Ok(())
     }
