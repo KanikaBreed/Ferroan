@@ -125,12 +125,17 @@ struct FerroanPureArgs {
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
-/// executor.rs. A throw or an internal error carries its text in `err`.
+/// executor.rs. A throw or an internal error carries its text in `err`. A
+/// shout carries the `Script error: ` text `ShoutError` speaks and the call
+/// answers the empty string, the script going on; a kill carries the .NET
+/// message the pin's `TerminateWithError` stops the script with.
 enum : int32_t {
     FERROAN_PURE_OK_INT = 0,
     FERROAN_PURE_OK_STR = 1,
     FERROAN_PURE_THROW = 2,
     FERROAN_PURE_INTERNAL = 3,
+    FERROAN_PURE_SHOUT = 4,
+    FERROAN_PURE_KILL = 5,
 };
 
 extern "C" {
@@ -1319,12 +1324,50 @@ int pure_push_entry(lua_State *L) {
     return 1;
 }
 
-// Calls one Rust entry and pushes the result. A throw or an internal error
+// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks (LSLSystemAPI.cs
+// 658-662) and the pin's kill shout lands.
+constexpr int32_t kDebugChannel = 2147483647;
+
+// Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
+// the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
+// not implemented" shout does: the say lands where a script's say lands, and
+// an environment without an `ll.Say` (the quanta print record) drops it.
+// `text` is NUL-terminated. The stack is left as it was found.
+void say_on_debug_channel(lua_State *L, const char *text) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            lua_pushlstring(L, text, std::strlen(text));
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// The `osAES` kill marker (Q353): the pin's `TerminateWithError` stops the
+// script with the .NET exception message its uncapped decryptor or its strict
+// plaintext encoder left (`PhloxExecutionScheduler.cs` 3452-3476, the bare
+// `e.Message`), the same kill the gate denial and `ll_modpow` take.
+// `t_host_kill` is that message while a kill is the fault on this thread and
+// empty otherwise: the pure-invoke kill path below sets it, `drive_region_start`
+// clears it at the start of every drive, and `handler_killed` reads it back
+// off the fault so the region pair reports the kill code (3). It is declared
+// here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
+thread_local std::string t_host_kill;
+
+// Calls one Rust entry and pushes the result. A throw, an internal error, a
+// shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
-// it. The string block is freed after the push copied its bytes - on the
-// push's success and on the VM's refusal of it both - so the Lua string
-// owns its own copy and nothing Rust-owned outlives the call; a block is
-// never even allocated before the protected call is in place.
+// it; a shout speaks its text and answers the empty string with the script
+// going on; a kill marks the fault as the pin's TerminateWithError stop. The
+// string block is freed after the push copied its bytes - on the push's
+// success and on the VM's refusal of it both - so the Lua string owns its
+// own copy and nothing Rust-owned outlives the call; a block is never even
+// allocated before the protected call is in place.
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
@@ -1384,6 +1427,34 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
+        return 0;
+    }
+    if (status == FERROAN_PURE_SHOUT) {
+        // The pin's `ShoutError` speaks the text on DEBUG_CHANNEL and the API
+        // answers the empty string, the script going on (LSLSystemAPI.cs
+        // 658-662, 11888-11889). `err` already carries the `Script error: `
+        // text. There is no Rust-owned block here, so the say and the empty
+        // push run unguarded, as `ossl_unported`'s shout does; at the
+        // script's absolute memory ceiling the say's own `ll.Say` call can
+        // refuse and stop the script instead of the empty answer, which is
+        // what that shout does there too.
+        lua_settop(L, top);
+        say_on_debug_channel(L, err);
+        lua_pushlstring(L, "", 0);
+        return 1;
+    }
+    if (status == FERROAN_PURE_KILL) {
+        // The pin's `TerminateWithError` stops the script with the .NET
+        // message in `err` (`PhloxExecutionScheduler.cs` 3452-3476). Mark the
+        // fault first so the engine keeps it, as `ll_modpow` and the gate
+        // denial do, record it as this thread's kill so `handler_killed`
+        // reports the kill code (3), then unwind with the same text.
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        t_host_kill.assign(err);
+        luaL_error(L, "%s", err);
         return 0;
     }
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
@@ -2041,12 +2112,16 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
+// kill (Q353); `handler_killed` below reads it back off the fault beside the
+// divide-by-zero constant and the gate denial.
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial);
+    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+           (!t_host_kill.empty() && fault == t_host_kill);
 }
 
 int ll_modpow(lua_State *L) {
@@ -2447,9 +2522,6 @@ const OsslForm kOsslForms[] = {
 
 constexpr int kOsslFormCount = static_cast<int>(sizeof(kOsslForms) / sizeof(kOsslForms[0]));
 
-// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks.
-constexpr int32_t kDebugChannel = 2147483647;
-
 // The type's zero, which the placeholder answers: 0, 0.0, "", NULL_KEY,
 // ZERO_VECTOR, ZERO_ROTATION or an empty list. A void form answers nothing.
 int push_lsl_default(lua_State *L, uint8_t type) {
@@ -2543,18 +2615,7 @@ int ossl_unported(lua_State *L) {
         form = same_arity != nullptr ? same_arity : &named;
     }
     std::string text = std::string("Script error: Command not implemented: ") + named.name;
-    lua_getglobal(L, "ll");
-    if (lua_istable(L, -1)) {
-        lua_rawgetfield(L, -1, "Say");
-        if (lua_isfunction(L, -1)) {
-            luaSL_pushnativeinteger(L, kDebugChannel);
-            lua_pushlstring(L, text.data(), text.size());
-            lua_call(L, 2, 0);
-        } else {
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
+    say_on_debug_channel(L, text.c_str());
     return push_lsl_default(L, form->ret);
 }
 
@@ -2818,6 +2879,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_hashes(environment, L);
     populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -3672,6 +3735,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_hashes(environment, L);
     populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -3812,6 +3877,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // A kill marker from an earlier drive does not carry over: this drive's
+    // `handler_killed` reads only a kill this drive raised (Q353).
+    t_host_kill.clear();
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -6394,6 +6462,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_json(L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {
