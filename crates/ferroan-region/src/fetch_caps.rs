@@ -749,12 +749,14 @@ impl FetchCaps {
         // test-upload branches inside (550–565) read `ForceFreeTestUpload`
         // and `AllowFreeTestUpload`, both false on the shipped config, and
         // are not ported; with them off the covered check (567–584) is the
-        // block's whole behaviour. 573's spelling is the pin's own.
+        // block's whole behaviour. 573's spelling is the pin's own, and the
+        // refusal answers the pin's field set: 576–579's fresh response
+        // with the class's default `upload_price` 0.
         if cost > 0
             && let Some(mm) = self.money.as_ref()
             && !mm.upload_covered(exchange.agent_id, cost)
         {
-            return upload_error("Insuficient funds");
+            return upload_error_funds("Insuficient funds");
         }
         if mesh_fee {
             self.drop_waiting_mesh_fees(&mut slots, exchange.agent_id);
@@ -844,11 +846,13 @@ impl FetchCaps {
         // pin's uploader removes its handler before it calls the upload
         // handler (2483–2484, then 2497). The recheck runs for every type,
         // priced or not, on the cost the offer carried; 694's spelling is
-        // the pin's own, and the refusal stores nothing.
+        // the pin's own, the refusal stores nothing, and it answers the
+        // field set 2505–2535 serialises: the class-default ids, the raw
+        // request masks and the item id as the error's identifier.
         if let Some(mm) = self.money.as_ref()
             && !mm.upload_covered(pending.agent_id, pending.cost)
         {
-            return upload_failed(&pending, "Insufficient funds.");
+            return upload_failed_funds(&pending, "Insufficient funds.");
         }
         if pending.mesh {
             return upload_error("mesh upload is not stored");
@@ -1114,6 +1118,51 @@ fn upload_failed(pending: &PendingUpload, message: &str) -> CapAnswer {
     map.insert("state", "failed");
     map.insert("new_inventory_item", pending.item_id);
     map.insert("error", error);
+    llsd_ok(map)
+}
+
+/// 573–579 answer the offer's funds refusal with a fresh
+/// `LLSDAssetUploadResponse`: `uploader` "", `state` "error" and the error
+/// map (`identifier` UUID.Zero, 574), while `upload_price` keeps the class
+/// default 0 — 634 writes the price only to the passing response — and
+/// `data` stays null, which `SerializeOSDType` leaves out. The
+/// pre-existing `upload_error` callers keep the reduced shape until their
+/// alignment row (D191).
+fn upload_error_funds(message: &str) -> CapAnswer {
+    let mut error = Llsd::new_map();
+    error.insert("message", message);
+    error.insert("identifier", Uuid::nil());
+    let mut map = Llsd::new_map();
+    map.insert("uploader", "");
+    map.insert("state", "error");
+    map.insert("upload_price", 0);
+    map.insert("error", error);
+    llsd_ok(map)
+}
+
+/// 692–695 set `m_error` and return before anything else runs, so
+/// `uploaderCaps` serialises the refusal (2505–2535) from the
+/// `LLSDAssetUploadComplete` the class defaults and the request left:
+/// `new_asset` "" and `new_inventory_item` UUID.Zero — 2511–2512 write the
+/// ids only on the success path — `state` "failed", the error map with the
+/// message and the item id as its `identifier` (2528–2531), the three
+/// request masks the constructor stored (2457–2459) and the early return
+/// left unchanged (2505–2507), and `inventory_item_flags` 0. The
+/// pre-existing `upload_failed` callers keep the reduced shape until their
+/// alignment row (D191).
+fn upload_failed_funds(pending: &PendingUpload, message: &str) -> CapAnswer {
+    let mut error = Llsd::new_map();
+    error.insert("message", message);
+    error.insert("identifier", pending.item_id);
+    let mut map = Llsd::new_map();
+    map.insert("new_asset", "");
+    map.insert("new_inventory_item", Uuid::nil());
+    map.insert("state", "failed");
+    map.insert("error", error);
+    map.insert("new_next_owner_mask", pending.next_owner as i32);
+    map.insert("new_group_mask", pending.group_mask as i32);
+    map.insert("new_everyone_mask", pending.everyone_mask as i32);
+    map.insert("inventory_item_flags", 0);
     llsd_ok(map)
 }
 
@@ -1659,6 +1708,58 @@ mod tests {
         to_xml(&map)
     }
 
+    /// `offer_fields` with explicit request masks: the completion's funds
+    /// refusal echoes the request's raw masks (`BunchOfCaps.cs` 2457–2459,
+    /// 2505–2507), and zero masks cannot tell that echo from the class
+    /// defaults or from the processed permissions the success path answers.
+    fn offer_body_with_masks(name: &str, next_owner: i32, group: i32, everyone: i32) -> Vec<u8> {
+        let mut map = Llsd::new_map();
+        map.insert("asset_type", "texture");
+        map.insert("inventory_type", "texture");
+        map.insert("name", name);
+        map.insert("description", "synthetic");
+        map.insert("folder_id", Uuid::nil());
+        map.insert("next_owner_mask", next_owner);
+        map.insert("group_mask", group);
+        map.insert("everyone_mask", everyone);
+        to_xml(&map)
+    }
+
+    /// The completion's funds refusal: the eight fields
+    /// `LLSDAssetUploadComplete` declares, every one of them — `SerializeOSDType`
+    /// writes every non-null public field. The ids are the class defaults
+    /// (2511–2512 write them only on the success path), the error carries
+    /// the message and the item id as its identifier (2528–2531), the three
+    /// masks are the raw request values, and `inventory_item_flags` is 0.
+    fn assert_funds_failed(map: &Llsd, item_id: Uuid, next_owner: i32, group: i32, everyone: i32) {
+        for key in [
+            "new_asset",
+            "new_inventory_item",
+            "state",
+            "error",
+            "new_next_owner_mask",
+            "new_group_mask",
+            "new_everyone_mask",
+            "inventory_item_flags",
+        ] {
+            assert!(map.has(key), "the refusal is missing {key}");
+        }
+        assert_eq!(map.len(), 8);
+        assert_eq!(map.get("new_asset").as_str(), "");
+        assert_eq!(map.get("new_inventory_item").as_uuid(), Uuid::nil());
+        assert_eq!(map.get("state").as_str(), "failed");
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insufficient funds."
+        );
+        assert_eq!(map.get("error").get("identifier").as_uuid(), item_id);
+        assert_eq!(map.get("error").len(), 2);
+        assert_eq!(map.get("new_next_owner_mask").as_i32(), next_owner);
+        assert_eq!(map.get("new_group_mask").as_i32(), group);
+        assert_eq!(map.get("new_everyone_mask").as_i32(), everyone);
+        assert_eq!(map.get("inventory_item_flags").as_i32(), 0);
+    }
+
     fn offer_harness(agent: Uuid, seed: &str) -> Arc<FetchCaps> {
         offer_harness_with(agent, seed, None)
     }
@@ -1984,13 +2085,26 @@ mod tests {
             offer_body("poor"),
         ));
         let map = from_xml(&refused.body).unwrap();
+        // 573–579 answer the refusal with a fresh `LLSDAssetUploadResponse`:
+        // `uploader` "", `state` "error" and the error map with the spelling
+        // and UUID.Zero — and `upload_price` keeps the class default 0, 634
+        // having written the price only to the passing response. `data` stays
+        // null, which `SerializeOSDType` leaves out, so the refusal carries
+        // exactly these four fields.
         assert_eq!(map.get("state").as_str(), "error");
         assert_eq!(map.get("uploader").as_str(), "");
+        assert_eq!(map.get("upload_price").as_i32(), 0);
         assert_eq!(
             map.get("error").get("message").as_str(),
             "Insuficient funds"
         );
         assert_eq!(map.get("error").get("identifier").as_uuid(), Uuid::nil());
+        for key in ["uploader", "state", "upload_price", "error"] {
+            assert!(map.has(key), "the refusal is missing {key}");
+        }
+        assert!(!map.has("data"));
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get("error").len(), 2);
 
         // The refusal leaves no slot behind, asserted directly: the pin's
         // covered check runs before the uploader path exists (605) and the
@@ -2082,8 +2196,9 @@ mod tests {
 
     /// 688–697: the completion rechecks the module's covered answer on the
     /// cost the offer carried, before anything stores, in the pin's own
-    /// spelling (694). The recheck runs for every type: a mesh POST whose
-    /// module does not cover is a funds refusal, not the stub's refusal.
+    /// spelling (694) and field set (2505–2535). The recheck runs for every
+    /// type: a mesh POST whose module does not cover is a funds refusal, not
+    /// the stub's refusal.
     #[tokio::test]
     async fn the_completion_rechecks_covered_before_storing() {
         let agent = Uuid::from_u128(0x70b);
@@ -2098,34 +2213,34 @@ mod tests {
         // with the funds message, and a store attempt would answer with
         // "asset store failed" instead.
         let caps = offer_harness_with(agent, "/CAPS/000000070b0000/", Some(double));
+        // The request masks are values outside the permission bits: the
+        // refusal must echo the raw request masks (2457–2459, 2505–2507),
+        // which tells it apart from the class defaults 0 and from the
+        // processed permissions the success path answers.
         let offer = caps.upload_offer(&exchange(
             agent,
             "NewFileAgentInventory",
             "/seed",
-            offer_body("priced"),
+            offer_body_with_masks("priced", 0x0101, 0x0202, 0x0404),
         ));
         assert_eq!(
             from_xml(&offer.body).unwrap().get("upload_price").as_i32(),
             7
         );
-        let path = {
+        let (path, item_id) = {
             let slots = caps
                 .upload
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             assert_eq!(slots.len(), 1);
-            slots[0].path.clone()
+            (slots[0].path.clone(), slots[0].item_id)
         };
         covered.store(false, std::sync::atomic::Ordering::Relaxed);
         let refused = caps
             .upload_complete(&exchange(agent, "", &path, b"priced".to_vec()))
             .await;
         let map = from_xml(&refused.body).unwrap();
-        assert_eq!(map.get("state").as_str(), "failed");
-        assert_eq!(
-            map.get("error").get("message").as_str(),
-            "Insufficient funds."
-        );
+        assert_funds_failed(&map, item_id, 0x0101, 0x0202, 0x0404);
         // The offer recorded the exchange agent with the priced cost (570
         // `client.AgentId`, `(int)cost`), and the completion the pending
         // agent with the same carried cost (692 `m_HostCapsObj.AgentID`,
@@ -2160,7 +2275,7 @@ mod tests {
         ));
         let map = from_xml(&mesh_offer.body).unwrap();
         assert_eq!(map.get("state").as_str(), "upload");
-        let mesh_path = {
+        let (mesh_path, mesh_item_id) = {
             let slots = caps
                 .upload
                 .lock()
@@ -2168,18 +2283,17 @@ mod tests {
             slots
                 .iter()
                 .find(|slot| slot.mesh)
-                .map(|slot| slot.path.clone())
+                .map(|slot| (slot.path.clone(), slot.item_id))
                 .expect("the mesh slot")
         };
         let mesh_refused = caps
             .upload_complete(&exchange(agent, "", &mesh_path, b"model".to_vec()))
             .await;
         let map = from_xml(&mesh_refused.body).unwrap();
-        assert_eq!(map.get("state").as_str(), "failed");
-        assert_eq!(
-            map.get("error").get("message").as_str(),
-            "Insufficient funds."
-        );
+        // The same eight-field refusal rides the carried-cost path. The
+        // mesh request's masks are 0, so its echo is the indistinguishable
+        // one — the texture refusal above is what proves the raw echo.
+        assert_funds_failed(&map, mesh_item_id, 0, 0, 0);
 
         // The mesh recheck carried the pending upload's own cost — the
         // stub's 0, not the module's 7 — with the pending agent (692
