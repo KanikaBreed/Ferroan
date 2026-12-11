@@ -1259,6 +1259,14 @@ static class Program
             // The creator special case at 401–404: no mask anywhere, but the
             // estate owner created it, so CT keeps it.
             ("CreatorOverride", 0x18, Stranger, UUID.Zero, EstatePermOwner, 0, 0, 0),
+            // The Owner exclusion in the special case at 391–393: the estate
+            // owner owns it, so the module answers Owner; the creator is not
+            // the estate owner, so 401–404 does not fire; BaseMask carries
+            // Copy only and EveryoneMask carries Copy, which must NOT become
+            // Transfer for an Owner. The pin therefore omits it under T and
+            // CT and keeps it under C — the mask the pin's comment says the
+            // viewer does not honour for the owner.
+            ("OwnEveryCopy", 0x19, EstatePermOwner, UUID.Zero, UUID.Zero, copy, 0, copy),
         })
         {
             SceneObjectGroup placed = SceneHelpers.AddSceneObject(scene, 1, owner, prefix, tail);

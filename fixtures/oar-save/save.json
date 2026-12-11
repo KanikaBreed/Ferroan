@@ -1503,6 +1503,28 @@
         "in_transit": false,
         "is_deleted": false,
         "root_flags": 0
+      },
+      {
+        "name": "OwnEveryCopyPart1",
+        "id": "00000000-0000-0000-0000-000000000019",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "owner": "99999999-9999-4999-8999-999999999999",
+        "group_id": "00000000-0000-0000-0000-000000000000",
+        "creator": "00000000-0000-0000-0000-000000000000",
+        "base_mask": 32768,
+        "owner_mask": 32768,
+        "group_mask": 0,
+        "everyone_mask": 32768,
+        "permission_class": "Owner",
+        "is_attachment": false,
+        "is_temporary": false,
+        "in_transit": false,
+        "is_deleted": false,
+        "root_flags": 0
       }
     ],
     "saves": [
@@ -1608,6 +1630,10 @@
           },
           {
             "path": "objects/CreatorOverridePart1_000-000-000__00000000-0000-0000-0000-000000000018.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/OwnEveryCopyPart1_000-000-000__00000000-0000-0000-0000-000000000019.xml",
             "kind": "TYPE_NORMAL_FILE"
           }
         ]
@@ -1735,6 +1761,10 @@
           {
             "path": "objects/CreatorOverridePart1_000-000-000__00000000-0000-0000-0000-000000000018.xml",
             "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/OwnEveryCopyPart1_000-000-000__00000000-0000-0000-0000-000000000019.xml",
+            "kind": "TYPE_NORMAL_FILE"
           }
         ]
       },
@@ -1806,6 +1836,10 @@
           },
           {
             "path": "objects/CreatorOverridePart1_000-000-000__00000000-0000-0000-0000-000000000018.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/OwnEveryCopyPart1_000-000-000__00000000-0000-0000-0000-000000000019.xml",
             "kind": "TYPE_NORMAL_FILE"
           }
         ]
@@ -1898,6 +1932,10 @@
         },
         {
           "path": "objects/CreatorOverridePart1_000-000-000__00000000-0000-0000-0000-000000000018.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/OwnEveryCopyPart1_000-000-000__00000000-0000-0000-0000-000000000019.xml",
           "kind": "TYPE_NORMAL_FILE"
         }
       ]
