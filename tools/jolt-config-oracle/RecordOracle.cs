@@ -260,6 +260,10 @@ static partial class RecordOracle
         manifest.Append("avatar-buoyancy-half").Append('\n');
         manifest.Append("avatar-fly-buoyancy").Append('\n');
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
+        foreach ((string file, _, _) in SpeedModifierChannels)
+            manifest.Append(file).Append('\n');
+        manifest.Append("avatar-guard").Append('\n');
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
         manifest.Append("terrain-lift").Append('\n');
@@ -413,6 +417,17 @@ static partial class RecordOracle
         string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
         RejectMachinePaths(avatarFlyNoBuoyancy, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        // Q574 (P3.87): the same list the manifest above reads, so the two
+        // cannot drift, then the movement guard's probe.
+        foreach ((string file, string scenario, float modifier) in SpeedModifierChannels)
+        {
+            string avatarModifier = AvatarModifierText(scenario, modifier);
+            RejectMachinePaths(avatarModifier, reference);
+            File.WriteAllText(Path.Combine(directory, file + ".txt"), avatarModifier);
+        }
+        string avatarGuard = AvatarGuardText();
+        RejectMachinePaths(avatarGuard, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-guard.txt"), avatarGuard);
         string avatarJump = AvatarJumpText();
         RejectMachinePaths(avatarJump, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-jump.txt"), avatarJump);
