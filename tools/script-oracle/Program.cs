@@ -38,6 +38,13 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        // The zone the local-time recording (Q567) pins: TimeZoneInfo.Local
+        // is cached per process, so the zone is set before any set can read
+        // it, and generate and verify run under it whatever the caller's
+        // environment holds. The other sets record no wall-clock text, so
+        // their files do not move with it (regenerating every set and
+        // diffing proves that).
+        Environment.SetEnvironmentVariable("TZ", "Europe/Berlin");
         bool yengine = args.Contains("--yengine");
         string[] rest = args.Where(a => a != "--yengine").ToArray();
         if (rest.Length != 4 || (rest[0] != "generate" && rest[0] != "verify") || rest[2] != "--revision")
