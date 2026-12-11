@@ -243,6 +243,7 @@ static class Program
                     crc = Crc(),
                     text = TextFieldCuts(),
                     fieldToString = FieldToStringCuts(),
+                    bytesToString = BytesToStringCuts(),
                     cases = rows,
                 },
                 options)
@@ -1032,6 +1033,65 @@ static class Program
             {
                 text,
                 output = Util.FieldToString(Encoding.UTF8.GetBytes(text)),
+            }).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// What the pin's own <c>OpenMetaverse.Utils.BytesToString</c> returns for
+    /// the ten inputs the give packet's message field can carry (Q625). It drops
+    /// exactly one trailing NUL, keeps every embedded and leading one, and
+    /// decodes the rest as UTF-8 lossily, so an invalid byte becomes U+FFFD
+    /// rather than a refusal or a truncation. <c>LLClientView.cs</c> 9133 reads
+    /// the message through it, beside the name at 9132 which goes through
+    /// <c>Util.FieldToString</c>, and <c>crates/ferroan-client</c>'s
+    /// <c>message_str</c> is the port, compared against this block by
+    /// <c>the_offer_message_takes_the_pins_bytes_to_string</c>.
+    ///
+    /// The output is recorded as UTF-8 hex and not as a string, unlike the
+    /// <c>fieldToString</c> block above: that block's non-ASCII inputs take the
+    /// pin's hex-dump branch and so return ASCII, while this decode returns
+    /// U+FFFD for an invalid byte and keeps a NUL, and
+    /// <c>fixtures/give/cases.json</c> is pure ASCII. The input is recorded as
+    /// hex too, because one of the ten is not valid UTF-8 and cannot be written
+    /// as a JSON string at all.
+    /// </summary>
+    static object BytesToStringCuts()
+    {
+        // The same ten the circuit test drives through the real packet path, in
+        // the same order, so a hex match is a one-to-one correspondence.
+        (string Label, byte[] Bytes)[] inputs =
+        [
+            // No trailing NUL: the field is the text.
+            ("plain", "plain"u8.ToArray()),
+            // Empty, and a lone NUL: that one NUL is the terminator, so both
+            // decode to the empty string.
+            ("empty", []),
+            ("lone-nul", [0]),
+            // An embedded NUL is kept, and with no trailing one nothing drops.
+            ("embedded-nul", "ab\0cd"u8.ToArray()),
+            // The fixture's own message: embedded NUL kept, one trailing NUL drops.
+            ("fixture-message", "here\0you go\0"u8.ToArray()),
+            // TWO trailing NULs: the pin drops exactly one and the other stays,
+            // which is what separates that from dropping all of them.
+            ("two-trailing-nuls", "here\0you go\0\0"u8.ToArray()),
+            ("trailing-nul", "trailing\0"u8.ToArray()),
+            // A leading NUL is just an embedded one: kept, the trailing one drops.
+            ("leading-nul", "\0lead\0"u8.ToArray()),
+            // 0xFF is not valid UTF-8, so the decode is lossy.
+            ("invalid-utf8", new byte[] { (byte)'a', 0xFF, (byte)'b', 0 }),
+            // A multi-byte character survives the decode and the NUL still drops.
+            ("two-byte-utf8", "é\0"u8.ToArray()),
+        ];
+
+        return new
+        {
+            fields = inputs.Select(i => (object)new
+            {
+                label = i.Label,
+                hex = Convert.ToHexString(i.Bytes),
+                output = Convert.ToHexString(
+                    Encoding.UTF8.GetBytes(OpenMetaverse.Utils.BytesToString(i.Bytes))),
             }).ToArray(),
         };
     }

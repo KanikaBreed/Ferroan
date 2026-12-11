@@ -356,6 +356,60 @@
       }
     ]
   },
+  "bytesToString": {
+    "fields": [
+      {
+        "label": "plain",
+        "hex": "706C61696E",
+        "output": "706C61696E"
+      },
+      {
+        "label": "empty",
+        "hex": "",
+        "output": ""
+      },
+      {
+        "label": "lone-nul",
+        "hex": "00",
+        "output": ""
+      },
+      {
+        "label": "embedded-nul",
+        "hex": "6162006364",
+        "output": "6162006364"
+      },
+      {
+        "label": "fixture-message",
+        "hex": "6865726500796F7520676F00",
+        "output": "6865726500796F7520676F"
+      },
+      {
+        "label": "two-trailing-nuls",
+        "hex": "6865726500796F7520676F0000",
+        "output": "6865726500796F7520676F00"
+      },
+      {
+        "label": "trailing-nul",
+        "hex": "747261696C696E6700",
+        "output": "747261696C696E67"
+      },
+      {
+        "label": "leading-nul",
+        "hex": "006C65616400",
+        "output": "006C656164"
+      },
+      {
+        "label": "invalid-utf8",
+        "hex": "61FF6200",
+        "output": "61EFBFBD62"
+      },
+      {
+        "label": "two-byte-utf8",
+        "hex": "C3A900",
+        "output": "C3A9"
+      }
+    ]
+  },
   "cases": [
     {
       "input": {

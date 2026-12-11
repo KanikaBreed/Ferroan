@@ -6662,10 +6662,12 @@ async fn the_offer_name_takes_field_to_string() {
 /// expectation is the C#'s and not `message_str`'s own answer. The two-trailing-
 /// NUL case is what separates the pin dropping exactly one trailing NUL from
 /// dropping all of them, and the `0xFF` case separates its lossy decode from one
-/// that rejects or truncates invalid UTF-8. A durable recording of this block in
-/// `tools/give-oracle`, compared the way `fieldToString` is, is the follow-up
-/// `docs/found/Q625.md` names; until then this test is the circuit's wiring to
-/// `message_str` and the only thing that runs the decode against the pin.
+/// that rejects or truncates invalid UTF-8. The expectation is not only this
+/// table: `fixtures/give/cases.json`'s `bytesToString` block is what
+/// `tools/give-oracle` records from the pin's own `Utils.BytesToString` over the
+/// same ten inputs, and the test compares the packet it posts against that
+/// recorded value. The table stays as the wiring check beside it and is asserted
+/// equal to the recording, so neither side can drift from the pin alone.
 #[tokio::test]
 async fn the_offer_message_takes_the_pins_bytes_to_string() {
     let expect = identity(Uuid::from_u128(1));
@@ -6731,7 +6733,55 @@ async fn the_offer_message_takes_the_pins_bytes_to_string() {
         // still drops.
         ("é\0".as_bytes(), "é"),
     ];
+    // The pin's own decode as tools/give-oracle recorded it. The key is the
+    // input's hex, so a recording field and a table entry are the same input and
+    // nothing has to agree by position; the recording carries the output as UTF-8
+    // hex because the decode is not always valid JSON text (U+FFFD, a kept NUL).
+    let recorded: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+            .expect("the give fixture parses");
+    let fields = recorded["bytesToString"]["fields"]
+        .as_array()
+        .expect("the recording carries the block's fields");
+    assert_eq!(
+        fields.len(),
+        cases.len(),
+        "the recording covers every input driven"
+    );
+    let mut by_hex: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for field in fields {
+        let hex = field["hex"]
+            .as_str()
+            .expect("each field carries its input hex");
+        let out_hex = field["output"]
+            .as_str()
+            .expect("each field carries its output hex");
+        let bytes: Vec<u8> = out_hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let s = std::str::from_utf8(pair).expect("the hex is ascii");
+                u8::from_str_radix(s, 16).expect("valid hex")
+            })
+            .collect();
+        let prior = by_hex.insert(
+            hex.to_owned(),
+            String::from_utf8(bytes).expect("the pin's decode is UTF-8"),
+        );
+        assert!(
+            prior.is_none(),
+            "the recording names one input twice: {hex}"
+        );
+    }
     for (message, expected) in cases {
+        let key: String = message.iter().map(|b| format!("{b:02X}")).collect();
+        let pinned = by_hex
+            .get(&key)
+            .unwrap_or_else(|| panic!("the recording has no field for {message:?}"));
+        assert_eq!(
+            *expected, *pinned,
+            "{message:?}: the table is the pin's recorded decode"
+        );
         calls
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -6740,8 +6790,8 @@ async fn the_offer_message_takes_the_pins_bytes_to_string() {
         let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "{expected:?}: the offer posts");
         assert_eq!(
-            calls[0].message, *expected,
-            "{message:?}: the message BytesToString returns"
+            calls[0].message, *pinned,
+            "{message:?}: the message the packet carries is what the pin decodes"
         );
     }
 }
