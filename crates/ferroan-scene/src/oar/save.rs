@@ -1608,6 +1608,177 @@ mod tests {
         }
     }
 
+    /// The grammar the seven recorded console lines never use, recorded twice
+    /// per line: through the pin's own `NDesk.Options` parse over the handler's
+    /// registrations copied verbatim, and through `HandleSaveOarConsoleCommand`
+    /// itself. [`parse_save_oar`] must answer what the parse answered — the
+    /// positional list resolves the path, the delegate dictionary fills the
+    /// option fields key by key, and the console text is each notice plus the
+    /// platform's line feed — and the command must have written what the
+    /// positional list resolved to, whatever that name looks like.
+    #[test]
+    fn the_recorded_grammar_cases_are_what_the_parser_answers() {
+        let document = save_fixture();
+        let cases = document["grammar"].as_array().unwrap();
+        assert_eq!(cases.len(), 18, "the fixture's grammar cases");
+
+        // Each notice is one `Console.WriteLine` of the literal, and
+        // `WriteLine` appends the platform's line feed; the oracle runs on
+        // Linux, which is what the recorded console text carries.
+        let console_of = |notices: &[String]| -> String {
+            let mut console = String::new();
+            for notice in notices {
+                console.push_str(notice);
+                console.push('\n');
+            }
+            console
+        };
+
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let at = |what: &str| format!("{name}: {what}");
+            let args: Vec<&str> = case["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            let parse = &case["parse"];
+            let command = &case["command"];
+
+            match parse["thrown"].as_str() {
+                None => {
+                    assert!(
+                        command["thrown"].is_null(),
+                        "{}: the command threw {}",
+                        at("command"),
+                        command["thrown"]
+                    );
+                    let main_params: Vec<&str> = parse["main_params"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|piece| piece.as_str().unwrap())
+                        .collect();
+                    // `ArchiverModule.cs` 292–296: the third piece is the path
+                    // and the default name is what only two pieces leave.
+                    let derived = if main_params.len() > 2 {
+                        main_params[2]
+                    } else {
+                        "region.oar"
+                    };
+                    let options = match parse_save_oar(&args) {
+                        SaveOarParse::Ready(options) => options,
+                        SaveOarParse::Option { message, notices } => {
+                            panic!(
+                                "{}: the line did not parse: {message} {notices:?}",
+                                at("parse")
+                            )
+                        }
+                    };
+                    assert_eq!(options.path, derived, "{}", at("path"));
+                    // The command wrote what the parse resolved, in a directory
+                    // of its own, whatever the resolved name looks like.
+                    assert!(
+                        command["exists"].as_bool().unwrap(),
+                        "{}: the command wrote nothing",
+                        at("command")
+                    );
+                    assert_eq!(
+                        command["written"].as_str().unwrap(),
+                        derived,
+                        "{}",
+                        at("written")
+                    );
+
+                    // The delegate dictionary, key by key: a recorded value is
+                    // the field the parser fills, and an absent key — or a null
+                    // one, which a `-` suffix on a value option leaves — is the
+                    // field's `None`.
+                    let recorded = parse["options"].as_object().unwrap();
+                    match recorded.get("home") {
+                        Some(value) => {
+                            assert_eq!(options.home.as_deref(), value.as_str(), "{}", at("home"))
+                        }
+                        None => assert_eq!(options.home, None, "{}", at("home")),
+                    }
+                    match recorded.get("checkPermissions") {
+                        Some(value) => assert_eq!(
+                            options.check_permissions.as_deref(),
+                            value.as_str(),
+                            "{}",
+                            at("checkPermissions")
+                        ),
+                        None => {
+                            assert_eq!(
+                                options.check_permissions,
+                                None,
+                                "{}",
+                                at("checkPermissions")
+                            )
+                        }
+                    }
+                    for (key, filled) in [
+                        ("noassets", options.no_assets),
+                        ("wipe-owners", options.wipe_owners),
+                        ("all", options.all),
+                    ] {
+                        match recorded.get(key).and_then(|value| value.as_bool()) {
+                            Some(was) => assert_eq!(filled, was, "{name}: {key}"),
+                            None => assert!(!filled, "{name}: {key}"),
+                        }
+                    }
+                    assert_eq!(
+                        command["console"].as_str().unwrap(),
+                        console_of(&options.notices),
+                        "{}",
+                        at("console")
+                    );
+                    assert_eq!(
+                        parse["console"].as_str().unwrap(),
+                        command["console"].as_str().unwrap(),
+                        "{}",
+                        at("parse console")
+                    );
+                }
+                Some(thrown) => {
+                    assert!(
+                        thrown.starts_with("NDesk.Options.OptionException: "),
+                        "{}: {thrown}",
+                        at("thrown")
+                    );
+                    assert_eq!(
+                        command["thrown"].as_str().unwrap(),
+                        thrown,
+                        "{}: the command threw something else",
+                        at("command")
+                    );
+                    assert!(
+                        !command["exists"].as_bool().unwrap(),
+                        "{}: the command wrote {} past the exception",
+                        at("command"),
+                        command["written"]
+                    );
+                    let expected = thrown.split_once(": ").unwrap().1;
+                    match parse_save_oar(&args) {
+                        SaveOarParse::Option { message, notices } => {
+                            assert_eq!(message, expected, "{}", at("message"));
+                            assert_eq!(
+                                command["console"].as_str().unwrap(),
+                                console_of(&notices),
+                                "{}",
+                                at("console")
+                            );
+                        }
+                        SaveOarParse::Ready(options) => {
+                            panic!("{}: expected {thrown}, got {options:?}", at("parse"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The recorded control files, each one rebuilt from the scenes its case
     /// lists and compared byte for byte, together with the subdirectory
     /// `CalcSceneLocations` gave each of them.

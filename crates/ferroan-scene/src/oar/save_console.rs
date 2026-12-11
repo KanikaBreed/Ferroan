@@ -36,9 +36,16 @@
 //! takes it for `load oar`, and the two share that module's `NDesk.Options`
 //! tokenizer. An option the table does not register stays positional. A required
 //! value that never arrives is an `OptionException` and the save does not start.
-//! There is no short-option bundle: both short options the handler registers,
-//! `p` and `h`, take a value, and `NDesk.Options` bundles only after a short
-//! flag.
+//! Every `--` is dropped and the first one closes the options; a trailing `+`
+//! enables the option its stem names, a value option receiving the whole
+//! argument, and a trailing `-` disables it with no value; and a single-dash
+//! token whose full name the table does not register bundles into its first
+//! character when that character is a registered short option. Both of the
+//! handler's short options, `p` and `h`, take a value, so the bundle consumes
+//! the rest of the token as that value: the recording's `-ph x` warns and writes
+//! `x`, and `-pisle` warns and writes `region.oar`. None of this grammar is
+//! inferred — the fixture's `grammar` group records every form through the
+//! pin's own parse and the handler both.
 //!
 //! `-profile` takes a value, writes its warning and does nothing else. The three
 //! options P5.63a and P5.64 read — `home`, `publish` and `perm` — are parsed into
@@ -127,8 +134,12 @@ pub fn parse_save_oar(args: &[&str]) -> SaveOarParse {
     let mut options_open = true;
     for argument in args {
         // Every `--` is dropped, so `save oar -- -- region.oar` writes
-        // `region.oar`. A required value that never arrives is reported at the
-        // end of the line.
+        // `region.oar`, and the first one closes the options, so
+        // `save oar -- --noassets` writes a file called `--noassets`. The
+        // fixture's `grammar` group records both, and records that a `--` does
+        // not feed a value that is still waiting: `save oar --home -- x.oar`
+        // ends in the missing-value exception. A required value that never
+        // arrives is reported at the end of the line.
         if *argument == "--" {
             options_open = false;
             continue;
@@ -179,10 +190,37 @@ pub fn parse_save_oar(args: &[&str]) -> SaveOarParse {
             }
             continue;
         }
-        // No bundle branch. `NDesk.Options` bundles only when the first
-        // character is a registered *short flag*, and `HandleSaveOarConsoleCommand`
-        // registers two short options, `p` and `h`, both of which take a value.
-        // So an unregistered token, bundled or not, stays positional here.
+        // A single-dash token whose full name the table does not register is
+        // walked from its first character, and both of the save table's short
+        // options take a value: the walk stops at the first one and the rest of
+        // the token becomes its value, so the recording's `-ph x` warns and
+        // writes `x` and `-pisle` warns and writes `region.oar`. The walk runs
+        // over the whole token after the dash, separator and value re-joined as
+        // `console.rs` re-joins them for the load table: the load recording's
+        // `-md=x` walked the `=` and refused it, so the separator is part of
+        // the token the walk sees. A token whose first character is
+        // unregistered stays positional, `-q` being the recording's. The walk
+        // never continues past its first character here, because the save table
+        // registers no short flag, so the `Cannot bundle unregistered option`
+        // refusal the load table's walk can reach is not reachable on this one.
+        if parts.flag == "-" {
+            let bundled = match (parts.separator, parts.value.as_deref()) {
+                (Some(separator), Some(value)) => format!("{}{separator}{value}", parts.name),
+                _ => parts.name.clone(),
+            };
+            let mut buf = [0u8; 4];
+            if let Some(first) = bundled.chars().next()
+                && let Some(SaveSpec::Value(value)) = spec(first.encode_utf8(&mut buf))
+            {
+                let rest = &bundled[first.len_utf8()..];
+                apply(
+                    &mut options,
+                    value,
+                    if rest.is_empty() { None } else { Some(rest) },
+                );
+                continue;
+            }
+        }
         positionals.push((*argument).to_owned());
     }
     if let Some(waiting) = pending {
@@ -321,19 +359,30 @@ mod tests {
     fn an_unregistered_option_stays_positional() {
         // `--wat` is not registered, so it is a positional at index 2.
         assert_eq!(ready(&["save", "oar", "--wat"]).path, "--wat");
-        // `-q` is not a registered short option either.
+        // `-q` is not a registered short option either, and a `+` on a stem the
+        // table does not know leaves the whole argument positional.
         assert_eq!(ready(&["save", "oar", "-q"]).path, "-q");
-        // Two registered short options are not a bundle: neither is a short
-        // flag, so the whole token stays positional and the next argument is
-        // not read as its value.
-        let options = ready(&["save", "oar", "-ph", "x"]);
-        assert_eq!(options.path, "-ph");
-        assert!(options.notices.is_empty());
-        assert!(options.home.is_none());
+        assert_eq!(ready(&["save", "oar", "--wat+"]).path, "--wat+");
         // `-p` on its own is the registered short option and takes a value.
         let options = ready(&["save", "oar", "-p", "isle"]);
         assert_eq!(options.notices, vec![PROFILE_WARN.to_owned()]);
         assert_eq!(options.path, "region.oar");
+    }
+
+    #[test]
+    fn a_bundle_of_a_short_option_takes_the_rest_as_its_value() {
+        // Both short options the handler registers take a value, and the
+        // recording walks a single-dash token into its first character: `-ph x`
+        // consumes `h` as the profile option's value, writes the warning, and
+        // leaves `x` the positional at index 2.
+        let options = ready(&["save", "oar", "-ph", "x"]);
+        assert_eq!(options.path, "x");
+        assert_eq!(options.notices, vec![PROFILE_WARN.to_owned()]);
+        assert!(options.home.is_none());
+        // `-pisle` bundles the same way with the value inline.
+        let options = ready(&["save", "oar", "-pisle"]);
+        assert_eq!(options.path, "region.oar");
+        assert_eq!(options.notices, vec![PROFILE_WARN.to_owned()]);
     }
 
     #[test]
@@ -351,6 +400,14 @@ mod tests {
         assert!(ready(&["save", "oar", "--all+"]).all);
         // A disabled option that was never set stays unset.
         assert!(!ready(&["save", "oar", "--noassets-"]).no_assets);
+        // The recording's value options: `+` passes the whole argument as the
+        // value, and `-` passes none, which the pin's dictionary holds as null
+        // and this parser as `None`.
+        assert_eq!(
+            ready(&["save", "oar", "--home+"]).home.as_deref(),
+            Some("--home+")
+        );
+        assert_eq!(ready(&["save", "oar", "--home-", "region.oar"]).home, None);
     }
 
     #[test]

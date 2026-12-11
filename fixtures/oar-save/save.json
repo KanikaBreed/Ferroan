@@ -294,6 +294,451 @@
       ]
     }
   ],
+  "grammar": [
+    {
+      "name": "dash-dash-close",
+      "args": [
+        "save",
+        "oar",
+        "--",
+        "--noassets"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "--noassets"
+        ],
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "--noassets",
+        "exists": true
+      }
+    },
+    {
+      "name": "dash-dash-path",
+      "args": [
+        "save",
+        "oar",
+        "--",
+        "--",
+        "region.oar"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "region.oar"
+        ],
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "dash-dash-pending-value",
+      "args": [
+        "save",
+        "oar",
+        "--home",
+        "--",
+        "x.oar"
+      ],
+      "parse": {
+        "thrown": "NDesk.Options.OptionException: Missing required value for option \u0027--home\u0027.",
+        "main_params": null,
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": "NDesk.Options.OptionException: Missing required value for option \u0027--home\u0027.",
+        "console": "",
+        "written": null,
+        "exists": false
+      }
+    },
+    {
+      "name": "all-plus",
+      "args": [
+        "save",
+        "oar",
+        "--all\u002B",
+        "region.oar"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "region.oar"
+        ],
+        "console": "",
+        "options": {
+          "all": true
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "all-minus",
+      "args": [
+        "save",
+        "oar",
+        "--all-",
+        "region.oar"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "region.oar"
+        ],
+        "console": "",
+        "options": {
+          "all": false
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "noassets-plus",
+      "args": [
+        "save",
+        "oar",
+        "--noassets\u002B"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "",
+        "options": {
+          "noassets": true
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "home-plus",
+      "args": [
+        "save",
+        "oar",
+        "--home\u002B"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "",
+        "options": {
+          "home": "--home\u002B"
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "home-minus",
+      "args": [
+        "save",
+        "oar",
+        "--home-",
+        "region.oar"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "region.oar"
+        ],
+        "console": "",
+        "options": {
+          "home": null
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "home-empty",
+      "args": [
+        "save",
+        "oar",
+        "--home="
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "",
+        "options": {
+          "home": ""
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "bundle-short-value",
+      "args": [
+        "save",
+        "oar",
+        "-ph",
+        "x"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "x"
+        ],
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "written": "x",
+        "exists": true
+      }
+    },
+    {
+      "name": "inline-short-value",
+      "args": [
+        "save",
+        "oar",
+        "-pisle"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "short-separate-value",
+      "args": [
+        "save",
+        "oar",
+        "-p",
+        "isle"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n\n",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "short-equals",
+      "args": [
+        "save",
+        "oar",
+        "-h=isle"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "",
+        "options": {
+          "home": "isle"
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "home-colon",
+      "args": [
+        "save",
+        "oar",
+        "--home:Isle"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar"
+        ],
+        "console": "",
+        "options": {
+          "home": "Isle"
+        }
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true
+      }
+    },
+    {
+      "name": "unknown-long",
+      "args": [
+        "save",
+        "oar",
+        "--wat"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "--wat"
+        ],
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "--wat",
+        "exists": true
+      }
+    },
+    {
+      "name": "unknown-short",
+      "args": [
+        "save",
+        "oar",
+        "-q"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "-q"
+        ],
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "-q",
+        "exists": true
+      }
+    },
+    {
+      "name": "unknown-plus",
+      "args": [
+        "save",
+        "oar",
+        "--wat\u002B"
+      ],
+      "parse": {
+        "thrown": null,
+        "main_params": [
+          "save",
+          "oar",
+          "--wat\u002B"
+        ],
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": null,
+        "console": "",
+        "written": "--wat\u002B",
+        "exists": true
+      }
+    },
+    {
+      "name": "pending-short",
+      "args": [
+        "save",
+        "oar",
+        "-p"
+      ],
+      "parse": {
+        "thrown": "NDesk.Options.OptionException: Missing required value for option \u0027-p\u0027.",
+        "main_params": null,
+        "console": "",
+        "options": {}
+      },
+      "command": {
+        "thrown": "NDesk.Options.OptionException: Missing required value for option \u0027-p\u0027.",
+        "console": "",
+        "written": null,
+        "exists": false
+      }
+    }
+  ],
   "controls": [
     {
       "name": "single",

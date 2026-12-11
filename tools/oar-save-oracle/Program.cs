@@ -4,14 +4,19 @@
 // The Q676 observation: what Pin10 `save oar` writes, and what it calls the
 // members it writes.
 //
-// Three groups of cases. The `saves` group calls
+// Four groups of cases. The `saves` group calls
 // ArchiverModule.HandleSaveOarConsoleCommand on an in-process scene and reads
 // the archive back with the pinned TarArchiveReader, so the member paths and
 // their order are the writer's own and not a re-derivation of them. The
-// `controls` group calls ArchiveWriteRequest.CreateControlFile over scenes the
-// program places on the grid, with the `datetime` element replaced by a fixed
-// stamp. The `names` group calls the pinned ArchiveConstants naming functions
-// over fixed ids, names and positions.
+// `grammar` group runs the console forms the seven recorded lines never use —
+// the `--` pieces, the `+` and `-` suffixes, the bundles and inline values of
+// the two short options that take a value, and the unregistered forms —
+// through the handler's own `NDesk.Options` registrations copied verbatim and
+// through the handler itself, and records what each of the two runs answered.
+// The `controls` group calls ArchiveWriteRequest.CreateControlFile over scenes
+// the program places on the grid, with the `datetime` element replaced by a
+// fixed stamp. The `names` group calls the pinned ArchiveConstants naming
+// functions over fixed ids, names and positions.
 //
 // A member's body is not recorded. Its bytes belong to the row that writes it
 // (P5.64 landdata, P5.65 assets and objects, P5.66 settings and terrain), and a
@@ -175,6 +180,64 @@ static class Program
         };
         Progress("saves");
 
+        // The grammar the seven recorded lines never use. Each line runs twice,
+        // over the same empty scene the first six saves ran over and before the
+        // prim goes in: once through the handler's own `NDesk.Options`
+        // registrations copied verbatim, so the parse's answer is recorded, and
+        // once through `HandleSaveOarConsoleCommand` itself, so what the command
+        // wrote is recorded. The two runs must agree on every line; a
+        // disagreement means the copy has drifted from the handler and the
+        // recording is refused rather than committed.
+        var grammar = new List<Dictionary<string, object>>
+        {
+            Grammar("dash-dash-close", scratch, archiver,
+                new[] { "save", "oar", "--", "--noassets" }),
+            Grammar("dash-dash-path", scratch, archiver,
+                new[] { "save", "oar", "--", "--", "region.oar" }),
+            Grammar("dash-dash-pending-value", scratch, archiver,
+                new[] { "save", "oar", "--home", "--", "x.oar" }),
+            Grammar("all-plus", scratch, archiver,
+                new[] { "save", "oar", "--all+", "region.oar" }),
+            Grammar("all-minus", scratch, archiver,
+                new[] { "save", "oar", "--all-", "region.oar" }),
+            Grammar("noassets-plus", scratch, archiver,
+                new[] { "save", "oar", "--noassets+" }),
+            Grammar("home-plus", scratch, archiver,
+                new[] { "save", "oar", "--home+" }),
+            Grammar("home-minus", scratch, archiver,
+                new[] { "save", "oar", "--home-", "region.oar" }),
+            Grammar("home-empty", scratch, archiver,
+                new[] { "save", "oar", "--home=" }),
+            Grammar("bundle-short-value", scratch, archiver,
+                new[] { "save", "oar", "-ph", "x" }),
+            Grammar("inline-short-value", scratch, archiver,
+                new[] { "save", "oar", "-pisle" }),
+            Grammar("short-separate-value", scratch, archiver,
+                new[] { "save", "oar", "-p", "isle" }),
+            Grammar("short-equals", scratch, archiver,
+                new[] { "save", "oar", "-h=isle" }),
+            Grammar("home-colon", scratch, archiver,
+                new[] { "save", "oar", "--home:Isle" }),
+            Grammar("unknown-long", scratch, archiver,
+                new[] { "save", "oar", "--wat" }),
+            Grammar("unknown-short", scratch, archiver,
+                new[] { "save", "oar", "-q" }),
+            Grammar("unknown-plus", scratch, archiver,
+                new[] { "save", "oar", "--wat+" }),
+            Grammar("pending-short", scratch, archiver,
+                new[] { "save", "oar", "-p" }),
+        };
+        foreach (Dictionary<string, object> record in grammar)
+        {
+            string drift = GrammarDrift(record);
+            if (drift != null)
+            {
+                Console.Error.WriteLine("oar-save: " + drift);
+                return 2;
+            }
+        }
+        Progress("grammar");
+
         // The prim goes in after those six, so the asset-heavy `default` case
         // runs over an empty scene and the object member is recorded on its own
         // with --noassets. The pin's own test helper builds it: one part named
@@ -223,6 +286,7 @@ static class Program
             ["serialiser_module"] = serialiser,
             ["parcels"] = new[] { ParcelA.ToString(), ParcelB.ToString() },
             ["saves"] = saves,
+            ["grammar"] = grammar,
             ["controls"] = controls,
             ["names"] = NameCases(),
         };
@@ -259,7 +323,8 @@ static class Program
         }
 
         Console.WriteLine(
-            $"oar-save: {saves.Count} saves, {controls.Count} control files and "
+            $"oar-save: {saves.Count} saves, {grammar.Count} grammar lines, "
+            + $"{controls.Count} control files and "
             + $"{((List<Dictionary<string, object>>)fixture["names"]).Count} names, {args[0]} passed");
         return 0;
     }
@@ -451,6 +516,143 @@ static class Program
             ["exists"] = exists,
             ["members"] = members,
         };
+    }
+
+    // --------------------------------------------------------------- grammar
+
+    /// <summary>
+    /// One grammar line, run twice. The first run parses it with the
+    /// <c>NDesk.Options</c> registrations <c>HandleSaveOarConsoleCommand</c>
+    /// makes, copied verbatim from <c>ArchiverModule.cs</c> 280–288 into the
+    /// method below, so what the pinned parse answers — the positional list, the
+    /// dictionary the delegates fill, the console text and any exception — is
+    /// recorded rather than derived. The second run is the handler itself, in a
+    /// directory of its own, so what the command wrote is recorded. The file the
+    /// command writes need not end in <c>.oar</c>: a grammar line can resolve the
+    /// path to <c>--noassets</c> or <c>-q</c>, so the single file in the
+    /// directory is the archive, whatever it is named.
+    /// </summary>
+    static Dictionary<string, object> Grammar(string name, string scratch, ArchiverModule archiver, string[] args)
+    {
+        Progress("grammar " + name);
+        var options = new Dictionary<string, object>();
+        var ops = new NDesk.Options.OptionSet();
+        // The registrations below are ArchiverModule.cs 280–288 verbatim; a
+        // drift from the handler is what `GrammarDrift` refuses the recording over.
+        // legacy argument [obsolete]
+        ops.Add("p|profile=", delegate(string v) { Console.WriteLine("\n WARNING: -profile option is obsolete and it will not work. Use -home instead.\n"); });
+        // preferred
+        ops.Add("h|home=", delegate(string v) { options["home"] = v; });
+
+        ops.Add("noassets", delegate(string v) { options["noassets"] = v != null; });
+        ops.Add("publish", v => options["wipe-owners"] = v != null);
+        ops.Add("perm=", delegate(string v) { options["checkPermissions"] = v; });
+        ops.Add("all", delegate(string v) { options["all"] = v != null; });
+
+        var captured = new StringWriter();
+        TextWriter previous = Console.Out;
+        List<string> mainParams = null;
+        string thrown = null;
+        try
+        {
+            Console.SetOut(captured);
+            mainParams = new List<string>(ops.Parse(args));
+        }
+        catch (Exception error)
+        {
+            thrown = error.GetType().FullName + ": " + error.Message;
+        }
+        finally
+        {
+            Console.SetOut(previous);
+        }
+        string parseConsole = captured.ToString();
+
+        string dir = Path.Combine(scratch, name);
+        Directory.CreateDirectory(dir);
+        var capturedCommand = new StringWriter();
+        TextWriter previousCommand = Console.Out;
+        string commandThrown = null;
+        Directory.SetCurrentDirectory(dir);
+        try
+        {
+            Console.SetOut(capturedCommand);
+            archiver.HandleSaveOarConsoleCommand("save oar", args);
+        }
+        catch (Exception error)
+        {
+            commandThrown = error.GetType().FullName + ": " + error.Message;
+        }
+        finally
+        {
+            Console.SetOut(previousCommand);
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        }
+        string commandConsole = capturedCommand.ToString();
+        string[] files = Directory.GetFiles(dir);
+        string written = files.Length == 1 ? Path.GetFileName(files[0]) : null;
+        bool exists = written != null;
+
+        return new Dictionary<string, object>
+        {
+            ["name"] = name,
+            ["args"] = args,
+            ["parse"] = new Dictionary<string, object>
+            {
+                ["thrown"] = thrown,
+                ["main_params"] = mainParams,
+                ["console"] = parseConsole,
+                ["options"] = options,
+            },
+            ["command"] = new Dictionary<string, object>
+            {
+                ["thrown"] = commandThrown,
+                ["console"] = commandConsole,
+                ["written"] = written,
+                ["exists"] = exists,
+            },
+        };
+    }
+
+    /// <summary>
+    /// Why one grammar case's two runs disagree, or <see langword="null"/> when
+    /// they agree. The parse half stands in for the handler only while the two
+    /// answer the same line the same way: the same exception, the same console
+    /// text, and — when neither threw — the file the handler wrote at the path
+    /// the positional list resolves to. `region.oar` is
+    /// `DEFAULT_OAR_BACKUP_FILENAME` (ArchiverModule.cs 54), which is protected,
+    /// so it is named here as the handler names it.
+    /// </summary>
+    static string GrammarDrift(Dictionary<string, object> record)
+    {
+        string name = (string)record["name"];
+        var parse = (Dictionary<string, object>)record["parse"];
+        var command = (Dictionary<string, object>)record["command"];
+        string parseThrown = (string)parse["thrown"];
+        string commandThrown = (string)command["thrown"];
+        if (parseThrown == null && commandThrown == null)
+        {
+            var mainParams = (List<string>)parse["main_params"];
+            string derived = mainParams.Count > 2 ? mainParams[2] : "region.oar";
+            if (!(bool)command["exists"])
+                return $"{name}: the parse resolved {derived} but the command wrote nothing";
+            string written = (string)command["written"];
+            if (written != derived)
+                return $"{name}: the parse resolved {derived} but the command wrote {written}";
+        }
+        else if (parseThrown == null || commandThrown == null)
+        {
+            return $"{name}: the parse threw {parseThrown ?? "nothing"} and the command threw {commandThrown ?? "nothing"}";
+        }
+        else if (parseThrown != commandThrown)
+        {
+            return $"{name}: the parse threw {parseThrown} but the command threw {commandThrown}";
+        }
+        string parseConsole = (string)parse["console"];
+        string commandConsole = (string)command["console"];
+        if (parseConsole != commandConsole)
+            return $"{name}: the parse wrote {parseConsole.Length} bytes of console text and the command wrote {commandConsole.Length}";
+        return null;
     }
 
     /// <summary>
