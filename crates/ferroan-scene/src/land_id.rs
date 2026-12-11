@@ -139,9 +139,19 @@ pub fn clipped_cell(x: f32, y: f32, size_x: i32, size_y: i32) -> (usize, usize) 
 /// are walked x outer, y inner and the last marked cell is kept. `cells` is
 /// the region's flat `y * width + x` map, `height` its cell rows.
 ///
+/// Crate-private, because the walk reads `width * height` cells and no caller
+/// outside this crate may supply those dimensions. Its one caller,
+/// `ParcelMap::parcel_fake_id`, passes the width and the height of the same map
+/// it hands over as `cells`, and `ParcelMap::empty` — the only constructor —
+/// checks each region side with `height::check_edge`: 16 to 4096 metres in
+/// steps of 16, the `terrain.edge` row of `docs/LIMITS.md`, reported through
+/// ferroan-diag when refused. The walk therefore reads at most 1024 × 1024
+/// cells, a bound the region's own extent already carries, so this adds no
+/// limit id of its own.
+///
 /// Returns nothing when no cell carries `local_id`, which a parcel reached by
 /// a lookup never is.
-pub fn last_cell(
+pub(crate) fn last_cell(
     cells: &[u32],
     width: usize,
     height: usize,
