@@ -141,6 +141,7 @@ impl State {
 }
 
 /// What [`execute`] finished with.
+#[derive(Debug)]
 pub(super) enum ExecuteOutcome {
     /// The walk, the link load and the success line all ran; the item count
     /// the event carries.
@@ -646,4 +647,203 @@ fn known_asset_extension(extension: &str) -> bool {
 fn refuse_load(id: &'static str, configured: u64, observed: u64) -> LoadError {
     refuse(id, Kind::Hard, configured, observed, "iar");
     LoadError::new(format!("iar limit {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testrig::{RecordingInventory, TestAccounts};
+    use super::*;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    /// The limit counters are process-global. The ids these tests trip are
+    /// their own, but the guard keeps them from racing each other on the
+    /// metrics snapshot. A test that fails while holding the guard must not
+    /// poison the others, so the lock takes the inner value past a poison.
+    static LIMIT_TEST: Mutex<()> = Mutex::new(());
+
+    fn hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn octal_field(size: i32) -> String {
+        format!("{size:011o}")
+    }
+
+    fn header(name: &str, size_field: &[u8], kind: u8) -> Vec<u8> {
+        let mut block = vec![0u8; 512];
+        let bytes = name.as_bytes();
+        block[..bytes.len()].copy_from_slice(bytes);
+        block[124..124 + size_field.len()].copy_from_slice(size_field);
+        block[156] = kind;
+        block
+    }
+
+    fn member(path: &str, data: &[u8]) -> Vec<u8> {
+        let mut bytes = header(
+            path,
+            octal_field(i32::try_from(data.len()).unwrap()).as_bytes(),
+            b'0',
+        );
+        bytes.extend(data);
+        if !data.len().is_multiple_of(512) {
+            bytes.extend(vec![0u8; 512 - (data.len() % 512)]);
+        }
+        bytes
+    }
+
+    fn dir_member(path: &str) -> Vec<u8> {
+        header(path, octal_field(0).as_bytes(), b'5')
+    }
+
+    fn gzipped(body: &[u8]) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(body).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn control_member() -> Vec<u8> {
+        member(
+            "archive.xml",
+            br#"<archive major_version="0" minor_version="3"/>"#,
+        )
+    }
+
+    fn item_xml(owner: Uuid) -> String {
+        format!(
+            concat!(
+                "<InventoryItem>",
+                "<ID>33333333-4444-4555-8666-000000000001</ID>",
+                "<Name>Thing</Name>",
+                "<AssetID>44444444-4444-4444-8444-000000000001</AssetID>",
+                "<AssetType>1</AssetType><InvType>1</InvType>",
+                "<CreatorUUID>{owner}</CreatorUUID>",
+                "</InventoryItem>"
+            ),
+            owner = owner
+        )
+    }
+
+    fn test_user() -> IarUser {
+        IarUser {
+            id: Uuid::new_v4(),
+            first: "Percy".to_string(),
+            last: "Shelley".to_string(),
+        }
+    }
+
+    fn root_of(user: &IarUser) -> IarFolder {
+        IarFolder {
+            id: user.id,
+            name: "My Inventory".to_string(),
+            owner: user.id,
+            folder_type: -1,
+            parent: Uuid::nil(),
+            version: 1,
+        }
+    }
+
+    /// A long-name carrier declaring past the path cap: the walk's own
+    /// session, wired by `iar_caps`, refuses it before the body, under the id
+    /// the LIMITS row names. A swap to the OAR caps would report
+    /// `oar.path-bytes` instead and this test goes red.
+    #[test]
+    fn the_walk_reports_the_path_cap_under_the_iar_id() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let field = octal_field(i32::try_from(iar_caps().path_bytes).unwrap() + 1);
+        let block = header("././@LongLink", field.as_bytes(), b'L');
+        let archive = gzipped(&block);
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut notices = Vec::new();
+        let before = hits(ferroan_diag::IAR_PATH_BYTES);
+        let error = execute(
+            &archive,
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains(ferroan_diag::IAR_PATH_BYTES),
+            "{}",
+            error.message
+        );
+        assert_eq!(hits(ferroan_diag::IAR_PATH_BYTES), before + 1);
+    }
+
+    /// The folder placement cap: the counter at the ceiling, the walk's first
+    /// folder refuses under `iar.load-folders` before any `AddFolder` runs,
+    /// and the refusal reports through the diagnostics helper.
+    #[test]
+    fn the_folder_cap_refuses_before_placing() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        state.folder_adds = MAX_LOAD_FOLDERS;
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut notices = Vec::new();
+        let mut body = control_member();
+        body.extend(dir_member(
+            "inventory/Loot__55555555-6666-4777-8888-000000000001",
+        ));
+        let before = hits(IAR_LOAD_FOLDERS);
+        let error = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains(IAR_LOAD_FOLDERS),
+            "{}",
+            error.message
+        );
+        assert_eq!(hits(IAR_LOAD_FOLDERS), before + 1);
+        assert!(inventory.calls.is_empty(), "the refusal placed a folder");
+    }
+
+    /// The item placement cap: the counter at the ceiling, the walk's first
+    /// item refuses under `iar.load-items` before any `AddItem` runs.
+    #[test]
+    fn the_item_cap_refuses_before_placing() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        state.item_adds = MAX_LOAD_ITEMS;
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut notices = Vec::new();
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+            item_xml(user.id).as_bytes(),
+        ));
+        let before = hits(IAR_LOAD_ITEMS);
+        let error = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .unwrap_err();
+        assert!(error.message.contains(IAR_LOAD_ITEMS), "{}", error.message);
+        assert_eq!(hits(IAR_LOAD_ITEMS), before + 1);
+        assert!(inventory.calls.is_empty(), "the refusal placed an item");
+    }
 }
