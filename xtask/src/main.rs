@@ -149,6 +149,12 @@
 //! the `ArchiveConstants` member names. The command does not start the live
 //! harness.
 //!
+//! `iar generate` and `verify` rebuild the IAR load oracle and diff
+//! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
+//! synthetic archives, with the console command and the read request each
+//! observed. The scene is in-process; the command does not start the live
+//! harness.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -367,6 +373,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
+       cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -395,6 +402,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
+       cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
@@ -505,6 +513,12 @@ fn main() -> ExitCode {
         }
         ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
         ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["vector-render", "generate"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", true)
+        }
+        ["vector-render", "verify"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -529,6 +543,8 @@ fn main() -> ExitCode {
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
+        ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
