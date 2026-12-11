@@ -31,7 +31,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use super::model::{
-    PickRecord, UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
+    UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
 };
 use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
@@ -1643,7 +1643,11 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
     // "é", both the oracle's own measurements.
     let picks = dir.path().join("picks.db");
     std::fs::copy(fixture_db(), &picks).unwrap();
-    seed_sql(&picks, &pick_sql(BLOB_PICK_ONE, BLOB_CREATOR, "'pick-before'")).await;
+    seed_sql(
+        &picks,
+        &pick_sql(BLOB_PICK_ONE, BLOB_CREATOR, "'pick-before'"),
+    )
+    .await;
     seed_sql(&picks, &pick_sql(BLOB_PICK_TWO, BLOB_CREATOR, "x'616263'")).await;
     seed_sql(&picks, &pick_sql(BLOB_PICK_THREE, BLOB_CREATOR, "x'c3a9'")).await;
     let store = open(&picks).await;
@@ -1708,11 +1712,7 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
             .get_user_image_assets(uuid(BLOB_CREATOR))
             .await
             .expect("a blob in a text column is text to the pin and to this store"),
-        vec![
-            "\u{FFFD}".to_string(),
-            "image".to_string(),
-            String::new()
-        ],
+        vec!["\u{FFFD}".to_string(), "image".to_string(), String::new()],
         "the snapshot the first query reads, then the profile's two images"
     );
     store.close().await;
@@ -1914,7 +1914,8 @@ async fn the_int_declared_columns_read_the_way_the_driver_reads_them() {
 /// casts can refuse.
 #[tokio::test]
 async fn a_null_in_either_app_data_column_answers_false_with_the_pins_message() {
-    const NULL_CAST: &str = "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
+    const NULL_CAST: &str =
+        "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-app-data-null");
 
     let app_data_sql = |key: &str, value: &str| {
