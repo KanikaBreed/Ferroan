@@ -26,7 +26,7 @@
 //   of face four and an unset write to it, all as statements, because the
 //   pinned engine declares the function void (builtins.txt) even though
 //   Phlox's body answers whether a face changed. The unset-base-colour write
-//   pins what survives a failed read: the face's stored alpha, so the codec's
+//   pins what an unset leaves: the face's stored alpha, so the codec's
 //   own default colour comes back in the data; the face-3 write pins the
 //   edit's rule that a face without a material stores nothing; and the
 //   face-four pair pins that a material write takes the face's overrides with

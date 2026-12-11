@@ -31,8 +31,8 @@
 //! root section's last cases pin the codec's two clearing rules — a material
 //! write takes the face's overrides with it, and an override edit on a face
 //! without a material stores nothing — and the unset base colour pins what
-//! survives a failed read: the stored alpha, with the codec's own default
-//! colour written over it.
+//! an unset leaves: the stored alpha, with the codec's own default colour
+//! written over it, while a read that fails writes nothing at all.
 //!
 //! `gltf.lsl`, `gltf-linkset.lsl` and `gltf-phlox.lsl` are the three scripts,
 //! the three `*-cases.txt` the name and expression of every case; the
@@ -993,7 +993,7 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
         &read_materials(&frame, child_uuid),
     );
 
-    // The nineteen cases, in the script's order. Each answer is assembled the
+    // The twenty cases, in the script's order. Each answer is assembled the
     // way the script says it: the dumped list, the cast integer, the verbatim
     // string, the read-back text.
     let mut answers: Vec<String> = vec![
