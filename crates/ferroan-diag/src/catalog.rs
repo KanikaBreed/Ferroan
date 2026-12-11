@@ -480,6 +480,19 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+
+/// Bytes in one draw command's extra-parameters string.
+pub const DRAW_PARAMS_BYTES: &str = "modules.draw-params-bytes";
+
+/// Bytes in one image body a dynamic texture's `Image` command fetches.
+pub const IMAGE_FETCHED_BYTES: &str = "modules.image-fetched-bytes";
+
+/// The largest edge of one image a dynamic texture's `Image` command decodes.
+pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
+
+/// Bytes in the URL one image fetch is asked for.
+pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
