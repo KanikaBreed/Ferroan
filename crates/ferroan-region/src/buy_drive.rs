@@ -592,9 +592,15 @@ mod tests {
     // is the wire the worker itself writes.
 
     use super::*;
-    use ferroan_scene::{inventory_crc_real, null_folder_block, null_item_block};
+    use ferroan_scene::terse::ViewerFeed;
+    use ferroan_scene::{
+        AvatarLook, AvatarPacket, DeleteRights, ITEM_NO_TRANSFER, ViewerLink, inventory_crc_real,
+        null_folder_block, null_item_block,
+    };
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     const FIXTURE: &str = include_str!("../../../fixtures/object-buy/cases.json");
 
@@ -763,6 +769,10 @@ mod tests {
         root: Uuid,
         version: i32,
         refuse_root: bool,
+        /// The `Scene.AddInventoryItem` refusal (614–670) at its last step:
+        /// every `ADDITEM` answers false and nothing is stored, so the
+        /// fallback chain runs to its end and the caller reads the refusal.
+        refuse_items: bool,
         recorded: Mutex<Vec<String>>,
         assets: Mutex<Vec<Vec<u8>>>,
         items: Mutex<Vec<HashMap<String, String>>>,
@@ -872,11 +882,13 @@ mod tests {
         root: Uuid,
         version: i32,
         refuse_root: bool,
+        refuse_items: bool,
     ) -> (String, Arc<MockServices>) {
         let services = Arc::new(MockServices {
             root,
             version,
             refuse_root,
+            refuse_items,
             recorded: Mutex::new(Vec::new()),
             assets: Mutex::new(Vec::new()),
             items: Mutex::new(Vec::new()),
@@ -944,12 +956,16 @@ mod tests {
                             result_reply(true)
                         }
                         "ADDITEM" => {
-                            services
-                                .items
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .push(fields.clone());
-                            result_reply(true)
+                            if services.refuse_items {
+                                result_reply(false)
+                            } else {
+                                services
+                                    .items
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .push(fields.clone());
+                                result_reply(true)
+                            }
                         }
                         "GETFOLDER" => {
                             let id = Uuid::parse_str(
@@ -1038,6 +1054,59 @@ mod tests {
         Arc::new(TerrainFrame::start_without_map().unwrap())
     }
 
+    /// Attach a viewer so the frame's delivery doors are observable: the
+    /// attach registers the viewer in the scene's registry and `Scene.send`
+    /// checks nothing but that registry, so an alert rides with no presence
+    /// behind it. The rez worker's tests attach the same way, with a login
+    /// the buy's deliveries do not need.
+    async fn attach_buyer(frame: &TerrainFrame, buyer: Uuid) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Buyer".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(buyer, link).unwrap().wait().await.unwrap();
+        feed
+    }
+
+    /// Wait until the buyer's feed carries a drain for which `complete`
+    /// answers, or the deadline passes, then hand every packet over. The
+    /// frame processes the worker's posts on its own thread, so the await of
+    /// the job is not the delivery, and one post can reach the feed a packet
+    /// at a time — the predicate waits for the whole delivery, not its first
+    /// packet.
+    fn wait_until_drain(
+        feed: &ViewerFeed,
+        complete: impl Fn(&[AvatarPacket]) -> bool,
+    ) -> Vec<AvatarPacket> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let packets = feed.take_avatar_packets(usize::MAX);
+            if complete(&packets) {
+                return packets;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the delivery never completed: {} packets arrived",
+                packets.len()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The contents move over the recording's world: the root folder lookup,
     /// the new folder, one add per task item in stored order, and the two
     /// `SendInventoryUpdate` read-backs — every request against the
@@ -1073,7 +1142,7 @@ mod tests {
             }),
         };
 
-        let (base, services) = mock_services(root_folder_id, 1, false).await;
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
         let (inventory, _assets) = mock_clients(&base);
         let frame = test_frame();
         contents_job(&job, &inventory, &frame, true, false).await;
@@ -1277,7 +1346,7 @@ mod tests {
                 )],
             }),
         };
-        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, true).await;
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, true, false).await;
         let (inventory, _assets) = mock_clients(&base);
         let frame = test_frame();
         contents_job(&job, &inventory, &frame, true, false).await;
@@ -1329,7 +1398,7 @@ mod tests {
             .map(|index| 1_700_000_000 + index as i32)
             .collect();
 
-        let (base, services) = mock_services(root_folder_id, 1, false).await;
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
         let (inventory, _assets) = mock_clients(&base);
         // The move's own writes, as the read-back finds them: the new folder
         // under the root with a version the packet must not ride, and the
@@ -1597,7 +1666,7 @@ mod tests {
         let folder_id = Uuid::from_u128(0xF00D);
         let linked_item_id = Uuid::from_u128(0x3001);
 
-        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false).await;
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
         let (inventory, _assets) = mock_clients(&base);
         let (link_item_id, normal_item_id, link_asset) =
             seed_dedupe_folder(&inventory, folder_id, buyer).await;
@@ -1673,7 +1742,7 @@ mod tests {
             let folder_id = Uuid::from_u128(0xF00D);
             let linked_item_id = Uuid::from_u128(0x3001);
 
-            let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false).await;
+            let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
             let (inventory, _assets) = mock_clients(&base);
             let (link_item_id, normal_item_id, link_asset) =
                 seed_dedupe_folder(&inventory, folder_id, buyer).await;
@@ -1769,7 +1838,7 @@ mod tests {
             contents: None,
         };
 
-        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false).await;
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
         let (inventory, assets) = mock_clients(&base);
         let frame = test_frame();
         copy_job(&job, &inventory, &assets, &frame, handle).await;
@@ -1905,5 +1974,222 @@ mod tests {
             Some(Uuid::nil().to_string().as_str())
         );
         assert_ne!(fields.get("CreationDate").map(String::as_str), Some("0"));
+    }
+
+    /// The copy branch's refusal (BuySellModule 230–239) end to end: when the
+    /// service refuses the add — the category folder's, then the fallback
+    /// chain's — the branch answers "Cannot buy now. Your inventory is
+    /// unavailable" to the buyer and posts no create-update reply. The mock
+    /// refuses every add, so `Scene.AddInventoryItem`'s chain (614–670) runs
+    /// to its end: the category add, the type-folder lookup the mock answers
+    /// with no folder, the root lookup and the fallback add the root folder
+    /// carries.
+    #[tokio::test]
+    async fn a_refused_copy_answers_the_inventory_alert_and_no_reply() {
+        let case = case_named("copy-buy-copies");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let handle = world["region_handle"].as_u64().expect("a region handle");
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = fx_uuid(&recorded_root["uuid"]);
+        part.name = recorded_root["name"].as_str().expect("a name").to_owned();
+        part.description = String::new();
+        part.owner_id = fx_uuid(&recorded_root["owner"]);
+        part.group_id = fx_uuid(&recorded_root["group_id"]);
+        part.last_owner_id = fx_uuid(&recorded_root["last_owner"]);
+        part.creator_id = world["creator"].as_str().expect("a creator").to_owned();
+        part.base_mask = recorded_root["base_mask"].as_u64().expect("a base mask") as u32;
+        part.owner_mask = recorded_root["owner_mask"].as_u64().expect("an owner mask") as u32;
+        part.next_owner_mask = recorded_root["next_owner_mask"]
+            .as_u64()
+            .expect("a next mask") as u32;
+        part.everyone_mask = recorded_root["everyone_mask"]
+            .as_u64()
+            .expect("an everyone mask") as u32;
+        part.group_mask = recorded_root["group_mask"].as_u64().expect("a group mask") as u32;
+        part.sale_type = 0;
+        part.sale_price = 10;
+        part.click_action = 0;
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_COPY,
+            category,
+            group: Some(group),
+            contents: None,
+        };
+
+        let root_folder_id = Uuid::from_u128(0xF3);
+        let (base, services) = mock_services(root_folder_id, 1, false, true).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        let feed = attach_buyer(&frame, buyer).await;
+        copy_job(&job, &inventory, &assets, &frame, handle).await;
+
+        // The refusal chain, and nothing stored.
+        assert_eq!(
+            services.methods(),
+            vec!["ADDITEM", "GETFOLDERFORTYPE", "GETROOTFOLDER", "ADDITEM",],
+            "the refusal chain"
+        );
+        let fallback = fields_of(&services.of_method("ADDITEM").remove(1));
+        assert_eq!(
+            fallback.get("Folder").map(String::as_str),
+            Some(root_folder_id.to_string().as_str()),
+            "the fallback add carries the root folder"
+        );
+        assert!(
+            services
+                .items
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .is_empty(),
+            "the refusal stored nothing"
+        );
+
+        // The delivery: the alert and no reply.
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+        });
+        let alerts: Vec<&str> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts, vec![COPY_INVENTORY_UNAVAILABLE]);
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_))),
+            "no create-update reply rode the refusal"
+        );
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::Descendents(_))),
+            "no folder packet rode the refusal"
+        );
+    }
+
+    /// The move's per-item alert path (2273–2275) the fixture's
+    /// single-threaded world cannot open: a task item the buyer does not own
+    /// and that cannot transfer answers "Item doesn't have the Transfer
+    /// permission." and moves nothing of its own — no add, and no block in
+    /// the read-back — while the rest of the job still moves. The locked item
+    /// is the recording's first with its transfer bit cleared; the second
+    /// moves as recorded.
+    #[tokio::test]
+    async fn a_locked_task_item_answers_its_alert_and_the_rest_moves() {
+        let case = case_named("contents-buy-stranger-moves");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+        let recorded_items = recorded_root["items"]
+            .as_array()
+            .cloned()
+            .expect("the task items");
+
+        let mut locked = task_item(&recorded_items[0]);
+        locked.current_permissions &= !ferroan_types::PERM_TRANSFER;
+        let movable = task_item(&recorded_items[1]);
+        let locked_name = recorded_items[0]["name"]
+            .as_str()
+            .expect("a name")
+            .to_owned();
+        let movable_name = recorded_items[1]["name"]
+            .as_str()
+            .expect("a name")
+            .to_owned();
+
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_CONTENTS,
+            category,
+            group: None,
+            contents: Some(ferroan_scene::ContentsSnapshot {
+                root: recorded_root["local"].as_u64().expect("a local") as u32,
+                name: recorded_root["name"].as_str().expect("a name").to_owned(),
+                owner: fx_uuid(&recorded_root["owner"]),
+                items: vec![locked, movable],
+            }),
+        };
+
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let frame = test_frame();
+        let feed = attach_buyer(&frame, buyer).await;
+        contents_job(&job, &inventory, &frame, true, false).await;
+
+        // The delivery: the alert and the two read-backs, and no reply — the
+        // move posts none (2279–2283).
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+                && drained
+                    .iter()
+                    .filter(|packet| matches!(packet, AvatarPacket::Descendents(_)))
+                    .count()
+                    >= 2
+        });
+        let alerts: Vec<&str> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts, vec![ITEM_NO_TRANSFER]);
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_))),
+            "the move posts no create-update"
+        );
+
+        // The service path: the root, the folder, the one add, and the two
+        // read-backs — the locked item's name in no request body.
+        assert_eq!(
+            services.methods(),
+            vec![
+                "GETROOTFOLDER",
+                "ADDFOLDER",
+                "ADDITEM",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+            ],
+            "the request sequence"
+        );
+        for body in services.bodies() {
+            assert!(
+                !body.contains(&locked_name),
+                "the locked item's name in a request body: {body}"
+            );
+        }
+        let stored = services
+            .items
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(stored.len(), 1, "the locked item stored nothing");
+        assert_eq!(
+            stored[0].get("Name").map(String::as_str),
+            Some(movable_name.as_str())
+        );
     }
 }
