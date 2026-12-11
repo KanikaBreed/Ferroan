@@ -222,6 +222,12 @@ pub(crate) struct CharacterEntry {
     /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
     /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
+    /// `JoltCharacter.StandHalf` (90): the descriptor's capsule half-height
+    /// plus its radius, the seat geometry the terrain-edit lift reads
+    /// (`ReGroundAvatarsOnTerrainChange`, `JoltScene.cs` 3672-3689). The
+    /// descriptor the lift's law produces carries `CapsuleFromSize`'s own
+    /// floors, as the C# instance's capsule does.
+    pub(crate) stand_half: f32,
     pub(crate) user_data: u32,
     /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
     /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
@@ -418,6 +424,7 @@ impl RegionScene {
                 step_height: desc.step_height,
                 loose_at_side: false,
                 buoyancy: 0.0,
+                stand_half: desc.half_height + desc.radius,
                 user_data: desc.user_data,
                 #[cfg(test)]
                 last_extended: None,
@@ -489,6 +496,97 @@ impl RegionScene {
         let entry = self.entry_mut(handle)?;
         entry.buoyancy = buoyancy;
         Ok(())
+    }
+
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819-3838): snap the
+    /// capsule to `position` and clear what the step carries, so a just-lifted
+    /// avatar does not bring its accumulated fall speed into the next step.
+    /// C#'s gate is the one `StepCharacter` runs under, so the write is atomic
+    /// against the per-step controller update; this port takes `system_lock`
+    /// for the same reason, and its callers must not hold it (the terrain
+    /// pass below runs after `set_height_map`'s swap lock is released, as the
+    /// backend's own gate is taken per write there too). C# checks the
+    /// position before the table and counts a non-finite one; this port
+    /// refuses it and leaves the character, and does not move that counter,
+    /// as the character setters' refusals do not either (docs/found/Q145.md).
+    /// The hover carry and rise C# zeroes here have no writer in this port
+    /// (Q145), so there is nothing to zero.
+    pub(crate) fn re_ground_character(
+        &mut self,
+        handle: u32,
+        position: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !position.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        let ch = entry.character;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the setters write its position and
+        // velocity.
+        // Lifetime: `vec3(position)` and `zero_vec()` are temporaries Jolt
+        // copies from.
+        // Threading: this call holds `system_lock`, so no `Update2` or
+        // destroy runs during the writes; callers must not hold it
+        // themselves (the mutex is not reentrant).
+        // Bounds: one controller and two finite vectors.
+        unsafe {
+            JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
+            JPH_CharacterVirtual_SetLinearVelocity(ch, &zero_vec());
+        }
+        entry.moved_velocity = [0.0; 3];
+        entry.placed = true;
+        Ok(())
+    }
+
+    /// `ReGroundAvatarsOnTerrainChange` (`JoltScene.cs` 3672-3689): after a
+    /// terrain edit, lift every avatar now below the new surface onto it.
+    /// The decision is `TryComputeUnbury`'s (3629-3633) over the just-cooked
+    /// field, and the write is `ReGroundCharacter`'s. Flying avatars are
+    /// lifted too — a buried flyer cannot rise through the solid heightfield
+    /// above it (3669-3670) — and the pass only lifts: a lowered terrain
+    /// leaves an avatar above the surface, to settle by normal gravity
+    /// (3605-3607). Callers must not hold `system_lock`: the pose snapshot
+    /// takes it, and each write takes it again through
+    /// [`Self::re_ground_character`], as the backend's gate does per write.
+    pub(crate) fn re_ground_on_terrain_change(&mut self) {
+        // The snapshot C# takes under `_avatars` before it writes any of
+        // them (3674-3675), with the seat each buried avatar would take:
+        // the pose is a native read, so it runs under the lock, and the
+        // field the seat reads is retained scene state.
+        let seats: Vec<(u32, [f32; 3])> = {
+            let _guard = system_lock();
+            self.characters
+                .iter()
+                .filter_map(|entry| {
+                    let position = position_of(entry.character);
+                    let terrain_z = self.terrain_height_at(position[0], position[1]);
+                    // The feet offset: the `AddAvatar` parameter
+                    // (`JoltScene.cs` 1053) has no writer in this port. The
+                    // harness's own avatars carry zero (Harness.cs 614),
+                    // which is what the seat formula here uses; the
+                    // production seam carries the real gap when the region
+                    // path to a character is wired (docs/found/Q147.md).
+                    crate::character::try_compute_unbury(
+                        position[2],
+                        terrain_z,
+                        entry.stand_half,
+                        0.0,
+                        crate::character::TERRAIN_UNBURY_EPS,
+                    )
+                    .map(|seat| (entry.handle, [position[0], position[1], seat]))
+                })
+                .collect()
+        };
+        for (handle, seat) in seats {
+            // The write cannot refuse on a seat this port computed: the
+            // field is finite (the swap cooked it), the stand half is finite
+            // (`add_character` refused a non-finite descriptor) and the pose
+            // came from the controller.
+            let _ = self.re_ground_character(handle, seat);
+        }
     }
 
     /// `RemoveCharacter` (3760): the list entry leaves, then the marker body
@@ -1433,6 +1531,7 @@ mod tests {
                     step_height: 0.0,
                     loose_at_side: false,
                     buoyancy: 0.0,
+                    stand_half: 0.0,
                     user_data: 0,
                     #[cfg(test)]
                     last_extended: None,
