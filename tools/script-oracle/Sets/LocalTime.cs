@@ -256,9 +256,14 @@ internal static partial class Program
         // on; an older libicu or the invariant globalization mode writes 0x20
         // or the invariant patterns instead, and the recorded lines would
         // differ from the committed file. Fail loudly here rather than write
-        // different bytes (the review's DISCUSS 1).
+        // different bytes (the review's DISCUSS 1). The culture checked is
+        // the one Main installs before any set runs — ServerCulture, en-US
+        // without user overrides, the culture the run's renderings read —
+        // not the ambient CurrentCulture: at this gate the two are the same
+        // instance, but the check names what it checks and cannot drift from
+        // it if the install ever moves (the first-pass review's check 4).
         Require(
-            CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains('\u202F'),
+            ServerCulture.DateTimeFormat.ShortTimePattern.Contains('\u202F'),
             "the host's en-US ShortTimePattern carries no U+202F; the local-time recording needs ICU 72+ (CLDR 42+)");
 
         var sb = new StringBuilder();
