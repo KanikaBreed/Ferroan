@@ -250,24 +250,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
-    // `Scene.cs` 1105–1118 installs `MaptileStaticUUID` on
-    // `RegionSettings.TerrainImageID` when `GenerateMaptiles` is false. P5.58
-    // (Q674) is the row that writes the settings row's ids, so nothing here
-    // reads the value yet: a region that names one starts, and still
-    // advertises whatever the store holds. Reporting it is this crate's own,
-    // not the pin's log at 1116, which says which of the two keys won and is
-    // written only in the fallback branch.
-    if !config.maptile_static_uuid.is_nil() {
-        let stored = region_settings
-            .as_ref()
-            .map(|settings| settings.map_tile_id.to_string())
-            .unwrap_or_else(|| "no stored settings".to_string());
-        tracing::warn!(
-            "ferroan-region: MaptileStaticUUID {} is installed but not served; the store holds {} and P5.58 (Q674) writes the settings row's map tile id",
-            config.maptile_static_uuid,
-            stored
-        );
-    }
+    // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
+    // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
+    // `RegionConfig::from_configs` refuses a region that names one instead,
+    // because nothing serves the asset yet; see the refusal for what the full
+    // install needs and which row owes it.
     // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
     // item is fetched, compiled and started here, before the region
     // advertises itself. A fetch failure skips the item, as the pin's
