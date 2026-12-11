@@ -62,6 +62,24 @@ use uuid::Uuid;
 /// pin's `Directory.Build.props` line 31 names, and the assembly `UUID` is in,
 /// not `OpenMetaverse.dll`.
 pub fn parse_uuid(raw: &str) -> Option<Uuid> {
+    parse_uuid_body(raw, false)
+}
+
+/// The `UUID(string)` constructor, which `BuildFolder`, `BuildItem` and
+/// `HandleCreateUserInventory` read their uuid fields with. It takes the same
+/// two forms as [`parse_uuid`] and refuses the same bodies, but the tail after
+/// the body is not read at all: probed on .NET 10 against
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9, `"<uuid>\0"`, `"<uuid>\t"`,
+/// `"<uuid>\0 "` and `"<uuid> garbage"` all construct, where
+/// `UUID.TryParse` answers false for the first three, and a leading NUL, a
+/// NUL inside the body or a body one character short throws for both. So the
+/// constructor skips leading spaces, validates the 36- or 32-character body
+/// the same way, and ignores everything past it.
+pub fn parse_uuid_ctor(raw: &str) -> Option<Uuid> {
+    parse_uuid_body(raw, true)
+}
+
+fn parse_uuid_body(raw: &str, ignore_tail: bool) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
     if chars.len() < 32 {
@@ -75,7 +93,7 @@ pub fn parse_uuid(raw: &str) -> Option<Uuid> {
     if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
         return None;
     }
-    if chars[body_len..].iter().any(|ch| *ch != ' ') {
+    if !ignore_tail && chars[body_len..].iter().any(|ch| *ch != ' ') {
         return None;
     }
     let mut body = String::with_capacity(body_len);
@@ -239,6 +257,68 @@ pub fn convert_u8(raw: &str) -> Result<u8, ConvertError> {
     match text.parse::<i64>() {
         Ok(value) if (0..=255).contains(&value) => Ok(value as u8),
         _ => Err(ConvertError::Overflow),
+    }
+}
+
+/// `Int16.Parse` (`short.Parse`). The same edges as [`parse_i32`] and the same
+/// sign and digit rules, over the `short` range: probed on .NET 10, `" 5"`,
+/// `"5 "`, `"5\0"`, `"+5"` and `"-5"` parse, while `"32768"`, `"-32769"` and
+/// `"65535"` answer an `OverflowException` and `"1,024"` a `FormatException`.
+/// The inventory write handlers read their folder `TYPE` with it.
+pub fn parse_i16(raw: &str) -> Option<i16> {
+    strip_dotnet_integer_edges(raw).parse().ok()
+}
+
+/// `UInt16.Parse` (`ushort.Parse`). The edges of [`parse_u32`] over the
+/// `ushort` range, the minus sign surviving only on zero: probed on .NET 10,
+/// `" 7 "` and `"7\0"` and `"+5"` parse, `"-0"`, `"-00"` and `"-0\0"` answer
+/// 0, while `"65536"` and `"-1"` throw. The inventory write handlers read
+/// their folder `Version` with it.
+pub fn parse_u16(raw: &str) -> Option<u16> {
+    unsigned_parse(raw).and_then(|value| u16::try_from(value).ok())
+}
+
+/// `Byte.Parse`. The edges of [`parse_u32`] over the `byte` range: probed on
+/// .NET 10, `" 3"` and `"-0"` parse, while `"256"` and `"-1"` throw. The
+/// inventory write handlers read their item `SaleType` with it.
+pub fn parse_byte(raw: &str) -> Option<u8> {
+    unsigned_parse(raw).and_then(|value| u8::try_from(value).ok())
+}
+
+/// The unsigned edge rule [`parse_u32`] applies: the stripped text, an
+/// optional `+`, or a `-` whose value is zero, and ASCII digits. The returned
+/// value is the digits as `u64`, so the callers narrow to their own range.
+fn unsigned_parse(raw: &str) -> Option<u64> {
+    let text = strip_dotnet_integer_edges(raw);
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if negative {
+        digits.bytes().all(|b| b == b'0').then_some(0)
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+/// `bool.Parse`: `True` or `False` in any case, with white space and NULs
+/// trimmed from both ends in any order. Probed on .NET 10: `" true "`,
+/// `"\ttrue\n"`, `"true\0"`, `"\0true"` and `"\0 true \0"` parse, while
+/// `"1"`, `"0"`, `""` and `" tr_ue"` throw a `FormatException`. The
+/// inventory write handlers read their item `GroupOwned` with it. The same
+/// rule is `estate::model::parse_dotnet_bool`; it stays there and this is the
+/// inventory form of it.
+pub fn parse_bool(raw: &str) -> Option<bool> {
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    if trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -642,5 +722,79 @@ mod tests {
         assert_eq!(like_prefix_pattern("ab"), "ab%");
         assert_eq!(like_prefix_pattern("a%b_c!d"), "a!%b!_c!!d%");
         assert_eq!(like_prefix_pattern(""), "%");
+    }
+
+    /// The write handlers of Q28e read their folder and item fields with the
+    /// parsers above; every assertion here is one the Q28e probe answered on
+    /// .NET 10 against `UtopiaSkye.OpenMetaverse.Types` 1.2.9, and the
+    /// fixture's write steps send the recorded spellings to the handlers.
+    #[test]
+    fn the_write_parsers_take_the_probed_spellings() {
+        // short.Parse: the six white spaces at either end, trailing NULs,
+        // both signs, and the range refusing what it must.
+        assert_eq!(parse_i16(" 5 "), Some(5));
+        assert_eq!(parse_i16("5\0"), Some(5));
+        assert_eq!(parse_i16("+5"), Some(5));
+        assert_eq!(parse_i16("-5"), Some(-5));
+        assert_eq!(parse_i16("32767"), Some(32767));
+        assert_eq!(parse_i16("-32768"), Some(-32768));
+        assert_eq!(parse_i16("32768"), None);
+        assert_eq!(parse_i16("-32769"), None);
+        assert_eq!(parse_i16("65535"), None);
+        assert_eq!(parse_i16("1,024"), None);
+        assert_eq!(parse_i16("abc"), None);
+        assert_eq!(parse_i16(""), None);
+        // ushort.Parse: as above over the unsigned range, minus only on zero.
+        assert_eq!(parse_u16(" 7 "), Some(7));
+        assert_eq!(parse_u16("7\0"), Some(7));
+        assert_eq!(parse_u16("+5"), Some(5));
+        assert_eq!(parse_u16("-0"), Some(0));
+        assert_eq!(parse_u16("-00"), Some(0));
+        assert_eq!(parse_u16("65535"), Some(65535));
+        assert_eq!(parse_u16("65536"), None);
+        assert_eq!(parse_u16("-1"), None);
+        assert_eq!(parse_u16("abc"), None);
+        // byte.Parse: as above over the byte range.
+        assert_eq!(parse_byte(" 3 "), Some(3));
+        assert_eq!(parse_byte("3\0"), Some(3));
+        assert_eq!(parse_byte("-0"), Some(0));
+        assert_eq!(parse_byte("255"), Some(255));
+        assert_eq!(parse_byte("256"), None);
+        assert_eq!(parse_byte("-1"), None);
+        assert_eq!(parse_byte("abc"), None);
+        // bool.Parse: white space and NULs trimmed from both ends in any
+        // order, any case, and nothing else.
+        assert_eq!(parse_bool("true"), Some(true));
+        assert_eq!(parse_bool("True"), Some(true));
+        assert_eq!(parse_bool("TRUE"), Some(true));
+        assert_eq!(parse_bool(" true "), Some(true));
+        assert_eq!(parse_bool("\ttrue\n"), Some(true));
+        assert_eq!(parse_bool("true\0"), Some(true));
+        assert_eq!(parse_bool("\0true"), Some(true));
+        assert_eq!(parse_bool("\0 true \0"), Some(true));
+        assert_eq!(parse_bool("False"), Some(false));
+        assert_eq!(parse_bool("1"), None);
+        assert_eq!(parse_bool("0"), None);
+        assert_eq!(parse_bool(""), None);
+        assert_eq!(parse_bool(" tr_ue"), None);
+        // The UUID constructor: the two forms, the leading spaces, and the
+        // tail it does not read.
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-111111111111").is_some());
+        assert!(parse_uuid_ctor("  11111111-1111-4111-8111-111111111111").is_some());
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-111111111111\0").is_some());
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-111111111111\0 ").is_some());
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-111111111111 garbage").is_some());
+        assert!(parse_uuid_ctor("11111111111141118111111111111111!!!!").is_some());
+        assert!(parse_uuid_ctor("11111111111141118111111111111111").is_some());
+        assert!(parse_uuid_ctor("\u{0}11111111-1111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("11111111\u{0}1111-4111-8111-111111111111").is_none());
+        assert!(parse_uuid_ctor("11111111-1111-4111-8111-11111111111").is_none());
+        assert!(parse_uuid_ctor("not-a-uuid").is_none());
+        assert!(parse_uuid_ctor("").is_none());
+        // TryParse refuses what the constructor takes: the same body with a
+        // trailing NUL, tab or word.
+        assert!(parse_uuid("11111111-1111-4111-8111-111111111111\0").is_none());
+        assert!(parse_uuid("11111111-1111-4111-8111-111111111111\t").is_none());
+        assert!(parse_uuid("11111111-1111-4111-8111-111111111111 garbage").is_none());
     }
 }
