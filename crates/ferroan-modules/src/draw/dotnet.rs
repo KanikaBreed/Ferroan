@@ -13,7 +13,9 @@
 //! * `string.Trim` with no argument trims `Char.IsWhiteSpace`, which counts
 //!   U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F,
 //!   U+3000 and U+FEFF. `char::is_whitespace` counts all of those but U+FEFF,
-//!   so the set is written out.
+//!   so the set is written out. It is *wider* than the whitespace the integer
+//!   parsers below allow, and the two sets are kept apart: a value the walk's
+//!   `Trim` leaves stripped can still be one `Convert.ToInt32` refuses.
 //! * `Convert.ToInt32(string)` throws `FormatException` for text that is not
 //!   sign and digits, and `OverflowException` past the range. The edges .NET 10
 //!   allows are the ones `crates/ferroan-services/src/dotnet.rs` probed on the
@@ -80,13 +82,24 @@ pub fn convert_i32(raw: &str) -> Result<i32, ConvertError> {
     text.parse::<i32>().map_err(|_| ConvertError::Overflow)
 }
 
+/// The whitespace .NET 10's *integer* parsers allow: U+0009 through U+000D and
+/// U+0020, and nothing else. This is not [`is_dotnet_whitespace`], which is
+/// `Char.IsWhiteSpace` and is the right set for `string.Trim`: `Convert.ToInt32`
+/// and `Int32.TryParse` refuse U+0085, U+00A0 and the rest, so `"\u{a0}7"` is a
+/// `FormatException` there and `7` after a `Trim`. `crates/ferroan-services/src/
+/// dotnet.rs` probed both sets on the runtime the pin ships; the restatement
+/// here has to carry the same line between them.
+fn is_dotnet_integer_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ')
+}
+
 /// The edges .NET 10's integer parsers strip and no others: leading whitespace,
 /// then trailing NULs, then trailing whitespace again. A NUL is accepted only
 /// at the end and only after that whitespace.
 fn strip_integer_edges(raw: &str) -> &str {
-    let head = raw.trim_start_matches(is_dotnet_whitespace);
+    let head = raw.trim_start_matches(is_dotnet_integer_ws);
     head.trim_end_matches('\0')
-        .trim_end_matches(is_dotnet_whitespace)
+        .trim_end_matches(is_dotnet_integer_ws)
 }
 
 /// A string of ASCII digits with an optional sign, which is what .NET accepts
@@ -179,6 +192,33 @@ mod tests {
         assert_eq!(convert_i32("0x10"), Err(ConvertError::Format));
         assert_eq!(convert_i32("2147483648"), Err(ConvertError::Overflow));
         assert_eq!(convert_i32("-2147483649"), Err(ConvertError::Overflow));
+    }
+
+    /// The two whitespace sets are not the same set, and the integer parsers are
+    /// the narrow one. A `Trim` removes U+00A0 and `Convert.ToInt32` refuses it,
+    /// so a parameter value that survives the walk's trim can still be refused
+    /// here; the six below are the ones a reader is most likely to reach for.
+    #[test]
+    fn the_integer_parsers_refuse_the_whitespace_a_trim_removes() {
+        // The narrow set, which both parsers do allow.
+        assert_eq!(convert_i32("\u{0b}7"), Ok(7));
+        assert_eq!(convert_i32("\u{0c}7"), Ok(7));
+        // `Char.IsWhiteSpace` but not an integer parser's whitespace.
+        assert_eq!(convert_i32("\u{a0}7"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("7\u{a0}"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\u{85}7"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\u{2007}7"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\u{2028}7"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\u{3000}7"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\u{feff}7"), Err(ConvertError::Format));
+        // The same edge on the hex route, which uses the same `NumberStyles`
+        // whitespace.
+        assert_eq!(try_parse_hex_i32("\u{a0}ff"), None);
+        assert_eq!(try_parse_hex_i32("ff\u{85}"), None);
+        assert_eq!(try_parse_hex_i32("\u{0b}ff"), Some(255));
+        // And the trim the walk does is still the wide one, so the two really do
+        // differ on the same character rather than one of them being unused.
+        assert_eq!(trim("\u{a0}7\u{a0}"), "7");
     }
 
     #[test]
