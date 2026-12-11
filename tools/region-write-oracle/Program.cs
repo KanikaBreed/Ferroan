@@ -470,6 +470,31 @@ public static class Program
                     .ToString("R", CultureInfo.InvariantCulture))}");
         }
 
+        // The exact decimal the parse produces, for the runs whose digits
+        // pass the 96-bit coefficient or the 28-digit scale: the rounding
+        // rule the i16 and f32 channels cannot show. A row that throws
+        // records EX:<Type>.
+        foreach (var s in new[]
+        {
+            "12345678901234567890123456789.5",
+            "12345678901234567890123456788.5",
+            "1234567890123456789012345678.95",
+            "79228162514264337593543950335.5",
+            "79228162514264337593543950335.4",
+            "1.00000000000000000000000000006",
+            "340282350000000000000000000000.5",
+            "12345678901234567890123456789.123456789012345678901234567890123456789",
+            "12345678901234567890123456789.59999999999999999999999999999",
+            "1.49999999999999999999999999995",
+            "1.00000000000000000000000000005000000000",
+            "79228162514264337593543950335.00000000000000000000000000001",
+            "7922816251426433759354395033.70000000000000000000000000001",
+        })
+        {
+            cases.Add($"convert260 decimal [{Label(s)}] -> {Safe(() =>
+                Convert.ToDecimal(s, culture.NumberFormat).ToString(CultureInfo.InvariantCulture))}");
+        }
+
         // Parameter 6: the single-argument Convert.ToInt16, the parses with
         // their trim, the format rejects and the overflow set.
         foreach (var s in new[]

@@ -59,7 +59,8 @@
 // The .NET conversions the handler runs (`Convert.ToDecimal` under the en-US
 // `NumberFormatInfo`, `Convert.ToInt16` on the decimal and on the string, and
 // the `(float)` cast) are reproduced from runs of the runtime, not ported
-// from source; the runs are recorded in docs/found/Q616.md. The gate, the
+// from source; the runs are recorded in fixtures/region-write and
+// docs/found/Q616.md. The gate, the
 // clamp and bucket, the store and the fan-out are the region side's, in
 // ferroan-region's `region_info_write`, following EstateManagementModule.cs
 // 540–568 and 571–631 at the same pin.
@@ -254,16 +255,26 @@ fn pow10(scale: u32) -> i128 {
 /// - `5.`, `.5`, `0.` and `+.5` parse; `.`, `1.5.5` and `1.2.3` throw.
 /// - `" 12 "`, `"\t5"` and `"5\n"` parse; `""`, `" "`, `"--1"`, `"+-1"`,
 ///   `"+"`, `"-"` and `"1e2"` throw.
-/// - Fraction digits past the 28th are dropped: `1.0000000000000000000000000
-///   00001` is 1 and `0.00000000000000000000000000001` is 0.
-/// - The kept digits must fit 2^96 − 1 or the parse throws
-///   `OverflowException`: `340282350000000000000000000000`,
-///   `99999999999999999999999999999` and `79228162514264337593543950336` do.
-///   `12345678901234567890123456789.5` parses — 1.23e28 fits the decimal
-///   maximum — and it is the nested parameter-4 `ToInt16` that throws there
-///   (`EX:OverflowException`), while the parameter-5 float cast lands it on
-///   `1.2345679E+28`. `79228162514264337593543950335` (2^96 − 1) parses and
-///   casts to the power of two `7.9228163E+28`.
+/// - The digits must fit 2^96 − 1. An integer part past the maximum throws
+///   `OverflowException` whatever follows: `340282350000000000000000000000`,
+///   `99999999999999999999999999999`, `79228162514264337593543950336` and
+///   `340282350000000000000000000000.5` throw. A digit that no longer fits
+///   — past the 28th fraction digit or past the coefficient — joins a
+///   dropped part that rounds the last kept digit: above half up, exactly
+///   half to the even digit, below half down, and once dropped a later
+///   smaller digit does not re-enter. The fixture's `convert260 decimal`
+///   rows carry the rule: `12345678901234567890123456789.5` is
+///   `12345678901234567890123456790` (the tie rounds the odd digit up) and
+///   `12345678901234567890123456788.5` stays `…788` (the tie holds the even
+///   digit); `1.00000000000000000000000000006` is
+///   `1.0000000000000000000000000001` and
+///   `1.49999999999999999999999999995` is `1.5000000000000000000000000000`;
+///   `79228162514264337593543950335.4` stays the maximum and `.5` on it
+///   throws, the round-up passing it. A round-up that passes the maximum
+///   throws. `79228162514264337593543950335` (2^96 − 1) parses and its
+///   parameter-5 float cast is the power of two `7.9228163E+28`; the cast of
+///   `12345678901234567890123456789.5` lands on `1.2345679E+28`, and the
+///   nested parameter-4 `ToInt16` throws there.
 ///
 /// Unicode digits are not digits under en-US: the fixture's `unicode` rows
 /// record `EX:FormatException` from `Convert.ToDecimal` and both
@@ -285,23 +296,47 @@ fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
     let mut seen_digit = false;
     let mut saw_point = false;
     let mut fraction = false;
+    // The digits the coefficient and the scale cannot keep: the first one,
+    // and whether any non-zero digit follows it (the tie test).
+    let mut dropped_first: Option<u8> = None;
+    let mut dropped_nonzero = false;
     while index < bytes.len() {
         let byte = bytes[index];
         match byte {
             b'0'..=b'9' => {
                 let digit = i128::from(byte - b'0');
-                // Fraction digits past the `decimal` scale are dropped: the
-                // run keeps the first 28 and counts no more.
-                let kept = !fraction || kept_fraction < DECIMAL_SCALE_MAX;
-                if kept {
-                    units = units
-                        .checked_mul(10)
-                        .and_then(|value| value.checked_add(digit))
-                        .ok_or(ConversionError::Overflow)?;
-                }
-                if fraction && kept {
-                    kept_fraction += 1;
-                    scale = kept_fraction;
+                // A digit joins the coefficient while nothing has been
+                // dropped yet, the scale has room and the coefficient still
+                // fits 96 bits; the first digit that cannot join starts the
+                // dropped part, and once started the part stays dropped —
+                // the fixture's recovery-corner row shows a later smaller
+                // digit does not re-enter a full coefficient. The dropped
+                // part rounds the last kept digit once at the end.
+                let next = units
+                    .checked_mul(10)
+                    .and_then(|value| value.checked_add(digit));
+                let fits = !fraction
+                    || (kept_fraction < DECIMAL_SCALE_MAX
+                        && next.is_some_and(|value| value <= DECIMAL_MAX_UNITS));
+                match next {
+                    Some(value) if dropped_first.is_none() && fits => {
+                        units = value;
+                        if fraction {
+                            kept_fraction += 1;
+                            scale = kept_fraction;
+                        }
+                    }
+                    Some(_) if dropped_first.is_none() => {
+                        dropped_first = Some(byte - b'0');
+                    }
+                    Some(_) => {
+                        if byte != b'0' {
+                            dropped_nonzero = true;
+                        }
+                    }
+                    // The integer part alone is past what `i128` holds; the
+                    // pin's parse throws `OverflowException` on it too.
+                    None => return Err(ConversionError::Overflow),
                 }
                 seen_digit = true;
                 index += 1;
@@ -328,6 +363,20 @@ fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
     }
     if !seen_digit {
         return Err(ConversionError::Format);
+    }
+    // The dropped part rounds the last kept digit: above half up, exactly
+    // half to the even digit, below half down. A round-up that passes the
+    // maximum throws, and so does an integer part past it whatever follows
+    // — the fixture's `convert260 decimal` rows carry both.
+    if let Some(first) = dropped_first {
+        let up = match first.cmp(&5) {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => dropped_nonzero || units % 2 == 1,
+        };
+        if up {
+            units += 1;
+        }
     }
     if units > DECIMAL_MAX_UNITS {
         return Err(ConversionError::Overflow);
@@ -454,7 +503,8 @@ mod tests {
             (" 12 ", 12),
             ("+5", 5),
             ("-0", 0),
-            // Fraction digits past the 28th drop (round 2).
+            // Fraction digits past the 28th round the 28th: the dropped
+            // part is below half here, so both values hold.
             ("1.00000000000000000000000000001", 1),
             ("0.00000000000000000000000000001", 0),
         ];
@@ -468,9 +518,10 @@ mod tests {
     }
 
     /// The same conversion on the text that throws: the fixture's
-    /// `convert260` rows carry every case here, the parse throws in their
-    /// parse form and the range throws in the nested form. `Format` is the
-    /// grammar, `Overflow` the range.
+    /// `convert260` rows carry every case here. `Format` is the grammar,
+    /// `Overflow` the range — the range set throws through the chain
+    /// whether the parse or the `ToInt16` is the throw, and
+    /// `the_rounding_rule_matches_the_fixture` pins which is which.
     #[test]
     fn decimal_rejects() {
         let format = [
@@ -542,6 +593,87 @@ mod tests {
         }
     }
 
+    /// The parse's rounding rule, row for row against the fixture's
+    /// `convert260 decimal` lines: the digits past the 28th scale or past
+    /// the 96-bit coefficient round the last kept digit — above half up,
+    /// exactly half to even, below half down — a dropped digit does not
+    /// re-enter, and a round-up (or an integer part) past the maximum
+    /// throws.
+    #[test]
+    fn the_rounding_rule_matches_the_fixture() {
+        // What the parse keeps: the coefficient and scale, or the throw.
+        type Parsed = Result<(i128, u32), ConversionError>;
+        let cases: &[(&str, Parsed)] = &[
+            // The tie rounds the odd digit up and holds the even one.
+            (
+                "12345678901234567890123456789.5",
+                Ok((12_345_678_901_234_567_890_123_456_790, 0)),
+            ),
+            (
+                "12345678901234567890123456788.5",
+                Ok((12_345_678_901_234_567_890_123_456_788, 0)),
+            ),
+            // One kept fraction digit, then the tie: the kept digit is odd.
+            (
+                "1234567890123456789012345678.95",
+                Ok((12_345_678_901_234_567_890_123_456_790, 1)),
+            ),
+            // The maximum with a tie rounds up past it: the parse throws.
+            (
+                "79228162514264337593543950335.5",
+                Err(ConversionError::Overflow),
+            ),
+            (
+                "79228162514264337593543950335.4",
+                Ok((79_228_162_514_264_337_593_543_950_335, 0)),
+            ),
+            // The scale cap rounds the 28th digit: up on 6, on the odd tie,
+            // and down on the even tie.
+            (
+                "1.00000000000000000000000000006",
+                Ok((10_000_000_000_000_000_000_000_000_001, 28)),
+            ),
+            (
+                "1.49999999999999999999999999995",
+                Ok((15_000_000_000_000_000_000_000_000_000, 28)),
+            ),
+            (
+                "1.00000000000000000000000000005000000000",
+                Ok((10_000_000_000_000_000_000_000_000_000, 28)),
+            ),
+            // An integer part past the maximum throws whatever follows.
+            (
+                "340282350000000000000000000000.5",
+                Err(ConversionError::Overflow),
+            ),
+            // The long fractions: below half holds, above half rounds up,
+            // and the dropped part never re-enters through a later smaller
+            // digit — the row's 7 starts the dropped part and the 1 that
+            // would fit cannot join it back.
+            (
+                "12345678901234567890123456789.123456789012345678901234567890123456789",
+                Ok((12_345_678_901_234_567_890_123_456_789, 0)),
+            ),
+            (
+                "12345678901234567890123456789.59999999999999999999999999999",
+                Ok((12_345_678_901_234_567_890_123_456_790, 0)),
+            ),
+            (
+                "79228162514264337593543950335.00000000000000000000000000001",
+                Ok((79_228_162_514_264_337_593_543_950_335, 0)),
+            ),
+            (
+                "7922816251426433759354395033.70000000000000000000000000001",
+                Ok((7_922_816_251_426_433_759_354_395_034, 0)),
+            ),
+        ];
+        for (text, expected) in cases {
+            let value =
+                decimal_en_us(text.as_bytes()).map(|decimal| (decimal.units, decimal.scale));
+            assert_eq!(&value, expected, "{text}");
+        }
+    }
+
     /// `(float)Convert.ToDecimal(s, enUS)`, the fixture's
     /// `convert260 float-decimal` rows. The 2^96 − 1 case lands on 2^96
     /// (the row's `7.9228163E+28`), the largest `f32` power of two below
@@ -549,6 +681,10 @@ mod tests {
     /// The last row carries its decimal's digits at full precision: the
     /// `f32` tuple type rounds them once, the way the conversion under test
     /// rounds them, and a truncated literal would not be the measured row.
+    /// The port divides in `f64` first, which double-rounds only past 15
+    /// significant digits; every recorded case agrees, the 30-digit
+    /// `12345678901234567890123456789.5` included — its `f32` bits are the
+    /// correctly-rounded cast's (`0x6E1F_906D`).
     #[test]
     #[allow(clippy::excessive_precision)]
     fn decimal_to_f32_table() {
@@ -561,6 +697,7 @@ mod tests {
             ("0.0000001", 1e-7),
             ("1.0000000000000000000000000001", 1.0),
             ("0.30000000000000004", 0.3),
+            ("12345678901234567890123456789.5", 1.2345679e28),
             ("12345678901234567890", 1.2345679395506094e19),
         ];
         for (text, expected) in cases {
