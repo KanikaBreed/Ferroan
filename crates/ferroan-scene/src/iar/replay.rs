@@ -18,11 +18,12 @@
 //! run folds its own ids the same way and compares. A link item's asset id is
 //! the remapped target id the load minted, so it folds too. A `"<now>"`
 //! creation date compares against the test's clock, since the pin recorded
-//! its own. A case marked `prefix` compares with the Rust notices as a prefix
-//! of the pin's, both sides minus the failed-summary line: a pull-parser
-//! position (a truncated or malformed document's line and column) is not
-//! reproducible from the tree parse, and the event's exception message follows
-//! it; the tree and the succeeded flag still compare exactly.
+//! its own. A case marked `prefix` compares every line on both sides minus the
+//! failed-summary line: a pull-parser position (a truncated or malformed
+//! document's line and column) is not reproducible from the tree parse, and
+//! the event's exception message follows it; the tree, the succeeded flag and
+//! the line count still compare exactly, so a run that logs fewer lines than
+//! the pin fails here rather than passing on the lines the two share.
 
 use std::collections::HashSet;
 
@@ -176,7 +177,7 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         load_iar_command(&pre_argv, archive, &mut inventory, &mut accounts);
     }
     let report = load_iar_command(&argv, archive, &mut inventory, &mut accounts);
-    compare_logs(&part_a["logs"], &report.notices, compare, &context);
+    compare_logs(&part_a["logs"], &report.notices, name, compare, &context);
     let option_exception = part_a
         .get("option_exception")
         .unwrap_or_else(|| panic!("{context}: option_exception is missing"));
@@ -242,7 +243,7 @@ fn run_part_b(case: &Value, part_b: &Value, seed: &Seed, archive: &[u8], name: &
         })
         .collect();
     compare_rows(&part_b["calls"], &calls, &format!("{context}: calls"));
-    compare_logs(&part_b["logs"], &report.notices, compare, &context);
+    compare_logs(&part_b["logs"], &report.notices, name, compare, &context);
     let loaded: Vec<Value> = report
         .loaded_nodes
         .iter()
@@ -295,9 +296,48 @@ fn compare_mode(case: &Value, name: &str) -> &'static str {
 /// position (a malformed or truncated document's line and column) is not
 /// reproducible from the tree parse. The event compare still pins the
 /// succeeded flag and the exception's presence.
+///
+/// Dropping the line does not relax the count: both modes require the two
+/// filtered lists to be the same length, so a notice the port drops or
+/// reorders on one of the five malformed-document cases fails the replay
+/// instead of passing on the lines the two sides do share.
+/// [D185](../../../../docs/DECISIONS.md) records the dropped line and the
+/// exception's text, and nothing else.
 const FAILED_PREFIX: &str = "[INVENTORY ARCHIVER]: Archive load for";
 
-fn compare_logs(expected: &Value, got: &[Notice], compare: &str, context: &str) {
+/// The one case whose recorded lines the port does not log, and those lines.
+///
+/// `item-truncated`'s member is `<InventoryItem><Name>abc`, 24 bytes, cut
+/// inside the `Name` element. The pin's pull reader sits on the `Text` node
+/// holding `abc`, its loop at `ExternalRepresentationUtils.cs` 90 never reaches
+/// an `EndElement`, and `ReadOuterXml` at 129 does not advance a text node, so
+/// the loop turns until the 60-second guard at 132 fires: the recorded abort is
+/// `due to timeout` (134), after the element error the failing `Name` processor
+/// logged at 108. The port parses the member with `parse_document`, which fails
+/// before any processor runs, so it logs neither line and does not reproduce a
+/// minute of spinning; `crates/ferroan-scene/src/iar/items.rs`'s header records
+/// the divergence.
+///
+/// The allowance is these two lines of this one case. The fixture does not
+/// require them and the run must log neither, so reproducing one retires the
+/// allowance rather than widening it, and every other line of every other case
+/// compares exactly in both modes.
+const NOT_REPRODUCED_CASE: &str = "item-truncated";
+const NOT_REPRODUCED_LINES: &[&str] = &[
+    "[ExternalRepresentationUtils]: Error while parsing element Name ",
+    "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to timeout",
+];
+
+/// The recorded lines `name` does not require, and none for any other case.
+fn not_reproduced(name: &str) -> &'static [&'static str] {
+    if name == NOT_REPRODUCED_CASE {
+        NOT_REPRODUCED_LINES
+    } else {
+        &[]
+    }
+}
+
+fn compare_logs(expected: &Value, got: &[Notice], name: &str, compare: &str, context: &str) {
     let expected_rows: Vec<Value> = expected
         .as_array()
         .unwrap_or_else(|| panic!("{context}: logs must be an array"))
@@ -311,20 +351,33 @@ fn compare_logs(expected: &Value, got: &[Notice], compare: &str, context: &str) 
     } else {
         (expected_rows, got_rows)
     };
-    if compare == "prefix" {
-        assert!(
-            got_rows.len() <= expected_rows.len(),
-            "{context}: the run logged {} lines, past the fixture's {}",
-            got_rows.len(),
-            expected_rows.len()
-        );
-    } else {
-        assert_eq!(
-            expected_rows.len(),
-            got_rows.len(),
-            "{context}: log line count differs"
-        );
-    }
+    // The allowance, if this case carries one. The run logs none of these
+    // lines: a run that starts logging one fails here and the allowance is
+    // retired, not stretched over the new behaviour.
+    let allowed = not_reproduced(name);
+    let logged: Vec<&str> = got_rows
+        .iter()
+        .filter_map(|row| row["message"].as_str())
+        .filter(|message| allowed.contains(message))
+        .collect();
+    assert!(
+        logged.is_empty(),
+        "{context}: the run logged a line the fixture does not require of {name}, which retires the allowance: {logged:?}"
+    );
+    let expected_rows: Vec<Value> = expected_rows
+        .into_iter()
+        .filter(|row| !allowed.contains(&row["message"].as_str().unwrap_or("")))
+        .collect();
+    // Both modes require the same count. `prefix` differs from `full` only in
+    // the line it drops, so a run that logs fewer lines than the pin fails
+    // here rather than passing on the prefix it does share: the five
+    // malformed-document cases are exactly the paths where the notice sequence
+    // is the observable behaviour.
+    assert_eq!(
+        expected_rows.len(),
+        got_rows.len(),
+        "{context}: log line count differs"
+    );
     for (index, (expected_row, got_row)) in expected_rows.iter().zip(&got_rows).enumerate() {
         assert_row_eq(expected_row, got_row, &format!("{context}: log {index}"));
     }
@@ -566,4 +619,148 @@ fn number_field(value: &Value, context: &str) -> i64 {
     value
         .as_i64()
         .unwrap_or_else(|| panic!("{context}: expected a number"))
+}
+
+/// A case name the fixture does not carry, so `not_reproduced` answers empty
+/// and the compare tests below exercise its own rules rather than an allowance.
+const NO_ALLOWANCE_CASE: &str = "a-case-the-fixture-does-not-carry";
+
+/// The three rows the `prefix` compare tests build: the command's line, one
+/// parse error, and the failed-summary line the filter drops from both sides.
+fn prefix_logs() -> Value {
+    json!([
+        {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive a.iar to inventory path  for Percy Shelley"
+        },
+        {
+            "level": "Error",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name"
+        },
+        {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Archive load for Percy Shelley failed - Line 1, position 9"
+        },
+    ])
+}
+
+/// The port's notices for those rows, with or without the summary line the
+/// filter drops. The messages are the rows' own, so a compare that gets here
+/// is comparing equal text and only the count can fail it.
+fn prefix_notices(summary: bool) -> Vec<Notice> {
+    let mut out = vec![
+        Notice::information(
+            "[INVENTORY ARCHIVER]: Loading archive a.iar to inventory path  for Percy Shelley",
+        ),
+        Notice::error("[ExternalRepresentationUtils]: Error while parsing element Name"),
+    ];
+    if summary {
+        out.push(Notice::information(
+            "[INVENTORY ARCHIVER]: Archive load for Percy Shelley failed - Line 1, position 9",
+        ));
+    }
+    out
+}
+
+/// The five `prefix` cases are the malformed-document paths where the notice
+/// sequence is the observable behaviour, so the compare has to require every
+/// line the pin recorded and not only the prefix the two sides happen to
+/// share. A run that logs both kept lines compares clean, and so does one that
+/// also logs the summary line, because the filter drops it from both sides.
+#[test]
+fn the_prefix_compare_keeps_every_recorded_line() {
+    let logs = prefix_logs();
+    compare_logs(
+        &logs,
+        &prefix_notices(false),
+        NO_ALLOWANCE_CASE,
+        "prefix",
+        "the two kept lines",
+    );
+    compare_logs(
+        &logs,
+        &prefix_notices(true),
+        NO_ALLOWANCE_CASE,
+        "prefix",
+        "the summary line logged as well",
+    );
+}
+
+/// One line short of the fixture fails the `prefix` compare. This is the hole
+/// the count relaxation left open: `got <= expected` let a run drop a recorded
+/// notice and pass on the lines it did share, which is invisible on exactly
+/// the cases whose whole observable behaviour is the notice sequence.
+#[test]
+#[should_panic(expected = "log line count differs")]
+fn the_prefix_compare_fails_on_one_missing_line() {
+    let mut short = prefix_notices(false);
+    short.pop();
+    compare_logs(
+        &prefix_logs(),
+        &short,
+        NO_ALLOWANCE_CASE,
+        "prefix",
+        "the run that dropped a line",
+    );
+}
+
+/// One line past the fixture fails it too, and the filter does not swallow the
+/// extra: it drops the summary line by its prefix and nothing else.
+#[test]
+#[should_panic(expected = "log line count differs")]
+fn the_prefix_compare_fails_on_one_extra_line() {
+    let mut extra = prefix_notices(true);
+    extra.push(Notice::warning(
+        "[OSP RESOLVER]: Ignoring unseparated name n=First Last",
+    ));
+    compare_logs(
+        &prefix_logs(),
+        &extra,
+        NO_ALLOWANCE_CASE,
+        "prefix",
+        "the run that logged one line past the fixture",
+    );
+}
+
+/// The allowance cannot rot. It names one case the fixture carries, that case
+/// is a `prefix` one, both of its lines are recorded in each of the case's two
+/// parts, and no other case gets the same licence — `item-structural` records
+/// the very same element error and logs it, so it compares exactly.
+#[test]
+fn the_not_reproduced_allowance_names_a_recorded_case() {
+    let document = fixture();
+    let cases = document["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the fixture lists no cases"));
+    let case = cases
+        .iter()
+        .find(|candidate| candidate["name"].as_str() == Some(NOT_REPRODUCED_CASE))
+        .unwrap_or_else(|| {
+            panic!("the allowance names {NOT_REPRODUCED_CASE}, which the fixture does not carry")
+        });
+    assert_eq!(
+        case["compare"].as_str(),
+        Some("prefix"),
+        "{NOT_REPRODUCED_CASE} is not a prefix case"
+    );
+    for part in ["part_a", "part_b"] {
+        let logs = case[part]["logs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{NOT_REPRODUCED_CASE}: {part} records no logs"));
+        for line in NOT_REPRODUCED_LINES {
+            assert!(
+                logs.iter()
+                    .any(|row| row["message"].as_str() == Some(*line)),
+                "{NOT_REPRODUCED_CASE}: {part} does not record {line:?}, so the allowance retires"
+            );
+        }
+    }
+    assert!(
+        not_reproduced("item-structural").is_empty(),
+        "the allowance reached a case that records the same element error and logs it"
+    );
+    assert!(
+        not_reproduced(NO_ALLOWANCE_CASE).is_empty(),
+        "a case the fixture does not carry was given an allowance"
+    );
 }

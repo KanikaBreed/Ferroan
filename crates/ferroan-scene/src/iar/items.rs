@@ -52,10 +52,21 @@
 //! throws, and the load fails.
 //!
 //! Trailing content after the root fails the read: the pin's `ReadEndElement`
-//! rejects it, so this port parses with `parse_document`, which does too. The
-//! pin's 60-second read timeout cannot fire on an in-memory document, so this
-//! port does not carry it. The pin's EOF abort line needs a truncated document,
-//! which never reaches the loop here because the parse fails first.
+//! rejects it, so this port parses with `parse_document`, which does too.
+//!
+//! A document truncated inside an element is where the two readers part
+//! company, and this file's first account of it was wrong. The pin's pull
+//! reader sits on the text node the truncation left, its loop
+//! (`ExternalRepresentationUtils.cs` 90) never reaches an `EndElement`, and
+//! `ReadOuterXml` at 129 does not advance a text node, so the loop turns until
+//! the 60-second guard at 132 fires — the timeout does fire on an in-memory
+//! document, and `fixtures/iar/load.json`'s `item-truncated` records it. The
+//! pin logs the failing element's error at 108 and
+//! `Aborting ExecuteReadProcessors due to timeout` at 134, then its final
+//! `ReadEndElement` throws on the text node. This port's parse fails before any
+//! processor runs, so it logs neither line and does not spend the minute. The
+//! divergence is recorded in `docs/found/Q682.md` and held to by the replay's
+//! `NOT_REPRODUCED_CASE`, the one allowance in that compare.
 
 use ferroan_llsd::xml::{Element, Node, parse_document};
 use uuid::Uuid;
