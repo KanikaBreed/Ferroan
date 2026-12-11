@@ -3348,7 +3348,8 @@ pub unsafe extern "C" fn ferroan_scene_call(
     }
     // SAFETY: the caller guarantees `args` points at a filled block that
     // outlives the call, and the slots it declares hold what the shim's
-    // readers produced.
+    // readers produced. The shim calls this on the script thread and blocks
+    // in it, so no other thread writes the block while this reads it.
     let args = unsafe { &*args };
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
@@ -3486,7 +3487,9 @@ fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
             _ => return Err("scene list argument is malformed".to_string()),
         };
         // SAFETY: the pointer names `slots` elements the shim's walk built
-        // under the charging, and they outlive the call.
+        // under the charging, and they outlive the call. The call runs on the
+        // script thread alone while it is blocked in it, so no other thread
+        // reads or frees them during the read.
         let elements = unsafe { std::slice::from_raw_parts(elements, slots) };
         let raw = raw_elements(elements)?;
         lists.push(crate::scene::decode_list(&raw, tops)?);
@@ -3513,7 +3516,8 @@ fn scene_text_bytes(ptr: *const u8, len: usize) -> Result<Vec<u8>, String> {
     }
     // SAFETY: the caller guarantees the pointer names `len` bytes the shim
     // read off the Lua stack — bounded by its reader's own caps — and that
-    // they outlive the call.
+    // they outlive the call. The call runs on the script thread alone while
+    // it is blocked in it, so no other thread reads or frees them.
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
@@ -3537,7 +3541,9 @@ fn raw_elements(elements: &[FerroanSceneElement]) -> Result<Vec<RawElement<'_>>,
                 } else {
                     // SAFETY: the pointer names `text_len` bytes the shim's
                     // walk read off the Lua stack, bounded by the charging,
-                    // and they outlive the call.
+                    // and they outlive the call. The call runs on the script
+                    // thread alone while it is blocked in it, so no other
+                    // thread reads or frees them.
                     unsafe { std::slice::from_raw_parts(element.text_ptr, element.text_len) }
                 };
                 if element.kind == SCENE_KIND_STRING {
@@ -3585,7 +3591,9 @@ fn encode_scene_result(
         SceneValue::Void => SCENE_VOID,
         SceneValue::Int(integer) => {
             // SAFETY: the caller passes a writable result slot for an
-            // integer-status return.
+            // integer-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
             unsafe {
                 (*result).integer = integer;
             }
@@ -3593,7 +3601,9 @@ fn encode_scene_result(
         }
         SceneValue::Float(number) => {
             // SAFETY: the caller passes a writable result slot for a
-            // float-status return.
+            // float-status return. The call runs on the script thread alone,
+            // so no other thread reads or frees the slot while this writes
+            // it.
             unsafe {
                 (*result).number = number;
             }
@@ -3601,7 +3611,9 @@ fn encode_scene_result(
         }
         SceneValue::Vector(vector) => {
             // SAFETY: the caller passes a writable result slot for a
-            // vector-status return.
+            // vector-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
             unsafe {
                 (*result).vector = vector;
             }
@@ -3609,7 +3621,9 @@ fn encode_scene_result(
         }
         SceneValue::Rotation(quaternion) => {
             // SAFETY: the caller passes a writable result slot for a
-            // rotation-status return.
+            // rotation-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
             unsafe {
                 (*result).quaternion = quaternion;
             }
@@ -3645,7 +3659,9 @@ fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_i
     let mut block = std::mem::ManuallyDrop::new(bytes);
     // SAFETY: the caller passes a writable result slot for a text-status
     // return, and frees the block with `ferroan_scene_free_result` using
-    // the pointer, length and capacity written here.
+    // the pointer, length and capacity written here. The call runs on the
+    // script thread alone, so no other thread reads or frees the slot while
+    // this writes it.
     unsafe {
         (*result).text_ptr = block.as_mut_ptr();
         (*result).text_len = block.len();
@@ -3744,7 +3760,8 @@ fn write_scene_list(
     };
     // SAFETY: the caller receives the one block and frees it with
     // `ferroan_scene_free_result` using the counts and capacities this
-    // writes.
+    // writes. The call runs on the script thread alone, so no other thread
+    // reads or frees the slot while this writes it.
     unsafe {
         (*result).list = Box::into_raw(Box::new(list));
     }
@@ -3770,7 +3787,8 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
     // `ferroan_scene_call` return, that no other call frees its blocks and
     // that the shim finished reading them. The vectors and the boxed list
     // are the ones this module pushed; their pointers are plain data with no
-    // drop glue.
+    // drop glue. The free runs on the script thread that made the call, so
+    // no other thread reads or frees the slot during it.
     unsafe {
         let slot = &mut *result;
         if !slot.text_ptr.is_null() {
