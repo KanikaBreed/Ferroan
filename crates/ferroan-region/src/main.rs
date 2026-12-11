@@ -270,6 +270,25 @@ async fn install_region_values(
                 tracing::warn!("ferroan-region: AllowDamage was not installed: {error}");
             }
         }
+        // `LandObject.CanResell` (738-743) reads this on every sale edit.
+        // A missing settings row keeps the pin's initializer, true, so
+        // only a loaded row installs.
+        match frame.set_allow_land_resell(settings.allow_land_resell) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: land resell was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: land resell was not installed: {error}");
+            }
+        }
+    }
+    // `LandObject.UpdateLandProperties` forces the estate's deny
+    // bits onto every parcel edit (688-699), so the region reads
+    // them with the rest of the estate row.
+    if let (Some(map), Some(access)) = (frame.parcels(), estate) {
+        map.set_estate_deny(access.deny_minors, access.deny_anonymous);
     }
 }
 
@@ -639,10 +658,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
                 map.set_estate(access.owner, access.managers.clone(), access.tax_free);
-                // `LandObject.UpdateLandProperties` forces the estate's deny
-                // bits onto every parcel edit (688-699), so the region reads
-                // them with the rest of the estate row.
-                map.set_estate_deny(access.deny_minors, access.deny_anonymous);
             }
             let staff = simulation.staff_gate();
             map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
@@ -685,19 +700,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 }
                 Err(error) => {
                     tracing::warn!("ferroan-region: water height was not installed: {error}");
-                }
-            }
-            // `LandObject.CanResell` (738-743) reads this on every sale edit.
-            // A missing settings row keeps the pin's initializer, true, so
-            // only a loaded row installs.
-            match frame.set_allow_land_resell(settings.allow_land_resell) {
-                Ok(pending) => {
-                    if let Err(error) = pending.wait().await {
-                        tracing::warn!("ferroan-region: land resell was not installed: {error}");
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("ferroan-region: land resell was not installed: {error}");
                 }
             }
         }
