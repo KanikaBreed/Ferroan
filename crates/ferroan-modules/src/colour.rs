@@ -82,11 +82,14 @@ impl Rgba {
 /// are the same method.
 ///
 /// A value that is not `#` followed by exactly six characters is opaque black,
-/// as the pin's own fallback at 72. A value that is, but whose pairs are not hex
-/// digits, is an error: C#'s `byte.Parse(..., NumberStyles.HexNumber)` throws
-/// `FormatException`, and neither renderer catches it, so the throw reaches
-/// `MapImageModule.CreateMapTile`'s `catch (Exception)` and the whole tile comes
-/// back null. Ferroan reports it instead of drawing a black tile.
+/// as the pin's own fallback at 72. A value that is, but whose pairs are not one
+/// or two hex digits with at most one white unit at either end, is an error:
+/// C#'s `byte.Parse(..., NumberStyles.HexNumber)` throws `FormatException`, and
+/// neither renderer catches it, so the throw reaches `MapImageModule.CreateMapTile`'s
+/// `catch (Exception)` and the whole tile comes back null. Ferroan reports it
+/// instead of drawing a black tile. The white the parser trims is measured, not
+/// assumed — see `is_hex_white` — and a key with one in it draws at the pin, so
+/// a space beside the `#` is not an error.
 ///
 /// The length test counts **UTF-16 code units**, because C#'s `string.Length`
 /// does (`ShadedMapTileRenderer.cs` 64, `htmlColor.StartsWith("#") &&
@@ -135,14 +138,34 @@ impl fmt::Display for ColourError {
 impl std::error::Error for ColourError {}
 
 /// Two UTF-16 code units, as `byte.Parse` with `NumberStyles.HexNumber` reads
-/// the two-character substring the pin takes. That style allows one or two hex
-/// digits and nothing else: no sign, no space, no `0x`. The substring is always
-/// two units here, so a non-digit is the only failure — and a surrogate half is
-/// one, which is what makes an emoji key an error rather than a black tile, as
-/// `byte.Parse` on a lone half is a `FormatException` at the pin.
+/// the two-character substring the pin takes.
+///
+/// That style is `AllowLeadingWhite | AllowTrailingWhite | AllowHexSpecifier`,
+/// 0x203, measured on .NET 10 rather than recalled, so the parser trims white
+/// from both ends before it reads the digits. A two-unit substring then holds
+/// either two digits, or one digit and one white unit at either end, or nothing
+/// the pin can read — which is what `is_hex_white` measures. A sign, a `0x`
+/// prefix and a code point outside that set all throw at the pin and are errors
+/// here.
+///
+/// A surrogate half is a non-digit, which is what makes an emoji key an error
+/// rather than a black tile: `#A589€6` is seven units over nine bytes, so the
+/// pin reaches `byte.Parse` on `€6` and throws.
 fn hex_pair(pair: &[u16]) -> Option<u8> {
+    let mut start = 0usize;
+    let mut end = pair.len();
+    while start < end && is_hex_white(pair[start]) {
+        start += 1;
+    }
+    while end > start && is_hex_white(pair[end - 1]) {
+        end -= 1;
+    }
+    let digits = &pair[start..end];
+    if digits.is_empty() || digits.len() > 2 {
+        return None;
+    }
     let mut value: u8 = 0;
-    for &unit in pair {
+    for &unit in digits {
         // The three ASCII ranges as code units: `'0'..='9'` is 0x30..=0x39,
         // `'a'..='f'` is 0x61..=0x66 and `'A'..='F'` is 0x41..=0x46. A pattern
         // cannot hold `b'0' as u16`, which is a cast and not a constant
@@ -156,6 +179,20 @@ fn hex_pair(pair: &[u16]) -> Option<u8> {
         value = value.wrapping_mul(16).wrapping_add(nibble as u8);
     }
     Some(value)
+}
+
+/// The white `byte.Parse` trims under `AllowLeadingWhite` and
+/// `AllowTrailingWhite`, measured on .NET 10 by parsing `c + "1"` and `"1" + c`
+/// for every code point from U+0001 to U+3000: exactly U+0009, U+000A, U+000B,
+/// U+000C, U+000D and U+0020 are accepted, and every other `char::is_whitespace`
+/// code point in that range throws — U+0085, U+00A0, U+1680, U+2000 to U+200A,
+/// U+2028, U+2029, U+202F, U+205F and U+3000 among them.
+///
+/// So this is the measured set and not Rust's `char::is_whitespace`, which is
+/// wider and would draw a tile the pin refuses. `0x09..=0x0D` is the five ASCII
+/// controls tab, line feed, vertical tab, form feed and carriage return.
+fn is_hex_white(unit: u16) -> bool {
+    matches!(unit, 0x09..=0x0D | 0x20)
 }
 
 /// `TexturedMapTileRenderer`'s `HSV`: hue, saturation and value, the space the
@@ -318,16 +355,45 @@ mod tests {
 
     #[test]
     fn a_non_digit_pair_is_the_exception_the_pin_throws() {
-        // `byte.Parse` with HexNumber takes one or two digits and nothing else.
+        // `byte.Parse` with HexNumber takes one or two digits and, at either end
+        // of the pair, one of the six white code points `is_hex_white` measures.
+        // A sign, a `0x` prefix and a non-digit are what it refuses; the white
+        // cases moved to the test below, which asserts them as accepts.
         assert!(html_to_rgba("#GGGGGG").is_err());
         assert!(html_to_rgba("#-1FFFF").is_err());
-        assert!(html_to_rgba("# 1FFFF").is_err());
         assert!(html_to_rgba("#0x1FFF").is_err());
-        // A single digit in the pair position is still two characters here, so
-        // it is a non-digit pair, not a short one.
-        assert!(html_to_rgba("#1 FFFF").is_err());
         assert_eq!(html_to_rgba("#000000").unwrap(), Rgba::rgb(0, 0, 0));
         assert_eq!(html_to_rgba("#FFFFFF").unwrap(), Rgba::rgb(255, 255, 255));
+    }
+
+    /// A white unit beside the digit is configuration text Nini preserves, and
+    /// the pin draws the tile rather than throwing. This is the accept side the
+    /// test above used to assert as a refusal, and every figure in it comes from
+    /// parsing the same substrings on .NET 10 rather than from this model:
+    /// `byte.Parse(" 1", NumberStyles.HexNumber)` answers 1 and
+    /// `byte.Parse("1 ", …)` answers 1, because `HexNumber` is
+    /// `AllowLeadingWhite | AllowTrailingWhite | AllowHexSpecifier`.
+    #[test]
+    fn a_white_unit_beside_the_digit_is_read_as_the_pin_reads_it() {
+        // "# 1FFFF" is the pair " 1" and "#1 FFFF" is "1 ", the same digit at the
+        // other end; both are #01FFFF at the pin, and so is a tab or a carriage
+        // return in the same place.
+        assert_eq!(html_to_rgba("# 1FFFF").unwrap(), Rgba::rgb(1, 255, 255));
+        assert_eq!(html_to_rgba("#1 FFFF").unwrap(), Rgba::rgb(1, 255, 255));
+        assert_eq!(html_to_rgba("#\t1FFFF").unwrap(), Rgba::rgb(1, 255, 255));
+        assert_eq!(html_to_rgba("#1\rFFFF").unwrap(), Rgba::rgb(1, 255, 255));
+        // Two units white leave no digit, which the pin throws on.
+        assert!(html_to_rgba("#FF  FF").is_err());
+        // A space beside the whole key is not a pair at all: `string.Length` is
+        // eight, so the pin's shape test fails and it answers opaque black.
+        assert_eq!(html_to_rgba("#1D475F ").unwrap(), Rgba::BLACK);
+        // The other `char::is_whitespace` code points are outside the measured
+        // set, and a key the pin refuses must not be drawn here. Rust's own
+        // `char::is_whitespace` would accept all four.
+        assert!(html_to_rgba("#\u{0085}1FFFF").is_err());
+        assert!(html_to_rgba("#\u{00a0}1FFFF").is_err());
+        assert!(html_to_rgba("#1\u{2000}FFFF").is_err());
+        assert!(html_to_rgba("#\u{3000}1FFFF").is_err());
     }
 
     /// The length test counts UTF-16 code units, as `string.Length` does at
