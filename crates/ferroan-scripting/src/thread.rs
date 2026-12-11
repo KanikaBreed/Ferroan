@@ -2275,10 +2275,15 @@ impl ScriptThread {
             routing,
             done,
         })?;
-        // A failed send leaves the command queued with an empty body: the
-        // worker's `recv` fails and answers `Closed` through `done`, as a
-        // stopped thread drops the queue and its senders together.
-        let _ = body_tx.send(owned_source(source));
+        // The send fails only once the receiver — which rides inside the
+        // queued command — has been dropped, so the command and its `done`
+        // are gone and no worker ever answers it; a stopped thread dropping
+        // the queue is the common way that happens. Return the error rather
+        // than swallowing it, so the frame answers its own hold with the
+        // refusal instead of leaving the reply to be dropped.
+        if body_tx.send(owned_source(source)).is_err() {
+            return Err(ScheduleError::Closed);
+        }
         Ok(())
     }
 
