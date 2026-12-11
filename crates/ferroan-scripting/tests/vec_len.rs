@@ -25,7 +25,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, HostSay, RanEvent, RegionNote, RegionSink, ScriptThread,
+    StartRouting,
 };
 use uuid::Uuid;
 
@@ -201,36 +202,17 @@ fn same_float(left: f32, right: f32) -> bool {
 }
 
 /// Every case, replayed on the Ferroan engine: the default-script run says
-/// the recorded text byte for byte. The recording is the pin's, and the
-/// digest covers the whole recording set, so the comparison is against
-/// Phlox's own answers, not a Ferroan round trip.
+/// the recorded text byte for byte. The recording is the pin's, and its own
+/// digest (`vec.sha256`, written by the oracle beside it) covers it, so the
+/// comparison is against Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_vec_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-    let int = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let text = include_str!("../../../fixtures/script-oracle/vec.txt");
-    let json = include_str!("../../../fixtures/script-oracle/json.txt");
-    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/vec.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}{json}{json_get}{json_list}"
-            )
-            .as_bytes()
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = vec_recording();
@@ -372,6 +354,30 @@ fn a_region_start_sees_the_phlox_vec_values() {
         }
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
+    }
+    // The drive's completed events ride to the sink beside the says, as one
+    // `Ran` note handed after them (P4.6), and nothing else may arrive in the
+    // window. The trace is held to what this start's own script can produce
+    // rather than to the start's report of it: the note is a clone of the
+    // `RegionStart::ran` the caller holds, so comparing the two pins only the
+    // handoff, and a drive that recorded another code would change both sides
+    // and pass — measured, not assumed. This script defines exactly one
+    // handler, `state_entry`, and no `changed()` for the posted
+    // `changed(CHANGED_REGION_START)` to run, so the completed events are
+    // that one event. The comparison stays because it pins the other fault:
+    // a handoff that sent a list other than the one the start reported.
+    match rx.recv_timeout(SETTLE) {
+        Ok(RegionNote::Ran(ran)) => {
+            assert!(!ran.is_empty(), "the finished start ran no event");
+            assert_eq!(
+                ran,
+                vec![RanEvent::StateEntry],
+                "the ran trace is not the one this start's script defines"
+            );
+            assert_eq!(ran, start.ran, "the ran note is not the start's own list");
+        }
+        Ok(other) => panic!("the note after the says is not the ran trace: {other:?}"),
+        Err(error) => panic!("no ran note arrived: {error}"),
     }
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived inside the settle window: {note:?}");

@@ -28,7 +28,10 @@
 //! `physics_enabled` replays that fixture. `targets` calls
 //! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
 //! `cook-select` calls `CookMeshShape` and records the backend calls.
-//! `camera` calls `RaycastWorld` and records the queued callbacks.
+//! `camera` calls `RaycastWorld` and records the queued callbacks. The
+//! manifest also names the sensor query; `sensor_query` replays that
+//! fixture. The manifest also names the avatar status; `avatar_status`
+//! replays that fixture.
 
 use std::path::PathBuf;
 
@@ -148,6 +151,8 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "vehicle-step"));
     assert!(manifest.lines().any(|line| line == "console"));
+    assert!(manifest.lines().any(|line| line == "sensor"));
+    assert!(manifest.lines().any(|line| line == "avatar-status"));
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
     assert!(manifest.lines().any(|line| line == "sculpt"));
     assert!(manifest.lines().any(|line| line == "targets"));

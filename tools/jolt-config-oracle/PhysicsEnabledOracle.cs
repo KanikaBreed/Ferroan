@@ -418,7 +418,7 @@ static class PhysicsEnabledOracle
         return presence;
     }
 
-    static void Quiet(Scene scene)
+    internal static void Quiet(Scene scene)
     {
         if (scene == null)
             return;

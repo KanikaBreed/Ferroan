@@ -7,14 +7,20 @@
 //!
 //! Both captures must re-encode as they are before anything is read from
 //! them. The capture does not record which viewer a datagram went to. The
-//! hidden avatar is the east account. Each avatar still has two full
-//! updates (its own viewer, and the other one: the hide sends the full
-//! update and then the kill). The west avatar's appearance and `STAND`
-//! sequence 1 go to both viewers. The east avatar's appearance and `STAND`
-//! go to its own viewer only. Ferroan sends two kills of the east local id
-//! (the hide, then the logout). C# can also send that kill to the leaving
-//! viewer (TB87), so its count may be higher. The bodies match with the
-//! local ids zeroed. A kill of the west avatar fails the Ferroan side.
+//! hidden avatar is the east account. Each avatar has two full updates at
+//! the login (its own viewer, and the other one: the hide sends the full
+//! update and then the kill). The west avatar then walks the border: the
+//! walk-in shows the east avatar to the west viewer (`SendViewTo`), adding
+//! a third full, appearance and `STAND` 1 for the east avatar, and the
+//! walk-out kills the east avatar for the west viewer. The west avatar's
+//! login appearance and `STAND` sequence 1 go to both viewers; the walk
+//! adds movement packs to its animation count on both sides, and their
+//! number follows each side's frame timing, so only the login pair is
+//! compared byte for byte. Ferroan sends three kills of the east local id
+//! (the hide, the walk-out and the logout). C# can also send that kill to
+//! the leaving viewer (TB87), so its count may be higher. The bodies match
+//! with the local ids zeroed. A kill of the west avatar fails the Ferroan
+//! side.
 
 use std::path::Path;
 
@@ -33,12 +39,35 @@ const UNIT_W: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
 const RELIABLE_ZERO: u8 = PacketFlags::RELIABLE | PacketFlags::ZEROCODED;
 const RELIABLE: u8 = PacketFlags::RELIABLE;
 
-const FULLS: usize = 2;
+/// The login fulls: each avatar's own viewer, and the other one (the hide
+/// sends the full and then the kill). The walk-in show adds a third for the
+/// east avatar.
+const WEST_FULLS: usize = 2;
+const EAST_FULLS: usize = 3;
 const WEST_APPEARANCES: usize = 2;
-const EAST_APPEARANCES: usize = 1;
-const WEST_ANIMATIONS: usize = 2;
-const EAST_ANIMATIONS: usize = 1;
-const FERROAN_KILLS: usize = 2;
+const EAST_APPEARANCES: usize = 2;
+/// The login animation packs: the west avatar's `STAND` 1 goes to both
+/// viewers, the east avatar's to its own viewer only. The walk adds
+/// movement packs to the west avatar's count.
+const WEST_LOGIN_ANIMATIONS: usize = 2;
+const EAST_ANIMATIONS: usize = 2;
+const FERROAN_KILLS: usize = 3;
+/// `STAND` and `WALK`: holding AT_POS or AT_NEG on the ground is the Walk
+/// movement state (`DetermineMovementAnimation`), and the stop pack returns
+/// to Stand. The walk packs are the only animation traffic the border walk
+/// adds; their count follows each side's frame timing within the bound below.
+const STAND: Uuid = Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f);
+const WALK: Uuid = Uuid::from_u128(0x6ed24bd8_91aa_4b12_ccc7_c97c857ab4e0);
+/// The walk traffic's stated bound. The scenario's movement states are fixed
+/// — `WALK` on the outbound start, `STAND` on the final stop, the return leg
+/// keeping the Walk state — and each pack reaches both open viewer circuits,
+/// so the observed traffic is the `WALK` 2 and `STAND` 3 pairs: four walk
+/// lists per side in the fixture and every parcel-hide run. The bound allows
+/// one more state pair (a `STAND` then `WALK` from a movement hitch under
+/// load); an unbounded flood, a per-frame resend or a wrong count fails the
+/// run, and the sequences must run 1..=n with no gaps
+/// ([`contiguous_animation_sequences`]).
+const WALK_LISTS_MAX: usize = 8;
 
 struct Seen {
     flags: u8,
@@ -323,6 +352,67 @@ fn require_header(label: &str, seen: &[Seen], flags: u8) -> Result<(), String> {
     Ok(())
 }
 
+/// The west avatar's packs past the login pair: movement animations only,
+/// and at least one `WALK` pack, so a run that never moved its avatar
+/// fails. Their number and sequences follow each side's frame timing.
+fn movement_traffic(side: &str, lists: &[Vec<(Uuid, i32)>]) -> Result<(), String> {
+    if lists.is_empty() {
+        return Err(format!(
+            "{side} walked the border without a movement animation pack"
+        ));
+    }
+    if lists.len() > WALK_LISTS_MAX {
+        return Err(format!(
+            "{side}'s walk traffic has {} animation lists, past the stated bound of {WALK_LISTS_MAX}",
+            lists.len()
+        ));
+    }
+    if !lists.iter().flatten().any(|(id, _)| *id == WALK) {
+        return Err(format!(
+            "{side} has no WALK animation pack in the walk traffic {lists:?}"
+        ));
+    }
+    if lists.iter().any(|list| {
+        list.is_empty()
+            || list
+                .iter()
+                .any(|(id, sequence)| (*id != STAND && *id != WALK) || *sequence < 1)
+    }) {
+        return Err(format!(
+            "{side}'s walk animation is not STAND or WALK: {lists:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// The west avatar's animation sequences run 1..=n with no gaps. The
+/// normalization maps each side's smallest non-1 sequence to 2 and every new
+/// movement state increments it, so a gap means dropped or duplicated packs
+/// rather than timing.
+fn contiguous_animation_sequences(side: &str, lists: &[Vec<(Uuid, i32)>]) -> Result<(), String> {
+    let mut sequences: Vec<i32> = lists
+        .iter()
+        .flatten()
+        .map(|(_, sequence)| *sequence)
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    for (position, sequence) in sequences.iter().enumerate() {
+        let Ok(want) = i32::try_from(position + 1) else {
+            return Err(format!(
+                "{side}'s west animation sequences {sequences:?} are too long to check"
+            ));
+        };
+        if *sequence != want {
+            return Err(format!(
+                "{side}'s west animation sequences {sequences:?} have gaps; they must run 1..={} with no gaps",
+                sequences.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Ferroan's packets for the two harness avatars against the C# capture.
 pub(super) fn compare(directory: &Path) -> Result<String, String> {
     let live = super::login_capture::records(&directory.join("capture-udp.cap"))?;
@@ -410,19 +500,9 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
         &redacted.east.appearances,
         &csharp.east.appearances,
     )?;
-    same_bodies(
-        "west AvatarAnimation",
-        &redacted.west.animations,
-        &csharp.west.animations,
-    )?;
-    same_bodies(
-        "east AvatarAnimation",
-        &redacted.east.animations,
-        &csharp.east.animations,
-    )?;
-    if redacted.west.fulls.len() != FULLS || redacted.east.fulls.len() != FULLS {
+    if redacted.west.fulls.len() != WEST_FULLS || redacted.east.fulls.len() != EAST_FULLS {
         return Err(format!(
-            "full updates are west {} and east {}, not {FULLS} each",
+            "full updates are west {} and east {}, not {WEST_FULLS} and {EAST_FULLS}",
             redacted.west.fulls.len(),
             redacted.east.fulls.len()
         ));
@@ -436,24 +516,60 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
             redacted.east.appearances.len()
         ));
     }
-    if redacted.west.animations.len() != WEST_ANIMATIONS
-        || redacted.east.animations.len() != EAST_ANIMATIONS
-    {
+    // The east avatar's animations: the login STAND and the walk-in show's
+    // STAND, byte for byte.
+    if redacted.east.animations.len() != EAST_ANIMATIONS {
         return Err(format!(
-            "AvatarAnimation counts are west {} and east {}, not {WEST_ANIMATIONS} and {EAST_ANIMATIONS}",
-            redacted.west.animations.len(),
+            "east AvatarAnimation count is {}, not {EAST_ANIMATIONS}",
             redacted.east.animations.len()
         ));
     }
-    let stand = vec![(Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f), 1)];
-    if redacted.west.lists.iter().any(|list| list != &stand)
-        || redacted.east.lists.iter().any(|list| list != &stand)
+    same_bodies(
+        "east AvatarAnimation",
+        &redacted.east.animations,
+        &csharp.east.animations,
+    )?;
+    let stand = vec![(STAND, 1)];
+    if redacted.east.lists.iter().any(|list| list != &stand)
+        || csharp.east.lists.iter().any(|list| list != &stand)
     {
         return Err(format!(
-            "an AvatarAnimation is not STAND 1 (west {:?}, east {:?})",
-            redacted.west.lists, redacted.east.lists
+            "an east AvatarAnimation is not STAND 1 (Ferroan {:?}, C# {:?})",
+            redacted.east.lists, csharp.east.lists
         ));
     }
+    // The west avatar's animations: the login pair byte for byte, then the
+    // walk's movement packs, whose number each side's frame timing sets.
+    if redacted.west.animations.len() < WEST_LOGIN_ANIMATIONS
+        || csharp.west.animations.len() < WEST_LOGIN_ANIMATIONS
+    {
+        return Err(format!(
+            "west AvatarAnimation counts are {} and {}, below the {WEST_LOGIN_ANIMATIONS} login packs",
+            redacted.west.animations.len(),
+            csharp.west.animations.len()
+        ));
+    }
+    same_bodies(
+        "west login AvatarAnimation",
+        &redacted.west.animations[..WEST_LOGIN_ANIMATIONS],
+        &csharp.west.animations[..WEST_LOGIN_ANIMATIONS],
+    )?;
+    if redacted.west.lists[..WEST_LOGIN_ANIMATIONS]
+        .iter()
+        .any(|list| list != &stand)
+    {
+        return Err(format!(
+            "the west login AvatarAnimation is not STAND 1 ({:?})",
+            &redacted.west.lists[..WEST_LOGIN_ANIMATIONS]
+        ));
+    }
+    movement_traffic("Ferroan", &redacted.west.lists[WEST_LOGIN_ANIMATIONS..])?;
+    movement_traffic(
+        "the C# capture",
+        &csharp.west.lists[WEST_LOGIN_ANIMATIONS..],
+    )?;
+    contiguous_animation_sequences("Ferroan", &redacted.west.lists)?;
+    contiguous_animation_sequences("the C# capture", &csharp.west.lists)?;
     if redacted.east_kills.len() != FERROAN_KILLS {
         return Err(format!(
             "Ferroan sent {} KillObject(s) for the east avatar, not {FERROAN_KILLS}",
@@ -485,8 +601,10 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
             redacted.west_kills
         ));
     }
+    let ferroan_walk = redacted.west.lists.len() - WEST_LOGIN_ANIMATIONS;
+    let csharp_walk = csharp.west.lists.len() - WEST_LOGIN_ANIMATIONS;
     Ok(format!(
-        "parcel-hide bytes: {FULLS} full ObjectUpdate for each avatar, {WEST_APPEARANCES} AvatarAppearance and {WEST_ANIMATIONS} AvatarAnimation (STAND 1) for the west avatar, {EAST_APPEARANCES} and {EAST_ANIMATIONS} for the east avatar, and {FERROAN_KILLS} KillObject for the east avatar match the C# capture with local ids, Z, the collision plane and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture)",
+        "parcel-hide bytes: {WEST_FULLS} full ObjectUpdate for the west avatar and {EAST_FULLS} for the east (the login pair and the walk-in show), {WEST_APPEARANCES} AvatarAppearance and {WEST_LOGIN_ANIMATIONS} login AvatarAnimation (STAND 1) plus the walk's movement packs for the west avatar ({ferroan_walk} lists this run, the C# capture {csharp_walk}, inside the stated bound of {WALK_LISTS_MAX} with contiguous sequences), {EAST_APPEARANCES} AvatarAppearance and {EAST_ANIMATIONS} AvatarAnimation (STAND 1) for the east, and {FERROAN_KILLS} KillObject for the east avatar (the login hide, the walk-out and the logout) match the C# capture with local ids, Z, the collision plane and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture), and the walk packs' number follows each side's frame timing within that bound",
         csharp.east_kills.len()
     ))
 }
@@ -495,10 +613,11 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    /// The committed C# run: both viewers get each full update, the west
-    /// avatar is shown, and the east avatar is hidden.
+    /// The committed C# run: both viewers get each login full update, the
+    /// west avatar is shown, the east avatar is hidden, and the border walk
+    /// shows the east avatar to the west viewer and kills it on the way out.
     #[test]
-    fn the_csharp_capture_hides_the_east_avatar() {
+    fn the_csharp_capture_hides_the_east_avatar_and_walks_the_border() {
         let records = super::super::login_capture::records(
             &crate::repo_root().join("fixtures/parcel-hide/parcel-hide.cap"),
         )
@@ -509,17 +628,16 @@ mod tests {
         let found = tally(&records, west_id, east_id).unwrap();
         assert_eq!(
             (found.west.fulls.len(), found.east.fulls.len()),
-            (FULLS, FULLS)
+            (WEST_FULLS, EAST_FULLS)
         );
         assert_eq!(
             (found.west.appearances.len(), found.east.appearances.len()),
             (WEST_APPEARANCES, EAST_APPEARANCES)
         );
-        assert_eq!(
-            (found.west.animations.len(), found.east.animations.len()),
-            (WEST_ANIMATIONS, EAST_ANIMATIONS)
-        );
+        assert_eq!(found.east.animations.len(), EAST_ANIMATIONS);
+        assert!(found.west.animations.len() >= WEST_LOGIN_ANIMATIONS);
         assert!(found.east_kills.len() >= FERROAN_KILLS);
+        assert_eq!(found.west_kills, 0);
         for seen in found
             .west
             .fulls
@@ -537,9 +655,15 @@ mod tests {
             assert_eq!(seen.flags & 0xc0, RELIABLE);
             assert_eq!(seen.message_body, found.east_kills[0].message_body);
         }
-        let stand = [(Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f), 1)];
-        assert!(found.west.lists.iter().all(|list| list.as_slice() == stand));
-        assert!(found.east.lists.iter().all(|list| list.as_slice() == stand));
+        let stand = vec![(STAND, 1)];
+        assert!(found.east.lists.iter().all(|list| list == &stand));
+        assert!(
+            found.west.lists[..WEST_LOGIN_ANIMATIONS]
+                .iter()
+                .all(|list| list == &stand)
+        );
+        movement_traffic("the C# capture", &found.west.lists[WEST_LOGIN_ANIMATIONS..]).unwrap();
+        contiguous_animation_sequences("the C# capture", &found.west.lists).unwrap();
     }
 
     /// A late heartbeat moves the Jolt ratio off 1. The masked body is the
@@ -565,5 +689,58 @@ mod tests {
         assert_eq!(masked_full(&update(0xfff0, 1)).unwrap(), full);
         assert_eq!(masked_full(&update(0, 1)).unwrap(), full);
         assert_ne!(masked_full(&update(0xfff0, 2)).unwrap(), full);
+    }
+
+    /// The observed walk traffic passes the bound and the contiguity: the
+    /// `WALK` 2 and `STAND` 3 pairs over the login `STAND` 1 pair, and a
+    /// capture cut at the walk pair still passes.
+    #[test]
+    fn the_observed_walk_traffic_passes_the_bound_and_contiguity() {
+        let walk = vec![
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 3)],
+            vec![(STAND, 3)],
+        ];
+        movement_traffic("Ferroan", &walk).unwrap();
+        let mut all = vec![vec![(STAND, 1)], vec![(STAND, 1)]];
+        all.extend(walk.iter().cloned());
+        contiguous_animation_sequences("Ferroan", &all).unwrap();
+        movement_traffic("the C# capture", &walk[..2]).unwrap();
+        contiguous_animation_sequences("the C# capture", &all[..4]).unwrap();
+    }
+
+    /// An unbounded flood, a per-frame resend or a count past the one extra
+    /// state pair fails the bound.
+    #[test]
+    fn a_flood_of_walk_packs_fails_the_bound() {
+        let flood: Vec<Vec<(Uuid, i32)>> = (0..=WALK_LISTS_MAX).map(|_| vec![(WALK, 2)]).collect();
+        let error = movement_traffic("Ferroan", &flood).unwrap_err();
+        assert!(
+            error.contains(&format!("past the stated bound of {WALK_LISTS_MAX}")),
+            "{error}"
+        );
+    }
+
+    /// A skipped sequence fails the contiguity even inside the count bound.
+    #[test]
+    fn skipped_sequences_fail_contiguity() {
+        let gapped = vec![
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 4)],
+            vec![(STAND, 4)],
+        ];
+        movement_traffic("Ferroan", &gapped).unwrap();
+        let all = vec![
+            vec![(STAND, 1)],
+            vec![(STAND, 1)],
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 4)],
+            vec![(STAND, 4)],
+        ];
+        let error = contiguous_animation_sequences("Ferroan", &all).unwrap_err();
+        assert!(error.contains("have gaps"), "{error}");
     }
 }

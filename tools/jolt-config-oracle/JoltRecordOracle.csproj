@@ -39,9 +39,13 @@
     <Compile Remove="VehicleParamsOracle.cs" />
     <Compile Remove="VehicleStepOracle.cs" />
     <Compile Remove="ConsoleOracle.cs" />
+    <Compile Remove="SensorOracle.cs" />
     <Compile Remove="PhysicsEnabledOracle.cs" />
     <Compile Remove="CookSelectOracle.cs" />
     <Compile Remove="CameraOracle.cs" />
+    <!-- The file oracle recorder. It reads RecordingBackend, CapturingConsole
+         and PhysicsEnabledOracle, and all three are removed from this project. -->
+    <Compile Remove="AvatarStatusOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

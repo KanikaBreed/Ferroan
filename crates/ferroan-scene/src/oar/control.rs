@@ -387,7 +387,10 @@ impl Scenes {
     }
 }
 
-fn ascii_bytes(data: &[u8]) -> Vec<u8> {
+/// `Encoding.ASCII.GetString`: every byte at or above 0x80 becomes `?`.
+/// The settings member parser reads its bytes through the same decode
+/// (`RegionSettingsSerializer.Deserialize` applies it to the member body).
+pub(super) fn ascii_bytes(data: &[u8]) -> Vec<u8> {
     data.iter()
         .map(|byte| if *byte >= 128 { b'?' } else { *byte })
         .collect()

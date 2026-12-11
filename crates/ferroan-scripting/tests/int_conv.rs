@@ -221,36 +221,17 @@ fn kill_recording() -> KillRecording {
 }
 
 /// Every case, replayed on the Ferroan engine: the default-script run says
-/// the recorded text byte for byte. The recording is the pin's, and the
-/// digest covers the whole recording set, so the comparison is against
-/// Phlox's own answers, not a Ferroan round trip.
+/// the recorded text byte for byte. The recording is the pin's, and its own
+/// digest (`int.sha256`, written by the oracle beside it) covers it, so the
+/// comparison is against Phlox's own answers, not a Ferroan round trip.
 #[test]
 fn the_int_cases_match_the_phlox_recording() {
-    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
-    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-    let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-    let json = include_str!("../../../fixtures/script-oracle/json.txt");
-    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/int.sha256");
     assert_eq!(
-        sha256_hex(
-            format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
-            )
-            .as_bytes(),
-        ),
+        sha256_hex(text.as_bytes()),
         digest.trim(),
-        "the digest does not cover the recordings"
+        "the digest does not cover the recording"
     );
 
     let recording = int_recording();
@@ -425,8 +406,17 @@ fn a_region_start_sees_the_phlox_int_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The ran-event trace (P4.6) rides the sink beside the says: this test
+    // carries the says, and the start's completed events are the trace.
+    // Only the trace is tolerated — a stray note in the window is a failure,
+    // as thread.rs's assert_quiet and region_trace.rs's says_then_settle
+    // make it; the old `if let` swallowed a note that was not the trace.
+    loop {
+        match rx.recv_timeout(SETTLE) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
     }
     assert!(
         worker.region_state(item).unwrap().is_some(),

@@ -47,6 +47,37 @@ sealed class RecordingBackend : IPhysicsBackend
     internal int CameraCasts;
     internal readonly List<RayHit[]> CameraScripts = new();
     internal readonly List<uint> CameraFilters = new();
+    // Off unless the sensor query is recording OverlapSphere and
+    // TryGetBodyState (JoltScene.cs 963-994). The scripted hits are the
+    // backend's answer: each query consumes the next script and fills the
+    // caller's span as CollectUniqueBodies does (unique, at most the span),
+    // and the stored states answer the identity loop. SensorLog keeps the
+    // query and resolve calls in the order the handler made them, as the
+    // replay compares them. A query stays unexpected when this is clear.
+    internal bool RecordSensor;
+    internal readonly List<SensorHit[]> SensorScripts = new();
+    internal int SensorQueries;
+    internal readonly Dictionary<uint, uint> SensorStates = new();
+    internal readonly List<string> SensorLog = new();
+
+    // Off unless the avatar-status diagnostic is recording the per-avatar
+    // terrain cast (JoltScene.cs 826). Each avatar the handler casts for
+    // consumes the next script: a hit answers its point, a null entry answers
+    // a miss and leaves the handler's terrainZ NaN. AvatarGroundLog keeps the
+    // cast and its answer in the order the handler made them, as the replay
+    // compares them. A cast stays unexpected when this is clear.
+    internal bool RecordAvatarGround;
+    internal readonly List<RayHit?> AvatarGroundScripts = new();
+    internal readonly List<string> AvatarGroundLog = new();
+    internal int AvatarGroundCasts;
+
+    // Off unless the avatar-status diagnostic builds one character per
+    // reported avatar: `_avatars` is keyed by the handle CreateCharacter
+    // answers (JoltScene.cs 1097-1098), so a backend answering the same handle
+    // every time would collapse the avatars into one entry. The character
+    // compile leaves this clear and keeps its one-character rule.
+    internal bool RecordManyCharacters;
+    uint _nextCharacter = 1;
 
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
@@ -94,6 +125,7 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly record struct GravityWrite(uint Body, float Factor);
     internal readonly record struct Movement(Vector3 Velocity, bool Jump, bool Flying);
     internal readonly record struct ShapeCall(float HalfHeight, float Radius);
+    internal readonly record struct SensorHit(uint Handle, uint? UserData);
 
     public string Name => "recording";
     public string Version => "0";
@@ -101,12 +133,17 @@ sealed class RecordingBackend : IPhysicsBackend
 
     public CharacterId CreateCharacter(in CharacterDesc desc)
     {
-        if (CreatedOnce)
+        if (CreatedOnce && !RecordManyCharacters)
             throw new InvalidOperationException("the character compile created a second character");
         CreatedOnce = true;
         Created = desc;
         MarkerUserData = desc.UserData;
-        return new CharacterId(1);
+        // The avatar-status recording builds one character per reported avatar
+        // and keys `_avatars` by the handle this answers (JoltScene.cs
+        // 1097-1098), so it asks for a distinct handle each time. Every other
+        // capture leaves RecordManyCharacters clear and keeps the one-character
+        // rule and the handle 1 it was written against.
+        return new CharacterId(RecordManyCharacters ? _nextCharacter++ : 1);
     }
 
     public void SetCharacterMovement(CharacterId character, Vector3 desiredVelocity, bool jump, bool flying)
@@ -505,6 +542,18 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool TryGetBodyState(BodyId body, out BodyState state)
     {
         state = default;
+        if (RecordSensor)
+        {
+            if (SensorStates.TryGetValue(body.Value, out uint userData))
+            {
+                state.UserData = userData;
+                SensorLog.Add("resolve " + body.Value.ToString(CultureInfo.InvariantCulture)
+                    + " -> " + userData.ToString("X8", CultureInfo.InvariantCulture));
+                return true;
+            }
+            SensorLog.Add("resolve " + body.Value.ToString(CultureInfo.InvariantCulture) + " -> gone");
+            return false;
+        }
         if (RecordCrossing)
             return false;
         return Unexpected<bool>();
@@ -557,7 +606,30 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
     {
         hit = default;
-        return Unexpected<bool>();
+        if (!RecordAvatarGround)
+            return Unexpected<bool>();
+        // The avatar-status diagnostic casts one ray per avatar it is not NaN
+        // about (JoltScene.cs 825-827), so the log counts the casts and the
+        // script answers them in order. A cast past the last script is a miss,
+        // which is what an unscripted ray answers: the handler leaves its
+        // terrainZ NaN rather than throwing, and the recording says so.
+        int index = AvatarGroundCasts++;
+        AvatarGroundLog.Add("cast " + index.ToString(CultureInfo.InvariantCulture)
+            + " filter " + ((uint)filter).ToString(CultureInfo.InvariantCulture)
+            + " origin " + SensorHex(origin.X) + " " + SensorHex(origin.Y) + " " + SensorHex(origin.Z)
+            + " direction " + SensorHex(direction.X) + " " + SensorHex(direction.Y) + " " + SensorHex(direction.Z)
+            + " max " + SensorHex(maxDistance));
+        if (index >= AvatarGroundScripts.Count || AvatarGroundScripts[index] is not RayHit answer)
+        {
+            AvatarGroundLog.Add("answer miss");
+            return false;
+        }
+        hit = answer;
+        AvatarGroundLog.Add("answer hit point " + SensorHex(answer.Point.X) + " " + SensorHex(answer.Point.Y)
+            + " " + SensorHex(answer.Point.Z) + " body " + answer.Body.Value.ToString(CultureInfo.InvariantCulture)
+            + " userdata " + answer.UserData.ToString(CultureInfo.InvariantCulture)
+            + " distance " + SensorHex(answer.Distance));
+        return true;
     }
     public int RayCastAll(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, Span<RayHit> hits)
     {
@@ -607,8 +679,39 @@ sealed class RecordingBackend : IPhysicsBackend
             return 0;
         return Unexpected<long>();
     }
+    static string SensorHex(float value) =>
+        BitConverter.ToInt32(BitConverter.GetBytes(value), 0).ToString("X8", CultureInfo.InvariantCulture);
+
     public int OverlapSphere(Vector3 center, float radius, QueryFilter filter, Span<BodyId> results)
     {
+        if (RecordSensor)
+        {
+            // CollectUniqueBodies (JoltPhysicsBackend.cs 4894-4910): the
+            // script stands in for the collide results, the span for the
+            // caller's window, unique handles in order, at most the span.
+            SensorLog.Add("overlap " + SensorHex(center.X) + " " + SensorHex(center.Y) + " "
+                + SensorHex(center.Z) + " " + SensorHex(radius) + " "
+                + ((uint)filter).ToString(CultureInfo.InvariantCulture) + " "
+                + results.Length.ToString(CultureInfo.InvariantCulture));
+            SensorHit[] script = SensorQueries < SensorScripts.Count
+                ? SensorScripts[SensorQueries]
+                : Array.Empty<SensorHit>();
+            SensorQueries++;
+            int n = 0;
+            foreach (SensorHit hit in script)
+            {
+                if (n >= results.Length)
+                    break;
+                if (hit.UserData.HasValue)
+                    SensorStates[hit.Handle] = hit.UserData.Value;
+                bool dup = false;
+                for (int j = 0; j < n; j++)
+                    if (results[j].Value == hit.Handle) { dup = true; break; }
+                if (!dup)
+                    results[n++] = new BodyId(hit.Handle);
+            }
+            return n;
+        }
         return Unexpected<int>();
     }
     public int OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion orientation, QueryFilter filter, Span<BodyId> results)

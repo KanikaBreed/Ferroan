@@ -11,11 +11,11 @@
 //! Packets the scenarios send, and the positions the region sends back.
 
 use ferroan_protocol::msgs::{
-    AgentMovementComplete, AgentUpdate, ChatFromSimulator, ChatFromViewer, DeRezObject,
-    ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd, ObjectDescription,
-    ObjectDeselect, ObjectName, ObjectProperties, ObjectPropertiesFamily, ObjectSelect,
-    ObjectUpdate, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish, TeleportLocal,
-    TeleportLocationRequest,
+    AgentMovementComplete, AgentUpdate, AlertMessage, ChatFromSimulator, ChatFromViewer,
+    DeRezObject, ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd,
+    ObjectDescription, ObjectDeselect, ObjectName, ObjectProperties, ObjectPropertiesFamily,
+    ObjectSelect, ObjectUpdate, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish,
+    TeleportLocal, TeleportLocationRequest,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
 use glam::{Quat, Vec3};
@@ -25,6 +25,8 @@ use crate::session::Agent;
 
 /// Walk forward, from libopenmetaverse `AgentManager.ControlFlags`.
 pub const CONTROL_AT_POS: u32 = 1;
+/// Walk back, the same source's `AGENT_CONTROL_AT_NEG`.
+pub const CONTROL_AT_NEG: u32 = 2;
 /// Say, as opposed to whisper (0) or shout (2).
 pub const CHAT_SAY: u8 = 1;
 /// A boxed prim.
@@ -53,6 +55,8 @@ pub const UPDATE_GROUP_ROTATION: u8 = 0x0A;
 pub const UPDATE_GROUP_SCALE: u8 = 0x1C;
 /// `DeRezAction.Delete`. The region does not handle `ObjectDelete`.
 const DEREZ_DELETE: u8 = 6;
+/// `DeRezAction.TakeCopy`.
+const DEREZ_TAKE_COPY: u8 = 1;
 const CHAT_BYTES: usize = 1023;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,6 +216,24 @@ pub fn delete_object(agent: Agent, local_id: u32) -> DeRezObject {
             object_local_id: local_id,
         });
     message
+}
+
+/// `DeRezObject` with `TakeCopy` and a zero destination folder, so the
+/// region picks the Objects folder.
+pub fn take_copy(agent: Agent, local_id: u32) -> DeRezObject {
+    let mut message = delete_object(agent, local_id);
+    message.agent_block.destination = DEREZ_TAKE_COPY;
+    message.agent_block.transaction_id = Uuid::new_v4();
+    message
+}
+
+/// The body of an `AlertMessage`.
+pub fn alert_text(packet: &IncomingPacket) -> Option<String> {
+    if packet.id != AlertMessage::ID {
+        return None;
+    }
+    let decoded = packet.decode::<AlertMessage>().ok()?;
+    Some(field_str(&decoded.alert_data.message))
 }
 
 pub fn teleport_to(agent: Agent, region_handle: u64, position: Vec3) -> TeleportLocationRequest {

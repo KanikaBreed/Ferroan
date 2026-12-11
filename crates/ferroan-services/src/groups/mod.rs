@@ -30,21 +30,21 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 store on SQLite: the port of `SQLiteGroupsData`, the
-//! `IGroupsData` plugin a SQLite standalone runs with the local connector.
-//! No service rules and no HTTP live here yet; the store, the pinned oracle
-//! and the two-way cross-read are this row (P1.10a, Q33a).
-//!
-//! `mysql` is the port of `MySQLGroupsData` over `os_groups_Store` version 5
-//! (P1.10b, Q33b); PostgreSQL is P1.10c and is not here yet. Each store is
-//! its own type over the same `model` rows, because the plugins read the same
-//! eight tables with different statements and different readers;
-//! `docs/found/Q33b.md` records where the two differ.
+//! The Groups V2 stores: the port of `SQLiteGroupsData` (`store.rs`, Q33a),
+//! of `MySQLGroupsData` (`mysql.rs`, Q33b) and of `PGSQLGroupsData`
+//! (`postgres.rs`, Q33c), the `IGroupsData` plugins a standalone runs with the
+//! local connector on each engine. No service rules and no HTTP live here yet;
+//! the stores, the pinned oracle and the two-way cross-reads are these rows
+//! (P1.10a, P1.10b, P1.10c). Each store is its own type over the same `model`
+//! rows, because the plugins read the same eight tables with different
+//! statements and different readers; `docs/found/Q33b.md` records where the
+//! MySQL and SQLite stores differ.
 
 mod model;
 mod mysql;
 #[cfg(test)]
 mod mysql_tests;
+mod postgres;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -52,7 +52,8 @@ mod tests;
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
-    omv_uuid, search_pattern,
+    omv_uuid, omv_uuid_parsed, search_pattern,
 };
 pub use mysql::{LIKE_ESCAPE, MysqlGroupsStore, prefix_pattern};
-pub use store::{GroupsStore, StoreError};
+pub use postgres::PgGroupsStore;
+pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};

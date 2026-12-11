@@ -94,6 +94,7 @@ use crate::object_properties::{
 use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::stored_scene::{CullGroup, CullMember, StoredScene};
+use crate::wind::WindPacket;
 
 /// One entry from the viewer's mixed Task queue, resolved at dequeue.
 /// The part and its update are owned snapshots, so the entity queue lock is
@@ -511,6 +512,11 @@ pub struct ViewerFeed {
     needs_full: Mutex<NeedsFull>,
     /// `Scene.TimeDilation` bits. The circuit reads this when it writes packets.
     time_dilation: Arc<AtomicU32>,
+    /// The wind `LayerData` the frame produced for this viewer. Wind is a
+    /// state broadcast: a new packet replaces one still waiting, as a waiting
+    /// minimap update is replaced (`AvatarPackets::push`). The circuit takes
+    /// the newest onto its wind slot.
+    wind: Mutex<Option<WindPacket>>,
 }
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
@@ -617,6 +623,7 @@ impl ViewerFeed {
             pass_cull: Mutex::new(PassCull::default()),
             needs_full: Mutex::new(NeedsFull::default()),
             time_dilation,
+            wind: Mutex::new(None),
         }
     }
 
@@ -906,6 +913,26 @@ impl ViewerFeed {
     /// Take that request. A later call is false until the frame asks again.
     pub fn take_land_pass(&self) -> bool {
         self.land_pass.swap(false, Ordering::AcqRel)
+    }
+
+    /// `WindModule.WindUpdate`'s send to this viewer: the frame's wind
+    /// `LayerData`. The slot holds the newest; a packet still waiting is
+    /// replaced, and the circuit is woken to take it.
+    pub fn push_wind(&self, packet: WindPacket) {
+        *self
+            .wind
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(packet);
+        self.wake.notify_one();
+    }
+
+    /// Take the waiting wind packet, if any. A later call is `None` until the
+    /// frame produces another.
+    pub fn take_wind(&self) -> Option<WindPacket> {
+        self.wind
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
@@ -1916,6 +1943,32 @@ mod tests {
         feed.offer_terse(1, 3);
         board.remove(3);
         assert!(feed.take_terse(0).is_empty());
+    }
+
+    /// The wind slot holds the newest packet: wind is a state broadcast, and
+    /// a packet still waiting is replaced, as a waiting minimap update is.
+    #[test]
+    fn the_wind_slot_holds_the_newest_packet() {
+        use crate::wind::WindPacket;
+
+        let feed = ViewerFeed::new(AvatarBoard::default());
+        assert!(feed.take_wind().is_none());
+        feed.push_wind(WindPacket {
+            kind: 0x37,
+            data: vec![1, 2, 3],
+        });
+        feed.push_wind(WindPacket {
+            kind: 0x37,
+            data: vec![4, 5],
+        });
+        assert_eq!(
+            feed.take_wind(),
+            Some(WindPacket {
+                kind: 0x37,
+                data: vec![4, 5],
+            })
+        );
+        assert!(feed.take_wind().is_none());
     }
 
     /// `ProcessEntityUpdates` 5075–5087. The delayed kill records the root. A root

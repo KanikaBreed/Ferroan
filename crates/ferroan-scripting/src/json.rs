@@ -41,8 +41,9 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The three JSON getters of P4.F2.6: [`json_get_value`], [`json_value_type`]
-//! and [`json_2_list`].
+//! The JSON functions of P4.F2.6 and P4.F2.7: the three getters
+//! [`json_get_value`], [`json_value_type`] and [`json_2_list`], and the two
+//! setters [`json_set_value`] and [`list_2_json`].
 //!
 //! The getters read the text the way `System.Text.Json` does at the pin. A
 //! leading byte-order mark is stripped (`StripBom`, 17839); empty or
@@ -56,6 +57,35 @@
 //! one-item list of the stripped source (18210–18229). An integer literal
 //! that fits in int32 stays an int; `"1.0"` and `"1e2"` fail `TryGetInt32`
 //! and are floats (`GetSingle`, 18236–18237).
+//!
+//! The setters keep the document the way the pin does: `llJsonSetValue`
+//! (17885–17905) parses it, keeps a mutable tree of it (`JsonElementToNode`,
+//! 17937–17954 — a number or a string keeps its exact source text, so an
+//! untouched member round-trips byte for byte), applies the specifier path
+//! (`JsonSetAtPath`, 18018–18097) and writes the tree back
+//! (`JsonNodeSerialize`, 17956–17984) with member order kept — the row's
+//! named behavior. A repeated key is set at the *first* match: the pin's
+//! `TryGet` and `Set` scan forward (17914–17926), unlike the getter's
+//! last-match read. An integer specifier past the end of an array appends when
+//! the index equals the length, `JSON_APPEND` (−1) always appends,
+//! `JSON_DELETE` as the value removes the member or element, and a child whose
+//! shape does not match the next specifier is replaced by the built subtree.
+//! An empty specifier list is [`JSON_INVALID`] before anything else — the
+//! row's other named behavior (17886–17889). A failed parse, a failed set, or
+//! text the boundary cannot transcode is [`JSON_INVALID`]: the setters never
+//! stop a script, where the pin's bare catch (17904, 18166) answers the
+//! runtime's exceptions the same way.
+//!
+//! `llList2Json` (18133–18167) builds JSON text from LSL values without
+//! parsing the result: `JSON_ARRAY` writes every element, `JSON_OBJECT`
+//! requires strided key, value pairs with string keys, and anything else is
+//! [`JSON_INVALID`]. A float writes its invariant `ToString()` text with the
+//! quoted names for NaN and the infinities (JSON has no NaN or infinity — the
+//! pin follows YEngine's convention, 18176–18181); a string trims, keeps the
+//! literals and the framed JSON as they are and quotes everything else
+//! (18183–18190); a vector and a rotation write the six-fractional-digit
+//! component text Phlox's `Fixed` renders through the element-to-string cast
+//! (18192, `Encoding.cs` 129–160).
 //!
 //! The parser below is new Ferroan code. It follows `System.Text.Json` on
 //! .NET 10 (dotnet/runtime, MIT); the C# source is not copied. Its observable
@@ -81,24 +111,46 @@
 //! The pin's getters set no size limit on the text. Ferroan bounds the
 //! script-supplied document at [`JSON_BUDGET`] bytes before it parses, so the
 //! parser's allocations stay bounded; a larger document is a failed parse and
-//! reports `script.json-bytes` (FIX 5).
+//! reports `script.json-bytes` (FIX 5). The setters share the bound: their
+//! document, the framed value of [`json_value_to_node`] and the framed string
+//! of [`list_2_json`] all parse through [`parse_root`], and the boundary
+//! bounds the setter's value and its specifier keys at the same budget before
+//! it copies them — a larger value is [`JSON_INVALID`] with the same refusal.
+//! The boundary also charges the lists themselves: every element of a
+//! specifier or value list is charged its block and the text it carries
+//! against the same budget ([`JSON_ENTRY_BYTES`]), and a list past it is
+//! refused before the shim resizes or the call copies, with the same
+//! readout.
 //!
-//! The script boundary hands the getters what a script can actually build:
+//! The script boundary hands the functions what a script can actually build:
 //! an LSL string arrives as the bytes the engine holds, and a string a script
 //! built from raw UTF-16 carries the invalid UTF-8 its unpaired or paired
 //! surrogates encode to. [`transcode`] decodes those bytes back the way the
 //! runtime's transcode does before a getter sees the text, and stops the
 //! script with the runtime's exact message when a unit is unpaired (FIX 4).
+//! For the setters a [`TranscodeError`] is [`JSON_INVALID`] instead — the pin
+//! answers the runtime's `ArgumentException` from a raw document that way
+//! (17904) — and a specifier key that will not transcode is
+//! [`SetSpecifier::Other`], which fails the set where the pin would key the
+//! member with its rendering (a documented divergence, docs/found/Q361.md).
+//! A float, a vector and a rotation specifier are not script text: the
+//! boundary hands their bits or components across and the setter writes the
+//! en-US `ToString()` the pin keys the member with — `∞` and `-∞` for an
+//! infinity, `<x, y, z>` and `<x, y, z, w>` for a vector and a rotation.
 
 use std::borrow::Cow;
 use std::fmt;
 
 use ferroan_diag::{Kind, SCRIPT_JSON_BYTES, SCRIPT_JSON_DEPTH, refuse};
 
-/// The JSON special constants the getters return: U+FDD0 through U+FDD7 in
-/// the order invalid, object, array, number, string, null, true, false
-/// (LSLSystemAPI.cs 17875–17882). U+FDD8, JSON_DELETE, belongs to the setter
-/// of P4.F2.7 and is not here.
+use crate::functions::single_text;
+use crate::number::format_f32;
+
+/// The JSON special constants: U+FDD0 through U+FDD7 in the order invalid,
+/// object, array, number, string, null, true, false (LSLSystemAPI.cs
+/// 17875–17882), and the setter's delete sentinel U+FDD8 (17883). A script
+/// writes the constants as the literal characters; the engine's builtins table
+/// carries them by name (`builtins.txt` 878–887).
 pub const JSON_INVALID: &str = "\u{FDD0}";
 pub const JSON_OBJECT: &str = "\u{FDD1}";
 pub const JSON_ARRAY: &str = "\u{FDD2}";
@@ -107,6 +159,13 @@ pub const JSON_STRING: &str = "\u{FDD4}";
 pub const JSON_NULL: &str = "\u{FDD5}";
 pub const JSON_TRUE: &str = "\u{FDD6}";
 pub const JSON_FALSE: &str = "\u{FDD7}";
+/// The value that deletes: `llJsonSetValue(doc, path, JSON_DELETE)` removes
+/// the member or element the path names (17883, 18022–18024, 18062–18067).
+pub const JSON_DELETE: &str = "\u{FDD8}";
+/// The array-index specifier that appends (`SlConst.cs` 117, `builtins.txt`
+/// 878): an element at index −1 is added at the end of the array, whatever
+/// the value is (18028–18033).
+pub const JSON_APPEND: i32 = -1;
 
 /// The parse depth `System.Text.Json` allows. `JsonDocument.Parse` is called
 /// with no `MaxDepth` (17832) and the runtime default is 64 containers; a
@@ -126,6 +185,24 @@ pub const JSON_DEPTH: usize = 64;
 /// the getters and a one-item list of the source from `llJson2List` — the same
 /// shape as the depth crossing. This is a Ferroan guard, not a .NET refusal.
 pub const JSON_BUDGET: u64 = 1_048_576;
+
+/// The charge one boundary element of a specifier or value list carries
+/// against [`JSON_BUDGET`]: its 48-byte block across the shim and this crate
+/// (`FerroanJsonSpecifier`, `FerroanJsonListValue` — the sizes
+/// `the_entry_charge_mirrors_the_copies` holds), the 24-byte `Option<String>`
+/// key slot and the 24-byte specifier the call builds per element. The
+/// element's own text is charged on top, as its bytes. A list whose
+/// cumulative charge — blocks and texts alike — passes [`JSON_BUDGET`] is
+/// refused with `script.json-bytes` before the boundary copies any of it
+/// (docs/LIMITS.md): the setters answer [`JSON_INVALID`] and the getters stop
+/// the script, and the shim's marshalling runs the same arithmetic through
+/// `ferroan_json_entries_ok` before it resizes, so the refusal leaves a
+/// readout at the layer that would allocate. This is a Ferroan guard, not a
+/// .NET refusal: the pin caps no list. The engine's own memory budget
+/// refuses a script-built LSL list past a few thousand elements long before
+/// this charge (the probe numbers are in docs/found/Q361.md), so the charge
+/// bounds the boundary layer itself rather than a path a script reaches.
+pub const JSON_ENTRY_BYTES: u64 = 96;
 
 /// One element of the LSL specifier list. C# matches `seg is int` for an
 /// array index and `seg is string` for an object member (17808–17818);
@@ -636,6 +713,842 @@ fn element(value: &Value, text: &str) -> Result<Element, JsonThrow> {
     }
 }
 
+// ── The setters of P4.F2.7 ──────────────────────────────────────────────────
+
+/// One element of the LSL specifier list as [`json_set_value`] sees it. The
+/// setter's arms differ from the getter's (17921–17926, 17961–17963): on an
+/// array a non-integer specifier is tried as `int.TryParse(spec.ToString())`,
+/// so a string of digits indexes and a float whose text is digits indexes; on
+/// an object any non-string specifier becomes its `ToString()` text as the
+/// member name (18066–18069, 18108, 18120).
+///
+/// That text is the server's culture's, en-US (`Source/OpenSim.Framework/
+/// Culture.cs` 84, set by `SetCurrentCulture` and `SetDefaultCurrentCulture`,
+/// 99–107), so an infinite float reads `∞` and `-∞` and not the invariant
+/// words. A vector and a rotation read OpenMetaverse's own overrides —
+/// `<x, y, z>` (`Vector3.cs` 1466–1477) and `<x, y, z, w>` (`Quaternion.cs`
+/// 1350–1363, at
+/// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) — each
+/// component written by `float.ToString(Utils.EnUsCulture)` (`Utils.cs`
+/// 52–53), the general format and not the six-digit `Fixed` the list cast
+/// writes. A list or an error specifier has no text this port renders — the
+/// pin would key the member with its own rendering — and the set fails
+/// instead (a documented divergence, docs/found/Q361.md).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SetSpecifier<'a> {
+    /// An LSL integer: an array index, or a member name's text on an object.
+    Index(i32),
+    /// An LSL string: an object member name, or an array index when its text
+    /// is int32 (`"0"` indexes, probe C).
+    Key(&'a str),
+    /// An LSL float: its en-US `ToString()` text is tried as an index and
+    /// used as a member name (`[2.0]` indexes, `[-1.0]` appends, `[2.5]` is a
+    /// member name or a failed index, and an infinity is `∞` or `-∞`, which
+    /// no `int.TryParse` accepts, so indexing does not change with it).
+    Float(f32),
+    /// An LSL vector: a member name of `<x, y, z>` from the en-US text of its
+    /// three components, and no array index — its text starts with `<`.
+    Vector([f32; 3]),
+    /// An LSL rotation: a member name of `<x, y, z, w>` from the en-US text
+    /// of its four components, and no array index.
+    Quaternion([f32; 4]),
+    /// Any other element type: a list, an error. The pin would render it as
+    /// text; this port has no rendering for it. A key is not here: the pin's
+    /// lists hold keys as strings (16128–16129), and the boundary hands the
+    /// key's rendered text across as [`SetSpecifier::Key`].
+    Other,
+}
+
+/// One element of the LSL list [`list_2_json`] writes, as the engine's element
+/// types name it. The pin's `llList2Json` (18170–18193) switches on the
+/// element's runtime type: int, float and string have their own arms, and
+/// everything else goes through Phlox's element-to-string cast (18192,
+/// `GetLSLStringItem`, LSLList.cs 437–464). A key is a string in the pin's
+/// lists (16128–16129), so it arrives under [`ListValue::Str`] with the
+/// engine's cast text. [`ListValue::Rendered`] carries the cast text of a
+/// nested list or an error element, which the pin renders the same way for
+/// the join and differently for nesting (documented divergence,
+/// docs/found/Q361.md).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ListValue<'a> {
+    /// An LSL integer: its invariant digits (18173).
+    Int(i32),
+    /// An LSL float: its invariant `ToString()` text, or the quoted special
+    /// names (18174–18181).
+    Float(f32),
+    /// An LSL string: trimmed, literals and framed JSON kept, else quoted
+    /// (18183–18190). A key arrives under this tag: the pin's lists hold keys
+    /// as strings (16128–16129), so its `o is string` arm and its strided key
+    /// check read one as a string, and the boundary hands the engine's cast
+    /// text across.
+    Str(&'a str),
+    /// Text the engine's element-to-string cast rendered for a nested list or
+    /// an error element; written quoted, as the pin's catch-all writes its
+    /// rendering (18192). The renderings agree for the join and not for
+    /// nesting (docs/found/Q361.md).
+    Rendered(&'a str),
+    /// An LSL vector's three components, rendered `<x, y, z>` with six
+    /// fractional digits each (18192 via the cast, `Encoding.cs` 151–154).
+    Vector([f32; 3]),
+    /// An LSL rotation's four components, rendered `<x, y, z, w>` (18192 via
+    /// the cast, `Encoding.cs` 156–159).
+    Quaternion([f32; 4]),
+    /// A nil element: the pin's `null` element writes `null` (18172).
+    Null,
+}
+
+/// The mutable node tree the setter works on: the pin's `JObject`, `JArray`
+/// and `JValue` (17910–17935). An object keeps its member order; a repeated
+/// key is set at the *first* match in place ([`object_set`], 17921–17926) or
+/// removed from it ([`object_remove`], 17927–17932), while the getter's
+/// `TryGetProperty` reads the *last* match (17815) — the two rules differ and
+/// the recording tells them apart. A value node holds the exact source text
+/// `GetRawText` gives (17951), or the text a built leaf is written as.
+#[derive(Debug, PartialEq)]
+enum JNode {
+    Object { members: Vec<(String, JNode)> },
+    Array { items: Vec<JNode> },
+    Raw(String),
+}
+
+impl Drop for JNode {
+    fn drop(&mut self) {
+        // Unwind the tree with an explicit stack: the derived drop glue would
+        // recurse once per level, and a subtree built from a long specifier
+        // list is as deep as the list, bounded only by the engine's memory.
+        // Each round takes one node out, drains its children onto the stack
+        // and drops the emptied container — whose drop does not recurse. The
+        // pin has no answer here: its tree is garbage-collected, and its
+        // builder and serializer recurse far sooner (a long specifier list
+        // runs the .NET stack out, which is a process fault, not an answer).
+        let mut stack: Vec<JNode> = Vec::new();
+        stack.push(std::mem::replace(self, JNode::Raw(String::new())));
+        while let Some(mut node) = stack.pop() {
+            match &mut node {
+                JNode::Object { members } => {
+                    for (_, value) in std::mem::take(members) {
+                        stack.push(value);
+                    }
+                }
+                JNode::Array { items } => {
+                    for value in std::mem::take(items) {
+                        stack.push(value);
+                    }
+                }
+                JNode::Raw(text) => {
+                    // Free the string here; the emptied node is forgotten
+                    // below, and a custom `Drop` runs no field drops after it
+                    // returns.
+                    drop(std::mem::take(text));
+                }
+            }
+            // Every heap the node held is moved out or freed: the containers
+            // are `Vec::new()` (no buffer) and the string is empty. Forgetting
+            // the node runs no more drop glue on it — letting it drop would
+            // re-enter this unwinding for an already-empty node, once per
+            // level, and recurse forever.
+            std::mem::forget(node);
+        }
+    }
+}
+
+/// `llJsonSetValue` (17885–17905): the document with the specifier path set to
+/// the value. An empty specifier list is [`JSON_INVALID`] before anything else
+/// (17887–17889) — the row's named behavior. A BOM is stripped (17890); empty
+/// text builds the whole value from the specifiers, so an index starts an
+/// array (`["x"]`) and a key starts an object (17894–17895); text that parses
+/// becomes a tree, the path applies (17898–17900) and the tree is written back
+/// with member order kept. A failed parse, a failed set or a text the boundary
+/// cannot transcode is [`JSON_INVALID`]; the setter never throws — the pin's
+/// bare catch (17904) answers the runtime's exceptions the same way.
+pub fn json_set_value(json: &str, specifiers: &[SetSpecifier<'_>], value: Option<&str>) -> String {
+    if specifiers.is_empty() {
+        return JSON_INVALID.to_owned();
+    }
+    let stripped = strip_bom(json);
+    if stripped.is_empty() {
+        return match json_build_rest(specifiers, 0, value) {
+            Some(node) => json_node_serialize(&node),
+            None => JSON_INVALID.to_owned(),
+        };
+    }
+    let root = match parse_root(stripped) {
+        Some(root) => root,
+        None => return JSON_INVALID.to_owned(),
+    };
+    let mut tree = element_to_node(stripped, &root);
+    if !json_set_at_path(&mut tree, specifiers, 0, value) {
+        return JSON_INVALID.to_owned();
+    }
+    json_node_serialize(&tree)
+}
+
+/// `llList2Json` (18133–18167): LSL values as JSON text. `JSON_ARRAY` writes
+/// every element (18137–18146); `JSON_OBJECT` requires strided key, value
+/// pairs with string keys — an odd length or a non-string key is
+/// [`JSON_INVALID`] (18148–18163); any other type argument is
+/// [`JSON_INVALID`] (18165), as is a nil list (18135). The result is never
+/// parsed, and the setter never throws — the pin's bare catch (18166) answers
+/// the same.
+pub fn list_2_json(kind: &str, values: Option<&[ListValue<'_>]>) -> String {
+    let Some(values) = values else {
+        return JSON_INVALID.to_owned();
+    };
+    if kind == JSON_ARRAY {
+        let mut out = String::from("[");
+        for (index, value) in values.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&json_value_from_object(value));
+        }
+        out.push(']');
+        out
+    } else if kind == JSON_OBJECT {
+        if values.len() % 2 != 0 {
+            return JSON_INVALID.to_owned();
+        }
+        let mut out = String::from("{");
+        let mut index = 0;
+        while index < values.len() {
+            let ListValue::Str(key) = values[index] else {
+                return JSON_INVALID.to_owned();
+            };
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&json_quote(key));
+            out.push(':');
+            out.push_str(&json_value_from_object(&values[index + 1]));
+            index += 2;
+        }
+        out.push('}');
+        out
+    } else {
+        JSON_INVALID.to_owned()
+    }
+}
+
+/// `JsonValueFromObject` (18170–18193): one element as JSON text. A nil
+/// element writes `null`; an int its invariant digits; a float its invariant
+/// `ToString()` text with the quoted names `"NaN"`, `"Inf"` and `"-Inf"` for
+/// the specials (JSON has no NaN or infinity — the pin follows YEngine's
+/// convention, 18176–18179); a string trims, keeps the literals and the framed
+/// JSON as they are and quotes everything else (18183–18190); everything else
+/// — a vector, a rotation, a key, a nested list — the element-to-string cast
+/// rendered, quoted as it is (18192).
+fn json_value_from_object(value: &ListValue<'_>) -> String {
+    match value {
+        ListValue::Null => "null".to_owned(),
+        ListValue::Int(int) => int.to_string(),
+        ListValue::Float(float) => {
+            if float.is_nan() {
+                "\"NaN\"".to_owned()
+            } else if float.is_infinite() {
+                if *float > 0.0 {
+                    "\"Inf\"".to_owned()
+                } else {
+                    "\"-Inf\"".to_owned()
+                }
+            } else {
+                format_f32(*float)
+            }
+        }
+        ListValue::Str(text) => {
+            let trimmed = text.trim();
+            if trimmed == JSON_TRUE || trimmed == "true" {
+                "true".to_owned()
+            } else if trimmed == JSON_FALSE || trimmed == "false" {
+                "false".to_owned()
+            } else if trimmed == JSON_NULL || trimmed == "null" {
+                "null".to_owned()
+            } else if is_framed_json(trimmed) {
+                trimmed.to_owned()
+            } else {
+                json_quote(trimmed)
+            }
+        }
+        ListValue::Rendered(text) => json_quote(text),
+        // The pin's catch-all (18192) quotes the cast's rendering; the
+        // component text is the cast's, `Encoding.cs` 151-159.
+        ListValue::Vector(components) => json_quote(&format!(
+            "<{}, {}, {}>",
+            fixed_six(components[0]),
+            fixed_six(components[1]),
+            fixed_six(components[2])
+        )),
+        ListValue::Quaternion(components) => json_quote(&format!(
+            "<{}, {}, {}, {}>",
+            fixed_six(components[0]),
+            fixed_six(components[1]),
+            fixed_six(components[2]),
+            fixed_six(components[3])
+        )),
+    }
+}
+
+/// `IsFramedJson` (18196–18202): an object, an array or a quoted string that
+/// parses as JSON, which `llList2Json` keeps as it is. Fewer than two
+/// characters is never framed (18198), and the parse is [`parse_root`]'s, so
+/// the depth and byte guards apply: a framed value past them is not framed
+/// here. The pin's `TryJsonParse` fails the same way at depth 65; past the
+/// byte budget the pin has no limit, a documented Ferroan guard
+/// (docs/found/Q361.md).
+fn is_framed_json(text: &str) -> bool {
+    let mut characters = text.chars();
+    let (Some(first), Some(last)) = (characters.next(), characters.next_back()) else {
+        return false;
+    };
+    if !((first == '{' && last == '}')
+        || (first == '[' && last == ']')
+        || (first == '"' && last == '"'))
+    {
+        return false;
+    }
+    parse_root(text).is_some()
+}
+
+/// `JsonQuote` (17845–17868): a string as a JSON string — the quote, the
+/// backslash and every control character escaped, and every other character as
+/// it is (the pin's comment: `System.Text.Json`'s serializer would write
+/// non-ASCII as `\u` escapes; this writes it as itself). The escape hex is
+/// lowercase, as .NET's `"x4"` writes it.
+fn json_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if (character as u32) < 0x20 => {
+                out.push_str("\\u");
+                out.push_str(&format!("{:04x}", character as u32));
+            }
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `JsonNumber` (17870–17872): the RFC 8259 number grammar the regex
+/// enforces, culture-invariant — no NaN, Infinity, thousands separators or
+/// spaces, no leading zero, a digit after `.` and after `e`. No range check:
+/// the probe answers `1e999` true. Hand-written so the setter carries no
+/// regex engine; the probe's 23 samples (`.scratch/fprobe` category D) pin the
+/// grammar sample for sample.
+fn is_json_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    if bytes.first() == Some(&b'-') {
+        index = 1;
+    }
+    // The integer part: `0`, or a nonzero digit and any digits after it.
+    match bytes.get(index) {
+        Some(b'0') => index += 1,
+        Some(b'1'..=b'9') => {
+            index += 1;
+            while matches!(bytes.get(index), Some(b'0'..=b'9')) {
+                index += 1;
+            }
+        }
+        _ => return false,
+    }
+    // The fraction: a dot and at least one digit.
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        if !matches!(bytes.get(index), Some(b'0'..=b'9')) {
+            return false;
+        }
+        while matches!(bytes.get(index), Some(b'0'..=b'9')) {
+            index += 1;
+        }
+    }
+    // The exponent: `e` or `E`, an optional sign, and at least one digit.
+    if matches!(bytes.get(index), Some(b'e' | b'E')) {
+        index += 1;
+        if matches!(bytes.get(index), Some(b'+' | b'-')) {
+            index += 1;
+        }
+        if !matches!(bytes.get(index), Some(b'0'..=b'9')) {
+            return false;
+        }
+        while matches!(bytes.get(index), Some(b'0'..=b'9')) {
+            index += 1;
+        }
+    }
+    index == bytes.len()
+}
+
+/// `int.TryParse` with the default `NumberStyles.Integer` (17924, 17962,
+/// 18109): leading and trailing ASCII whitespace, an optional leading sign,
+/// ASCII digits only, and the value inside int32. The probe: NBSP, full-width
+/// and Arabic-Indic digits, `0x1`, `1.0`, `1e2`, `1,000`, `""` and overflow
+/// all fail; `" 1 "`, `"+1"`, `"-1"` and `"007"` parse (category C).
+fn strict_int_parse(text: &str) -> Option<i32> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && is_parse_whitespace(bytes[start]) {
+        start += 1;
+    }
+    while end > start && is_parse_whitespace(bytes[end - 1]) {
+        end -= 1;
+    }
+    let body = &text[start..end];
+    let (negative, digits) = match body.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, body.strip_prefix('+').unwrap_or(body)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut value: i64 = 0;
+    for byte in digits.bytes() {
+        value = value.checked_mul(10)?.checked_add(i64::from(byte - b'0'))?;
+    }
+    if negative {
+        value = -value;
+    }
+    i32::try_from(value).ok()
+}
+
+/// The whitespace `int.TryParse` trims: tab through carriage return and space.
+/// The probe: NBSP is not (category C).
+fn is_parse_whitespace(byte: u8) -> bool {
+    (0x09..=0x0D).contains(&byte) || byte == b' '
+}
+
+/// The array index a specifier gives (17927–17932): an int is its index, a
+/// string, a float, a vector or a rotation is its rendered text parsed as
+/// int32, and a specifier with no rendered text has no index — the set fails
+/// where the pin would have parsed its rendering (a documented divergence). A
+/// vector's and a rotation's text opens with `<`, which `int.TryParse` never
+/// accepts, so neither carries an index.
+fn spec_index(spec: &SetSpecifier<'_>) -> Option<i32> {
+    match spec {
+        SetSpecifier::Index(value) => Some(*value),
+        SetSpecifier::Key(text) => strict_int_parse(text),
+        SetSpecifier::Float(value) => strict_int_parse(&single_text(*value, true)),
+        SetSpecifier::Vector(_) | SetSpecifier::Quaternion(_) | SetSpecifier::Other => None,
+    }
+}
+
+/// The member name a specifier gives on an object (18066–18069, 18108, 18120):
+/// a string is its name, and an int, a float, a vector or a rotation is its
+/// `ToString()` text — the en-US general format for a float, and
+/// `<x, y, z>` / `<x, y, z, w>` for a vector and a rotation, each component
+/// the same en-US text. A specifier with no rendered text has none: the set
+/// fails where the pin would have keyed the member with its rendering (a
+/// documented divergence).
+fn spec_key_text(spec: &SetSpecifier<'_>) -> Option<String> {
+    match spec {
+        SetSpecifier::Key(text) => Some((*text).to_owned()),
+        SetSpecifier::Index(value) => Some(value.to_string()),
+        SetSpecifier::Float(value) => Some(single_text(*value, true)),
+        SetSpecifier::Vector(components) => Some(format!(
+            "<{}, {}, {}>",
+            single_text(components[0], true),
+            single_text(components[1], true),
+            single_text(components[2], true)
+        )),
+        SetSpecifier::Quaternion(components) => Some(format!(
+            "<{}, {}, {}, {}>",
+            single_text(components[0], true),
+            single_text(components[1], true),
+            single_text(components[2], true),
+            single_text(components[3], true)
+        )),
+        SetSpecifier::Other => None,
+    }
+}
+
+/// `specIsInt` / `nextIsInt` (18057, 18081, 18109): an int specifier, or one
+/// whose rendered text parses as int32. A float that is not int32 text —
+/// `[2.5]` — is not an int.
+fn spec_is_int(spec: &SetSpecifier<'_>) -> bool {
+    spec_index(spec).is_some()
+}
+
+/// The shape check of 18057–18058 and 18081–18082: the next specifier is an
+/// int (or int text) and the child is not an array, or the next specifier is
+/// not int-like and the child is not an object — the subtree is replaced
+/// instead of recursed into.
+fn shape_mismatch(child: &JNode, next: &SetSpecifier<'_>) -> bool {
+    let next_is_int = spec_is_int(next);
+    (next_is_int && !matches!(child, JNode::Array { .. }))
+        || (!next_is_int && !matches!(child, JNode::Object { .. }))
+}
+
+/// The pin's `Fixed(f, "F6")` (`Encoding.cs` 129–137) for a vector or
+/// rotation component: the value widened to double and written with six
+/// fractional digits. .NET Core 3.0+ writes a double's exact digits with
+/// "F6", correctly rounded with ties to even, and Rust's `{:.6}` does the
+/// same — probe for probe: `1/128` reads `0.007812`, `3/128` `0.023438` (the
+/// ties round to even), `123456.789f` the exact expansion `123456.789062`,
+/// `1e20f` `100000002004087734272.000000`. A value with no significant digit
+/// loses its minus ("-0.000000" reads "0.000000", the pin's `NonZeroDigits`
+/// scan, 133–136); an infinity keeps its sign; NaN and the infinities are the
+/// invariant names.
+fn fixed_six(value: f32) -> String {
+    let wide = f64::from(value);
+    let text = if wide.is_nan() {
+        "NaN".to_owned()
+    } else if wide.is_infinite() {
+        if wide < 0.0 {
+            "-Infinity".to_owned()
+        } else {
+            "Infinity".to_owned()
+        }
+    } else {
+        format!("{wide:.6}")
+    };
+    if text.len() > 1
+        && text.starts_with('-')
+        && !text.chars().any(|c| matches!(c, '1'..='9' | 'I' | 'N'))
+    {
+        text[1..].to_owned()
+    } else {
+        text
+    }
+}
+
+/// A stored member name as the tree's key: the units decoded the way
+/// [`decode`] decodes a valid text, except that a lone unit becomes U+FFFD.
+/// The pin's tree keeps the lone unit in the name and [`json_quote`] writes it
+/// as it is, so the output string holds a lone unit and every UTF-8 boundary
+/// that reads it — the recording's `llSay`, the harness's encoding — replaces
+/// it with U+FFFD (probe F: `ef bf bd`). A valid pair is the character it
+/// names. A key comparison is ordinal either way, and two lone units that
+/// differ compare equal here where the pin's names differ (a documented
+/// divergence inside a documented divergence).
+fn units_to_key(units: &[CodeUnit]) -> String {
+    let mut out = String::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index].value;
+        match unit {
+            0xD800..=0xDBFF => match units.get(index + 1).map(|next| next.value) {
+                Some(low) if (0xDC00..=0xDFFF).contains(&low) => {
+                    let point =
+                        0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                    // A validated pair is always a code point, so the fallback
+                    // cannot run.
+                    out.push(char::from_u32(point).unwrap_or('\u{FFFD}'));
+                    index += 2;
+                }
+                _ => {
+                    out.push('\u{FFFD}');
+                    index += 1;
+                }
+            },
+            0xDC00..=0xDFFF => {
+                out.push('\u{FFFD}');
+                index += 1;
+            }
+            _ => {
+                out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'));
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `JsonElementToNode` (17937–17954): the parsed document as a tree. A
+/// container keeps its children in document order, duplicates kept; a scalar
+/// keeps its exact source text — `GetRawText` for a number or a string
+/// (quotes and escapes and all), the literal for true, false and null — so an
+/// untouched member round-trips byte for byte.
+fn element_to_node(text: &str, value: &Value) -> JNode {
+    match value {
+        Value::Object(object) => JNode::Object {
+            members: object
+                .members
+                .iter()
+                .map(|(key, member)| (units_to_key(key), element_to_node(text, member)))
+                .collect(),
+        },
+        Value::Array(array) => JNode::Array {
+            items: array
+                .items
+                .iter()
+                .map(|item| element_to_node(text, item))
+                .collect(),
+        },
+        Value::Number(span) => JNode::Raw(text[span.start..span.end].to_owned()),
+        Value::Str(string) => JNode::Raw(text[string.span.start..string.span.end].to_owned()),
+        Value::True => JNode::Raw("true".to_owned()),
+        Value::False => JNode::Raw("false".to_owned()),
+        Value::Null => JNode::Raw("null".to_owned()),
+    }
+}
+
+/// `JsonNodeSerialize` (17956–17984): the tree as JSON text — members in
+/// order, [`json_quote`] for each key, no spaces. The pin recurses; this runs
+/// an instruction stack instead, because a subtree built from a long specifier
+/// list is as deep as the list and the recursion would run the script thread's
+/// stack out. The pin's `return "null"` for a node that is none of its three
+/// types (17983) is dead code there and unrepresentable here.
+fn json_node_serialize(root: &JNode) -> String {
+    /// One instruction of the walk: text to write, a key to quote, or a
+    /// subtree to write.
+    enum Op<'a> {
+        Text(&'a str),
+        Key(&'a str),
+        Node(&'a JNode),
+    }
+    let mut out = String::new();
+    let mut stack: Vec<Op<'_>> = vec![Op::Node(root)];
+    while let Some(op) = stack.pop() {
+        match op {
+            Op::Text(text) => out.push_str(text),
+            Op::Key(key) => out.push_str(&json_quote(key)),
+            Op::Node(node) => match node {
+                JNode::Object { members } => {
+                    stack.push(Op::Text("}"));
+                    // Pushed in reverse of the writing order: each member's
+                    // value, the colon, its key, and the comma before the
+                    // next member's key — so the pops write the first member
+                    // first, `{"k":v,"k":v}` with no spaces.
+                    for (index, (key, value)) in members.iter().enumerate().rev() {
+                        stack.push(Op::Node(value));
+                        stack.push(Op::Text(":"));
+                        stack.push(Op::Key(key));
+                        if index > 0 {
+                            stack.push(Op::Text(","));
+                        }
+                    }
+                    stack.push(Op::Text("{"));
+                }
+                JNode::Array { items } => {
+                    stack.push(Op::Text("]"));
+                    for (index, item) in items.iter().enumerate().rev() {
+                        stack.push(Op::Node(item));
+                        if index > 0 {
+                            stack.push(Op::Text(","));
+                        }
+                    }
+                    stack.push(Op::Text("["));
+                }
+                JNode::Raw(text) => out.push_str(text),
+            },
+        }
+    }
+    out
+}
+
+/// `JsonValueToNode` (17992–18012): the setter's value argument as a leaf.
+/// `null` writes `null` (17994); the true, false and null constants and the
+/// plain words are literals (17995–17997); text framed as an object or an
+/// array parses and keeps its structure, and a framed-looking text that will
+/// not parse falls through to the string (17999–18009). This framing test is
+/// narrower than [`is_framed_json`]'s (18196–18202), which `llList2Json`'s
+/// string arm uses and which also keeps a parseable quoted string as it is:
+/// a quoted-string value is quoted here, kept there (s42 holds the case). A
+/// JSON number is written bare, trimmed (18010); anything else — quoted
+/// values included — is [`json_quote`] of the *untrimmed* value (18011: the
+/// probe's `" x "` reads `"\" x \""`, spaces kept inside the quotes).
+fn json_value_to_node(value: Option<&str>) -> JNode {
+    let Some(value) = value else {
+        return JNode::Raw("null".to_owned());
+    };
+    if value == JSON_TRUE || value == "true" {
+        return JNode::Raw("true".to_owned());
+    }
+    if value == JSON_FALSE || value == "false" {
+        return JNode::Raw("false".to_owned());
+    }
+    if value == JSON_NULL || value == "null" {
+        return JNode::Raw("null".to_owned());
+    }
+    let trimmed = value.trim();
+    // A framed value parses; one whose parse throws falls through to the
+    // string arms (18008's catch), exactly as the pin's does.
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Some(root) = parse_root(trimmed)
+    {
+        return element_to_node(trimmed, &root);
+    }
+    if is_json_number(trimmed) {
+        return JNode::Raw(trimmed.to_owned());
+    }
+    JNode::Raw(json_quote(value))
+}
+
+/// `JsonBuildRest` (18103–18124): the subtree the remaining specifiers name
+/// around the value. An int-like specifier starts an array, any other starts
+/// an object keyed by its rendered text (18109–18122), and the specifiers run
+/// out at [`json_value_to_node`]'s leaf (18104–18106). The pin recurses once
+/// per specifier; this wraps the leaf in reverse so a long specifier list —
+/// bounded only by the engine's memory — cannot drive the recursion. `None`
+/// is a specifier with no rendered text: the pin would key the member with
+/// its rendering, and the set fails here instead (documented divergence).
+fn json_build_rest(specs: &[SetSpecifier<'_>], start: usize, value: Option<&str>) -> Option<JNode> {
+    let mut node = json_value_to_node(value);
+    for index in (start..specs.len()).rev() {
+        let spec = &specs[index];
+        if spec_is_int(spec) {
+            node = JNode::Array { items: vec![node] };
+        } else {
+            let key = spec_key_text(spec)?;
+            node = JNode::Object {
+                members: vec![(key, node)],
+            };
+        }
+    }
+    Some(node)
+}
+
+/// `JsonSetAtPath` (18018–18097): apply the specifier path to the tree.
+///
+/// An array indexes — an int specifier, or one whose rendered text parses as
+/// int32 (17927–17932); `JSON_APPEND` adds the built subtree at the end,
+/// whatever the value is (18034–18039); an index below zero or past the end
+/// fails (18040); an index at the end adds unless the value deletes (18041–
+/// 18046); the last specifier deletes, sets or replaces (18047–18052); a
+/// deeper path recurses into the existing element, and a child whose shape
+/// does not match the next specifier is replaced by the built subtree
+/// (18053–18063).
+///
+/// An object keys — a string specifier is its name, any other renders to text
+/// (18067–18069); the last specifier deletes (a missing member is a failed
+/// delete, 18073), sets at the first match or appends (18071–18076); a found
+/// member recurses with the same shape check (18077–18088); a missing member
+/// is set unless the value deletes (18089–18094).
+///
+/// A value node fails the set (18096). The recursion descends only into
+/// parsed-document nodes, whose depth the parse bounds at [`JSON_DEPTH`]; the
+/// built subtree comes from [`json_build_rest`], which is iterative.
+fn json_set_at_path(
+    node: &mut JNode,
+    specs: &[SetSpecifier<'_>],
+    index: usize,
+    value: Option<&str>,
+) -> bool {
+    if index >= specs.len() {
+        return false;
+    }
+    let spec = &specs[index];
+    let is_last = index == specs.len() - 1;
+    let is_delete = value == Some(JSON_DELETE);
+    match node {
+        JNode::Array { items } => {
+            let Some(idx) = spec_index(spec) else {
+                return false;
+            };
+            if idx == JSON_APPEND {
+                let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                    return false;
+                };
+                items.push(subtree);
+                return true;
+            }
+            let Ok(position) = usize::try_from(idx) else {
+                return false;
+            };
+            if position > items.len() {
+                return false;
+            }
+            if position == items.len() {
+                if is_delete {
+                    return false;
+                }
+                let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                    return false;
+                };
+                items.push(subtree);
+                return true;
+            }
+            if is_last {
+                if is_delete {
+                    items.remove(position);
+                    return true;
+                }
+                let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                    return false;
+                };
+                items[position] = subtree;
+                return true;
+            }
+            if shape_mismatch(&items[position], &specs[index + 1]) {
+                let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                    return false;
+                };
+                items[position] = subtree;
+                return true;
+            }
+            json_set_at_path(&mut items[position], specs, index + 1, value)
+        }
+        JNode::Object { members } => {
+            let Some(key) = spec_key_text(spec) else {
+                return false;
+            };
+            if is_last {
+                if is_delete {
+                    return object_remove(members, &key);
+                }
+                let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                    return false;
+                };
+                object_set(members, &key, subtree);
+                return true;
+            }
+            match members.iter().position(|(name, _)| name == &key) {
+                Some(position) => {
+                    if shape_mismatch(&members[position].1, &specs[index + 1]) {
+                        let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                            return false;
+                        };
+                        members[position].1 = subtree;
+                        return true;
+                    }
+                    json_set_at_path(&mut members[position].1, specs, index + 1, value)
+                }
+                None => {
+                    if is_delete {
+                        return false;
+                    }
+                    let Some(subtree) = json_build_rest(specs, index + 1, value) else {
+                        return false;
+                    };
+                    object_set(members, &key, subtree);
+                    true
+                }
+            }
+        }
+        JNode::Raw(_) => false,
+    }
+}
+
+/// `JObject.Set` (17921–17926): replace the first member with the key in
+/// place, or append a new one. Member order is kept — the row's named
+/// behavior.
+fn object_set(members: &mut Vec<(String, JNode)>, key: &str, value: JNode) {
+    match members.iter().position(|(name, _)| name == key) {
+        Some(position) => members[position].1 = value,
+        None => members.push((key.to_owned(), value)),
+    }
+}
+
+/// `JObject.Remove` (17927–17932): drop the first member with the key; a
+/// missing member is a failed delete (18073).
+fn object_remove(members: &mut Vec<(String, JNode)>, key: &str) -> bool {
+    match members.iter().position(|(name, _)| name == key) {
+        Some(position) => {
+            members.remove(position);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The container-depth check: past [`JSON_DEPTH`] the parse fails the way
 /// `JsonDocument.Parse` fails at depth 65, and the crossing reports as
 /// `script.json-depth` so a limit hit always leaves a readout.
@@ -711,6 +1624,10 @@ impl CodeUnit {
 
 struct StringValue {
     units: Vec<CodeUnit>,
+    /// The span of the quoted source text, for `GetRawText` (17951): the
+    /// setter's tree keeps a string's exact source text — quotes and escapes
+    /// and all — so an untouched member round-trips byte for byte.
+    span: Span,
 }
 
 struct ArrayValue {
@@ -806,9 +1723,17 @@ impl Parser<'_> {
                     end: self.pos,
                 }))
             }
-            b'"' => Some(Value::Str(StringValue {
-                units: self.string()?,
-            })),
+            b'"' => {
+                let start = self.pos;
+                let units = self.string()?;
+                Some(Value::Str(StringValue {
+                    units,
+                    span: Span {
+                        start,
+                        end: self.pos,
+                    },
+                }))
+            }
             b't' => self.literal("true", Value::True),
             b'f' => self.literal("false", Value::False),
             b'n' => self.literal("null", Value::Null),
@@ -977,6 +1902,19 @@ impl Parser<'_> {
         self.pos += 1;
         Some(u16::from(digit))
     }
+}
+
+/// Serializes the tests that read the `script.json-bytes` refusal counters:
+/// the diag counters are process-wide, so a refusal another test in this
+/// binary records between a read and its re-read would count as this test's.
+/// The byte-budget test below and the entries-charge tests in `executor.rs`
+/// hold it across their counter spans.
+#[cfg(test)]
+pub(crate) fn json_limit_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -1382,6 +2320,9 @@ mod tests {
     /// reports `script.json-bytes`. The bound and the bound plus one.
     #[test]
     fn the_byte_budget_bounds_the_document() {
+        // The refusals below are read by the entries-charge tests in
+        // executor.rs through the same counters; the lock serializes them.
+        let _lock = json_limit_test_lock();
         let at = format!("\"{}\"", "x".repeat(JSON_BUDGET as usize - 2));
         assert_eq!(at.len(), JSON_BUDGET as usize);
         let got = json_get_value(&at, &[]).unwrap();
@@ -1600,6 +2541,928 @@ mod tests {
         );
     }
 
+    // ── llJsonSetValue ──────────────────────────────────────────────────────
+
+    fn sidx(value: i32) -> SetSpecifier<'static> {
+        SetSpecifier::Index(value)
+    }
+
+    fn skey(text: &'static str) -> SetSpecifier<'static> {
+        SetSpecifier::Key(text)
+    }
+
+    fn sfloat(value: f32) -> SetSpecifier<'static> {
+        SetSpecifier::Float(value)
+    }
+
+    fn svector(x: f32, y: f32, z: f32) -> SetSpecifier<'static> {
+        SetSpecifier::Vector([x, y, z])
+    }
+
+    fn srotation(x: f32, y: f32, z: f32, w: f32) -> SetSpecifier<'static> {
+        SetSpecifier::Quaternion([x, y, z, w])
+    }
+
+    fn sother() -> SetSpecifier<'static> {
+        SetSpecifier::Other
+    }
+
+    #[test]
+    fn set_value_empty_specifiers_are_invalid() {
+        // The row's named behavior: an empty specifier list is JSON_INVALID
+        // before anything else (17887-17889) — whatever the document and the
+        // value are.
+        assert_eq!(json_set_value("", &[], None), JSON_INVALID);
+        assert_eq!(json_set_value("", &[], Some("x")), JSON_INVALID);
+        assert_eq!(json_set_value("{}", &[], Some("x")), JSON_INVALID);
+        assert_eq!(json_set_value("[1]", &[], Some(JSON_DELETE)), JSON_INVALID);
+        // The BOM is stripped after the empty-specifier answer, so a BOMmed
+        // empty list is still the empty-list answer.
+        assert_eq!(json_set_value("\u{FEFF}", &[sidx(0)], Some("x")), "[\"x\"]");
+    }
+
+    #[test]
+    fn set_value_builds_the_whole_value_from_empty_text() {
+        // Empty text builds the subtree the specifiers name (17894-17895):
+        // an index starts an array — the Halcyon and YEngine reading, which
+        // `llJsonSetValue("", [0], "x")` is `["x"]`.
+        assert_eq!(json_set_value("", &[sidx(0)], Some("x")), "[\"x\"]");
+        assert_eq!(json_set_value("", &[skey("a")], Some("x")), "{\"a\":\"x\"}");
+        // JSON_APPEND on empty text appends to nothing: the same array.
+        assert_eq!(
+            json_set_value("", &[sidx(JSON_APPEND)], Some("x")),
+            "[\"x\"]"
+        );
+        // A deeper path builds the whole shape.
+        assert_eq!(
+            json_set_value("", &[sidx(0), sidx(1)], Some("x")),
+            "[[\"x\"]]"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a"), sidx(0)], Some("x")),
+            "{\"a\":[\"x\"]}"
+        );
+        // The value's own rules run on the leaf.
+        assert_eq!(json_set_value("", &[sidx(0)], Some("true")), "[true]");
+        assert_eq!(json_set_value("", &[sidx(0)], Some(JSON_TRUE)), "[true]");
+        assert_eq!(json_set_value("", &[sidx(0)], Some("null")), "[null]");
+        assert_eq!(json_set_value("", &[sidx(0)], Some(JSON_NULL)), "[null]");
+        // A nil value is the pin's null value (17994).
+        assert_eq!(json_set_value("", &[sidx(0)], None), "[null]");
+        // A framed value parses into a tree and is written back normalized:
+        // the container spacing is not source text, only the scalars' is
+        // (GetRawText, 17951).
+        assert_eq!(
+            json_set_value("", &[sidx(0), sidx(0)], Some("{\"a\": 1}")),
+            "[[{\"a\":1}]]"
+        );
+        // A framed-looking value that will not parse falls through to the
+        // string (18008).
+        assert_eq!(json_set_value("", &[sidx(0)], Some("{bad}")), "[\"{bad}\"]");
+    }
+
+    #[test]
+    fn set_value_keeps_member_order() {
+        // The row's named behavior: object member order is kept. A new member
+        // is appended (17921-17926), and serialization writes no spaces. The
+        // value "3" is a JSON number and is written bare (18010).
+        assert_eq!(
+            json_set_value("{\"b\": 1, \"a\": 2}", &[skey("c")], Some("3")),
+            "{\"b\":1,\"a\":2,\"c\":3}"
+        );
+        // Setting an existing member replaces it in place: the order and the
+        // other members are untouched.
+        assert_eq!(
+            json_set_value("{\"b\": 1, \"a\": 2}", &[skey("b")], Some("9")),
+            "{\"b\":9,\"a\":2}"
+        );
+        // A BOM is stripped before the parse (17890).
+        assert_eq!(
+            json_set_value("\u{FEFF}{\"a\": 1}", &[skey("b")], Some("2")),
+            "{\"a\":1,\"b\":2}"
+        );
+    }
+
+    #[test]
+    fn set_value_writes_the_first_duplicate_key() {
+        // The pin's `TryGet` and `Set` scan forward (17914-17926): the FIRST
+        // member with the key is replaced and the second stays. The getter
+        // reads the LAST (17815) — the two rules differ, and this pair tells
+        // them apart: the getter above answers "2" for this document. The
+        // value "3" is a JSON number and is written bare (18010).
+        assert_eq!(
+            json_set_value("{\"a\": 1, \"a\": 2}", &[skey("a")], Some("3")),
+            "{\"a\":3,\"a\":2}"
+        );
+        // Delete removes the first match only.
+        assert_eq!(
+            json_set_value("{\"a\": 1, \"a\": 2}", &[skey("a")], Some(JSON_DELETE)),
+            "{\"a\":2}"
+        );
+    }
+
+    #[test]
+    fn set_value_array_paths() {
+        // An existing index, the last specifier.
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(1)], Some("x")),
+            "[10,\"x\",30]"
+        );
+        // An index at the end appends (18041-18046).
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(3)], Some("x")),
+            "[10,20,30,\"x\"]"
+        );
+        // Past the end fails; JSON_APPEND always appends (18034-18039); a
+        // lower negative fails (18040).
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(5)], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(-1)], Some("x")),
+            "[10,20,30,\"x\"]"
+        );
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(-2)], Some("x")),
+            JSON_INVALID
+        );
+        // Delete at the end fails; delete at an index removes it (18049).
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(3)], Some(JSON_DELETE)),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("[10, 20, 30]", &[sidx(1)], Some(JSON_DELETE)),
+            "[10,30]"
+        );
+        // JSON_APPEND with a delete value appends the quoted sentinel: the
+        // append arm (18034) answers before the delete is ever read.
+        assert_eq!(
+            json_set_value("[10]", &[sidx(-1)], Some(JSON_DELETE)),
+            format!("[10,\"{JSON_DELETE}\"]")
+        );
+        // A deeper path recurses into the existing element.
+        assert_eq!(
+            json_set_value("[[1, 2], [3, 4]]", &[sidx(0), sidx(1)], Some("x")),
+            "[[1,\"x\"],[3,4]]"
+        );
+        // A string element at the leaf is replaced, not recursed into.
+        assert_eq!(
+            json_set_value("[\"a\"]", &[sidx(0), sidx(0)], Some("x")),
+            "[[\"x\"]]"
+        );
+    }
+
+    #[test]
+    fn set_value_shape_mismatch_replaces_the_subtree() {
+        // The next specifier is an int and the child is not an array (18057-
+        // 18061): the subtree is replaced by what the rest builds.
+        assert_eq!(
+            json_set_value("{\"a\": 5}", &[skey("a"), sidx(0)], Some("x")),
+            "{\"a\":[\"x\"]}"
+        );
+        // The next specifier is not int-like and the child is not an object
+        // (18081-18085): the same.
+        assert_eq!(
+            json_set_value("{\"a\": [1]}", &[skey("a"), skey("b")], Some("x")),
+            "{\"a\":{\"b\":\"x\"}}"
+        );
+        // A matching shape recurses instead.
+        assert_eq!(
+            json_set_value("{\"a\": {\"b\": 1}}", &[skey("a"), skey("b")], Some("x")),
+            "{\"a\":{\"b\":\"x\"}}"
+        );
+        assert_eq!(
+            json_set_value("{\"a\": {\"b\": 1}}", &[skey("a"), skey("c")], Some("x")),
+            "{\"a\":{\"b\":1,\"c\":\"x\"}}"
+        );
+        // A value node fails the set (18096).
+        assert_eq!(json_set_value("5", &[sidx(0)], Some("x")), JSON_INVALID);
+        assert_eq!(
+            json_set_value("\"s\"", &[skey("a")], Some("x")),
+            JSON_INVALID
+        );
+    }
+
+    #[test]
+    fn set_value_object_paths() {
+        // A missing member is set (18089-18094); a missing member with the
+        // delete value fails (18091).
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[skey("b")], Some("x")),
+            "{\"a\":1,\"b\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[skey("b")], Some(JSON_DELETE)),
+            JSON_INVALID
+        );
+        // An existing member is deleted (18073).
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[skey("a")], Some(JSON_DELETE)),
+            "{}"
+        );
+        // An int specifier on an object is its text as the member name
+        // (18067-18069).
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[sidx(2)], Some("x")),
+            "{\"a\":1,\"2\":\"x\"}"
+        );
+        // A specifier with no rendered text fails the set — the pin would
+        // have keyed the member with its rendering (documented divergence).
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[sother()], Some("x")),
+            JSON_INVALID
+        );
+    }
+
+    #[test]
+    fn set_value_string_specifiers_index_arrays_when_their_text_is_an_int() {
+        // 17927-17932: a non-int specifier is tried as int.TryParse of its
+        // text — "0" indexes, " 1 " indexes (ASCII whitespace), "x" fails.
+        assert_eq!(
+            json_set_value("[10, 20]", &[skey("0")], Some("x")),
+            "[\"x\",20]"
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[skey(" 1 ")], Some("x")),
+            "[10,\"x\"]"
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[skey("x")], Some("y")),
+            JSON_INVALID
+        );
+        // "1.0" and "0x1" are not int text (probe C).
+        assert_eq!(
+            json_set_value("[10, 20]", &[skey("1.0")], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[skey("0x1")], Some("x")),
+            JSON_INVALID
+        );
+        // On an object the same specifier is the member name, never an index.
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[skey("0")], Some("x")),
+            "{\"a\":1,\"0\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_float_specifiers_read_their_text() {
+        // The invariant text is tried as an index (17924): [2.0] indexes 2 —
+        // at the end of a two-element array, so it appends; [-1.0] appends;
+        // [2.5] is not int text and fails on an array.
+        assert_eq!(
+            json_set_value("[10, 20]", &[sfloat(2.0)], Some("x")),
+            "[10,20,\"x\"]"
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[sfloat(-1.0)], Some("x")),
+            "[10,20,\"x\"]"
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[sfloat(2.5)], Some("x")),
+            JSON_INVALID
+        );
+        // On an object a float is its text as the member name.
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[sfloat(2.5)], Some("x")),
+            "{\"a\":1,\"2.5\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[sfloat(2.0)], Some("x")),
+            "{\"a\":1,\"2\":\"x\"}"
+        );
+        // In a built subtree the same rules pick the shape (18109).
+        assert_eq!(json_set_value("", &[sfloat(2.0)], Some("x")), "[\"x\"]");
+        assert_eq!(
+            json_set_value("", &[sfloat(2.5)], Some("x")),
+            "{\"2.5\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_vector_and_rotation_specifiers_write_their_text() {
+        // The pin's object arm keys the member with `spec.ToString()`
+        // (18066-18069) and `JsonBuildRest` builds one from the same text
+        // (18108, 18120), so a vector and a rotation read OpenMetaverse's own
+        // overrides — `<x, y, z>` and `<x, y, z, w>`, each component the en-US
+        // `Single.ToString()` — and the two paths agree on that text. These
+        // are the recording's s43-s46.
+        assert_eq!(
+            json_set_value("{}", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"<1, 2.5, -3>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"<1, 2.5, -3>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{}", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            "{\"<0, 0, 0, 1>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            "{\"<0, 0, 0, 1>\":\"x\"}"
+        );
+        // The member name is the general format and not the six-digit `Fixed`
+        // the `llList2Json` element cast writes: the recording's L18 holds
+        // `<1.000000, 2.500000, -3.000000>` for these same three components,
+        // so a port that reused the cast text here would answer that, and the
+        // member name would differ from the pin's byte for byte.
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"a\":1,\"<1, 2.5, -3>\":\"x\"}"
+        );
+        // The components are their own en-US text, not a fixed-width one: a
+        // negative zero keeps its sign, one third keeps the shortest
+        // round-trip digits (Q362's grid probe, docs/found/Q362.md), and an
+        // infinite component reads ∞ inside the delimiters.
+        assert_eq!(
+            json_set_value("", &[svector(-0.0, 1.0 / 3.0, f32::INFINITY)], Some("x")),
+            "{\"<-0, 0.33333334, ∞>\":\"x\"}"
+        );
+        // Neither has an array index — its text starts with `<`, which no
+        // `int.TryParse` accepts — so both fail on an array (17921-17923).
+        assert_eq!(
+            json_set_value("[10, 20]", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            JSON_INVALID
+        );
+        // A vector and a rotation are not int-like in a built subtree either
+        // (18109), so the empty document builds an object and not an array.
+        assert_eq!(
+            json_set_value("", &[svector(1.0, 2.0, 3.0)], Some("x")),
+            "{\"<1, 2, 3>\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_infinite_float_specifier_reads_the_en_us_infinity() {
+        // The server's culture is en-US (`Source/OpenSim.Framework/Culture.cs`
+        // 84, set by `SetCurrentCulture` and `SetDefaultCurrentCulture`,
+        // 99-107), so an infinite float specifier's `ToString()` reads ∞
+        // (U+221E) and -∞ and not the invariant words. The recording's s47 and
+        // s48 hold both; the engine reaches the infinity through the runtime
+        // cast `(float)"1e999"`, because the LSL grammar has no float literal
+        // that saturates (docs/found/Q362.md).
+        assert_eq!(
+            json_set_value("{}", &[sfloat(f32::INFINITY)], Some("x")),
+            "{\"∞\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{}", &[sfloat(f32::NEG_INFINITY)], Some("x")),
+            "{\"-∞\":\"x\"}"
+        );
+        // `int.TryParse` refuses both, so the infinity changes the member name
+        // and nothing else: an array still fails (17921-17923) and a built
+        // subtree is still an object (18109). A port reading the invariant
+        // text would answer `{"Infinity":"x"}` and `{"-Infinity":"x"}` here.
+        assert_eq!(
+            json_set_value("[10, 20]", &[sfloat(f32::INFINITY)], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("", &[sfloat(f32::NEG_INFINITY)], Some("x")),
+            "{\"-∞\":\"x\"}"
+        );
+        // A NaN specifier reads NaN under both cultures, so it is not a
+        // culture case; it is held here because the setter renders it and no
+        // `int.TryParse` accepts it.
+        assert_eq!(
+            json_set_value("", &[sfloat(f32::NAN)], Some("x")),
+            "{\"NaN\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_value_rules() {
+        // The untrimmed value is quoted when nothing else claims it (18011).
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some(" x ")),
+            "{\"a\":\" x \"}"
+        );
+        // The trimmed value is a bare number when it is one (18010).
+        assert_eq!(json_set_value("", &[skey("a")], Some(" 42 ")), "{\"a\":42}");
+        // No range check: 1e999 is a JSON number here (probe D).
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("1e999")),
+            "{\"a\":1e999}"
+        );
+        // The grammar's rejections stay strings.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("+1")),
+            "{\"a\":\"+1\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("007")),
+            "{\"a\":\"007\"}"
+        );
+        // A quoted string value is quoted, not parsed: the framed arms cover
+        // only {} and [] (18000-18001).
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\"x\"")),
+            "{\"a\":\"\\\"x\\\"\"}"
+        );
+        // The exact literals.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("false")),
+            "{\"a\":false}"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("False")),
+            "{\"a\":\"False\"}"
+        );
+    }
+
+    /// The `String.Trim()` set both value arms trim with (17999, 18184), probe
+    /// category E: .NET 10 trims NEL, NBSP, VT and CR; it does not trim ZWSP,
+    /// the byte-order mark, U+180E or U+001C-U+001F — the same set Rust's
+    /// `is_whitespace` covers, the probe's answer where the two engines'
+    /// characters sets could have parted.
+    #[test]
+    fn set_value_trims_the_dotnet_trim_set() {
+        // The set .NET and Rust both trim: the bare number and the literal.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{85}42\u{A0}")),
+            "{\"a\":42}"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{B}42\r")),
+            "{\"a\":42}"
+        );
+        // The set neither trims: the quoted, untrimmed value (18011), its
+        // control characters in the escape form JsonQuote writes.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{1C}42\u{1D}")),
+            "{\"a\":\"\\u001c42\\u001d\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{200B}42")),
+            "{\"a\":\"\u{200B}42\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{FEFF}42")),
+            "{\"a\":\"\u{FEFF}42\"}"
+        );
+        // The build's string arm trims the same set (18184): NEL around a
+        // literal makes the literal, U+001C around it does not.
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Str("\u{85}true\u{A0}")])),
+            "[true]"
+        );
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Str("\u{1C}true\u{1D}")])),
+            "[\"\\u001ctrue\\u001d\"]"
+        );
+    }
+
+    #[test]
+    fn set_value_json_quote_escapes() {
+        // JsonQuote (17845-17868): the quote, the backslash, the control
+        // characters; every other character as it is, the escape hex
+        // lowercase.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("he said \"hi\"\t\n\u{1}é")),
+            "{\"a\":\"he said \\\"hi\\\"\\t\\n\\u0001é\"}"
+        );
+        // DEL (0x7F) is not below 0x20 and stays as it is.
+        assert_eq!(
+            json_set_value("", &[skey("a")], Some("\u{7f}")),
+            "{\"a\":\"\u{7f}\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_keeps_scalar_source_text() {
+        // GetRawText (17951): an untouched member round-trips byte for byte —
+        // the number's trailing zero, the string's inner spaces, the escape
+        // form of an escaped character.
+        assert_eq!(
+            json_set_value("{\"k\": 1.50}", &[skey("j")], Some("x")),
+            "{\"k\":1.50,\"j\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{\"k\": \" a \"}", &[skey("j")], Some("x")),
+            "{\"k\":\" a \",\"j\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{\"k\": \"\\u0041\"}", &[skey("j")], Some("x")),
+            "{\"k\":\"\\u0041\",\"j\":\"x\"}"
+        );
+        // A member's KEY is decoded, not kept as source: the escape form is
+        // lost and JsonQuote writes the character (17943, prop.Name).
+        assert_eq!(
+            json_set_value("{\"\\u0041\": 1}", &[skey("j")], Some("x")),
+            "{\"A\":1,\"j\":\"x\"}"
+        );
+        // A lone-unit key becomes U+FFFD in the tree, and the output the
+        // recording's llSay shows as `ef bf bd` (probe F, units_to_key).
+        assert_eq!(
+            json_set_value("{\"\\ud800\": 1}", &[skey("j")], Some("x")),
+            "{\"\u{FFFD}\":1,\"j\":\"x\"}"
+        );
+        // A lone-unit value stays in its raw source form: the escape is kept.
+        assert_eq!(
+            json_set_value("{\"k\": \"\\ud800\"}", &[skey("j")], Some("x")),
+            "{\"k\":\"\\ud800\",\"j\":\"x\"}"
+        );
+        // The serialization normalizes the container spacing but keeps the
+        // scalars' text.
+        assert_eq!(
+            json_set_value("{ \"k\" : [ 1 , 2 ] }", &[skey("j")], Some("x")),
+            "{\"k\":[1,2],\"j\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_failed_parse_is_invalid() {
+        // The budget-guard case below reports script.json-bytes; the lock
+        // keeps it out of the counter spans the entries-charge tests in
+        // executor.rs read.
+        let _lock = json_limit_test_lock();
+        for text in ["not json", "{", "[1,]", "1 2", "  ", "\u{FEFF}  "] {
+            assert_eq!(
+                json_set_value(text, &[sidx(0)], Some("x")),
+                JSON_INVALID,
+                "{text:?}"
+            );
+        }
+        // The depth guard: a document past JSON_DEPTH containers is a failed
+        // parse, and the crossing reports script.json-depth (Q360's rule).
+        let deep_doc = format!(
+            "{}1{}",
+            "[".repeat(JSON_DEPTH + 1),
+            "]".repeat(JSON_DEPTH + 1)
+        );
+        assert_eq!(
+            json_set_value(&deep_doc, &[sidx(0)], Some("x")),
+            JSON_INVALID
+        );
+        // The budget guard: a document past JSON_BUDGET is a failed parse.
+        let big_doc = format!("[{}]", "1,".repeat(JSON_BUDGET as usize));
+        assert_eq!(
+            json_set_value(&big_doc, &[sidx(0)], Some("x")),
+            JSON_INVALID
+        );
+    }
+
+    #[test]
+    fn set_value_deep_paths_stay_bounded() {
+        // The recursion descends only into parsed-document nodes, so
+        // JSON_DEPTH bounds it: a path as deep as the document is allowed,
+        // and the first non-container child answers the mismatch replacement
+        // with the subtree the rest of the path builds.
+        let doc = deep(JSON_DEPTH - 1);
+        let path: Vec<SetSpecifier<'_>> = vec![sidx(0); JSON_DEPTH];
+        let set = json_set_value(&doc, &path, Some("x"));
+        // The mismatch fired at the innermost array: its element is now the
+        // built subtree, inside the document's own containers.
+        assert!(set.contains("[\"x\"]"));
+        assert!(set.starts_with(&"[".repeat(JSON_DEPTH - 1)));
+        // A longer path builds a deeper replacement subtree at the same
+        // mismatch.
+        let longer: Vec<SetSpecifier<'_>> = vec![sidx(0); JSON_DEPTH + 8];
+        let set_longer = json_set_value(&doc, &longer, Some("x"));
+        assert!(set_longer.contains("[\"x\"]"));
+        assert!(set_longer.len() > set.len());
+    }
+
+    #[test]
+    fn set_value_long_specifier_lists_stay_bounded() {
+        // The pin recurses once per specifier in JsonBuildRest and
+        // JsonNodeSerialize; this port wraps and walks iteratively, so a long
+        // list — bounded only by the engine's memory — cannot drive the stack.
+        let path: Vec<SetSpecifier<'_>> = vec![sidx(0); 50_000];
+        let built = json_set_value("", &path, Some("x"));
+        assert!(built.starts_with("[[[["));
+        assert!(built.ends_with("]]]]"));
+        // An empty leaf under a long key path.
+        let keys: Vec<SetSpecifier<'_>> = vec![skey("a"); 20_000];
+        let built = json_set_value("", &keys, Some(""));
+        assert!(built.starts_with("{\"a\":{\"a\":"));
+    }
+
+    // ── llList2Json ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn list_2_json_array_writes_each_element() {
+        // 18137-18146: every element through JsonValueFromObject, comma
+        // separated, no spaces.
+        let values = [
+            ListValue::Int(42),
+            ListValue::Float(2.5),
+            ListValue::Str("hi"),
+            ListValue::Null,
+        ];
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&values)),
+            "[42,2.5,\"hi\",null]"
+        );
+        // The empty list is an empty array; a nil list is JSON_INVALID
+        // (18135).
+        assert_eq!(list_2_json(JSON_ARRAY, Some(&[])), "[]");
+        assert_eq!(list_2_json(JSON_ARRAY, None), JSON_INVALID);
+    }
+
+    #[test]
+    fn list_2_json_float_rules() {
+        // 18174-18181: the invariant ToString text, and the quoted names for
+        // the specials (JSON has no NaN or infinity — YEngine's convention).
+        let values = [
+            ListValue::Float(f32::from_bits(0x3EAAAAAB)), // 1/3
+            ListValue::Float(f32::from_bits(0x4E6E6B28)), // 1e9
+            ListValue::Float(f32::from_bits(0x80000000)), // negative zero
+            ListValue::Float(f32::NAN),
+            ListValue::Float(f32::INFINITY),
+            ListValue::Float(f32::NEG_INFINITY),
+        ];
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&values)),
+            "[0.33333334,1E+09,-0,\"NaN\",\"Inf\",\"-Inf\"]"
+        );
+        // A float is never written with six digits: the F6 rendering is the
+        // vector and rotation path only.
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(1.0)])),
+            "[1]"
+        );
+    }
+
+    #[test]
+    fn list_2_json_string_rules() {
+        // 18183-18190: trimmed; the literals (the constants and the plain
+        // words); framed JSON kept as the trimmed text; everything else
+        // quoted. A string that holds a JSON number is quoted, not bare
+        // (18127-18128 — there is no JsonNumber arm here).
+        let values = [
+            ListValue::Str("  hi  "),
+            ListValue::Str("true"),
+            ListValue::Str(" true "),
+            ListValue::Str(JSON_TRUE),
+            ListValue::Str("false"),
+            ListValue::Str(JSON_FALSE),
+            ListValue::Str("null"),
+            ListValue::Str(JSON_NULL),
+            ListValue::Str("42"),
+            ListValue::Str("[1, 2]"),
+            ListValue::Str(" {\"a\": 1} "),
+            ListValue::Str("\"x\""),
+            ListValue::Str(""),
+        ];
+        // The framed `"x"` is kept as it is — quotes and all — because
+        // IsFramedJson counts a quoted string that parses (18196-18202).
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&values)),
+            "[\"hi\",true,true,true,false,false,null,null,\"42\",[1, 2],{\"a\": 1},\"x\",\"\"]"
+        );
+    }
+
+    #[test]
+    fn list_2_json_vector_and_rotation() {
+        // 18192 via the element-to-string cast: the six-fractional-digit
+        // component text, quoted. The probe's ties and exact expansions
+        // (category B): 1/128 rounds to even, and the probe's bits for the
+        // fixture's 123456.789 literal keep their exact expansion.
+        let values = [
+            ListValue::Vector([1.0, 2.5, -3.0]),
+            ListValue::Vector([1.0 / 128.0, 3.0 / 128.0, f32::from_bits(0x47F12065)]),
+            ListValue::Quaternion([0.0, 0.0, 0.0, 1.0]),
+            ListValue::Vector([-0.0, 0.0, 0.0]),
+        ];
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&values)),
+            concat!(
+                "[\"<1.000000, 2.500000, -3.000000>\",",
+                "\"<0.007812, 0.023438, 123456.789062>\",",
+                "\"<0.000000, 0.000000, 0.000000, 1.000000>\",",
+                "\"<0.000000, 0.000000, 0.000000>\"]"
+            )
+        );
+    }
+
+    #[test]
+    fn list_2_json_rendered_and_null_elements() {
+        // The cast-rendered text (a key's UUID text, a nested list's join) is
+        // quoted as it is (18192); a nil element writes null (18172).
+        let values = [
+            ListValue::Rendered("12345678-1234-1234-1234-123456789abc"),
+            ListValue::Rendered("12"),
+            ListValue::Null,
+        ];
+        assert_eq!(
+            list_2_json(JSON_ARRAY, Some(&values)),
+            "[\"12345678-1234-1234-1234-123456789abc\",\"12\",null]"
+        );
+    }
+
+    #[test]
+    fn list_2_json_object_needs_string_keys_and_stride() {
+        // 18148-18163: strided key, value pairs; a string key; else
+        // JSON_INVALID.
+        let values = [
+            ListValue::Str("a"),
+            ListValue::Int(1),
+            ListValue::Str("b"),
+            ListValue::Str("two"),
+        ];
+        assert_eq!(
+            list_2_json(JSON_OBJECT, Some(&values)),
+            "{\"a\":1,\"b\":\"two\"}"
+        );
+        assert_eq!(list_2_json(JSON_OBJECT, Some(&[])), "{}");
+        // An odd length fails (18151).
+        let odd = [ListValue::Str("a"), ListValue::Int(1), ListValue::Str("b")];
+        assert_eq!(list_2_json(JSON_OBJECT, Some(&odd)), JSON_INVALID);
+        // A non-string key fails (18155) — an int, and a cast-rendered key
+        // (the pin's UUID-boxing answer, which the recording settles).
+        let int_key = [ListValue::Int(1), ListValue::Str("x")];
+        assert_eq!(list_2_json(JSON_OBJECT, Some(&int_key)), JSON_INVALID);
+        let rendered_key = [ListValue::Rendered("k"), ListValue::Str("x")];
+        assert_eq!(list_2_json(JSON_OBJECT, Some(&rendered_key)), JSON_INVALID);
+        // A framed value keeps its text.
+        let framed = [ListValue::Str("a"), ListValue::Str("[1]")];
+        assert_eq!(list_2_json(JSON_OBJECT, Some(&framed)), "{\"a\":[1]}");
+    }
+
+    #[test]
+    fn list_2_json_other_kinds_are_invalid() {
+        // 18165: any type argument that is neither constant.
+        assert_eq!(
+            list_2_json("array", Some(&[ListValue::Int(1)])),
+            JSON_INVALID
+        );
+        assert_eq!(list_2_json("", Some(&[ListValue::Int(1)])), JSON_INVALID);
+        assert_eq!(list_2_json(JSON_NUMBER, Some(&[])), JSON_INVALID);
+    }
+
+    // ── The probe-confirmed helpers ─────────────────────────────────────────
+
+    /// The JsonNumber grammar's 23 probe samples (`.scratch/fprobe` category
+    /// D): the regex the pin carries (17871-17872), answer for answer.
+    #[test]
+    fn is_json_number_matches_the_probe_grammar() {
+        let samples = [
+            ("0", true),
+            ("01", false),
+            ("-0", true),
+            ("1.", false),
+            (".5", false),
+            ("1e5", true),
+            ("1E+5", true),
+            ("1e-5", true),
+            ("+1", false),
+            ("", false),
+            ("1e", false),
+            ("00", false),
+            ("-01", false),
+            ("1.5e3", true),
+            ("1.5e+3", true),
+            ("1.5e-3", true),
+            ("0x10", false),
+            (" 1", false),
+            ("1 ", false),
+            ("Infinity", false),
+            ("NaN", false),
+            ("1e999", true),
+            ("-1.5", true),
+        ];
+        for (text, want) in samples {
+            assert_eq!(is_json_number(text), want, "{text:?}");
+        }
+    }
+
+    /// `int.TryParse`'s 30 probe samples (category C): ASCII whitespace, a
+    /// sign, ASCII digits, int32 — and nothing else. NEL and U+001C fail like
+    /// NBSP: the trim set is the ASCII control whitespace and space, not
+    /// .NET's `Char.IsWhiteSpace`.
+    #[test]
+    fn strict_int_parse_matches_the_probe() {
+        let samples = [
+            ("1", Some(1)),
+            (" 1", Some(1)),
+            ("1 ", Some(1)),
+            (" 1 ", Some(1)),
+            ("+1", Some(1)),
+            ("-1", Some(-1)),
+            ("0x1", None),
+            ("1.0", None),
+            ("", None),
+            ("   ", None),
+            ("\t1\n", Some(1)),
+            ("\u{A0}1", None),
+            ("\r1", Some(1)),
+            ("\u{C}1", Some(1)),
+            ("\u{B}1", Some(1)),
+            ("\u{85}1", None),
+            ("\u{1C}1", None),
+            ("2147483647", Some(i32::MAX)),
+            ("2147483648", None),
+            ("-2147483648", Some(i32::MIN)),
+            ("-2147483649", None),
+            ("007", Some(7)),
+            ("1e2", None),
+            ("\u{661}\u{662}\u{663}", None),
+            ("\u{FF11}\u{FF12}\u{FF13}", None),
+            ("1,000", None),
+            ("2.0", None),
+            (".", None),
+            ("+", None),
+            ("-1", Some(-1)),
+        ];
+        for (text, want) in samples {
+            assert_eq!(strict_int_parse(text), want, "{text:?}");
+        }
+    }
+
+    /// The pin's `Fixed(f, "F6")` with its sign stripping, 27 probe samples
+    /// (category B), bits and text both from the probe.
+    #[test]
+    fn fixed_six_matches_the_probe() {
+        let samples = [
+            (0x3F800000u32, "1.000000"),
+            (0x40200000, "2.500000"),
+            (0x80000000, "0.000000"),
+            (0x00000000, "0.000000"),
+            (0x3DCCCCCD, "0.100000"),
+            (0x3C000000, "0.007812"),
+            (0x3CC00000, "0.023438"),
+            (0x3D200000, "0.039062"),
+            (0x3D600000, "0.054688"),
+            (0xBC000000, "-0.007812"),
+            (0xBCC00000, "-0.023438"),
+            (0x3B800000, "0.003906"),
+            (0x47F12065, "123456.789062"),
+            (0x4B800000, "16777216.000000"),
+            (0x60AD78EC, "100000002004087734272.000000"),
+            (0x7F7FFFFF, "340282346638528859811704183484516925440.000000"),
+            (0x33D6BF95, "0.000000"),
+            (0x00000001, "0.000000"),
+            (0xFFC00000, "NaN"),
+            (0x7F800000, "Infinity"),
+            (0xFF800000, "-Infinity"),
+            (0xB3D6BF95, "0.000000"),
+            (0x34D6BF95, "0.000000"),
+            (0x35210FB0, "0.000001"),
+            (0x4C000000, "33554432.000000"),
+            (0x3FC00000, "1.500000"),
+            (0xC0200000, "-2.500000"),
+        ];
+        for (bits, text) in samples {
+            assert_eq!(fixed_six(f32::from_bits(bits)), text, "{bits:08X}");
+        }
+    }
+
+    /// A stored member name decodes like [`decode`] does for a valid text,
+    /// except that a lone unit becomes U+FFFD — the replacement every UTF-8
+    /// boundary makes of it (probe F).
+    #[test]
+    fn units_to_key_replaces_lone_units() {
+        let plain = [CodeUnit::plain(b'a' as u16), CodeUnit::plain(b'b' as u16)];
+        assert_eq!(units_to_key(&plain), "ab");
+        // A valid pair is the character it names.
+        let pair = [CodeUnit::plain(0xD83D), CodeUnit::plain(0xDE00)];
+        assert_eq!(units_to_key(&pair), "\u{1F600}");
+        // A lone high, a lone low, and a high followed by a plain character.
+        assert_eq!(units_to_key(&[CodeUnit::plain(0xD800)]), "\u{FFFD}");
+        assert_eq!(units_to_key(&[CodeUnit::plain(0xDC00)]), "\u{FFFD}");
+        let mixed = [CodeUnit::plain(0xD800), CodeUnit::plain(b'a' as u16)];
+        assert_eq!(units_to_key(&mixed), "\u{FFFD}a");
+        // The escape form does not participate: an escaped lone unit is the
+        // same replacement (units_to_key reads the units only).
+        let escaped = [CodeUnit {
+            value: 0xD800,
+            from_u_escape: true,
+        }];
+        assert_eq!(units_to_key(&escaped), "\u{FFFD}");
+    }
+
+    /// [`json_node_serialize`] runs an instruction stack, not the pin's
+    /// recursion: a tree a thousand members deep serializes the same as a
+    /// shallow one, and the output carries no spaces.
+    #[test]
+    fn json_node_serialize_matches_the_pin_shape() {
+        let mut node = JNode::Raw("1".to_owned());
+        for _ in 0..1_000 {
+            node = JNode::Array { items: vec![node] };
+        }
+        let text = json_node_serialize(&node);
+        assert!(text.starts_with(&"[".repeat(1_000)));
+        assert!(text.ends_with(&"]".repeat(1_000)));
+        // An object with members in order, commas between, colons after keys.
+        let object = JNode::Object {
+            members: vec![
+                ("b".to_owned(), JNode::Raw("1".to_owned())),
+                ("a".to_owned(), JNode::Raw("2".to_owned())),
+            ],
+        };
+        assert_eq!(json_node_serialize(&object), "{\"b\":1,\"a\":2}");
+    }
+
     // ── Against the Phlox recordings ────────────────────────────────────────
 
     /// The 35 say lines the pin recorded, decoded once from
@@ -1664,6 +3527,13 @@ mod tests {
     fn the_json_getters_match_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/json.txt");
         let script = include_str!("../../../fixtures/script-oracle/json.lsl");
+        // The recording is the one the oracle digested beside it (Q432):
+        // `json.sha256` is the SHA-256 of `json.txt` alone.
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            include_str!("../../../fixtures/script-oracle/json.sha256").trim(),
+            "json.txt does not match json.sha256"
+        );
         let mut state = None;
         let mut says: Vec<String> = Vec::new();
         for line in text.lines() {
@@ -1682,8 +3552,16 @@ mod tests {
         for (index, (want, got)) in RECORDED_SAYS.iter().zip(&says).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
-        // The getters answer what the pin said, case for case.
+        // The getters answer what the pin said, case for case. The length is
+        // asserted on this side too: `zip` stops at the shorter side, so
+        // without it a `getter_says` that lost a case would compare the prefix
+        // and pass.
         let said = getter_says();
+        assert_eq!(
+            said.len(),
+            RECORDED_SAYS.len(),
+            "one answer per recorded case"
+        );
         for (index, (want, got)) in RECORDED_SAYS.iter().zip(&said).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
@@ -1803,7 +3681,9 @@ mod tests {
     /// The two lone-surrogate scripts against the Phlox recording: the marker
     /// say, the killed state, the terminated reason and the error shout
     /// `TerminateWithError` makes (PhloxExecutionScheduler.cs 3452-3476,
-    /// LSLSystemAPI.cs 658-662). The Rust calls must throw the same text.
+    /// LSLSystemAPI.cs 658-662). Each recording is matched against the digest
+    /// the oracle wrote beside it (Q432). The Rust calls must throw the same
+    /// text.
     #[test]
     fn the_lone_surrogate_scripts_match_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
@@ -1811,6 +3691,7 @@ mod tests {
         check_death(
             text,
             script,
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.sha256"),
             "00000000-0000-0000-0000-000000005151",
             "00000000-0000-0000-0000-000000005152",
         );
@@ -1823,6 +3704,7 @@ mod tests {
         check_death(
             text,
             script,
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.sha256"),
             "00000000-0000-0000-0000-000000005251",
             "00000000-0000-0000-0000-000000005252",
         );
@@ -1832,9 +3714,539 @@ mod tests {
         );
     }
 
-    /// One death recording: the pinned ids, the marker say, the killed state,
-    /// the terminated reason and the error shout.
-    fn check_death(text: &str, script: &str, asset: &str, item: &str) {
+    /// The 72 recorded says of json-set.txt, decoded once from the capture and
+    /// written down here, so the expectation side of the match below is
+    /// independent of the code under test.
+    const RECORDED_SET_SAYS: [&str; 72] = [
+        // s01-s39: llJsonSetValue.
+        "s01 \u{FDD0}",
+        "s02 [\"x\"]",
+        "s03 {\"a\":\"x\"}",
+        "s04 {\"a\":\"x\"}",
+        "s05 {\"b\":1,\"a\":2,\"c\":\"x\"}",
+        "s06 {\"b\":\"x\",\"a\":2}",
+        "s07 {\"a\":\"x\",\"a\":2}",
+        "s08 [10,\"x\",30]",
+        "s09 [10,20,30,\"x\"]",
+        "s10 [10,20,30,\"x\"]",
+        "s11 \u{FDD0}",
+        "s12 [10,30]",
+        "s13 {\"b\":2}",
+        "s14 \u{FDD0}",
+        "s15 {\"a\":{\"b\":\"x\"}}",
+        "s16 {\"a\":[\"x\"]}",
+        "s17 [\"x\",20]",
+        "s18 [10,20,\"x\"]",
+        "s19 [10,20,\"x\"]",
+        "s20 \u{FDD0}",
+        "s21 {\"a\":1,\"2.5\":\"x\"}",
+        "s22 {\"k\":1.50,\"s\":\" a \",\"j\":\"x\"}",
+        "s23 {\"k\":\"\\u0041\",\"j\":\"x\"}",
+        "s24 {\"A\":1,\"j\":\"x\"}",
+        "s25 {\"a\":1,\"b\":\"x\"}",
+        "s26 \u{FDD0}",
+        "s27 \u{FDD0}",
+        "s28 \u{FDD0}",
+        "s29 [42]",
+        "s30 [\" x \"]",
+        "s31 [42]",
+        "s32 [true]",
+        "s33 [[{\"a\":1}]]",
+        "s34 [10,\"\u{FDD8}\"]",
+        "s35 [\"a\\\"b\\\\c    d\"]",
+        "s36 {\"a\":1,\"12345678-1234-1234-1234-123456789abc\":\"x\"}",
+        "s37 [[1,\"x\"],[3,4]]",
+        "s38 [10,\"x\"]",
+        "s39 {\"a\":1,\"2\":\"x\"}",
+        // s40-s42: both getters read the member by the key specifier — the
+        // pin's lists hold keys as strings (16128-16129), so TryJsonFind's
+        // string arm matches — and a quoted-string value stays quoted.
+        "s40 1",
+        "s41 \u{FDD3}",
+        "s42 {\"a\":\"\\\"q\\\"\"}",
+        // s43-s46: a vector and a rotation key the member with the rendering
+        // OpenMetaverse's own ToString() writes, and the two pin paths agree
+        // on that text: JsonSetAtPath's object arm (18066-18069) keys the
+        // member on the empty object, and JsonBuildRest (18108, 18120) builds
+        // it on the empty document.
+        "s43 {\"<1, 2.5, -3>\":\"x\"}",
+        "s44 {\"<1, 2.5, -3>\":\"x\"}",
+        "s45 {\"<0, 0, 0, 1>\":\"x\"}",
+        "s46 {\"<0, 0, 0, 1>\":\"x\"}",
+        // s47-s48: an infinite float specifier's key text is the en-US
+        // infinity, not the invariant words; int.TryParse refuses it, so the
+        // member name is all the infinity changes.
+        "s47 {\"\u{221E}\":\"x\"}",
+        "s48 {\"-\u{221E}\":\"x\"}",
+        // L01-L24: llList2Json.
+        "L01 [1,2.5,\"hi\",null]",
+        "L02 []",
+        "L03 {\"a\":1,\"b\":\"two\"}",
+        "L04 {}",
+        "L05 \u{FDD0}",
+        "L06 \u{FDD0}",
+        "L07 \u{FDD0}",
+        "L08 [0.33333334]",
+        "L09 [1E+09]",
+        "L10 [-0]",
+        "L11 [\"NaN\"]",
+        "L12 [\"-Inf\"]",
+        "L13 [\"Inf\"]",
+        "L14 [\"hi\"]",
+        "L15 [true,false]",
+        "L16 [\"42\"]",
+        "L17 [[1, 2],{\"a\": 1},\"x\"]",
+        "L18 [\"<1.000000, 2.500000, -3.000000>\"]",
+        "L19 [\"<123456.789062, 0.023438, 0.007812>\"]",
+        "L20 [\"<0.000000, 0.000000, 0.000000, 1.000000>\"]",
+        "L21 [\"12345678-1234-1234-1234-123456789abc\"]",
+        "L22 {\"12345678-1234-1234-1234-123456789abc\":\"v\"}",
+        "L23 {\"a\":[1]}",
+        "L24 [\"00000000-0000-0000-0000-000000000000\"]",
+    ];
+
+    /// The json-set.lsl cases against the Phlox recording. The setters never
+    /// throw — the pin's bare catch (17904, 18166) answers its runtime's
+    /// exceptions with JSON_INVALID — so the whole script ran and said every
+    /// case: one say per case, no death fixture. [`RECORDED_SET_SAYS`] holds
+    /// those 72 says, decoded once from the capture and written down here; the
+    /// say lines the recording holds and the answers [`setter_says`] build are
+    /// each compared with them, so the expectation is independent of the code
+    /// under test and a reader can see what the pin said. The two cases whose
+    /// LSL the Rust side cannot spell are built the way the boundary answers
+    /// them: s25's `llChar(65279)` as the byte-order mark character itself (the
+    /// engine reaches it as the raw bytes its lexer holds — the host test
+    /// carries that reading), and s28's raw lone unit as the bytes the
+    /// boundary's transcode refuses: the pin's `JsonDocument.Parse` throws on
+    /// the same bytes and its bare catch answers JSON_INVALID, so both sides
+    /// meet on the refusal.
+    #[test]
+    fn the_json_setters_match_the_phlox_recording() {
+        let text = include_str!("../../../fixtures/script-oracle/json-set.txt");
+        let script = include_str!("../../../fixtures/script-oracle/json-set.lsl");
+        // The recording is the one the oracle digested beside it (Q432):
+        // `json-set.sha256` is the SHA-256 of `json-set.txt` alone.
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            include_str!("../../../fixtures/script-oracle/json-set.sha256").trim(),
+            "json-set.txt does not match json-set.sha256"
+        );
+        let mut state = None;
+        let mut says: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "pin" | "engine" => {}
+                "script" => assert_eq!(rest, sha256_hex(script.as_bytes())),
+                "state" => state = Some(rest),
+                "say" => says.push(unhex(rest)),
+                _ => panic!("unknown line in json-set.txt: {line}"),
+            }
+        }
+        assert_eq!(state, Some("Waiting"), "the script finished state_entry");
+        assert_eq!(says.len(), RECORDED_SET_SAYS.len(), "one say per case");
+        // The capture says what the pin said.
+        for (index, (want, got)) in RECORDED_SET_SAYS.iter().zip(&says).enumerate() {
+            assert_eq!(got.as_str(), *want, "case {}", index + 1);
+        }
+        // The setters answer what the pin said, case for case. The length is
+        // asserted on this side too: `zip` stops at the shorter side, so
+        // without it a `setter_says` that lost a case would compare the prefix
+        // and pass.
+        let said = setter_says();
+        assert_eq!(
+            said.len(),
+            RECORDED_SET_SAYS.len(),
+            "one answer per recorded case"
+        );
+        for (index, (want, got)) in RECORDED_SET_SAYS.iter().zip(&said).enumerate() {
+            assert_eq!(got.as_str(), *want, "case {}", index + 1);
+        }
+    }
+
+    /// The 72 cases of json-set.lsl, in the order the pin said them, each
+    /// answer built by the Rust functions the recording tests, in the shape the
+    /// pin said it. This is the side under test: it is compared with
+    /// [`RECORDED_SET_SAYS`], never the other way round. The float elements of
+    /// L08-L13 carry the values the pin's expressions produced — the recording
+    /// is their source — and the engine reaches L12/L13's ±Inf through the
+    /// other sign (docs/found/Q361.md records the llPow divergence); the
+    /// setter renders the bits it is given, which is what these cases hold.
+    fn setter_says() -> Vec<String> {
+        let key = "12345678-1234-1234-1234-123456789abc";
+        let mut cases = Vec::new();
+        // s01-s39: llJsonSetValue.
+        cases.push(format!("s01 {}", json_set_value("{}", &[], Some("x"))));
+        cases.push(format!("s02 {}", json_set_value("", &[sidx(0)], Some("x"))));
+        cases.push(format!(
+            "s03 {}",
+            json_set_value("", &[skey("a")], Some("x"))
+        ));
+        cases.push(format!(
+            "s04 {}",
+            json_set_value("{\"a\": 1}", &[skey("a")], Some("x"))
+        ));
+        cases.push(format!(
+            "s05 {}",
+            json_set_value("{\"b\": 1, \"a\": 2}", &[skey("c")], Some("x"))
+        ));
+        cases.push(format!(
+            "s06 {}",
+            json_set_value("{\"b\": 1, \"a\": 2}", &[skey("b")], Some("x"))
+        ));
+        cases.push(format!(
+            "s07 {}",
+            json_set_value("{\"a\": 1, \"a\": 2}", &[skey("a")], Some("x"))
+        ));
+        cases.push(format!(
+            "s08 {}",
+            json_set_value("[10, 20, 30]", &[sidx(1)], Some("x"))
+        ));
+        cases.push(format!(
+            "s09 {}",
+            json_set_value("[10, 20, 30]", &[sidx(3)], Some("x"))
+        ));
+        cases.push(format!(
+            "s10 {}",
+            json_set_value("[10, 20, 30]", &[sidx(JSON_APPEND)], Some("x"))
+        ));
+        cases.push(format!(
+            "s11 {}",
+            json_set_value("[10, 20, 30]", &[sidx(5)], Some("x"))
+        ));
+        cases.push(format!(
+            "s12 {}",
+            json_set_value("[10, 20, 30]", &[sidx(1)], Some(JSON_DELETE))
+        ));
+        cases.push(format!(
+            "s13 {}",
+            json_set_value("{\"a\": 1, \"b\": 2}", &[skey("a")], Some(JSON_DELETE))
+        ));
+        cases.push(format!(
+            "s14 {}",
+            json_set_value("{\"a\": 1}", &[skey("b")], Some(JSON_DELETE))
+        ));
+        cases.push(format!(
+            "s15 {}",
+            json_set_value("{\"a\": {\"b\": 1}}", &[skey("a"), skey("b")], Some("x"))
+        ));
+        cases.push(format!(
+            "s16 {}",
+            json_set_value("{\"a\": 5}", &[skey("a"), sidx(0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s17 {}",
+            json_set_value("[10, 20]", &[skey("0")], Some("x"))
+        ));
+        cases.push(format!(
+            "s18 {}",
+            json_set_value("[10, 20]", &[sfloat(2.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s19 {}",
+            json_set_value("[10, 20]", &[sfloat(-1.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s20 {}",
+            json_set_value("[10, 20]", &[sfloat(2.5)], Some("x"))
+        ));
+        cases.push(format!(
+            "s21 {}",
+            json_set_value("{\"a\": 1}", &[sfloat(2.5)], Some("x"))
+        ));
+        cases.push(format!(
+            "s22 {}",
+            json_set_value("{\"k\": 1.50, \"s\": \" a \"}", &[skey("j")], Some("x"))
+        ));
+        cases.push(format!(
+            "s23 {}",
+            json_set_value("{\"k\": \"\\u0041\"}", &[skey("j")], Some("x"))
+        ));
+        cases.push(format!(
+            "s24 {}",
+            json_set_value("{\"\\u0041\": 1}", &[skey("j")], Some("x"))
+        ));
+        cases.push(format!(
+            "s25 {}",
+            json_set_value("\u{FEFF}{\"a\": 1}", &[skey("b")], Some("x"))
+        ));
+        cases.push(format!(
+            "s26 {}",
+            json_set_value("not json", &[sidx(0)], Some("x"))
+        ));
+        // s27: the 65-container document — the parse fails past the runtime's
+        // depth limit, as Q360 recorded, and the setter answers JSON_INVALID.
+        let deep_zeros: Vec<SetSpecifier<'static>> = (0..65).map(|_| sidx(0)).collect();
+        cases.push(format!(
+            "s27 {}",
+            json_set_value(&deep(65), &deep_zeros, Some("x"))
+        ));
+        // s28: the document carries a raw lone unit — bytes, not text. The
+        // boundary's transcode refuses them and the setter answers
+        // JSON_INVALID; the pin's parse throws on the same bytes and its bare
+        // catch (17904) answers the same.
+        let s28_bytes: &[u8] = &[b'[', 0xED, 0xA0, 0x80, b']'];
+        let s28_answer = match transcode(s28_bytes) {
+            Ok(document) => json_set_value(&document, &[sidx(0)], Some("x")),
+            Err(_) => JSON_INVALID.to_owned(),
+        };
+        cases.push(format!("s28 {s28_answer}"));
+        cases.push(format!(
+            "s29 {}",
+            json_set_value("", &[sidx(0)], Some("42"))
+        ));
+        cases.push(format!(
+            "s30 {}",
+            json_set_value("", &[sidx(0)], Some(" x "))
+        ));
+        cases.push(format!(
+            "s31 {}",
+            json_set_value("", &[sidx(0)], Some(" 42 "))
+        ));
+        cases.push(format!(
+            "s32 {}",
+            json_set_value("", &[sidx(0)], Some(JSON_TRUE))
+        ));
+        cases.push(format!(
+            "s33 {}",
+            json_set_value("", &[sidx(0), sidx(0)], Some("{\"a\": 1}"))
+        ));
+        cases.push(format!(
+            "s34 {}",
+            json_set_value("[10]", &[sidx(-1)], Some(JSON_DELETE))
+        ));
+        // s35: the LSL literal's \t is four spaces in both engines' LSL
+        // compilers (Tailslide's parse_string, Phlox's UnescapeStringChars),
+        // so the value the pin quoted carries the four spaces.
+        cases.push(format!(
+            "s35 {}",
+            json_set_value("", &[sidx(0)], Some("a\"b\\c    d"))
+        ));
+        cases.push(format!(
+            "s36 {}",
+            json_set_value("{\"a\": 1}", &[skey(key)], Some("x"))
+        ));
+        cases.push(format!(
+            "s37 {}",
+            json_set_value("[[1, 2], [3, 4]]", &[sidx(0), sidx(1)], Some("x"))
+        ));
+        cases.push(format!(
+            "s38 {}",
+            json_set_value("[10, 20]", &[skey(" 1 ")], Some("x"))
+        ));
+        cases.push(format!(
+            "s39 {}",
+            json_set_value("{\"a\": 1}", &[sidx(2)], Some("x"))
+        ));
+        // s40-s41: the two getters read a member by the key specifier, the
+        // text the boundary renders the key element as; s42: a quoted-string
+        // value, which this framing test leaves quoted.
+        cases.push(format!(
+            "s40 {}",
+            json_get_value(
+                "{\"12345678-1234-1234-1234-123456789abc\": 1}",
+                &[Specifier::Key(key)]
+            )
+            .unwrap_or_else(|_| JSON_INVALID.to_owned())
+        ));
+        cases.push(format!(
+            "s41 {}",
+            json_value_type(
+                "{\"12345678-1234-1234-1234-123456789abc\": 1}",
+                &[Specifier::Key(key)]
+            )
+            .unwrap_or_else(|_| JSON_INVALID.to_owned())
+        ));
+        cases.push(format!(
+            "s42 {}",
+            json_set_value("{\"a\": 0}", &[skey("a")], Some("\"q\""))
+        ));
+        // s43-s46: a vector and a rotation specifier, on an empty object —
+        // which JsonSetAtPath's object arm keys the member on (18066-18069) —
+        // and on the empty document, which JsonBuildRest builds from the same
+        // text (18108, 18120). The components are the ones the LSL literals
+        // hold; the boundary crosses them as floats, so this is the text the
+        // pin's `Vector3.ToString()` and `Quaternion.ToString()` write.
+        cases.push(format!(
+            "s43 {}",
+            json_set_value("{}", &[svector(1.0, 2.5, -3.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s44 {}",
+            json_set_value("", &[svector(1.0, 2.5, -3.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s45 {}",
+            json_set_value("{}", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s46 {}",
+            json_set_value("", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x"))
+        ));
+        // s47-s48: an infinite float specifier. The engine reaches the
+        // infinity through the runtime cast (float)"1e999" — the LSL grammar
+        // has no float literal that saturates (docs/found/Q362.md) — and the
+        // key text is the en-US ∞ and -∞ the server's culture writes.
+        cases.push(format!(
+            "s47 {}",
+            json_set_value("{}", &[sfloat(f32::INFINITY)], Some("x"))
+        ));
+        cases.push(format!(
+            "s48 {}",
+            json_set_value("{}", &[sfloat(f32::NEG_INFINITY)], Some("x"))
+        ));
+        // L01-L24: llList2Json.
+        cases.push(format!(
+            "L01 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[
+                    ListValue::Int(1),
+                    ListValue::Float(2.5),
+                    ListValue::Str("hi"),
+                    ListValue::Null,
+                ])
+            )
+        ));
+        cases.push(format!("L02 {}", list_2_json(JSON_ARRAY, Some(&[]))));
+        cases.push(format!(
+            "L03 {}",
+            list_2_json(
+                JSON_OBJECT,
+                Some(&[
+                    ListValue::Str("a"),
+                    ListValue::Int(1),
+                    ListValue::Str("b"),
+                    ListValue::Str("two"),
+                ])
+            )
+        ));
+        cases.push(format!("L04 {}", list_2_json(JSON_OBJECT, Some(&[]))));
+        cases.push(format!(
+            "L05 {}",
+            list_2_json(
+                JSON_OBJECT,
+                Some(&[ListValue::Str("a"), ListValue::Int(1), ListValue::Str("b")])
+            )
+        ));
+        cases.push(format!(
+            "L06 {}",
+            list_2_json(JSON_OBJECT, Some(&[ListValue::Int(1), ListValue::Str("x")]))
+        ));
+        cases.push(format!(
+            "L07 {}",
+            list_2_json("array", Some(&[ListValue::Int(1)]))
+        ));
+        cases.push(format!(
+            "L08 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(1.0 / 3.0)]))
+        ));
+        cases.push(format!(
+            "L09 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(1e9)]))
+        ));
+        cases.push(format!(
+            "L10 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(-0.0)]))
+        ));
+        cases.push(format!(
+            "L11 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(f32::NAN)]))
+        ));
+        cases.push(format!(
+            "L12 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(f32::NEG_INFINITY)]))
+        ));
+        cases.push(format!(
+            "L13 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Float(f32::INFINITY)]))
+        ));
+        cases.push(format!(
+            "L14 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Str("  hi  ")]))
+        ));
+        cases.push(format!(
+            "L15 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[ListValue::Str(" true "), ListValue::Str(JSON_FALSE)])
+            )
+        ));
+        cases.push(format!(
+            "L16 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Str("42")]))
+        ));
+        cases.push(format!(
+            "L17 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[
+                    ListValue::Str("[1, 2]"),
+                    ListValue::Str("{\"a\": 1}"),
+                    ListValue::Str("\"x\""),
+                ])
+            )
+        ));
+        cases.push(format!(
+            "L18 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Vector([1.0, 2.5, -3.0])]))
+        ));
+        // L19: the probe's bits for the fixture's 123456.789 literal.
+        cases.push(format!(
+            "L19 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[ListValue::Vector([
+                    f32::from_bits(0x47F12065),
+                    0.0234375,
+                    0.0078125,
+                ])])
+            )
+        ));
+        cases.push(format!(
+            "L20 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[ListValue::Quaternion([0.0, 0.0, 0.0, 1.0])])
+            )
+        ));
+        cases.push(format!(
+            "L21 {}",
+            list_2_json(JSON_ARRAY, Some(&[ListValue::Str(key)]))
+        ));
+        cases.push(format!(
+            "L22 {}",
+            list_2_json(
+                JSON_OBJECT,
+                Some(&[ListValue::Str(key), ListValue::Str("v")])
+            )
+        ));
+        cases.push(format!(
+            "L23 {}",
+            list_2_json(
+                JSON_OBJECT,
+                Some(&[ListValue::Str("a"), ListValue::Str("[1]")])
+            )
+        ));
+        cases.push(format!(
+            "L24 {}",
+            list_2_json(
+                JSON_ARRAY,
+                Some(&[ListValue::Str("00000000-0000-0000-0000-000000000000")])
+            )
+        ));
+        cases
+    }
+
+    /// One death recording: the digest the oracle wrote beside it, the pinned
+    /// ids, the marker say, the killed state, the terminated reason and the
+    /// error shout.
+    fn check_death(text: &str, script: &str, digest: &str, asset: &str, item: &str) {
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "the death recording does not match the digest the oracle wrote beside it"
+        );
         let mut says: Vec<String> = Vec::new();
         let mut state = None;
         let mut terminated = None;
@@ -1873,35 +4285,14 @@ mod tests {
         for element in elements {
             match element {
                 Element::Int(value) => text.push_str(&format!(" 1:{value}")),
-                Element::Float(value) => text.push_str(&format!(" 2:{}", fixed6(*value))),
+                // The pin's six-digit `llList2String` text for a float
+                // element: `Encoding.Fixed` with "F6", the production
+                // `fixed_six` (Q361 promoted the helper it used to carry).
+                Element::Float(value) => text.push_str(&format!(" 2:{}", fixed_six(*value))),
                 Element::Str(value) => text.push_str(&format!(" 3:{value}")),
             }
         }
         text
-    }
-
-    /// The pin's six-digit float text (`Encoding.Fixed`, invariant culture),
-    /// widened to double the way the pin does it. The minus of a value with no
-    /// significant digits goes ("-0.000000" reads "0.000000"); an infinity
-    /// keeps its sign.
-    fn fixed6(value: f32) -> String {
-        let wide = f64::from(value);
-        let text = if wide.is_nan() {
-            "NaN".to_owned()
-        } else if wide.is_infinite() {
-            if wide < 0.0 {
-                "-Infinity".to_owned()
-            } else {
-                "Infinity".to_owned()
-            }
-        } else {
-            format!("{wide:.6}")
-        };
-        if text.starts_with('-') && !text.chars().any(|c| matches!(c, '1'..='9' | 'I' | 'N')) {
-            text[1..].to_owned()
-        } else {
-            text
-        }
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {

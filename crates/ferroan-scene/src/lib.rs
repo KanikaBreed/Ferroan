@@ -89,6 +89,7 @@ pub mod client_flags;
 pub mod coarse;
 mod compress;
 mod compressed_update;
+pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod entity_queue;
@@ -97,10 +98,17 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+pub mod health;
 mod height;
 mod initial;
+pub mod inventory_rez;
+pub mod land_id;
+mod link;
+pub mod linkset_store;
 mod merge;
+pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -120,11 +128,14 @@ mod region_start;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod set_appearance;
 mod settings;
 mod sim_stats;
+mod sky;
 mod store;
 mod stored_scene;
 mod viewer_cache;
+mod viewer_environment;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
 pub mod take;
 pub mod terse;
@@ -133,12 +144,16 @@ mod test_store;
 mod walk;
 #[cfg(test)]
 mod walk_capture;
+mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
+pub use create_update::{CreateUpdateItem, create_update_packet};
 pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
@@ -146,8 +161,9 @@ pub use entity_queue::{
     QueuedUpdate, ROTATION, SCALE, SEND_IN_TRANSIT, TERSE_UPDATE, UPDATE_PROBE, VELOCITY, classify,
 };
 pub use environment::{
-    AppliedRegionEnvironment, EnvironmentError, apply_region_environment, load_region_environment,
-    open_region_environment, remove_region_environment, store_region_environment,
+    AppliedRegionEnvironment, EnvironmentError, StoreOnRegionOutcome, apply_region_environment,
+    load_region_environment, open_region_environment, remove_region_environment, store_on_region,
+    store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
@@ -166,12 +182,14 @@ pub use frame::{
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
+pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    parse_load_oar,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
+    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
+    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
+    load_oar_terrain_baked, load_oar_with, parse_load_oar,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -198,15 +216,18 @@ pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
 };
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
 };
 pub use take::{
-    ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
-    TakeInbox, TakeJob, plan_bundles,
+    ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
+    FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
+pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,

@@ -27,6 +27,8 @@ pub struct Observation {
     pub events: EventPoll,
     pub avatar: Option<IncomingPacket>,
     pub prim: Option<IncomingPacket>,
+    /// The neighbour seed `EstablishAgentCommunication` named for the child.
+    pub seed: String,
 }
 
 pub async fn run(
@@ -63,6 +65,7 @@ pub async fn run(
             &mut home,
             &mut resident,
             region_handle(neighbour.x, neighbour.y),
+            false,
         )
         .await;
         // A reply on the original circuit after observing the neighbour is part of the proof.
@@ -78,7 +81,7 @@ pub async fn run(
     Ok(result)
 }
 
-async fn root(
+pub(super) async fn root(
     http: &reqwest::Client,
     harness: &Harness,
     account: &Account,
@@ -99,8 +102,10 @@ async fn events(
     agent: Uuid,
     wanted: u64,
     addr: SocketAddr,
+    split: bool,
 ) -> Result<(EventPoll, String), String> {
     let mut ack = None;
+    let mut enabled = false;
     let path = reqwest::Url::parse(url)
         .map_err(|_| "invalid home event queue URL")?
         .path()
@@ -112,7 +117,9 @@ async fn events(
             Err(_) => return Err("home event queue closed before child admission".into()),
         };
         let batch = caps::parse_event_queue(&body)?;
-        let mut enabled = false;
+        if !split {
+            enabled = false;
+        }
         for event in batch.events {
             let Some(hint) = caps::crossing_hint(&event.message, &event.body) else {
                 continue;
@@ -135,18 +142,22 @@ async fn events(
                 return Ok((EventPoll { path, ack, body }, seed));
             }
         }
-        if enabled {
+        if enabled && !split {
             return Err("neighbour events were split across home polls".into());
         }
         ack = Some(batch.id);
     }
 }
 
-async fn observe(
+/// `split` accepts `EnableSimulator` and `EstablishAgentCommunication` in
+/// two home polls. `child-view` keeps them in one, because its fixture is
+/// that one poll.
+pub(super) async fn observe(
     http: &reqwest::Client,
     home: &mut Session,
     resident: &mut Session,
     handle: u64,
+    split: bool,
 ) -> Result<(Observation, Session), String> {
     let url = home
         .caps()
@@ -157,7 +168,7 @@ async fn observe(
     let agent = home.agent();
     let wait = tokio::time::timeout(
         Duration::from_secs(35),
-        events(http, &url, agent.agent_id, handle, addr),
+        events(http, &url, agent.agent_id, handle, addr, split),
     );
     tokio::pin!(wait);
     let (events, seed) = loop {
@@ -190,6 +201,7 @@ async fn observe(
         events,
         avatar: None,
         prim: None,
+        seed,
     };
     let start_x = 200.0;
     let mut pos = Vec3::new(start_x, 128.0, 30.0);

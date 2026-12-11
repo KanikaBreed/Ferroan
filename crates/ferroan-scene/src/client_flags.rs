@@ -69,6 +69,10 @@ const GROUP_OWNED: u32 = 0x4_0000;
 const OWNER_MODIFY: u32 = 0x1000_0000;
 const DEFAULT_FLAGS: u32 = MODIFY | COPY | MOVE | TRANSFER | YOU_OWNER | ANY_OWNER | OWNER_MODIFY;
 pub(crate) const OBJECT_MANIPULATE: u64 = 1 << 38;
+/// `GroupPowers.ObjectSetForSale` (GroupManager.cs at libopenmetaverse
+/// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b). `CanSellObject` asks for this
+/// bit when a deeded group's member sells its object.
+pub(crate) const OBJECT_SET_FOR_SALE: u64 = 1 << 39;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -431,7 +435,7 @@ mod tests {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
                 .unwrap();
-        assert_eq!(fixture.cases.len(), 83);
+        assert_eq!(fixture.cases.len(), 88);
         let template = part_with_item();
         let (agent, owner, group) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         for case in &fixture.cases {

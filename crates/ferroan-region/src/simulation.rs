@@ -68,6 +68,14 @@
 // Child throttle scale follows ScenePresence.UpdateChildAgent(AgentPosition)
 // 5170–5187 and CopyFrom 5332–5333 at
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The hop's seed dictionary follows RequestClientInfo (LLClientView.cs
+// 1985–1992), the seed merge in EnableChildAgents
+// (EntityTransferModule.cs 2202–2228), the in-range hop's GetChildSeed read
+// (EntityTransferModule.cs 1060, CapabilitiesModule.cs 249–261), and
+// Scene.CreateAgent's SetAgentCapsSeeds and AdjustKnownSeeds for an existing
+// child (Scene.cs 4543–4563), rechecked at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a; the same code is at
+// 41f18f983bb2bfc82e033fed410d361ba57d5aa4, Scene.cs 4424–4445.
 // At pin 1d7abb8337,
 // Scene.CheckLandPositionAccess admits a god or an estate manager before the
 // root-agent count. Those extra roots share region.root-bypass.
@@ -81,7 +89,7 @@
 //! session id.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     net::SocketAddr,
     sync::{
@@ -94,7 +102,7 @@ use std::{
 use crate::config::RegionConfig;
 use crate::grid::PresenceClient;
 use crate::simulation_client::{
-    Appearance, ChildIdentity, RegionEnd, agent_animations, appearance_from_json,
+    Appearance, ChildIdentity, ChildSeed, RegionEnd, agent_animations, appearance_from_json,
 };
 use crate::staff::{ROOT_BYPASS_LIMIT, StaffGate};
 use crate::status::RegionMeters;
@@ -1542,6 +1550,38 @@ impl SimulationState {
         self.children.seed(agent, region)
     }
 
+    /// `RequestClientInfo`'s `ChildrenCapSeeds` (`LLClientView.cs` 1985–1992):
+    /// the agent's seed store as the wire packs it. A `CreateAgent` replaces
+    /// the store with what the sender packed (`Scene.cs` 4543–4563); an
+    /// enable pass merges this region's own circuit path and its claims into
+    /// it (`EntityTransferModule.cs` 2202–2228). The caller passes this
+    /// region's wire handle and the session's circuit path.
+    pub fn seed_dictionary(
+        &self,
+        agent: Uuid,
+        circuit_path: &str,
+        own_handle: u64,
+    ) -> Vec<ChildSeed> {
+        let base: Vec<(u64, String)> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|session| session.known_seeds.clone())
+            .unwrap_or_default();
+        let claimed = self.children.claimed_seeds(agent);
+        merge_seed_dictionary(
+            &base,
+            self.children.enabled(agent),
+            &claimed,
+            circuit_path,
+            own_handle,
+        )
+        .into_iter()
+        .map(|(handle, seed)| ChildSeed { handle, seed })
+        .collect()
+    }
+
     /// The in-view hop now owns this destination. Logout does not close it
     /// until this generation is root again. A later admission completion
     /// announces once.
@@ -2067,6 +2107,46 @@ fn replace_known_seeds(state: &SimulationState, agent: Uuid, seeds: Vec<(u64, St
     {
         row.known_seeds = seeds;
     }
+}
+
+/// The merge an enable pass leaves behind: the received store less any handle
+/// a claim of this generation holds, then this region's own circuit path when
+/// an enable pass ran and the store does not hold the handle yet, then the
+/// claims in handle order. The pass removes the destination from the store
+/// copy before it stores the claim
+/// (`EntityTransferModule.cs` 2204–2224), so the claim's seed stands for its
+/// handle and a stale received entry for it drops out.
+pub(crate) fn merge_seed_dictionary(
+    base: &[(u64, String)],
+    enabled: bool,
+    claimed: &[(u64, String)],
+    circuit_path: &str,
+    own_handle: u64,
+) -> Vec<(u64, String)> {
+    let mut seeds: Vec<(u64, String)> = base
+        .iter()
+        .filter(|(handle, _)| !claimed.iter().any(|(seen, _)| seen == handle))
+        .cloned()
+        .collect();
+    if enabled && !seeds.iter().any(|(handle, _)| *handle == own_handle) {
+        seeds.push((own_handle, circuit_path.to_owned()));
+    }
+    for (handle, seed) in claimed {
+        seeds.push((*handle, seed.clone()));
+    }
+    seeds
+}
+
+/// `GetChildSeed`'s read of the store (`CapabilitiesModule.cs` 249–261): the
+/// seed held for one wire handle, or nothing. The in-range hop takes this for
+/// the destination's handle when this region holds no claim of its own
+/// (`EntityTransferModule.cs` 1060), so a seed received from upstream carries
+/// a traveller home.
+pub(crate) fn stored_seed(store: &[(u64, String)], handle: u64) -> Option<String> {
+    store
+        .iter()
+        .find(|(seen, _)| *seen == handle)
+        .map(|(_, seed)| seed.clone())
 }
 
 enum ChildGate {
@@ -2618,14 +2698,36 @@ impl AgentFields {
     }
 }
 
-/// `AgentCircuitData.Unpack` of `children_seeds`. A missing or non-array value
-/// is empty. An entry that is not a map is skipped. A handle that does not
-/// parse is skipped. The first handle wins. A missing handle is zero.
+/// `AgentCircuitData.UnpackAgentCircuitData` of `children_seeds`. A missing or
+/// non-array value is empty. An entry that is not a map is skipped. A handle
+/// that does not parse is skipped. The first handle wins. A missing handle is
+/// zero. Only a JSON string is read, as a handle and as a seed: a number is
+/// skipped, where the pin reads both through `OSD.AsString()`
+/// (`AgentCircuitData.cs` 288 and 295 at Pin10) and so accepts one. That
+/// difference is recorded in `docs/found/Q585.md` and left to the row that owns
+/// the circuit unpack, and `agent_position_seeds` below does not have it.
+///
+/// The pin reads this array into a `Dictionary<ulong, string>` declared at
+/// `AgentCircuitData.cs` 67 and tests each handle with `ContainsKey` at line
+/// 291, inside the loop of `AgentCircuitData.UnpackAgentCircuitData`
+/// (`AgentCircuitData.cs` 275–303 at Pin10), so its duplicate test is one hash
+/// lookup and the whole read is linear in the array. `seen` is that
+/// dictionary's key set and the lookup is the one the pin makes, written inline
+/// rather than behind a helper: a helper this crate used to route it through
+/// carried a `#[cfg(test)]` counter, and the count of its calls measured the
+/// shape of this code rather than its work — it stayed at the number of entries
+/// for a scan written inside the helper and fell to zero for this same inline
+/// lookup. `docs/found/Q585.md` records both runs. A handle enters `seen` only
+/// when the entry is stored, because the pin adds the key inside the
+/// `TryGetValue("seed")` branch, so an entry with no seed leaves the handle free
+/// for a later entry that carries one. The order the list keeps is the order the
+/// array arrived in.
 fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
     };
     let mut seeds = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     for item in items {
         let Some(pair) = item.as_object() else {
             continue;
@@ -2642,12 +2744,13 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             }
             None => 0,
         };
-        if seeds.iter().any(|(seen, _)| *seen == handle) {
+        if seen.contains(&handle) {
             continue;
         }
         let Some(seed) = pair.get("seed").and_then(Value::as_str) else {
             continue;
         };
+        seen.insert(handle);
         seeds.push((handle, seed.to_owned()));
     }
     seeds
@@ -2667,15 +2770,26 @@ fn osd_string(value: &Value) -> Option<String> {
 /// 198–217). A missing or non-array value is empty. An entry that is not a
 /// map is skipped. An entry without a handle, or whose handle does not
 /// parse, is skipped and is not stored as handle 0. A number is read as
-/// `AsString` before that parse. The first handle wins. A handle with no
+/// `AsString` before that parse, where `child_seeds` above reads a handle and
+/// a seed only as a JSON string and skips a number; the difference is recorded
+/// in `docs/found/Q585.md`. The first handle wins. A handle with no
 /// seed, or a seed that is not a string or a number, is stored with an empty
 /// seed. An empty result does not clear known regions; the caller replaces
 /// only when this is nonempty.
+///
+/// The pin reads this array into a `Dictionary<ulong, string>` declared at
+/// `ChildAgentDataUpdate.cs` 98 and stores each handle with `TryAdd` at lines
+/// 210 and 212 (`ChildAgentDataUpdate.cs` 198–217 at Pin10), so the duplicate
+/// test is one hash lookup and the read is linear in the array. `seen` is that
+/// dictionary's key set and `insert` is the claim the pin makes, written inline
+/// for the reason `child_seeds` above gives; every parsed handle enters it,
+/// because the pin adds the key on both the seed and the no-seed branch.
 fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
     let Some(Value::Array(items)) = args.get("children_seeds") else {
         return Vec::new();
     };
     let mut seeds = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     for item in items {
         let Some(pair) = item.as_object() else {
             continue;
@@ -2686,7 +2800,7 @@ fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
         let Ok(handle) = handle.trim().parse::<u64>() else {
             continue;
         };
-        if seeds.iter().any(|(seen, _)| *seen == handle) {
+        if !seen.insert(handle) {
             continue;
         }
         let seed = match pair.get("seed") {
@@ -5099,6 +5213,118 @@ mod tests {
         drop(again);
     }
 
+    /// `RequestClientInfo` packs the seed store (`LLClientView.cs` 1985–1992):
+    /// the received entries less any claimed handle, then the own circuit path
+    /// an enable pass added (`EntityTransferModule.cs` 2207–2208), then the
+    /// claims, which drop a stale received entry for their handle as the
+    /// enable pass removes the destination before it stores the claim
+    /// (2204–2224). A refusal leaves the own entry stored, as the pin's store
+    /// keeps it.
+    #[tokio::test]
+    async fn the_seed_dictionary_merges_the_store_like_request_client_info_does() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8007").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state = SimulationState::new(
+            &test_config("http://127.0.0.1:9", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        state.region_location = [1000, 1000];
+        state.accept(synthetic_agent()).unwrap();
+        let root = receiver.recv().await.unwrap();
+        root.mark_root();
+        let agent = root.expect.agent_id;
+        // The own and claimed handles are the literals
+        // (1000 << 40) | (1000 << 8) and (1001 << 40) | (1000 << 8), not
+        // wire_handle calls: the production claim derives its handle through
+        // wire_handle (children.rs 1027), so a wrong shift or mask there
+        // moves a computed expectation with the output. The literals stand on
+        // their own, as the source-hop tests' handles do.
+        let own = (1000u64 << 40) | (1000u64 << 8);
+        let neighbour = RegionEnd {
+            server_uri: "http://neighbour/".to_string(),
+            region_id: Uuid::from_u128(11),
+            name: "Neighbour".to_string(),
+            loc_x: 1001 * 256,
+            loc_y: 1000 * 256,
+        };
+        let claimed = (1001u64 << 40) | (1000u64 << 8);
+
+        // No enable pass ran: the store holds nothing, so a hop sends nothing.
+        assert!(state.seed_dictionary(agent, "circuit-path", own).is_empty());
+
+        let generation = state.root_generation(agent).unwrap();
+        let crate::children::Claim::New { seed } =
+            state.claim_child(agent, generation, neighbour.clone())
+        else {
+            panic!("claim");
+        };
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![
+                ChildSeed {
+                    handle: own,
+                    seed: "circuit-path".to_string(),
+                },
+                ChildSeed {
+                    handle: claimed,
+                    seed: seed.clone(),
+                },
+            ]
+        );
+
+        // The refusal drops the claim. The enable pass already stored the own
+        // circuit path, and the pin leaves that entry in the store.
+        state.refuse_child(agent, generation, neighbour.region_id);
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![ChildSeed {
+                handle: own,
+                seed: "circuit-path".to_string(),
+            }]
+        );
+
+        // A received entry for the own handle is kept as received and not
+        // added twice; the enable pass removes a claimed handle from the
+        // store copy before it stores the claim, so the stale received entry
+        // drops out and the claim joins after the own entry. The second claim
+        // sits at the refused neighbour's cell, so its handle is the one the
+        // received store carries as stale.
+        let second = RegionEnd {
+            server_uri: "http://second/".to_string(),
+            region_id: Uuid::from_u128(12),
+            name: "Second".to_string(),
+            loc_x: 1001 * 256,
+            loc_y: 1000 * 256,
+        };
+        let crate::children::Claim::New { seed: seed2 } =
+            state.claim_child(agent, generation, second)
+        else {
+            panic!("second claim");
+        };
+        replace_known_seeds(
+            &state,
+            agent,
+            vec![
+                (claimed, "stale".to_string()),
+                (own, "received".to_string()),
+            ],
+        );
+        assert_eq!(
+            state.seed_dictionary(agent, "circuit-path", own),
+            vec![
+                ChildSeed {
+                    handle: own,
+                    seed: "received".to_string(),
+                },
+                ChildSeed {
+                    handle: claimed,
+                    seed: seed2,
+                },
+            ]
+        );
+    }
+
     /// Production far hop: `close_departed` stages only the child outside the
     /// destination's view, with this session. Dropping the lease afterwards
     /// stages nothing more.
@@ -5187,6 +5413,7 @@ mod tests {
                 }),
                 teleport_flags: 1 << 7,
                 rights: ferroan_scene::DeleteRights::default(),
+                viewer_god: false,
             };
             let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
             let pose = ferroan_scene::Presence {
@@ -5262,6 +5489,7 @@ mod tests {
         let feed = frame.new_feed();
         let link = ferroan_scene::ViewerLink {
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
             feed: std::sync::Arc::clone(&feed),
             seeds_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -6036,6 +6264,628 @@ mod tests {
             vec![(10, "one".to_string()), (11, "three".to_string())]
         );
         assert!(receiver.try_recv().is_err());
+    }
+
+    /// `child_seeds` keeps the pin's dictionary semantics while reading the
+    /// array once: the first seeded handle wins, an entry with no seed leaves
+    /// its handle free for a later entry that carries one, a missing handle is
+    /// zero, and an entry that is not a map is skipped. This guards the read's
+    /// shape and passes on either side of the fix; the bound on its length is
+    /// `the_seed_read_is_one_pass_over_the_array` below, and
+    /// `the_create_body_at_the_post_ceiling_is_answered` in
+    /// `tests/region_inbound_fuzz.rs` drives the same body through the router and
+    /// proves it is answered, which is a weaker claim: a whole request inside the
+    /// router's ten-second bound passes with the walk in place, so the linearity
+    /// guard is here and not there.
+    #[test]
+    fn child_seeds_keep_the_pins_dictionary_semantics() {
+        let mut args = Map::new();
+        args.insert(
+            "children_seeds".to_string(),
+            json!([
+                {"handle": "5"},
+                {"handle": "5", "seed": "first"},
+                {"handle": "5", "seed": "later"},
+                {"handle": "x", "seed": "no"},
+                "not a map",
+                {"seed": "no handle"},
+                {"handle": "0", "seed": "zero"},
+                null
+            ]),
+        );
+        assert_eq!(
+            child_seeds(&args),
+            vec![(5, "first".to_string()), (0, "no handle".to_string())]
+        );
+        // A handle stored first stays stored: the later seed-less entry adds
+        // nothing, and the pin's `ContainsKey` answers the same.
+        args.insert(
+            "children_seeds".to_string(),
+            json!([{"handle": "5", "seed": "first"}, {"handle": "5"}]),
+        );
+        assert_eq!(child_seeds(&args), vec![(5, "first".to_string())]);
+        args.insert("children_seeds".to_string(), json!("not an array"));
+        assert!(child_seeds(&args).is_empty());
+        assert!(child_seeds(&Map::new()).is_empty());
+    }
+
+    /// `agent_position_seeds` keeps the pin's `TryAdd` semantics, and on one
+    /// array they are the opposite of `child_seeds`': this pin adds the key on
+    /// both the seed and the no-seed branch (`ChildAgentDataUpdate.cs`
+    /// 209–212 at Pin10), so a bare handle stores an empty seed and a later
+    /// seeded entry with the same handle is dropped, while `AgentCircuitData`
+    /// adds the key only inside the seed branch and keeps the seed. The router
+    /// test that drives this reader sends a bare handle on its own and two
+    /// seeded entries, neither of which tells the two readers apart; this is
+    /// the test that does.
+    #[test]
+    fn agent_position_seeds_keep_the_pins_dictionary_semantics() {
+        let mut args = Map::new();
+        args.insert(
+            "children_seeds".to_string(),
+            json!([
+                {"handle": "4"},
+                {"handle": "4", "seed": "later"},
+                {"handle": "9", "seed": "other"},
+                {"handle": "x", "seed": "no"},
+                "not a map",
+                {"seed": "no handle"},
+                null
+            ]),
+        );
+        // A bare handle stores empty and wins the handle; a handle that does
+        // not parse is skipped; an entry with no handle is skipped and is not
+        // stored as zero. No entry carries a number handle: that one is a
+        // recorded divergence and not something both readers do, so it is
+        // asserted below on its own and kept out of an array whose job is to
+        // pin what the pin does.
+        assert_eq!(
+            agent_position_seeds(&args),
+            vec![(4, String::new()), (9, "other".to_string())]
+        );
+        // The same array through `child_seeds` keeps the seed for 4 and drops
+        // the bare entry, because that pin adds the key only when it stores.
+        assert_eq!(
+            child_seeds(&args),
+            vec![
+                (4, "later".to_string()),
+                (9, "other".to_string()),
+                (0, "no handle".to_string())
+            ]
+        );
+        // The divergence, named and deliberately not asserted. The pin reads
+        // the handle with `OSD.AsString()` in both readers (`AgentCircuitData.cs`
+        // 288 and `ChildAgentDataUpdate.cs` 207 at Pin10), and the seed the
+        // same way at `AgentCircuitData.cs` 295, so it accepts
+        // `{"handle": 7, "seed": 15}` and stores `(7, "15")`.
+        // `agent_position_seeds` matches that through `osd_string` and the
+        // assertion below says so; `child_seeds` reads `Value::as_str` and
+        // skips the entry, and there the two readers of one field part. The
+        // parting is on main and not of this item: `child_seeds` has read
+        // `as_str` since the child-presence row Q80a, and `agent_position_seeds`
+        // arrived later with the AgentPosition row Q80b, which brought
+        // `osd_string` with it. Which of the two the circuit unpack answers is
+        // another row's, and `docs/found/Q585.md` records it under
+        // "Divergences observed and not changed", with the three lines of the
+        // pin, for that row to find from here.
+        //
+        // `child_seeds` gets no assertion on this input and the absence is the
+        // point. The only expected value available for it would be Ferroan's
+        // own, so an assertion would state what this code does and not what the
+        // pin does, and it would fail the day the divergence closed. The house
+        // style for a divergence is the other way round: name it where a reader
+        // will find it, and assert what the reference or a published bound
+        // fixes — here, `agent_position_seeds` alone. Closing the gap would
+        // also widen what a live inbound `CreateAgent` body is read into, which
+        // AGENTS.md section 1 makes a decision of its own and not a hardening
+        // row's.
+        let mut numbers = Map::new();
+        numbers.insert(
+            "children_seeds".to_string(),
+            json!([{"handle": 7, "seed": 15}]),
+        );
+        assert_eq!(agent_position_seeds(&numbers), vec![(7, "15".to_string())]);
+        args.insert("children_seeds".to_string(), json!("not an array"));
+        assert!(agent_position_seeds(&args).is_empty());
+        assert!(agent_position_seeds(&Map::new()).is_empty());
+    }
+
+    /// The most `children_seeds` entries that fit under `http.post-body` with
+    /// the smallest shape `child_seeds` stores: a handle that parses and an
+    /// empty seed, 24 bytes plus the handle's digits each.
+    const SEED_ENTRIES: usize = 34_000;
+
+    /// The bound the read of that array must land on, and a backstop against a
+    /// hang rather than a guard on linearity: an absolute time moves with the
+    /// host, so the same number that a loaded machine could reach on the linear
+    /// read is one a faster machine could fall under on the scan. What carries
+    /// the regression is the ratio in `SEED_READ_RATIO` below, and this is the
+    /// second of the two assertions the test makes.
+    const SEED_READ_BOUND: Duration = Duration::from_secs(2);
+
+    /// A thirty-second of `SEED_ENTRIES`, read in the same process as the whole.
+    const SEED_ENTRIES_SMALL: usize = SEED_ENTRIES / 32;
+
+    /// The largest ratio of the whole read to a thirty-second of it that still
+    /// says "one pass over the array", and the only complexity signal this read
+    /// has.
+    ///
+    /// A count used to sit beside it and was called the guard. It counted the
+    /// calls of a seam the two readers reached their duplicate test through, so
+    /// it measured the shape of the code and not its work: it stayed at the
+    /// number of entries for a scan written *inside* that seam, and it fell to
+    /// zero for the same lookup written inline, which is correct code. Both runs
+    /// are in `docs/found/Q585.md`, and the seam, the counter and the assertion
+    /// are gone with them.
+    ///
+    /// A linear read multiplies by thirty-two when the array multiplies by
+    /// thirty-two; the scan this replaced multiplies by a thousand and
+    /// twenty-four. The bound is not the geometric mean of those two numbers,
+    /// because the measured ones do not meet the theory: the whole read walks an
+    /// array the small read does not, and the per-entry cost of the two need not
+    /// be equal, so the ratio sits off the theoretical one on any host.
+    ///
+    /// It is the geometric mean of the two *extremes* the census holds instead,
+    /// which is the point that leaves each side the same margin. The census is
+    /// `the_seed_read_bound_is_derived_from_its_census` below: it recomputes the
+    /// bound from every reading of this array committed at
+    /// `fixtures/seed-read-ratio/readings.tsv` — both readers, all three
+    /// profiles, the fixed code and the scan put back — and asserts that this
+    /// constant is the number it derives, so the figure cannot drift away from
+    /// the readings behind it and a reviewer can re-derive it on any machine. On
+    /// that fixture the widest fixed reading is 60.02 and the lowest scan reading
+    /// is 637.15, the geometric mean of those two is 195.55 and the bound is 195.
+    /// It is then 3.25 times the widest fixed reading and 3.27 times the lowest
+    /// scan reading, where the 143 it replaces left them at 2.38 and 4.46.
+    ///
+    /// What the bound does not do is make the assertion host-independent, and it
+    /// cannot: it is fitted to readings of this code on this host, and a host
+    /// worse than any the fixture holds can still turn it red on correct code.
+    /// The assertion prints both readings and the bound, so such a red names
+    /// itself. The fixture is a snapshot of the logs the round left on disk and
+    /// is not re-derived when a later run adds one, because a bound that moved
+    /// with however many runs a host happened to keep would be a function of the
+    /// directory and not of the code it guards.
+    ///
+    /// The size ratio is thirty-two and not the eight this backstop used at
+    /// first, because of the penalty the theory does not predict. At eight the
+    /// fixed read measured 8 in debug and 12 to 14 on a loaded host, a penalty
+    /// of up to 1.75, against a bound of 28 with twice the margin on each side.
+    /// Widening the ratio widens that margin as its square root and the penalty
+    /// does not fall with it, which is the lever for a wider margin than 3.25:
+    /// it is not pulled here, because pulling it re-derives every figure this
+    /// comment, the census and the record quote, and the ratio now carries the
+    /// regression on its own rather than sharing it with a count.
+    ///
+    /// Both readings come from one process, so the bound does not move with the
+    /// host's speed, which an absolute time cannot: the 500 ms an earlier
+    /// version used was between 5.8 and 8.9 times the linear read on this host,
+    /// so a busier machine could reach it on correct code.
+    const SEED_READ_RATIO: u128 = 195;
+
+    /// The rounds each size is read for, keeping the fastest reading of each.
+    /// One round leaves the ratio formed from a single pair of wall-clock
+    /// readings, and one preemption or allocation stall on a loaded host would
+    /// then be the reading it is built from; the fastest of three cannot
+    /// be the stalled one unless all three are.
+    const SEED_READ_ROUNDS: usize = 3;
+
+    /// A `children_seeds` document of `entries` distinct handles, each with an
+    /// empty seed: the smallest shape the read stores.
+    fn seed_args(entries: usize) -> Map<String, Value> {
+        let mut array = String::from("[");
+        for handle in 0..entries {
+            if handle > 0 {
+                array.push(',');
+            }
+            array.push_str(&format!("{{\"handle\":\"{handle}\",\"seed\":\"\"}}"));
+        }
+        array.push(']');
+        let document: Value =
+            serde_json::from_str(&format!("{{\"children_seeds\":{array}}}")).unwrap();
+        document.as_object().unwrap().clone()
+    }
+
+    /// One reader of `children_seeds`. Both carry this shape, which is what
+    /// lets one guard time them together.
+    type SeedReader = fn(&Map<String, Value>) -> Vec<(u64, String)>;
+
+    /// The complexity guard on this read, and the only one it has.
+    ///
+    /// It catches the scan this record replaced wherever that scan is written —
+    /// inline at the call site or inside a helper — because the scan is quadratic
+    /// in an outside count and this ratio is not. `SEED_READ_BOUND` is the
+    /// second assertion in the test, against a hang rather than against a ratio.
+    /// Both figures here are fitted to readings of this code on the host that
+    /// took them, so a host worse than any the committed census holds can turn
+    /// this red on correct code, and the message prints the readings and the
+    /// bound so that red names itself.
+    #[test]
+    fn the_seed_read_is_one_pass_over_the_array() {
+        let args = seed_args(SEED_ENTRIES);
+        let small_args = seed_args(SEED_ENTRIES_SMALL);
+        // Both readers of `children_seeds` carry the same fix and read the same
+        // outside array under the same 1 MiB ceiling, so both are timed here:
+        // timing one leaves a scan in the other passing every test in the crate.
+        // The smaller array is read first each round, so the whole read is not
+        // the one that pays for a cold allocator and a cold page cache, and the
+        // fastest of `SEED_READ_ROUNDS` rounds at each size forms the ratio, so
+        // the ratio is not built from one stalled reading.
+        let readers: [(&str, SeedReader); 2] = [
+            ("child_seeds", child_seeds),
+            ("agent_position_seeds", agent_position_seeds),
+        ];
+        for (name, read) in readers {
+            let mut whole = Vec::new();
+            let mut small = Vec::new();
+            let mut elapsed = Duration::MAX;
+            let mut small_elapsed = Duration::MAX;
+            for _ in 0..SEED_READ_ROUNDS {
+                let small_started = std::time::Instant::now();
+                small = read(&small_args);
+                small_elapsed = small_elapsed.min(small_started.elapsed());
+                let started = std::time::Instant::now();
+                whole = read(&args);
+                elapsed = elapsed.min(started.elapsed());
+            }
+            assert_eq!(whole.len(), SEED_ENTRIES, "{name}");
+            assert_eq!(small.len(), SEED_ENTRIES_SMALL, "{name}");
+            println!(
+                "the {name} read of {SEED_ENTRIES} entries took {elapsed:?}, the fastest of \
+                 {SEED_READ_ROUNDS}, and {SEED_ENTRIES_SMALL} of them {small_elapsed:?}"
+            );
+            assert_eq!(whole[0], (0, String::new()), "{name}");
+            assert_eq!(
+                whole[SEED_ENTRIES - 1],
+                ((SEED_ENTRIES - 1) as u64, String::new()),
+                "{name}"
+            );
+            // The guard on the read's complexity. A one-pass read multiplies by
+            // thirty-two when the array multiplies by thirty-two; the scan this
+            // replaced multiplies by a thousand and twenty-four.
+            let ratio = elapsed.as_micros() / small_elapsed.as_micros().max(1);
+            assert!(
+                ratio <= SEED_READ_RATIO,
+                "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?} against \
+                 {small_elapsed:?} for {SEED_ENTRIES_SMALL} of them, a ratio of {ratio} past \
+                 {SEED_READ_RATIO}"
+            );
+            // The second assertion, against a hang and not against a ratio: more
+            // than thirty times the linear read this test measures in debug. The
+            // ratio above is the one that catches the scan on a host fast enough
+            // to fall under an absolute time, and on the host that took the
+            // readings `docs/found/Q585.md` holds a scan measured 1.83369651 s
+            // and cleared this bound, which is why the absolute time is not the
+            // guard.
+            assert!(
+                elapsed < SEED_READ_BOUND,
+                "reading {SEED_ENTRIES} seed entries through {name} took {elapsed:?}, past the \
+                 {SEED_READ_BOUND:?} backstop"
+            );
+        }
+    }
+
+    /// One reading of the census: the log that printed it, the reader, the size
+    /// of the smaller array, and the two durations in milliseconds.
+    #[derive(Debug)]
+    struct SeedReading {
+        log: String,
+        name: String,
+        small: usize,
+        whole_ms: f64,
+        small_ms: f64,
+    }
+
+    impl SeedReading {
+        fn ratio(&self) -> f64 {
+            self.whole_ms / self.small_ms
+        }
+    }
+
+    /// A duration as `Duration`'s `Debug` prints it: a decimal number and a
+    /// unit. Returns milliseconds and the index just past the unit. The two-character
+    /// units are tried before the one-character one, or `5ms` would read as `5` and
+    /// leave the `s` to be the next reading's unit.
+    fn seed_duration_ms(text: &str, from: usize) -> Option<(f64, usize)> {
+        const UNITS: [(&str, f64); 4] = [("ms", 1.0), ("ns", 1e-6), ("µs", 1e-3), ("s", 1000.0)];
+        let bytes = text.as_bytes();
+        let mut end = from;
+        while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+            end += 1;
+        }
+        if end == from {
+            return None;
+        }
+        let value: f64 = text[from..end].parse().ok()?;
+        UNITS.iter().find_map(|(suffix, mult)| {
+            text[end..]
+                .strip_prefix(suffix)
+                .map(|_| (value * mult, end + suffix.len()))
+        })
+    }
+
+    /// One candidate line as the census reads it, or `None` when the line is not a
+    /// reading of this array. This mirrors the pattern the census matched:
+    /// `the <name> read of <n> entries took <whole><unit>…and <small> of them
+    /// <small><unit>`, searched anywhere in the line. The pattern starts with the
+    /// literal `the `, so every possible match starts at an occurrence of it and
+    /// the first occurrence that parses is the leftmost one a search would give.
+    fn parse_seed_reading(text: &str) -> Option<(&str, usize, f64, usize, f64)> {
+        let mut cursor = 0;
+        while let Some(found) = text[cursor..].find("the ") {
+            let after = cursor + found + "the ".len();
+            if let Some(reading) = seed_reading_from(text, after) {
+                return Some(reading);
+            }
+            cursor = after;
+        }
+        None
+    }
+
+    /// The part of [`parse_seed_reading`] after the `the `.
+    fn seed_reading_from(text: &str, from: usize) -> Option<(&str, usize, f64, usize, f64)> {
+        let bytes = text.as_bytes();
+        let mut pos = from;
+        let name_start = pos;
+        while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+            pos += 1;
+        }
+        if pos == name_start {
+            return None;
+        }
+        let name = &text[name_start..pos];
+        // `starts_with` and the literal's own length, not `strip_prefix(..)?.len()`:
+        // that returns the remainder past the prefix, so its length would jump the
+        // cursor to the end of the line and every field after the name would miss.
+        if !text[pos..].starts_with(" read of ") {
+            return None;
+        }
+        pos += " read of ".len();
+        let n_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == n_start {
+            return None;
+        }
+        let n: usize = text[n_start..pos].parse().ok()?;
+        if !text[pos..].starts_with(" entries took ") {
+            return None;
+        }
+        pos += " entries took ".len();
+        let (whole_ms, after_whole) = seed_duration_ms(text, pos)?;
+        pos = after_whole;
+        let small_start = text[pos..].find(" and ")? + pos + " and ".len();
+        pos = small_start;
+        let digits = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == digits {
+            return None;
+        }
+        let small: usize = text[digits..pos].parse().ok()?;
+        if !text[pos..].starts_with(" of them ") {
+            return None;
+        }
+        pos += " of them ".len();
+        let (small_ms, _) = seed_duration_ms(text, pos)?;
+        Some((name, n, whole_ms, small, small_ms))
+    }
+
+    /// Where `SEED_READ_RATIO` comes from, and the check that it still does.
+    ///
+    /// `fixtures/seed-read-ratio/readings.tsv` is the census's input: one line
+    /// per candidate the timing test's own `println!` ever produced under
+    /// `.scratch/`, as `path<TAB>line number<TAB>the printed line`, frozen at the
+    /// tip this record's corrections landed on. The census that made it was a
+    /// Python script in the ignored scratch directory, which left the bound on
+    /// this page reproducible on that host and nowhere else; D13 makes every
+    /// script Rust, so the census is this test and the fixture is what it reads.
+    ///
+    /// The test is the derivation and not a copy of its answer. It recomputes
+    /// the widest fixed reading, the lowest scan reading, their geometric mean
+    /// and the bound from the durations committed there, and asserts that the
+    /// bound is `SEED_READ_RATIO`, so the constant cannot drift away from the
+    /// readings behind it. A reviewer on another machine runs
+    /// `cargo test -p ferroan-region --lib the_seed_read_bound -- --nocapture`
+    /// and gets the table and the number; `cargo xtask check` runs the library
+    /// tests, so the required check runs it too.
+    ///
+    /// Both sizes are rules the census applies and not accidents of the print
+    /// statement: a line is pooled only when its whole count is `SEED_ENTRIES`
+    /// and its small count is `SEED_ENTRIES_SMALL`, and each of the two has its
+    /// own tally in the summary the test prints, so a candidate the census turns
+    /// away names the size that turned it. Both tallies are zero on the fixture
+    /// as committed, every one of its 86 readings being of 34,000 and 1,062; the
+    /// rule is for the reading a later host commits, an earlier version of the
+    /// test having measured the smaller array as an eighth and so printed a
+    /// ratio four times smaller for the same code.
+    ///
+    /// The fixture is a snapshot and is not re-derived when a later run leaves a
+    /// log behind: a bound that moved with however many runs a host happened to
+    /// keep would be a function of the directory and not of the code it guards.
+    /// The README at that path names the command that regenerates the snapshot
+    /// from a checkout that still holds the logs, and what re-deriving the bound
+    /// from a regenerated snapshot costs.
+    #[test]
+    fn the_seed_read_bound_is_derived_from_its_census() {
+        /// Every candidate line committed for the census.
+        const CENSUS: &str = include_str!("../../../fixtures/seed-read-ratio/readings.tsv");
+
+        /// The array size every reading of the census is of, taken from the
+        /// constant the guard times rather than restated here. A census that
+        /// spelled its own number would go on deriving a bound for an array the
+        /// test no longer reads, and the readings committed beside it would
+        /// describe a different size from the one under the guard.
+        const CENSUS_ENTRIES: usize = SEED_ENTRIES;
+
+        /// A reading under this ratio is one of the fixed code and at or above it
+        /// is the scan put back. The two populations do not overlap — the widest
+        /// fixed reading is near 60 and the lowest scan reading is near 637 — so
+        /// the cut sits in an empty band. The classification is stated here
+        /// rather than hidden, because a bound derived from a classified census
+        /// is only as good as its classification.
+        const CENSUS_CUT: f64 = 200.0;
+
+        let mut readings: Vec<SeedReading> = Vec::new();
+        let mut candidates = 0usize;
+        let mut dropped = 0usize;
+        let mut drop_fields = 0usize;
+        let mut drop_parse = 0usize;
+        let mut drop_entries = 0usize;
+        let mut drop_small = 0usize;
+        let mut drop_zero = 0usize;
+        for line in CENSUS.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            candidates += 1;
+            let mut fields = line.splitn(3, '\t');
+            let (Some(log), Some(_lineno), Some(text)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                dropped += 1;
+                drop_fields += 1;
+                continue;
+            };
+            let Some((name, n, whole_ms, small, small_ms)) = parse_seed_reading(text) else {
+                dropped += 1;
+                drop_parse += 1;
+                continue;
+            };
+            // A reading of a different size at either end is not a reading of
+            // the same thing: the smaller array measured as an eighth rather
+            // than a thirty-second would carry a ratio near eight where this
+            // code measures near thirty-two, and would be classified and
+            // averaged as if it had measured the guard. What kept such a
+            // reading out until now was that an earlier version of the test
+            // printed `an eighth of them` instead of a number — a fact about a
+            // print statement, and not a rule the census applies.
+            if n != CENSUS_ENTRIES {
+                dropped += 1;
+                drop_entries += 1;
+                continue;
+            }
+            if small != SEED_ENTRIES_SMALL {
+                dropped += 1;
+                drop_small += 1;
+                continue;
+            }
+            if small_ms <= 0.0 {
+                dropped += 1;
+                drop_zero += 1;
+                continue;
+            }
+            readings.push(SeedReading {
+                log: log.to_owned(),
+                name: name.to_owned(),
+                small,
+                whole_ms,
+                small_ms,
+            });
+        }
+
+        assert!(
+            !readings.is_empty(),
+            "the census fixture held no reading of {CENSUS_ENTRIES} entries and \
+             {SEED_ENTRIES_SMALL} of them out of {candidates} candidate lines (fields \
+             {drop_fields}, parse {drop_parse}, entries {drop_entries}, small {drop_small}, zero \
+             {drop_zero}); the parse missed or every reading was of another size, and every \
+             figure below would be empty rather than wrong"
+        );
+
+        let mut fixed: Vec<&SeedReading> =
+            readings.iter().filter(|r| r.ratio() < CENSUS_CUT).collect();
+        let mut scan: Vec<&SeedReading> = readings
+            .iter()
+            .filter(|r| r.ratio() >= CENSUS_CUT)
+            .collect();
+        assert!(
+            !fixed.is_empty() && !scan.is_empty(),
+            "the census is one-sided: {} fixed, {} scan, and a bound needs an extreme from \
+             each side",
+            fixed.len(),
+            scan.len()
+        );
+        fixed.sort_by(|a, b| a.ratio().total_cmp(&b.ratio()));
+        scan.sort_by(|a, b| a.ratio().total_cmp(&b.ratio()));
+        let widest_fixed = fixed[fixed.len() - 1];
+        let lowest_scan = scan[0];
+        let mean = (widest_fixed.ratio() * lowest_scan.ratio()).sqrt();
+        let bound = mean as u128;
+
+        let mut by_ratio: Vec<&SeedReading> = readings.iter().collect();
+        by_ratio.sort_by(|a, b| b.ratio().total_cmp(&a.ratio()));
+        println!(
+            "{:62} {:<22} {:>6} {:>12} {:>10} {:>8}",
+            "log", "reader", "small", "whole_ms", "small_ms", "ratio"
+        );
+        for r in &by_ratio {
+            println!(
+                "{:<62} {:<22} {:>6} {:>12.6} {:>10.6} {:>8.1}",
+                r.log,
+                r.name,
+                r.small,
+                r.whole_ms,
+                r.small_ms,
+                r.ratio()
+            );
+        }
+        let mut logs: Vec<&str> = readings.iter().map(|r| r.log.as_str()).collect();
+        logs.sort_unstable();
+        logs.dedup();
+        println!();
+        println!("{} readings from {} logs", readings.len(), logs.len());
+        println!(
+            "  {} candidate lines committed, {} parsed, {} dropped: {} not three tab-separated \
+             fields, {} not a reading of this array, {} not of {CENSUS_ENTRIES} entries, {} not \
+             of {SEED_ENTRIES_SMALL} of them, {} a zero small reading",
+            candidates,
+            readings.len(),
+            dropped,
+            drop_fields,
+            drop_parse,
+            drop_entries,
+            drop_small,
+            drop_zero
+        );
+        println!(
+            "  fixed ({}): widest {:.4} from {}",
+            fixed.len(),
+            widest_fixed.ratio(),
+            widest_fixed.log
+        );
+        println!(
+            "  scan  ({}): lowest {:.4} from {}",
+            scan.len(),
+            lowest_scan.ratio(),
+            lowest_scan.log
+        );
+        println!("  geometric mean of the two extremes: {mean:.4} -> bound {bound}");
+        println!(
+            "  widest fixed under bound: {:.2}x",
+            bound as f64 / widest_fixed.ratio()
+        );
+        println!(
+            "  lowest scan over bound:   {:.2}x",
+            lowest_scan.ratio() / bound as f64
+        );
+
+        assert_eq!(
+            bound,
+            SEED_READ_RATIO,
+            "the census at fixtures/seed-read-ratio/readings.tsv derives a bound of {bound}, \
+             the geometric mean {mean:.4} of the widest fixed reading {:.4} ({}) and the lowest \
+             scan reading {:.4} ({}), and SEED_READ_RATIO is {SEED_READ_RATIO}. Re-derive one \
+             from the other rather than moving the constant alone: the readings the bound is \
+             fitted to are committed, so the figure and the data behind it have to move \
+             together.",
+            widest_fixed.ratio(),
+            widest_fixed.log,
+            lowest_scan.ratio(),
+            lowest_scan.log
+        );
     }
 
     async fn delete_agent(

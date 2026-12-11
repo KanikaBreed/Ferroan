@@ -11,6 +11,11 @@ using OpenSim.Data;
 
 const int MaxPayload = 1024 * 1024;
 
+// The membership recording mode (Q745) takes its own arguments and never
+// reads stdin; the operation contract below is unchanged.
+if (args.Length >= 1 && args[0] == "membership")
+    return MembershipCases.Run(args);
+
 if (args.Length != 1 || !IsOperation(args[0]))
 {
     Console.Error.WriteLine("usage: GroupsOracle <operation> (one JSON object on stdin, one JSON object on stdout)");
@@ -21,6 +26,18 @@ string ado = Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO") ?? "";
 string realm = Environment.GetEnvironmentVariable("FERROAN_GROUPS_REALM");
 if (string.IsNullOrEmpty(realm))
     realm = "os_groups";
+// The plugin the calls run against: the SQLite store (Q33a), the MySQL store
+// (Q33b) or the PostgreSQL store (Q33c). Unset answers SQLite, as before the
+// MySQL and PostgreSQL references existed; anything else is a configuration
+// mistake, not a silent default.
+string backend = Environment.GetEnvironmentVariable("FERROAN_GROUPS_BACKEND") ?? "";
+if (backend.Length == 0)
+    backend = "sqlite";
+if (backend != "sqlite" && backend != "mysql" && backend != "postgres")
+{
+    Console.Error.WriteLine("FERROAN_GROUPS_BACKEND must be sqlite, mysql or postgres");
+    return 2;
+}
 if (ado.Length == 0)
 {
     Console.Error.WriteLine("FERROAN_GROUPS_ADO is required");
@@ -234,13 +251,14 @@ static bool IsOperation(string name) => name is
 
 // The store the connection string belongs to. `FERROAN_GROUPS_BACKEND` names
 // it and defaults to SQLite, so an unset variable keeps the Q33a behavior.
-// The two plugins read the same eight tables with different statements, so
+// The three plugins read the same eight tables with different statements, so
 // every case below drives the method of the store it names.
 
 static IGroupsData OpenPlugin(string ado, string realm) => Backend() switch
 {
     "sqlite" => new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm),
     "mysql" => new OpenSim.Data.MySQL.MySQLGroupsData(ado, realm),
+    "postgres" => new OpenSim.Data.PGSQL.PGSQLGroupsData(ado, realm),
     _ => throw new InvalidOperationException($"unknown FERROAN_GROUPS_BACKEND '{Backend()}'"),
 };
 

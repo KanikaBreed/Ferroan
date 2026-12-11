@@ -132,8 +132,27 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+    /// `SendAgentAlertMessage(text, false)`: the non-modal alert. The circuit
+    /// adds the leading slash the pin adds (`LLClientView.cs` 3232–3244).
+    AgentAlert(String),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
+    /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
+    /// for the resolved recipient. C# writes it on the `Asset` throttle
+    /// category; Ferroan's circuit carries it with the other avatar packets
+    /// on the task outbox (docs/found/Q213.md).
+    CreateUpdate(Box<ferroan_protocol::msgs::UpdateCreateInventoryItem>),
+    /// `SendEconomyData` (Q614): the money module's answer to an
+    /// `EconomyDataRequest`. `LLClientView.SendEconomyData` sets the reliable
+    /// flag and writes it on the task category (3062–3088).
+    EconomyData(ferroan_protocol::msgs::EconomyData),
+    /// `SendMoneyBalance` (Q614): the money module's balance reply, written
+    /// on the task category (`LLClientView.cs` 2320–2338).
+    MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer, as a `HealthMessage` on
+    /// the task throttle (`LLClientView.cs` 3439–3445).
+    Health(f32),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

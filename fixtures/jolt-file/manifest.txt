@@ -48,6 +48,8 @@ crossing
 vehicle
 vehicle-step
 console
+sensor
+avatar-status
 physics-enabled
 sculpt
 targets

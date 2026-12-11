@@ -53,6 +53,14 @@
 //! those four kinds. This queue still accepts them past 64, and it refuses
 //! every further post once [`EVENT_RETAIN`] events are waiting, so a producer
 //! that never takes cannot grow the vector. `llMinEventDelay` is a later row.
+//!
+//! P4.6 (Q240) gives the queue its first production user: a held region
+//! session's [`PostedQueue`] rides these admission rules for the events the
+//! session delivers — a fired timer's `TIMER` and a listen event with its four
+//! arguments — and [`EventQueue::remove_timer`] ports the pin's
+//! `RemovePendingTimerEvent` (`RuntimeState.cs` 574-590 at Pin10
+//! 7dbaf74dd6), the removal every `llSetTimerEvent` request and every timer
+//! arm makes first.
 
 use std::collections::VecDeque;
 
@@ -169,6 +177,190 @@ impl EventQueue {
         self.items.push_back(event);
         true
     }
+
+    /// Remove the oldest queued `timer` event, if one waits. Pin9
+    /// `RemovePendingTimerEvent` (`RuntimeState.cs` 574-590): the queue find
+    /// removes the first event whose type is `TIMER`, and nothing is reported
+    /// when no timer waits. `SetTimer` calls it on every request and
+    /// `TrackTimer` calls it on every arm, so a fired timer that still waits
+    /// in the queue is dropped when a later request re-arms or stops
+    /// (`PhloxExecutionScheduler.cs` 1248, 3449). The return is the removed
+    /// event's position from the front, for a queue that keeps a payload
+    /// beside each kind.
+    pub fn remove_timer(&mut self) -> Option<usize> {
+        let at = self
+            .items
+            .iter()
+            .position(|event| *event == Posted::Timer)?;
+        self.items.remove(at);
+        Some(at)
+    }
+}
+
+/// The four arguments one posted listen event carries: the channel, the
+/// speaker's name, the speaker's key and the message, as the region's chat
+/// delivery posts them to every matching script (`PostListenEvent`'s four
+/// arguments, the LSL `listen()` handler's parameters).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenPost {
+    /// The chat channel the line arrived on.
+    pub channel: i32,
+    /// The speaker's name, at most [`POST_NAME_BYTES`] bytes.
+    pub name: Vec<u8>,
+    /// The speaker's key, 16 bytes.
+    pub key: [u8; 16],
+    /// The message, at most [`POST_MESSAGE_BYTES`] bytes.
+    pub message: Vec<u8>,
+}
+
+/// The cap on a posted listen event's name bytes. This is Ferroan's own bound
+/// on outside input, not a port: the pin bounds nothing on the listen path.
+/// `PhloxListenManager.DeliverChat` takes the speaker's name as a string
+/// (`PhloxListenManager.cs` 485) and `PostListenEvent` puts it in the event as
+/// `name ?? string.Empty` (751-769, the argument at 765), and that file carries
+/// no byte cap of any kind. The number is the pin's chat name field, which is
+/// the viewer's wire form of a name and not this event's argument:
+/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes it with
+/// `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends one
+/// byte of that on the terminator (`Util.cs` 2993, in the overload declared at
+/// 2991), so the field's own content is 254. Reusing 255 keeps one bound under
+/// the one id that reports both this route and that field (`script.chat-name`,
+/// the wire field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
+/// whose own `name_field` already cuts to `max_with_nul - 1`); a name the pin's
+/// listen path would pass whole is refused past 255 bytes here.
+pub const POST_NAME_BYTES: usize = 255;
+
+/// The cap on a posted listen event's message bytes. As with the name, this is
+/// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
+/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767), and `CapChatBytes`
+/// is an outbound cap — `llSay` cuts the script's own message with it
+/// (`LSLSystemAPI.cs` 1541, the constant at 1563 and the cut at 1570) — not a
+/// cap on what a script hears. 1,024 is that number reused as an outside-input
+/// bound, the same value `script.chat-bytes` reports.
+pub const POST_MESSAGE_BYTES: usize = 1024;
+
+/// One event posted to a held session's queue: a fired timer's `TIMER`, or a
+/// listen event with its four arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionPost {
+    /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
+    /// 1591-1596), with no arguments.
+    Timer,
+    /// A listen event, with the arguments its `listen()` handler reads.
+    Listen(ListenPost),
+}
+
+impl SessionPost {
+    /// The admission kind Phlox queues this event under: `timer` is an
+    /// overflow kind, a listen event an ordinary one.
+    fn posted(&self) -> Posted {
+        match self {
+            Self::Timer => Posted::Timer,
+            Self::Listen(_) => Posted::Ordinary,
+        }
+    }
+}
+
+/// The front of a [`PostedQueue`], by reference: what one drive is handed to
+/// deliver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostRef<'a> {
+    /// A fired timer's `TIMER`, with no arguments.
+    Timer,
+    /// A listen event, with its four arguments.
+    Listen(&'a ListenPost),
+}
+
+/// One held session's posted-event queue: the kinds ride [`EventQueue`], the
+/// one owner of the pin's `RuntimeState.EventQueue` admission rules
+/// ([`EVENT_QUEUE_DEPTH`], [`EVENT_RETAIN`], the `script.event-queue` and
+/// `script.event-retain` readouts), and a listen event's arguments ride a
+/// parallel deque kept in lockstep, so every operation moves both or neither:
+/// a `Timer` kind's slot holds no payload and a `Listen` kind's holds its
+/// arguments.
+///
+/// This is the queue a fired timer's `TIMER` waits in while its script sleeps
+/// and a listen event waits in while its script is busy (P4.6). Delivery
+/// takes the front, as that queue runs.
+#[derive(Debug, Default)]
+pub struct PostedQueue {
+    kinds: EventQueue,
+    payloads: VecDeque<Option<ListenPost>>,
+}
+
+impl PostedQueue {
+    /// An empty queue.
+    pub fn new() -> Self {
+        Self {
+            kinds: EventQueue::new(),
+            payloads: VecDeque::new(),
+        }
+    }
+
+    /// How many events are waiting.
+    pub fn len(&self) -> usize {
+        self.payloads.len()
+    }
+
+    /// No event is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.payloads.is_empty()
+    }
+
+    /// The front event, without taking it.
+    pub fn front(&self) -> Option<PostRef<'_>> {
+        match self.payloads.front() {
+            Some(None) => Some(PostRef::Timer),
+            Some(Some(listen)) => Some(PostRef::Listen(listen)),
+            None => None,
+        }
+    }
+
+    /// Queue `event`. False when the admission rules drop it, which
+    /// [`EventQueue::push`] reports through its own limit id.
+    pub fn push(&mut self, event: SessionPost) -> bool {
+        if !self.kinds.push(event.posted()) {
+            return false;
+        }
+        let payload = match event {
+            SessionPost::Timer => None,
+            SessionPost::Listen(listen) => Some(listen),
+        };
+        self.payloads.push_back(payload);
+        true
+    }
+
+    /// Take the oldest event, with its arguments. The kind and the payload
+    /// move together, so one pop takes both.
+    pub fn pop(&mut self) -> Option<SessionPost> {
+        self.kinds.pop()?;
+        match self.payloads.pop_front()? {
+            None => Some(SessionPost::Timer),
+            Some(listen) => Some(SessionPost::Listen(listen)),
+        }
+    }
+
+    /// Remove the oldest queued timer event, if one waits (pin9
+    /// `RemovePendingTimerEvent`). False when no timer waits.
+    pub fn remove_timer(&mut self) -> bool {
+        match self.kinds.remove_timer() {
+            Some(at) => {
+                self.payloads.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The waiting kinds' names, front first, for the recorded queue phrase:
+    /// `TIMER` for a fired timer's event and `LISTEN` for a listen event, as
+    /// the harness's `QueueText` spells the event types.
+    pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.payloads.iter().map(|payload| match payload {
+            None => "TIMER",
+            Some(_) => "LISTEN",
+        })
+    }
 }
 
 #[cfg(test)]
@@ -251,33 +443,12 @@ mod tests {
     /// did, and the queue left behind must be the one Phlox left.
     #[test]
     fn the_flood_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
-        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-        let json = include_str!("../../../fixtures/script-oracle/json.txt");
-        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-        let json_list =
-            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`flood.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/flood.sha256");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
         let kind = |name: &str| match name {
             "TOUCH_START" => Posted::Ordinary,
             "TIMER" => Posted::Timer,
@@ -395,33 +566,12 @@ mod tests {
     /// produce and nothing unclassified is left.
     #[test]
     fn the_reset_matches_the_phlox_recording() {
-        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
-        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
-        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
-        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
-        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
-        let int = include_str!("../../../fixtures/script-oracle/int.txt");
-        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
-        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
-        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
-        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
-        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
-        let json = include_str!("../../../fixtures/script-oracle/json.txt");
-        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
-        let json_list =
-            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
-        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        // The digest is this set's own (`reset.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here.
+        let digest = include_str!("../../../fixtures/script-oracle/reset.sha256");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
-        assert_eq!(
-            sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
-                )
-                .as_bytes()
-            ),
-            digest.trim()
-        );
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
 
         // The recording: pin and engine lines, the four script hashes, then the
         // sections. Every line inside a section is kept, tagged with its section,
@@ -586,6 +736,185 @@ mod tests {
         );
     }
 
+    /// P4.19n's service-call lane against the Phlox recording (`tools/script-oracle`,
+    /// P4.19n). The scripts the recording names are the ones in `service.lsl`,
+    /// byte for byte, and the recording's mode is the code default `auto`.
+    ///
+    /// The Rust scheduler does not have the service lane yet: the parked call, the single
+    /// delivery when the worker and the deadline both finish, the `FailureValue` when the
+    /// deadline wins and the dropped late answer, and the async lane's cap of 6 in flight
+    /// are P4.21/Q273, which this recording is its pass rule (TASKS.md P4.19n "The Rust
+    /// match against that file is the pass rule of P4.21"; docs/plans/PHASE4-SCRIPTING.md
+    /// P4.21). This row records the pin and classifies every observation; it claims no
+    /// match. Each recorded line is listed in `pending` below by its recorded line. The
+    /// coverage check fails when a recorded line is neither matched nor pending, or when
+    /// a pending line is no longer recorded, so nothing unclassified is left and a changed
+    /// recording cannot slip through unreviewed.
+    #[test]
+    fn the_service_call_lane_matches_the_phlox_recording() {
+        let text = include_str!("../../../fixtures/script-oracle/service.txt");
+        // The digest is this set's own (`service.sha256`, written by the oracle
+        // beside the recording), so no other set's files are joined here; the
+        // directory walk in tests/script_oracle_digests.rs covers the file's
+        // existence and this assertion its content.
+        let digest = include_str!("../../../fixtures/script-oracle/service.sha256");
+        let lsl = include_str!("../../../fixtures/script-oracle/service.lsl");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
+
+        // The recording: pin, engine, mode, threads, timeout lines, the script hashes, then
+        // the sections. Every line inside a section is kept, tagged with its section, for
+        // the coverage check at the end.
+        let mut engine = String::new();
+        let mut mode = String::new();
+        let mut threads = String::new();
+        let mut timeout = String::new();
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut sections: Vec<String> = Vec::new();
+        let mut recorded: Vec<String> = Vec::new();
+        let mut section = String::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("script ") {
+                let (name, sha) = rest.split_once(' ').expect("script line has a hash");
+                scripts.push((name.to_owned(), sha.to_owned()));
+            } else if let Some(name) = line.strip_prefix("section ") {
+                sections.push(name.to_owned());
+                section = name.to_owned();
+            } else if let Some(rest) = line.strip_prefix("engine ") {
+                engine = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("mode ") {
+                mode = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("threads ") {
+                threads = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("timeout ") {
+                timeout = rest.to_owned();
+            } else if !section.is_empty() {
+                recorded.push(format!("{section}|{line}"));
+            }
+        }
+        assert_eq!(engine, "InWorldz.Phlox");
+        assert_eq!(mode, "auto", "the row's mode is the code default auto");
+        // The lane's code defaults as the engine reported them at Pin10: PhloxExecutionScheduler's
+        // ServiceCallThreads 4 and ServiceCallTimeoutMs 35000. A pin that moved either default
+        // regenerates the recording with a different line, and this fails.
+        assert_eq!(threads, "4", "the recording's ServiceCallThreads default");
+        assert_eq!(
+            timeout, "35000",
+            "the recording's ServiceCallTimeoutMs default"
+        );
+        assert_eq!(
+            sections.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["parked", "worker-first", "deadline-first", "async-cap"]
+        );
+
+        // The scripts behind the service.lsl markers are the ones the recording hashes.
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut name = String::new();
+        let mut body = String::new();
+        for line in lsl.lines() {
+            if let Some(rest) = line.strip_prefix("// == ") {
+                if !name.is_empty() {
+                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+                }
+                name = rest
+                    .strip_suffix(" ==")
+                    .expect("a marker ends with the name")
+                    .to_owned();
+                continue;
+            }
+            if !name.is_empty() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        parts.push((name, body));
+        assert_eq!(parts.len(), scripts.len());
+        for ((lsl_name, lsl_body), (name, sha)) in parts.iter().zip(&scripts) {
+            assert_eq!(lsl_name, name);
+            assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {name}");
+        }
+
+        // What awaits P4.21/Q273, by its recorded line: the parked call and its lane state,
+        // the single delivery when the worker and the deadline both finish, the failure
+        // value and the dropped late answer when the deadline wins, and the async lane's
+        // cap of 6. The Rust scheduler has none of these yet; this row does not claim them.
+        let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
+
+        // Coverage: every recorded observation is pending Q273, once each, and nothing
+        // else is claimed.
+        let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in pending {
+            *want.entry(*line).or_default() += 1;
+        }
+        let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in &recorded {
+            *got.entry(line.as_str()).or_default() += 1;
+        }
+        assert_eq!(
+            got, want,
+            "a recorded observation is neither matched by the Rust path nor pending Q273, \
+             or a pending line is no longer recorded"
+        );
+    }
+
+    /// Every recorded line of `service.txt`'s sections, as P4.21/Q273 pending, until the
+    /// Rust scheduler has the service lane and matches them.
+    const SERVICE_CALL_LANE_PENDING: &[&str] = &[
+        // parked: the call the lane holds, the script parked in it, and the lane's state.
+        "parked|call iwGetAgentData",
+        "parked|runstate Syscall",
+        "parked|outstanding 1",
+        "parked|deadline-delta 35000",
+        "parked|service-threads 1",
+        "parked|entered 1",
+        "parked|said ask",
+        // worker-first: the worker's single delivery, and the deadline pass after it that
+        // finds the call finished and delivers nothing again.
+        "worker-first|said ask",
+        "worker-first|said got [First User]",
+        "worker-first|said done",
+        "worker-first|deliveries 1",
+        "worker-first|runstate Waiting",
+        "worker-first|sweep returns 0",
+        "worker-first|outstanding after deadline 0",
+        "worker-first|deliveries after deadline 1",
+        // deadline-first: the failure value when the deadline wins, the late answer dropped
+        // while the script waits on its second call, and the second call's own name. The sweep's
+        // own return count is recorded here as 1 - the pin posts the call's failure value into
+        // the scheduler's queue - which is what shows the counter the worker-first section's
+        // `sweep returns 0` is measured against is live rather than a field that is always empty.
+        "deadline-first|said T1 []",
+        "deadline-first|said T2 [Second User]",
+        "deadline-first|said done",
+        "deadline-first|sweep returns 1",
+        "deadline-first|late-handled yes",
+        "deadline-first|runstate when late Syscall",
+        "deadline-first|answers 2",
+        // async-cap: the lane's cap of 6 in flight with 2 queued and 8 scripts parked,
+        // every call answering with its own user's name, and the lane drained after.
+        "async-cap|workers 6",
+        "async-cap|queued 2",
+        "async-cap|parked 8",
+        "async-cap|entered 6",
+        "async-cap|ask 0 key",
+        "async-cap|ask 1 key",
+        "async-cap|ask 2 key",
+        "async-cap|ask 3 key",
+        "async-cap|ask 4 key",
+        "async-cap|ask 5 key",
+        "async-cap|ask 6 key",
+        "async-cap|ask 7 key",
+        "async-cap|ds 0 Lane User0",
+        "async-cap|ds 1 Lane User1",
+        "async-cap|ds 2 Lane User2",
+        "async-cap|ds 3 Lane User3",
+        "async-cap|ds 4 Lane User4",
+        "async-cap|ds 5 Lane User5",
+        "async-cap|ds 6 Lane User6",
+        "async-cap|ds 7 Lane User7",
+        "async-cap|workers after 0",
+        "async-cap|queued after 0",
+    ];
+
     struct Fixture {
         depth: usize,
         other: usize,
@@ -620,5 +949,109 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    fn listen(tag: u8) -> SessionPost {
+        SessionPost::Listen(ListenPost {
+            channel: 7,
+            name: format!("name-{tag}").into_bytes(),
+            key: [tag; 16],
+            message: format!("t:{tag}").into_bytes(),
+        })
+    }
+
+    /// The posted queue keeps arrival order with its arguments, takes the
+    /// front, and reports the recorded phrase.
+    #[test]
+    fn the_posted_queue_keeps_order_and_arguments() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.is_empty());
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Timer),
+            "the front is not the oldest event"
+        );
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LISTEN"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Timer),
+            "the pop is not the front"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'a')),
+            "the listen event lost its arguments"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// `RemovePendingTimerEvent`: a later request drops the queued timer and
+    /// leaves the events behind it, arguments and all.
+    #[test]
+    fn remove_timer_takes_the_oldest_timer_only() {
+        let mut queue = PostedQueue::new();
+        assert!(!queue.remove_timer(), "an empty queue removed a timer");
+        assert!(queue.push(listen(b'b')));
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'c')));
+        assert!(queue.remove_timer(), "the queued timer was not removed");
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["LISTEN", "LISTEN"],
+            "the removal took an event that is not the queued timer"
+        );
+        assert!(!queue.remove_timer(), "a second removal took a listen");
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'b')),
+            "the removal disturbed the event order or the arguments"
+        );
+        assert_eq!(queue.kind_names().collect::<Vec<_>>(), ["LISTEN"]);
+        assert_eq!(
+            queue.pop(),
+            Some(listen(b'c')),
+            "the event behind the removed timer is gone"
+        );
+    }
+
+    /// The session queue admits under the pin's `RuntimeState.EventQueue`
+    /// rules through the one owner: a listen event is ordinary and stops at
+    /// the depth, a timer passes the depth, and everything stops at the
+    /// retention cap.
+    #[test]
+    fn the_posted_queue_admits_under_the_pin_rules() {
+        let mut queue = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(listen(at as u8)), "listen {at} was refused");
+        }
+        assert!(
+            !queue.push(listen(EVENT_QUEUE_DEPTH as u8)),
+            "an ordinary event past the depth was admitted"
+        );
+        assert!(
+            queue.push(SessionPost::Timer),
+            "a timer past the depth was dropped"
+        );
+        // The fill is timers: a timer passes the depth, and the queue holds
+        // them up to the retention cap (the one-queued-timer fact keeps a
+        // real run's timer count at one; this is the queue's own bound).
+        while queue.len() < EVENT_RETAIN {
+            assert!(queue.push(SessionPost::Timer));
+        }
+        assert_eq!(queue.len(), EVENT_RETAIN);
+        assert!(
+            !queue.push(SessionPost::Timer),
+            "a post past the retention cap was admitted"
+        );
+        assert!(queue.pop().is_some());
+        assert!(queue.push(SessionPost::Timer));
     }
 }

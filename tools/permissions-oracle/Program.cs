@@ -101,6 +101,15 @@ static class Program
         new("estate-manager", Manager: true),
         new("estate-manager-as-admin", Manager: true) { Settings = new(region_manager_is_god: true) },
         new("estate-manager-god-mode", Manager: true) { Settings = new(region_manager_is_god: true, automatic_gods: true) },
+        // The estate identities fill only the implicit paths: the account
+        // level applies to every agent, so estate staff who are grid gods
+        // keep the grid level and the viewer god mode (CalcRightsGodLevel,
+        // GodController.cs 138; the fetch at ScenePresence.cs 1208).
+        new("estate-owner-grid-god", UserLevel: 200, EstateOwner: true) { Settings = new(automatic_gods: true) },
+        new("estate-manager-grid-god", UserLevel: 200, Manager: true) { Settings = new(automatic_gods: true) },
+        new("estate-owner-grid-god-implicit", UserLevel: 200, EstateOwner: true) { Settings = new(implicit_gods: true) },
+        new("estate-manager-grid-god-level-199", UserLevel: 199, Manager: true) { Settings = new(automatic_gods: true) },
+        new("estate-owner-grid-gods-disabled", UserLevel: 240, EstateOwner: true) { Settings = new(allow_grid_gods: false, automatic_gods: true) },
         new("grid-god-mode-off", UserLevel: 200),
         new("grid-god-mode-on", UserLevel: 200) { Settings = new(automatic_gods: true) },
         new("grid-god-implicit", UserLevel: 200) { Settings = new(implicit_gods: true) },

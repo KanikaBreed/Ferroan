@@ -51,7 +51,9 @@
 // and SceneGraph.GetClosestIntersectingPrim at Tranquillity
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b, and OpenMetaverse.Types/Vector3.cs
 // and Quaternion.cs at libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
-// The filtered physics ray stays with P3.16b.
+// The filtered physics ray is P3.16b: `ferroan_physics::rez_ray` casts it,
+// and this file's geometric trace is what a miss of that ray falls through
+// to (`Scene.cs` 2535-2594 and 2595-2666).
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -70,8 +72,7 @@ pub(crate) struct TracePart {
 pub(crate) struct ObbHit {
     pub ipoint: [f32; 3],
     pub normal: [f32; 3],
-    /// Local face axis. Placement uses `normal`. The downward-ray test reads this.
-    #[allow(dead_code)]
+    /// Local face axis. Placement picks the scale axis of its offset by it.
     pub aa_face: [f32; 3],
     pub distance: f32,
 }
@@ -259,8 +260,17 @@ pub(crate) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// `Vector3 * Quaternion`.
-fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
+/// `Vector3 * Quaternion` (`Vector3.cs` 1557–1583, OpenMetaverse source at
+/// the v1.2 tag; the pin ships the 1.2.9 package, whose operator this
+/// transcription matches bit-for-bit on every recorded `GetInertiaData`
+/// centre bit — the five `random-root` cases the regionstore fixture carries
+/// take their inputs from explicit literals in the probe, and
+/// `cargo xtask regionstore rotation-crosscheck` re-runs the 5000-rotation
+/// comparison of the package's operator against this formula's transcription
+/// from the repository): the matrix form. A plain
+/// `v + w*t + q.xyz×t` rewrite of the same rotation rounds differently and
+/// misses those bits.
+pub(crate) fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
     let x2 = x + x;
     let y2 = y + y;

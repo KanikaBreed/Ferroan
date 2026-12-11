@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod alias;
+pub mod appearance_save;
 pub mod avatar;
 pub mod caps_policy;
 pub mod child_drive;
@@ -29,8 +30,10 @@ pub mod object_cross;
 pub mod objects;
 mod ordinal_case;
 pub mod owners;
+pub mod parcel_id;
 pub mod region_scripts;
 pub mod remote_asset;
+pub mod rez_drive;
 pub mod script_http;
 pub mod settings;
 pub mod simulation;
@@ -40,3 +43,4 @@ pub mod staff;
 pub mod status;
 pub mod take_drive;
 pub mod viewer_bakes;
+pub mod xmlrpc;

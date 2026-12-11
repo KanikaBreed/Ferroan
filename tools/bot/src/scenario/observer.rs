@@ -29,6 +29,23 @@ impl ObserverSession {
         }
     }
 
+    /// The parcel-hide border walk: the walk-in show re-adds the killed
+    /// peer with its same local id (`p.SendViewTo(this)` after
+    /// `p.SendKillTo(this)`, `ScenePresence.cs` 7562 and 7581 — the viewer
+    /// drops the avatar on the kill and re-creates it on the full update).
+    /// This session's after-kill guards step aside for that; the capture
+    /// comparison still pins the packet counts and bodies.
+    pub(super) fn reshowing(session: Session, peer: Uuid) -> Self {
+        Self {
+            session,
+            peer,
+            seen: ObservedAvatar {
+                allow_reappear: true,
+                ..ObservedAvatar::default()
+            },
+        }
+    }
+
     pub(super) async fn step(&mut self) -> Result<(), String> {
         self.session.drive(STEP).await.map_err(|e| e.to_string())?;
         self.seen.note(&mut self.session, self.peer)
@@ -86,6 +103,11 @@ pub(super) struct ObservedAvatar {
     pub(super) peer_terse: Option<Vec3>,
     /// Last animation message for the peer, including animation UUIDs and sequences.
     pub(super) animations: Option<AvatarAnimation>,
+    /// Every `AvatarAppearance` received for the peer, in order: the arrival
+    /// look and any edit's rebroadcast alike, with the entry the region stored
+    /// and sent. The bool above keeps the viewer's own gate on what counts as
+    /// *seen*.
+    pub(super) appearances: Vec<AvatarAppearance>,
     /// Every animation list received for the peer, in order: each block's
     /// animation and sequence number.
     pub(super) peer_animations: Vec<Vec<(Uuid, i32)>>,
@@ -96,6 +118,9 @@ pub(super) struct ObservedAvatar {
     pub(super) own_position: Option<Vec3>,
     /// The latest `CoarseLocationUpdate`.
     pub(super) coarse: Option<CoarseLocationUpdate>,
+    /// The walk-in show re-adds the killed peer (see
+    /// [`ObserverSession::reshowing`]): the after-kill guards are off.
+    allow_reappear: bool,
     /// The other avatar's minimap cells, X and Y, each change in order.
     pub(super) other_cells: Vec<(u8, u8)>,
     /// This bot's own minimap cells, the same way.
@@ -124,7 +149,11 @@ impl ObservedAvatar {
             return Err("the region sent ChatFromSimulator".to_string());
         }
         // Pin8 LLClientView.SendKillObject removes pending updates for killed IDs.
-        let killed_peer = self.local_id.filter(|id| self.killed.contains(id));
+        let killed_peer = if self.allow_reappear {
+            None
+        } else {
+            self.local_id.filter(|id| self.killed.contains(id))
+        };
         for object in world::objects_in(packet) {
             if killed_peer == Some(object.local_id) {
                 return Err(format!(
@@ -167,14 +196,18 @@ impl ObservedAvatar {
             }
         }
         if packet.id == AvatarAppearance::ID
-                && let Ok(message) = packet.decode::<AvatarAppearance>()
-                && message.sender.id == other
-                && !message.visual_param.is_empty()
-                // A viewer drops an appearance for an avatar it does not
-                // know yet: only one after the full update counts.
-                && self.local_id.is_some()
+            && let Ok(message) = packet.decode::<AvatarAppearance>()
+            && message.sender.id == other
         {
-            self.appearance = true;
+            // A viewer drops an appearance for an avatar it does not know
+            // yet: only one after the full update counts toward `seen`.
+            // Every appearance for the peer is kept either way — the
+            // `set-appearance` scenario reads the entry the region sent.
+            let counts = !message.visual_param.is_empty() && self.local_id.is_some();
+            remember(&mut self.appearances, message)?;
+            if counts {
+                self.appearance = true;
+            }
         }
         if packet.id == AvatarAnimation::ID {
             let message = packet
@@ -513,6 +546,39 @@ mod tests {
             assert_eq!(actual.anim_id, expected.anim_id);
             assert_eq!(actual.anim_sequence_id, expected.anim_sequence_id);
         }
+    }
+
+    /// The parcel-hide border walk: the walk-in show re-adds the killed
+    /// peer with its same local id, and the later kills still count. The
+    /// default observer stays strict about the same packets.
+    #[test]
+    fn the_reshowing_observer_takes_the_walk_in_show_and_counts_its_kills() {
+        let full = captured_packets()
+            .find(|p| {
+                p.id == ObjectUpdate::ID && world::objects_in(p).iter().any(|b| b.full_id == WALKER)
+            })
+            .unwrap();
+        let kill = captured_packets()
+            .find(|p| world::killed(p).contains(&WALKER_LOCAL))
+            .unwrap();
+        let mut strict = ObservedAvatar::default();
+        strict.record(&full, OWNER, WALKER).unwrap();
+        strict.record(&kill, OWNER, WALKER).unwrap();
+        assert!(strict.record(&full, OWNER, WALKER).is_err());
+        let mut reshowing = ObservedAvatar {
+            allow_reappear: true,
+            ..ObservedAvatar::default()
+        };
+        reshowing.record(&full, OWNER, WALKER).unwrap();
+        reshowing.record(&kill, OWNER, WALKER).unwrap();
+        // The walk-in show: the same local id re-appears in a full update.
+        reshowing.record(&full, OWNER, WALKER).unwrap();
+        assert_eq!(reshowing.peer_kills(), 1);
+        assert!(reshowing.position.is_some());
+        // The walk-out and the logout kill it again.
+        reshowing.record(&kill, OWNER, WALKER).unwrap();
+        reshowing.record(&kill, OWNER, WALKER).unwrap();
+        assert_eq!(reshowing.peer_kills(), 3);
     }
 
     #[test]
