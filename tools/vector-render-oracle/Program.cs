@@ -421,6 +421,12 @@ static class Program
             // them decides the name path and nothing here probes it.
             "\u00a0" + "ff", "ff" + "\u00a0", "\u2007" + "ff",
             "\u3000" + "red", "red" + "\u3000",
+            // The same question on the name path, which is `value.Trim()` at
+            // 199: a value carrying U+FEFF or U+200B around a name answers Red
+            // if `Char.IsWhiteSpace` counts them and the default if it does not.
+            "\u0085" + "red", "red" + "\u0085",
+            "\uFEFF" + "red", "red" + "\uFEFF",
+            "\u200B" + "red", "red" + "\u200B",
         ];
         SKColor[] defaults = [SKColors.White, SKColors.Black];
         var list = new List<object>();
@@ -505,6 +511,18 @@ static class Program
             new("alpha_200_translucent_bg", "", "alpha:200,bgcolor:4000FF80"),
             new("alpha_254", "", "alpha:254"),
             new("alpha_254_translucent_bg", "", "alpha:254,bgcolor:FF00FF00"),
+            // `string.Trim` at 304 is `Char.IsWhiteSpace`, and whether that
+            // counts U+FEFF and U+200B decides whether a pair carrying them is
+            // read at all. The pin's public `ConvertData` size makes it
+            // observable: a trimmed `width:16` answers 16 and an untrimmed one
+            // answers 256, because the pair no longer starts with "width" and the
+            // walk skips it. U+0085 is in Unicode's White_Space property, so it
+            // is the control that says the harness works at all.
+            new("nel_pair", "", "\u0085" + "width:16"),
+            new("feff_pair", "", "\uFEFF" + "width:16"),
+            new("zwsp_pair", "", "\u200B" + "width:16"),
+            new("feff_pair_trailing", "", "width:16" + "\uFEFF"),
+            new("feff_both_edges", "", "\uFEFF" + "width:16,height:12" + "\uFEFF"),
             new("alpha_zero", "", "alpha:0"),
             new("alpha_negative", "", "alpha:-5"),
             new("alpha_over", "", "alpha:300"),

@@ -10,11 +10,18 @@
 //! Rust's defaults differ from each of those four, so the rules are spelled out
 //! here rather than approximated:
 //!
-//! * `string.Trim` with no argument trims `Char.IsWhiteSpace`, which counts
-//!   U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F,
-//!   U+3000 and U+FEFF. `char::is_whitespace` counts all of those but U+FEFF,
-//!   so the set is written out. It is *wider* than the whitespace the integer
-//!   parsers below allow, and the two sets are kept apart: a value the walk's
+//! * `string.Trim` with no argument trims `Char.IsWhiteSpace`, which is Unicode's
+//!   White_Space property: U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680,
+//!   U+2000–U+200A, U+2028, U+2029, U+202F, U+205F and U+3000. It is written out
+//!   rather than left to `char::is_whitespace`, which counts the same set, so
+//!   that what this crate relies on is visible; the two agree. **U+FEFF and
+//!   U+200B are not in it**, and the pin's own answers are what settles that: a
+//!   pair spelled with a leading or trailing U+FEFF or U+200B answers the 256
+//!   default from the compiled `ConvertData`, because the pair no longer starts
+//!   with `width`, while the same pair with U+0085 answers 16; and `ParseColor`'s
+//!   name path at 199 answers the default for U+FEFF and U+200B around `red` and
+//!   Red for U+0085 and U+3000. The set is *wider* than the whitespace the
+//!   integer parsers below allow, and the two are kept apart: a value the walk's
 //!   `Trim` leaves stripped can still be one `Convert.ToInt32` refuses.
 //! * `Convert.ToInt32(string)` throws `FormatException` for text that is not
 //!   sign and digits, and `OverflowException` past the range. The edges .NET 10
@@ -30,8 +37,15 @@
 //!   it ran under; for the ASCII names and values a draw list carries, and for
 //!   the Latin-1 letters, it is the simple lowercase this uses.
 
-/// `Char.IsWhiteSpace`: the set .NET 10 answers true for, which is Unicode's
-/// White_Space property plus U+FEFF.
+/// `Char.IsWhiteSpace`: Unicode's White_Space property, and nothing added to it.
+///
+/// U+FEFF and U+200B are deliberately absent. This set carried U+FEFF on a
+/// reading of the function rather than a measurement, and the pin disproves it:
+/// `ConvertData` answers the 256 default for a pair spelled with a U+FEFF or a
+/// U+200B on either edge and 16 for one with U+0085, and `ParseColor` answers the
+/// default for `red` carrying either. `crates/ferroan-services/src/dotnet.rs`
+/// 114-118 states the opposite about `char::is_whitespace`; that comment is wrong
+/// about Rust's function as well, and `docs/found/Q602.md` records it.
 fn is_dotnet_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -44,13 +58,7 @@ fn is_dotnet_whitespace(c: char) -> bool {
             | '\u{a0}'
             | '\u{1680}'
             | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
@@ -167,11 +175,20 @@ pub fn try_parse_hex_i32(raw: &str) -> Option<i32> {
 mod tests {
     use super::*;
 
+    /// The first five are Unicode's White_Space property and the last three are
+    /// the format characters that are not. Each of the six the pin answers for:
+    /// `ConvertData` returns the clamped size for a pair carrying U+0085, U+00A0
+    /// or U+2007 and the 256 default for one carrying U+FEFF or U+200B, and
+    /// `ParseColor` returns Red for `red` carrying U+0085 or U+3000 and the
+    /// default for either format character.
     #[test]
     fn trim_counts_the_dotnet_whitespace_set_and_nothing_else() {
         assert_eq!(trim("  width:16  "), "width:16");
-        assert_eq!(trim("\u{feff}width\u{feff}"), "width");
+        assert_eq!(trim("\u{0085}width\u{0085}"), "width");
         assert_eq!(trim("\u{00a0}7\u{00a0}"), "7");
+        assert_eq!(trim("\u{2007}7"), "7");
+        assert_eq!(trim("\u{3000}7"), "7");
+        assert_eq!(trim("\u{feff}width\u{feff}"), "\u{feff}width\u{feff}");
         assert_eq!(trim("\u{200b}7"), "\u{200b}7");
         assert_eq!(trim(""), "");
     }
