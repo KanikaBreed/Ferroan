@@ -247,6 +247,41 @@ static class MoneyOracle
             Console.Error.WriteLine("the priced upload type set is no longer the five spellings");
             return 1;
         }
+        // The money reads sit inside the gate's body, not beside it: the
+        // bound is the body's matching close brace — the naive count is the
+        // member extractor's own, and no string literal in the span holds a
+        // brace — and the registered-module read (510), the base-cost
+        // initialiser (512) and the charge read (514) must fall inside it,
+        // in that order. The containment is what the Rust priced gate
+        // mirrors and the found entry claims; a pin that moved the reads
+        // out of the gate stops the oracle.
+        int depth = 0;
+        int bodyEndAt = -1;
+        for (int i = gateBraceAt; i < offerMember.Length; i++)
+        {
+            if (offerMember[i] == '{')
+            {
+                depth++;
+            }
+            else if (offerMember[i] == '}' && --depth == 0)
+            {
+                bodyEndAt = i;
+                break;
+            }
+        }
+        int moduleReadAt = offerMember.IndexOf(
+            "IMoneyModule mm = m_Scene.RequestModuleInterface<IMoneyModule>();",
+            StringComparison.Ordinal);
+        int baseCostInitAt = offerMember.IndexOf("int baseCost = 0;", StringComparison.Ordinal);
+        int chargeReadAt = offerMember.IndexOf("baseCost = mm.UploadCharge;", StringComparison.Ordinal);
+        if (bodyEndAt <= gateBraceAt
+            || moduleReadAt <= gateBraceAt || moduleReadAt >= bodyEndAt
+            || baseCostInitAt <= moduleReadAt || baseCostInitAt >= bodyEndAt
+            || chargeReadAt <= baseCostInitAt || chargeReadAt >= bodyEndAt)
+        {
+            Console.Error.WriteLine("the priced upload gate no longer contains the money reads in order");
+            return 1;
+        }
         Require(bunchText, "AddNewInventoryItem = m_Scene.AddUploadedInventoryItem;", 0, null);
         Require(bunchText, "int baseCost = 0;", 0, null);
         Require(bunchText, "baseCost = mm.UploadCharge;", 0, null);
