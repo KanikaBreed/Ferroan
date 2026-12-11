@@ -2890,10 +2890,7 @@ impl TerrainFrame {
         attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::SetNpcAttachments {
-            attachments,
-            reply,
-        })?;
+        self.request(Request::SetNpcAttachments { attachments, reply })?;
         Ok(answer)
     }
 
@@ -4271,10 +4268,7 @@ fn answer(
             let answer = scene.delete_npc(agent);
             let _ = reply.send(answer);
         }
-        Request::SetNpcAttachments {
-            attachments,
-            reply,
-        } => {
+        Request::SetNpcAttachments { attachments, reply } => {
             scene.npc_attachments = attachments;
             let _ = reply.send(());
         }
@@ -6098,7 +6092,11 @@ impl Scene {
         // (`Scene.cs` 3436, `NPCModule.cs` 211's copy) and the local id
         // `AllocateLocalId` allocates (`ScenePresence.cs` 1204). The look's
         // title is empty until 235 stores the group title after the arrival.
-        let mut avatar = Avatar::new(agent_id, fresh(position, self.interest.enabled), self.fly_slow);
+        let mut avatar = Avatar::new(
+            agent_id,
+            fresh(position, self.interest.enabled),
+            self.fly_slow,
+        );
         avatar.presence = crate::npc::PresenceType::Npc;
         avatar.body.set_actor(false);
         let local_id = self.local_ids.allocate();
@@ -6313,7 +6311,10 @@ impl Scene {
             return format!("{} {}", seat.look.first_name, seat.look.last_name);
         }
         if let Some(viewer) = self.viewers.get(&agent) {
-            return format!("{} {}", viewer.link.look.first_name, viewer.link.look.last_name);
+            return format!(
+                "{} {}",
+                viewer.link.look.first_name, viewer.link.look.last_name
+            );
         }
         String::new()
     }
@@ -13153,7 +13154,11 @@ mod tests {
         done.blocking_wait().unwrap()
     }
 
-    fn set_npc_appearance(scene: &mut Scene, agent: Uuid, appearance: &crate::npc::NpcAppearance) -> bool {
+    fn set_npc_appearance(
+        scene: &mut Scene,
+        agent: Uuid,
+        appearance: &crate::npc::NpcAppearance,
+    ) -> bool {
         let (reply, done) = pending();
         assert!(answer(
             Request::SetNpcAppearance {
@@ -13231,7 +13236,10 @@ mod tests {
         let mut scene = bare_scene();
         let npc = Uuid::from_u128(6282);
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0])
+            ),
             Some(npc)
         );
         let avatar = scene.presences.get(&npc).expect("the NPC is seated");
@@ -13274,12 +13282,16 @@ mod tests {
     #[test]
     fn two_random_id_creates_draw_distinct_ids() {
         let mut scene = bare_scene();
-        let first =
-            create_npc(&mut scene, npc_input(None, "Random", "One", [130.0, 132.0, 25.0]))
-                .expect("the create is admitted");
-        let second =
-            create_npc(&mut scene, npc_input(None, "Random", "Two", [132.0, 132.0, 25.0]))
-                .expect("the create is admitted");
+        let first = create_npc(
+            &mut scene,
+            npc_input(None, "Random", "One", [130.0, 132.0, 25.0]),
+        )
+        .expect("the create is admitted");
+        let second = create_npc(
+            &mut scene,
+            npc_input(None, "Random", "Two", [132.0, 132.0, 25.0]),
+        )
+        .expect("the create is admitted");
         assert!(!first.is_nil() && !second.is_nil());
         assert_ne!(first, second);
         assert!(scene.presences.contains_key(&first));
@@ -13297,11 +13309,17 @@ mod tests {
         let mut scene = bare_scene();
         let npc = Uuid::from_u128(6283);
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(npc), "First", "Npc", [130.0, 134.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "First", "Npc", [130.0, 134.0, 25.0])
+            ),
             Some(npc)
         );
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(npc), "Second", "Npc", [130.0, 136.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Second", "Npc", [130.0, 136.0, 25.0])
+            ),
             None
         );
         assert_eq!(scene.npcs.len(), 1, "no second record");
@@ -13319,7 +13337,10 @@ mod tests {
         seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
         assert!(scene.is_root(&user));
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(user), "Cloner", "Npc", [130.0, 136.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(user), "Cloner", "Npc", [130.0, 136.0, 25.0])
+            ),
             None
         );
         assert!(!scene.npcs.contains_key(&user));
@@ -13352,13 +13373,18 @@ mod tests {
         installed.blocking_wait().unwrap();
         let user = Uuid::from_u128(6285);
         seat_viewer_root(&mut scene, user, [128.0, 128.0, 25.0]);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(None, "First", "Npc", [130.0, 138.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(None, "First", "Npc", [130.0, 138.0, 25.0])
+            )
+            .is_some()
+        );
         assert_eq!(
-            create_npc(&mut scene, npc_input(None, "Second", "Npc", [132.0, 138.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(None, "Second", "Npc", [132.0, 138.0, 25.0])
+            ),
             None,
             "the viewer root and the first NPC fill the cap of 2"
         );
@@ -13373,21 +13399,25 @@ mod tests {
     fn create_at_the_sentinel_lands_at_the_default_landing_point() {
         let mut scene = bare_scene();
         let sentinel = Uuid::from_u128(6286);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(sentinel), "Sentinel", "Npc", [128.0, 128.0, 22.5])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(sentinel), "Sentinel", "Npc", [128.0, 128.0, 22.5])
+            )
+            .is_some()
+        );
         assert_eq!(
             scene.presences.get(&sentinel).unwrap().pose.position,
             [128.0, 128.0, 30.0]
         );
         let plain = Uuid::from_u128(6287);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(plain), "Plain", "Npc", [100.0, 100.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(plain), "Plain", "Npc", [100.0, 100.0, 25.0])
+            )
+            .is_some()
+        );
         assert_eq!(
             scene.presences.get(&plain).unwrap().pose.position,
             [100.0, 100.0, 25.0]
@@ -13405,22 +13435,30 @@ mod tests {
         let viewer = Uuid::from_u128(6288);
         let (feed, _open) = open_viewer(&mut scene, viewer, true);
         let npc = Uuid::from_u128(6289);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Announced", "Npc", [130.0, 140.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Announced", "Npc", [130.0, 140.0, 25.0])
+            )
+            .is_some()
+        );
         let packets = feed.take_avatar_packets(usize::MAX);
         let full = match &packets[0] {
             AvatarPacket::Full(full) => full,
             other => panic!("the first packet is the full update: {other:?}"),
         };
         assert_eq!(full.agent, npc);
-        assert_eq!(full.look.title, "", "the arrival's block predates the title");
+        assert_eq!(
+            full.look.title, "",
+            "the arrival's block predates the title"
+        );
         assert_eq!(full.look.first_name, "Announced");
         let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
         assert_eq!(seat.look.title, "- NPC -");
-        assert_eq!(seat.local_id, full.local_id, "the delete's kill carries this id");
+        assert_eq!(
+            seat.local_id, full.local_id,
+            "the delete's kill carries this id"
+        );
         // The appearance loop's own packets follow: the appearance and the
         // animations, `SendAppearanceToAgentNF` and `SendAnimPackToAgentNF`.
         let kinds: Vec<_> = packets
@@ -13448,11 +13486,13 @@ mod tests {
         let viewer = Uuid::from_u128(6290);
         let (feed, _open) = open_viewer(&mut scene, viewer, true);
         let npc = Uuid::from_u128(6291);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Looks", "Npc", [130.0, 142.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Looks", "Npc", [130.0, 142.0, 25.0])
+            )
+            .is_some()
+        );
         let _ = feed.take_avatar_packets(usize::MAX);
         assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
         let kinds = packet_kinds(&feed);
@@ -13505,11 +13545,13 @@ mod tests {
         assert!(scene.presences.contains_key(&user));
         // The NPC it knows accepts.
         let npc = Uuid::from_u128(6295);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Known", "Npc", [130.0, 146.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Known", "Npc", [130.0, 146.0, 25.0])
+            )
+            .is_some()
+        );
         assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
     }
 
@@ -13523,12 +13565,21 @@ mod tests {
         let viewer = Uuid::from_u128(6296);
         let (feed, _open) = open_viewer(&mut scene, viewer, true);
         let npc = Uuid::from_u128(6297);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Gone", "Npc", [130.0, 148.0, 25.0])
-        )
-        .is_some());
-        let local_id = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap().local_id;
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Gone", "Npc", [130.0, 148.0, 25.0])
+            )
+            .is_some()
+        );
+        let local_id = scene
+            .presences
+            .get(&npc)
+            .unwrap()
+            .npc
+            .as_ref()
+            .unwrap()
+            .local_id;
         let _ = feed.take_avatar_packets(usize::MAX);
         assert!(delete_npc(&mut scene, npc));
         let kinds = packet_kinds(&feed);
@@ -13536,7 +13587,10 @@ mod tests {
         assert!(!scene.presences.contains_key(&npc));
         assert!(!scene.npcs.contains_key(&npc));
         assert!(!delete_npc(&mut scene, npc));
-        assert!(packet_kinds(&feed).is_empty(), "the second delete closes nothing");
+        assert!(
+            packet_kinds(&feed).is_empty(),
+            "the second delete closes nothing"
+        );
     }
 
     /// Q628: an unknown id answers false (421–431), and a presence the module
@@ -13560,12 +13614,18 @@ mod tests {
         let mut scene = bare_scene();
         let npc = Uuid::from_u128(6280);
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(npc), "Again", "Npc", [130.0, 150.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [130.0, 150.0, 25.0])
+            ),
             Some(npc)
         );
         assert!(delete_npc(&mut scene, npc));
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(npc), "Again", "Npc", [130.0, 152.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [130.0, 152.0, 25.0])
+            ),
             Some(npc)
         );
         assert!(scene.presences.contains_key(&npc));
@@ -13621,11 +13681,13 @@ mod tests {
         ));
         done.blocking_wait().unwrap();
         let npc = Uuid::from_u128(6281);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Worn", "Npc", [130.0, 154.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Worn", "Npc", [130.0, 154.0, 25.0])
+            )
+            .is_some()
+        );
         assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
         assert!(delete_npc(&mut scene, npc));
         let calls: Vec<_> = recorder
@@ -13653,10 +13715,14 @@ mod tests {
     fn the_input_bounds_refuse_and_report() {
         let _lock = crate::parcels::limits_lock();
         let mut scene = bare_scene();
-        let appearance_before =
-            crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse");
+        let appearance_before = crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse");
         let name_before = crate::parcels::limit_hits("region.npc-name-bytes", "refuse");
-        let mut big = npc_input(Some(Uuid::from_u128(62820)), "Big", "Npc", [130.0, 156.0, 25.0]);
+        let mut big = npc_input(
+            Some(Uuid::from_u128(62820)),
+            "Big",
+            "Npc",
+            [130.0, 156.0, 25.0],
+        );
         big.appearance.visual_params = vec![0; 1024 * 1024];
         big.appearance.texture = vec![0; 1];
         let big_id = Uuid::from_u128(62820);
@@ -13666,7 +13732,12 @@ mod tests {
             crate::parcels::limit_hits("region.npc-appearance-bytes", "refuse"),
             appearance_before + 1
         );
-        let mut long = npc_input(Some(Uuid::from_u128(62821)), "Long", "Npc", [130.0, 158.0, 25.0]);
+        let mut long = npc_input(
+            Some(Uuid::from_u128(62821)),
+            "Long",
+            "Npc",
+            [130.0, 158.0, 25.0],
+        );
         long.first_name = "x".repeat(256);
         let long_id = Uuid::from_u128(62821);
         assert_eq!(create_npc(&mut scene, long), None);
@@ -13677,11 +13748,13 @@ mod tests {
         );
         // The change door charges the appearance bound too.
         let npc = Uuid::from_u128(62822);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Small", "Npc", [130.0, 160.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Small", "Npc", [130.0, 160.0, 25.0])
+            )
+            .is_some()
+        );
         assert!(!set_npc_appearance(
             &mut scene,
             npc,
@@ -13698,7 +13771,12 @@ mod tests {
         );
         // At the bound the create is admitted: 1 MiB of visual params and no
         // texture is exactly the bound, which refuses past it, not at it.
-        let mut at = npc_input(Some(Uuid::from_u128(62823)), "At", "Npc", [130.0, 162.0, 25.0]);
+        let mut at = npc_input(
+            Some(Uuid::from_u128(62823)),
+            "At",
+            "Npc",
+            [130.0, 162.0, 25.0],
+        );
         at.appearance.visual_params = vec![0; 1024 * 1024];
         at.appearance.texture = Vec::new();
         let at_id = Uuid::from_u128(62823);
@@ -13713,11 +13791,13 @@ mod tests {
     fn a_viewer_that_logs_in_later_sees_an_existing_npc() {
         let mut scene = bare_scene();
         let npc = Uuid::from_u128(62830);
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Early", "Npc", [130.0, 164.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Early", "Npc", [130.0, 164.0, 25.0])
+            )
+            .is_some()
+        );
         let viewer = Uuid::from_u128(62831);
         let (feed, _open) = open_viewer(&mut scene, viewer, true);
         scene
@@ -13727,10 +13807,13 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply {
-            agent: viewer,
-            flags: 0x7,
-        }, &mut scene);
+        apply(
+            Inbound::HandshakeReply {
+                agent: viewer,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
         for _ in 0..4 {
             update_presences(&mut scene);
         }
@@ -13764,17 +13847,24 @@ mod tests {
         let npc = Uuid::from_u128(62840);
         assert_eq!(
             frame
-                .create_npc(npc_input(Some(npc), "Threaded", "Npc", [130.0, 166.0, 25.0]))
+                .create_npc(npc_input(
+                    Some(npc),
+                    "Threaded",
+                    "Npc",
+                    [130.0, 166.0, 25.0]
+                ))
                 .unwrap()
                 .blocking_wait()
                 .unwrap(),
             Some(npc)
         );
-        assert!(frame
-            .set_npc_appearance(npc, small_appearance())
-            .unwrap()
-            .blocking_wait()
-            .unwrap());
+        assert!(
+            frame
+                .set_npc_appearance(npc, small_appearance())
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
         assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
         assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
     }
@@ -13799,7 +13889,15 @@ mod tests {
         ));
         installed.blocking_wait().unwrap();
         assert_eq!(
-            create_npc(&mut scene, npc_input(Some(Uuid::from_u128(62850)), "Off", "Npc", [130.0, 168.0, 25.0])),
+            create_npc(
+                &mut scene,
+                npc_input(
+                    Some(Uuid::from_u128(62850)),
+                    "Off",
+                    "Npc",
+                    [130.0, 168.0, 25.0]
+                )
+            ),
             None
         );
         assert!(scene.presences.is_empty());
@@ -13815,11 +13913,13 @@ mod tests {
         let mut scene = bare_scene();
         let npc = Uuid::from_u128(62860);
         let prim_count = scene.objects.live_prim_count();
-        assert!(create_npc(
-            &mut scene,
-            npc_input(Some(npc), "Store", "Npc", [130.0, 170.0, 25.0])
-        )
-        .is_some());
+        assert!(
+            create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Store", "Npc", [130.0, 170.0, 25.0])
+            )
+            .is_some()
+        );
         assert!(set_npc_appearance(&mut scene, npc, &small_appearance()));
         assert!(delete_npc(&mut scene, npc));
         assert_eq!(scene.objects.live_prim_count(), prim_count);
@@ -13850,7 +13950,9 @@ mod tests {
             let Some((key, value)) = line.split_once(' ') else {
                 continue;
             };
-            rows.get_mut(name).unwrap().insert(key.to_owned(), value.to_owned());
+            rows.get_mut(name)
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
         }
         for required in [
             "create-chosen",
@@ -13978,14 +14080,20 @@ mod tests {
             let recorder = Arc::new(RecordingAttachments::default());
             install_attachments(&mut scene, &recorder);
             let npc = Uuid::from_u128(72001);
-            let returned =
-                create_npc(&mut scene, npc_input(Some(npc), "Probe", "Npc", [128.0, 128.0, 25.0]));
+            let returned = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Probe", "Npc", [128.0, 128.0, 25.0]),
+            );
             assert_eq!(
                 flag(s, "returned_matches_chosen"),
                 returned == Some(npc),
                 "{s}: returned_matches_chosen"
             );
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 flag(s, "seated"),
                 scene.presences.contains_key(&npc),
@@ -14013,7 +14121,11 @@ mod tests {
                 record.sense_as_agent,
                 "{s}: sense_as_agent"
             );
-            assert_eq!(flag(s, "born_nonempty"), record.born_ms > 0, "{s}: born_nonempty");
+            assert_eq!(
+                flag(s, "born_nonempty"),
+                record.born_ms > 0,
+                "{s}: born_nonempty"
+            );
             assert_eq!(
                 flag(s, "active_group_matches"),
                 record.active_group_id == Uuid::from_u128(62801),
@@ -14033,7 +14145,11 @@ mod tests {
                 && seat.look.height == appearance.height
                 && seat.look.hover == appearance.hover;
             assert_eq!(flag(s, "appearance_copy"), values, "{s}: appearance_copy");
-            assert_eq!(flag(s, "appearance_copy_flag"), values, "{s}: appearance_copy_flag");
+            assert_eq!(
+                flag(s, "appearance_copy_flag"),
+                values,
+                "{s}: appearance_copy_flag"
+            );
             assert_eq!(
                 flag(s, "appearance_source_is_input"),
                 values,
@@ -14046,7 +14162,10 @@ mod tests {
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
-                recorded_calls(&recorder).iter().filter(|(kind, _, _)| *kind == "rez").count() as i64,
+                recorded_calls(&recorder)
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == "rez")
+                    .count() as i64,
                 "{s}: attachments_rez_calls"
             );
             assert_eq!(
@@ -14078,7 +14197,11 @@ mod tests {
                 "{s}: returned_nonzero"
             );
             let npc = returned.expect("the drawn id");
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             let avatar = scene.presences.get(&npc).expect("the seat");
             assert!(flag(s, "seated"), "{s}: seated");
             assert!(scene.presences.contains_key(&npc), "{s}: the seat is there");
@@ -14103,7 +14226,11 @@ mod tests {
                 record.sense_as_agent,
                 "{s}: sense_as_agent"
             );
-            assert_eq!(flag(s, "born_nonempty"), record.born_ms > 0, "{s}: born_nonempty");
+            assert_eq!(
+                flag(s, "born_nonempty"),
+                record.born_ms > 0,
+                "{s}: born_nonempty"
+            );
             assert_eq!(
                 flag(s, "active_group_zero"),
                 record.active_group_id == Uuid::nil(),
@@ -14135,7 +14262,10 @@ mod tests {
             );
             assert_eq!(
                 number(s, "attachments_rez_calls"),
-                recorded_calls(&recorder).iter().filter(|(kind, _, _)| *kind == "rez").count() as i64,
+                recorded_calls(&recorder)
+                    .iter()
+                    .filter(|(kind, _, _)| *kind == "rez")
+                    .count() as i64,
                 "{s}: attachments_rez_calls"
             );
             assert_eq!(
@@ -14174,7 +14304,11 @@ mod tests {
                 second == Some(second_id),
                 "{s}: second_returned"
             );
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 flag(s, "both_seated"),
                 scene.presences.contains_key(&first_id) && scene.presences.contains_key(&second_id),
@@ -14182,12 +14316,10 @@ mod tests {
             );
             assert_eq!(
                 flag(s, "both_npc_roots"),
-                [first_id, second_id]
-                    .iter()
-                    .all(|id| {
-                        let avatar = &scene.presences[id];
-                        avatar.presence == crate::npc::PresenceType::Npc && !avatar.body.is_child()
-                    }),
+                [first_id, second_id].iter().all(|id| {
+                    let avatar = &scene.presences[id];
+                    avatar.presence == crate::npc::PresenceType::Npc && !avatar.body.is_child()
+                }),
                 "{s}: both_npc_roots"
             );
         }
@@ -14214,7 +14346,11 @@ mod tests {
                 first.is_some_and(|a| !a.is_nil()) && second.is_some_and(|b| !b.is_nil()),
                 "{s}: both_nonzero"
             );
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 flag(s, "both_seated"),
                 first.is_some_and(|a| scene.presences.contains_key(&a))
@@ -14238,7 +14374,11 @@ mod tests {
                 &mut scene,
                 npc_input(Some(npc), "Second", "Npc", [128.0, 130.0, 25.0]),
             );
-            assert_eq!(flag(s, "first_returned"), first == Some(npc), "{s}: first_returned");
+            assert_eq!(
+                flag(s, "first_returned"),
+                first == Some(npc),
+                "{s}: first_returned"
+            );
             assert_eq!(
                 flag(s, "second_returned_zero"),
                 second.is_none(),
@@ -14331,8 +14471,11 @@ mod tests {
             install_attachments(&mut scene, &recorder);
             let npc = Uuid::from_u128(72011);
             assert!(
-                create_npc(&mut scene, npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0]))
-                    .is_some()
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
             );
             let _ = feed.take_avatar_packets(usize::MAX);
             let calls_before = recorded_calls(&recorder).len();
@@ -14378,7 +14521,11 @@ mod tests {
                 seat.look.first_name == "Looks" && seat.look.last_name == "Npc",
                 "{s}: name_kept"
             );
-            assert_eq!(flag(s, "grouptitle_kept"), seat.look.title == "- NPC -", "{s}: grouptitle_kept");
+            assert_eq!(
+                flag(s, "grouptitle_kept"),
+                seat.look.title == "- NPC -",
+                "{s}: grouptitle_kept"
+            );
             assert_eq!(
                 flag(s, "owner_kept"),
                 scene.npcs[&npc].owner == Uuid::from_u128(62800),
@@ -14407,8 +14554,11 @@ mod tests {
             let (feed, _open) = open_viewer(&mut scene, viewer, true);
             let npc = Uuid::from_u128(72013);
             assert!(
-                create_npc(&mut scene, npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0]))
-                    .is_some()
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Looks", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
             );
             let _ = feed.take_avatar_packets(usize::MAX);
             let next = small_appearance();
@@ -14529,10 +14679,20 @@ mod tests {
             install_attachments(&mut scene, &recorder);
             let npc = Uuid::from_u128(72021);
             assert!(
-                create_npc(&mut scene, npc_input(Some(npc), "Gone", "Npc", [128.0, 128.0, 25.0]))
-                    .is_some()
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Gone", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
             );
-            let local_id = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap().local_id;
+            let local_id = scene
+                .presences
+                .get(&npc)
+                .unwrap()
+                .npc
+                .as_ref()
+                .unwrap()
+                .local_id;
             let _ = feed.take_avatar_packets(usize::MAX);
             let calls_before = recorded_calls(&recorder).len();
             let deleted = delete_npc(&mut scene, npc);
@@ -14547,7 +14707,11 @@ mod tests {
                 !scene.npcs.contains_key(&npc),
                 "{s}: circuit_gone"
             );
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 flag(s, "client_gone"),
                 !scene.viewers.contains_key(&npc),
@@ -14555,7 +14719,11 @@ mod tests {
             );
             let kinds = packet_kinds(&feed);
             let kills: Vec<_> = kinds.iter().filter(|(kind, _)| *kind == 'K').collect();
-            assert_eq!(number(s, "kill_calls"), kills.len() as i64, "{s}: kill_calls");
+            assert_eq!(
+                number(s, "kill_calls"),
+                kills.len() as i64,
+                "{s}: kill_calls"
+            );
             assert_eq!(
                 flag(s, "kill_id_matches_seat"),
                 kills.len() == 1 && kills[0].1 == u128::from(local_id),
@@ -14577,7 +14745,11 @@ mod tests {
             let mut scene = bare_scene();
             let deleted = delete_npc(&mut scene, Uuid::from_u128(72022));
             assert_eq!(flag(s, "deleted"), deleted, "{s}: deleted");
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 number(s, "presence_count"),
                 scene.presences.len() as i64,
@@ -14589,14 +14761,21 @@ mod tests {
             let mut scene = bare_scene();
             let npc = Uuid::from_u128(72023);
             assert!(
-                create_npc(&mut scene, npc_input(Some(npc), "Twice", "Npc", [128.0, 128.0, 25.0]))
-                    .is_some()
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Twice", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
             );
             let first = delete_npc(&mut scene, npc);
             let second = delete_npc(&mut scene, npc);
             assert_eq!(flag(s, "first_deleted"), first, "{s}: first_deleted");
             assert_eq!(flag(s, "second_deleted"), second, "{s}: second_deleted");
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
             assert_eq!(
                 flag(s, "presence_gone"),
                 !scene.presences.contains_key(&npc),
@@ -14608,12 +14787,17 @@ mod tests {
             let mut scene = bare_scene();
             let npc = Uuid::from_u128(72024);
             assert!(
-                create_npc(&mut scene, npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0]))
-                    .is_some()
+                create_npc(
+                    &mut scene,
+                    npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0])
+                )
+                .is_some()
             );
             let deleted = delete_npc(&mut scene, npc);
-            let recreated =
-                create_npc(&mut scene, npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0]));
+            let recreated = create_npc(
+                &mut scene,
+                npc_input(Some(npc), "Again", "Npc", [128.0, 128.0, 25.0]),
+            );
             assert_eq!(flag(s, "first_deleted"), deleted, "{s}: first_deleted");
             assert_eq!(
                 flag(s, "recreated_returned"),
@@ -14632,7 +14816,11 @@ mod tests {
                 }),
                 "{s}: recreated_npc_root"
             );
-            assert_eq!(number(s, "circuits"), scene.npcs.len() as i64, "{s}: circuits");
+            assert_eq!(
+                number(s, "circuits"),
+                scene.npcs.len() as i64,
+                "{s}: circuits"
+            );
         }
         {
             let s = "delete-non-npc-presence";
@@ -14655,7 +14843,10 @@ mod tests {
             );
             assert_eq!(
                 number(s, "kill_calls"),
-                packet_kinds(&feed).iter().filter(|(kind, _)| *kind == 'K').count() as i64,
+                packet_kinds(&feed)
+                    .iter()
+                    .filter(|(kind, _)| *kind == 'K')
+                    .count() as i64,
                 "{s}: kill_calls"
             );
         }

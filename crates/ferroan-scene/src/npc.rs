@@ -232,7 +232,13 @@ impl NpcModule {
         // The gate is `> 0`, so `max` fits a `u64` here without a cast that
         // could wrap.
         if max > 0 && current as i64 >= i64::from(max) {
-            ferroan_diag::refuse(NPC_CAP, Kind::Hard, max as u64, current as u64, CREATE_ROUTE);
+            ferroan_diag::refuse(
+                NPC_CAP,
+                Kind::Hard,
+                max as u64,
+                current as u64,
+                CREATE_ROUTE,
+            );
             return false;
         }
         true
@@ -373,9 +379,7 @@ pub(crate) fn appearance_within_bound(appearance: &NpcAppearance, route: &str) -
     // The lengths are added as u64; each alone already fits it.
     let total = u64::try_from(appearance.visual_params.len())
         .unwrap_or(u64::MAX)
-        .saturating_add(
-            u64::try_from(appearance.texture.len()).unwrap_or(u64::MAX),
-        );
+        .saturating_add(u64::try_from(appearance.texture.len()).unwrap_or(u64::MAX));
     if total > APPEARANCE_BYTES {
         ferroan_diag::refuse(
             ferroan_diag::NPC_APPEARANCE_BYTES,
@@ -394,7 +398,12 @@ pub(crate) fn appearance_within_bound(appearance: &NpcAppearance, route: &str) -
 /// reporting `region.npc-name-bytes` under `route` and answering false on the
 /// first string past it. Only the create door takes names; the pin's module
 /// reads no cap (Q628, `docs/LIMITS.md`).
-pub(crate) fn names_within_bound(first_name: &str, last_name: &str, group_title: &str, route: &str) -> bool {
+pub(crate) fn names_within_bound(
+    first_name: &str,
+    last_name: &str,
+    group_title: &str,
+    route: &str,
+) -> bool {
     for text in [first_name, last_name, group_title] {
         if text.len() > NAME_BYTES {
             ferroan_diag::refuse(
