@@ -1341,8 +1341,8 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
 /// two classifieds the write script or [`seed_declared_type_rows`] has already
 /// written, and no other test reads a model back over an empty table. What the pin
 /// answers for these two reads is not measured, so what is pinned here is this
-/// store's, and the gap is named in [docs/found/Q34a.md](../../../docs/found/Q34a.md)
-/// rather than closed.
+/// store's, and the gap is named in
+/// [docs/found/Q34a.md](../../../../docs/found/Q34a.md) rather than closed.
 #[tokio::test]
 async fn a_pick_and_an_ad_that_are_not_there_answer_the_fresh_models() {
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-absent");
@@ -1350,6 +1350,20 @@ async fn a_pick_and_an_ad_that_are_not_there_answer_the_fresh_models() {
     let store = open(&db).await;
     // A UUID no fixture row, seed or write script uses.
     let absent = uuid("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+    // Both expected values are written out from the C# field initialisers over the
+    // derived default rather than taken from `UserProfilePick::new()` and
+    // `UserClassifiedAdd::new()`, which is what the branches under test call. An
+    // expectation built by the same constructor cannot fail when that constructor
+    // moves, and what these two reads answer over no row is the whole of it.
+    let fresh_pick = UserProfilePick {
+        global_pos: "<0,0,0>".to_string(),
+        ..UserProfilePick::default()
+    };
+    let fresh_ad = UserClassifiedAdd {
+        classified_id: absent,
+        global_pos: "<0,0,0>".to_string(),
+        ..UserClassifiedAdd::default()
+    };
 
     // GetPickInfo 348-365: `while (reader.Read())` over no row leaves the model
     // the caller built, and the read answers it rather than refusing.
@@ -1358,25 +1372,20 @@ async fn a_pick_and_an_ad_that_are_not_there_answer_the_fresh_models() {
         .await
         .expect("a read over a row that is not there is not an error");
     assert_eq!(
-        pick,
-        UserProfilePick::new(),
-        "the no-row branch answers the fresh model"
+        pick, fresh_pick,
+        "the no-row branch answers the model the field initialisers leave"
     );
 
     // GetClassifiedInfo 251-286: the method answers true and leaves the caller's
     // model at the values it was given, which is the shape the capture shows for
     // an ad whose price overflows at 271.
-    let given = UserClassifiedAdd {
-        classified_id: absent,
-        ..UserClassifiedAdd::new()
-    };
-    let mut ad = given.clone();
+    let mut ad = fresh_ad.clone();
     let found = store
         .get_classified_info(&mut ad)
         .await
         .expect("GetClassifiedInfo answers true over a row that is not there");
     assert!(found, "the method always answers true");
-    assert_eq!(ad, given, "and leaves the caller's model untouched");
+    assert_eq!(ad, fresh_ad, "and leaves the caller's model untouched");
 
     store.close().await;
     dir.assert_removed();
@@ -1867,7 +1876,7 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
 /// measured 11 December 2026), but `cargo xtask profiles cross sqlite` checks
 /// the pin out in a task-owned clone under `.scratch/oracle-sources` and builds
 /// the oracle from that, so the shallowness of the shared checkout is not what
-/// stops it. [docs/found/Q34a.md](../../../docs/found/Q34a.md) carries the
+/// stops it. [docs/found/Q34a.md](../../../../docs/found/Q34a.md) carries the
 /// SQLite half of the measurement, checked against SQLite itself. The driver
 /// materialises an `int` column as `System.Int32` through `sqlite3_column_int`,
 /// whatever class the column stores, so `'True'` and `'abc'` read as 0, a value
