@@ -1364,6 +1364,7 @@ fn kill_shout(asset: Uuid, message: &str) -> HostSay {
 /// start leaves nothing held. A drive whose fault is the pin's
 /// `TerminateWithError` kill hands the pin's shout over as the say it is,
 /// then [`RegionNote::Killed`], in the pin's order (Q336).
+#[allow(clippy::too_many_arguments)]
 fn drive_held(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
