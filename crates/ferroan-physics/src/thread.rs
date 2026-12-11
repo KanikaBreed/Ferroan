@@ -1053,6 +1053,18 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
     }
 
+    /// Test read-out: the movement intent the record holds (5550-5554) and the
+    /// jump and flying flags `SetCharacterMovement` (3954-3966) writes with it,
+    /// or `None` when the scene holds no such character. Q574's guard recording
+    /// compares the pin's stored fields against this read-out.
+    #[cfg(test)]
+    pub fn scene_character_desired(
+        &self,
+        handle: u32,
+    ) -> Result<Option<([f32; 3], bool, bool)>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
+    }
+
     /// `RemoveCharacter` (3760): the query marker, the controller and the
     /// two shapes leave the scene.
     pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
