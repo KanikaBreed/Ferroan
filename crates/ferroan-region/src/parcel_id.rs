@@ -473,6 +473,62 @@ mod tests {
         assert!(!caps.handle(other).handled);
     }
 
+    /// The frame wiring, which every other test in this file leaves out: each
+    /// of them builds the cap with `frame: None`, so neither `main.rs`'s
+    /// `ParcelIdCaps::new(terrain.clone(), config.handle(), config.id)` nor the
+    /// `self.frame.as_deref().and_then(TerrainFrame::parcels)` read in `handle`
+    /// had a test behind it. A cap wired to `None`, or a `handle` that never
+    /// looked at the frame, answered the point's synthetic id at every local
+    /// point and the suite stayed green.
+    ///
+    /// This builds a real frame the way `load_terrain` does —
+    /// `TerrainFrame::start_region` over the region's parcel map, with no
+    /// heightmap — and asserts the parcel's own fake id comes back through
+    /// `handle` on both branches that name this region. The frameless cap at
+    /// the end answers the synthetic id for the same point, so the two
+    /// assertions above only hold if the frame was read.
+    #[test]
+    fn the_frame_supplies_the_parcels_fake_id() {
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(test_parcel_cover(Uuid::from_u128(7), 0)))
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        // The frame carries the map, so the read in `handle` finds one.
+        assert!(frame.parcels().is_some(), "the frame holds the parcel map");
+        let framed = ParcelIdCaps::new(Some(Arc::clone(&frame)), HANDLE, REGION);
+
+        // One parcel covers the whole 256 m region, so its last marked cell is
+        // (63, 63) and its fake id packs 63 * 4 = 252 on each axis. Both the
+        // `region_id` and the `region_handle` branch reach it through the
+        // frame's map rather than through the point.
+        // fixtures/parcel-id/cases.txt line 32: handle 281474976776192,
+        // x=252, y=252.
+        for body in [
+            body_region_id(4.0, 8.0, REGION),
+            body_handle(4.0, 8.0, HANDLE),
+        ] {
+            let answer = framed.handle(exchange("POST", to_xml(&body)));
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(
+                answer.body,
+                b"<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-fc00-0000fc000000</uuid></map></llsd>",
+                "the parcel's own fake id, not the synthetic id of the clicked point"
+            );
+        }
+
+        // The contrast: the same point on a frameless cap answers the
+        // synthetic id, which is what a dropped frame would make every local
+        // point answer.
+        // fixtures/parcel-id/cases.txt line 11: handle 281474976776192,
+        // x=4, y=8.
+        let answer = caps(None).handle(exchange("POST", to_xml(&body_region_id(4.0, 8.0, REGION))));
+        assert_eq!(
+            answer.body,
+            b"<llsd><map><key>parcel_id</key><uuid>00000100-0000-0100-0400-000008000000</uuid></map></llsd>",
+            "a frameless cap answers the synthetic id, so the two above prove the frame was read"
+        );
+    }
+
     /// The cap through the real HTTP path: the seed answers the cap's URL and a
     /// POST to that URL is answered by `handle`, the way `BakeUploads`'
     /// end-to-end test does for `UploadBakedTexture`. With no frame the parcel
