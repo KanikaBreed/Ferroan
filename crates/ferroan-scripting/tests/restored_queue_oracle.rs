@@ -648,7 +648,10 @@ fn the_restored_queue_recording_is_what_the_row_names() {
             "the qdetect lines are not the document's records"
         );
 
-        // The parameters are the document's, in its order, with the type the document names.
+        // The parameters are in the document's order. Each column is the reader's own answer —
+        // the tool reads the type off the instance's queue and asserts it against the document's
+        // attribute before it writes the line — so what this loop checks is that the recording
+        // carried what the reader answered, and the document is the second copy of it.
         let parameters = section.fields("qparam");
         let mut param_at = 0usize;
         for (position, event) in events.iter().enumerate() {

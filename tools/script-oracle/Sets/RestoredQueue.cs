@@ -36,7 +36,8 @@
 //   qevent   index, event name, parameter count, detect count, and which of the three shapes the
 //            document gave it - a <Detected> element with children, an empty <Detected/> element,
 //            or no <Detected> element at all
-//   qparam   event index, the parameter's type attribute, its text
+//   qparam   event index, the type the reader answered for the parameter and its text, both read
+//            back off the instance's own queue and each asserted against the document's attribute
 //   qdetect  event index, record index, then the ten fields the reader assigns at
 //            XMRInstCtor.cs 1028-1038, in that order: key, offset, link number, group, name,
 //            owner, position, rotation, type, velocity
@@ -713,12 +714,27 @@ internal static partial class Program
 
             for (int p = 0; p < asked.Params.Length; p++)
             {
-                RequireQueue(ParamText(evt.Params[p]) == asked.Params[p].Text,
+                // Both columns are the reader's own answer and not the document's attributes
+                // copied beside it. ReadXTypedValue resolves the type attribute twice and returns
+                // null when neither resolution lands on the allow-list (XMRInstCtor.cs 1204-1226),
+                // so what the document asked for and what the reader produced can differ, and a
+                // recording that wrote the attribute would claim a type no engine ever answered.
+                // The first RequireQueue is what makes the type column an observation rather than
+                // a copy: a reader that answered LSLString for an LSLInteger attribute fails the
+                // run here, where the text check alone would not, because ParamText reads both of
+                // those as text. The detect loop below already reads the reader's own DetectParams
+                // for the same reason.
+                string gotType = evt.Params[p]?.GetType().FullName;
+                RequireQueue(gotType == asked.Params[p].Type,
+                    "event " + (index + 1) + " parameter " + (p + 1) + " is a "
+                    + (gotType ?? "null") + ", the document's type attribute is " + asked.Params[p].Type);
+                string gotText = ParamText(evt.Params[p]);
+                RequireQueue(gotText == asked.Params[p].Text,
                     "event " + (index + 1) + " parameter " + (p + 1) + " is "
-                    + ParamText(evt.Params[p]) + ", the document's is " + asked.Params[p].Text);
+                    + gotText + ", the document's is " + asked.Params[p].Text);
                 Line(sb, "qparam\t" + (index + 1).ToString(CultureInfo.InvariantCulture)
-                    + "\t" + asked.Params[p].Type
-                    + "\t" + asked.Params[p].Text);
+                    + "\t" + gotType
+                    + "\t" + gotText);
             }
 
             for (int d = 0; d < asked.Detects.Length; d++)
@@ -835,7 +851,7 @@ internal static partial class Program
         OpenMetaverse.UUID u => u.ToString(),
         string s => s,
         _ => throw new InvalidOperationException(
-            "the reader answered a " + value.GetType().Name + " for a parameter"),
+            "the reader answered a " + (value?.GetType().Name ?? "null") + " for a parameter"),
     };
 
     private static string Vec(LSLVec v) => "<" + Num(v.x) + ", " + Num(v.y) + ", " + Num(v.z) + ">";
