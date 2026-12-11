@@ -76,18 +76,21 @@ count's source is P5.41's decision (`docs/found/Q627.md`).
 
 ## Variants
 
-Twenty-nine synthetic sections plus the two shipped runs, chosen to tell apart
+Thirty synthetic sections plus the two shipped runs, chosen to tell apart
 the implementations a wrong port would have.
 
-Nineteen configuration cases: a missing section against a bare one
+Twenty configuration cases: a missing section against a bare one
 (`Configs["NPC"]` null against a keyless section that exists); `Enabled` true,
 false, padded and upper-cased, empty and garbage (the two throws); the cap at its
 default, 0, −1, 7, `+12` and `007`, plus `seven` and `2147483648` as the
 `FormatException` and `OverflowException`; the four flags all false; a wrongly
 cased `enabled` and a wrongly cased set of flags, which miss their exact-case
-reads and leave the defaults; and a disabled section that sets the cap to 7 and
-every flag false, which records the cap still at 40 because the flag and cap
-reads sit inside `if (Enabled)` (60–75).
+reads and leave the defaults; a keyless section spelled `[npc]`, which records
+`enabled false` because the section name is exact-case too — and only that
+spelling tells an exact match from a fold, since `[npc]` carrying
+`Enabled = false` answers false either way; and a disabled section that sets the
+cap to 7 and every flag false, which records the cap still at 40 because the flag
+and cap reads sit inside `if (Enabled)` (60–75).
 
 Four clear exactly one option flag, because with `flags-false` (all four false)
 and every other variant (all four true) the recorded int is only ever 15 or 0,

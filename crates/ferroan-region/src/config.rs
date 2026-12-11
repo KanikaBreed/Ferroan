@@ -1059,7 +1059,10 @@ fn economy_float(
 /// (59) and the cap field's initial 40 (48) whatever the section sets; the
 /// oracle's `disabled-keeps-initial-cap` variant records that. Nini's section
 /// and key names are case-sensitive, so a lowercase `enabled` or flag key
-/// misses its read (`lower-key-miss`, `lower-flag-miss`).
+/// misses its read (`lower-key-miss`, `lower-flag-miss`) and a section spelled
+/// `[npc]` is not the one `Configs["NPC"]` finds: `section-lower-miss` records
+/// `enabled false` for it, so the exact-case test at the section is recorded
+/// too and not only at the keys.
 ///
 /// A value that is not `true`/`false`, or not a signed 32-bit integer, stops
 /// startup, as Nini's `GetBoolean` throwing `ArgumentException` and `GetInt`
@@ -2241,6 +2244,7 @@ mod tests {
             "enabled-empty",
             "enabled-padded-case",
             "lower-key-miss",
+            "section-lower-miss",
             "cap-default",
             "cap-zero",
             "cap-negative",
@@ -2381,6 +2385,17 @@ mod tests {
         let missing = resolve(&sections["missing"]).unwrap();
         assert!(!missing.enabled, "a missing section leaves the module off");
         assert_eq!(missing.max_npcs_per_scene, 40);
+        // The section name is exact-case the way the keys are, so `[npc]` is not
+        // the section `Configs["NPC"]` finds and the module stays off. The
+        // spelling matters: a lowercase section carrying `Enabled = false`
+        // answers false either way, and only the keyless `[npc]` tells a case
+        // fold from an exact match (`section-lower-miss`).
+        let lower = resolve(&sections["section-lower-miss"]).unwrap();
+        assert!(
+            !lower.enabled,
+            "a lowercase section name misses the exact-case test"
+        );
+        assert_eq!(lower.max_npcs_per_scene, 40);
         // A disabled module reads neither the flags nor the cap: the section
         // sets 7 and false everywhere and the field keeps its initial.
         let disabled = resolve(&sections["disabled-keeps-initial-cap"]).unwrap();

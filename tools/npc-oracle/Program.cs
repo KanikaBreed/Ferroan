@@ -272,6 +272,12 @@ static class NpcOracle
         // exact, so a wrongly cased key misses the read (NPCModule.cs 58).
         new("enabled-padded-case", "[NPC]\n    Enabled =  TRUE \n"),
         new("lower-key-miss", "[NPC]\n    enabled = false\n"),
+        // The section name is exact-case too, and this is the spelling that tells
+        // the two apart: `[npc]` with no keys. If `Configs["NPC"]` missed it the
+        // module is off (`enabled false`); if Nini folded the case it would find
+        // the section and answer `Enabled`'s default true. A lowercase section
+        // *with* `Enabled = false` answers false either way and proves nothing.
+        new("section-lower-miss", "[npc]\n"),
         // The cap field: the shipped default, the two unlimited spellings, a
         // configured value, and the two throws.
         new("cap-default", "[NPC]\n    Enabled = true\n"),

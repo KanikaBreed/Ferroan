@@ -67,6 +67,15 @@ allow_sense_as_avatar true
 allow_clone_other_avatars true
 no_npc_group true
 max 40
+variant section-lower-miss
+section [npc]\n
+enabled false
+flags 0
+allow_not_owned false
+allow_sense_as_avatar false
+allow_clone_other_avatars false
+no_npc_group false
+max 40
 variant cap-default
 section [NPC]\n    Enabled = true\n
 enabled true
