@@ -439,9 +439,9 @@ mod tests {
         message
     }
 
-    /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902), measured on
-    /// the pinned library: one trailing NUL drops, embedded NULs stay, and
-    /// invalid UTF-8 replaces per byte (the probe run, conv-out.txt 144–148).
+    /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902), the fixture's
+    /// `param260 bytes` rows: one trailing NUL drops, embedded NULs stay, and
+    /// invalid UTF-8 replaces per byte.
     #[test]
     fn bytes_to_string_drops_one_trailing_nul() {
         assert_eq!(bytes_to_string(b""), "");
@@ -453,8 +453,9 @@ mod tests {
         assert_eq!(bytes_to_string(b"\xff\xfeA"), "\u{FFFD}\u{FFFD}A");
     }
 
-    /// `convertParamStringToBool` (LLClientView.cs 6491–6500), measured:
-    /// conv-out.txt 96–112. The comparison is exact; padding does not count.
+    /// `convertParamStringToBool` (LLClientView.cs 6491–6500), the fixture's
+    /// `param260 bool` rows, measured on the pin's private method through
+    /// reflection. The comparison is exact; padding does not count.
     #[test]
     fn param_bool_table() {
         for text in [

@@ -257,6 +257,29 @@ convert260 int16 [-32769] -> EX:OverflowException
 convert260 int16 [9223372036854775807] -> EX:OverflowException
 convert260 int16 [9223372036854775808] -> EX:OverflowException
 convert260 int16 [10000000000000000000000000000000000000000] -> EX:OverflowException
+param260 bytes [] -> ""
+param260 bytes [\0] -> ""
+param260 bytes [a\0] -> "a"
+param260 bytes [a\0\0] -> "a\0"
+param260 bytes [a\0b] -> "a\0b"
+param260 bytes [éü] -> "éü"
+param260 bytes [\xff\xfeA] -> "��A"
+param260 bool [1] -> True
+param260 bool [Y] -> True
+param260 bool [y] -> True
+param260 bool [YES] -> True
+param260 bool [Yes] -> True
+param260 bool [T] -> True
+param260 bool [t] -> True
+param260 bool [TRUE] -> True
+param260 bool [True] -> True
+param260 bool [true] -> True
+param260 bool [0] -> False
+param260 bool [yes ] -> False
+param260 bool [] -> False
+param260 bool [  y] -> False
+param260 bool [2] -> False
+param260 bool [TRUE ] -> False
 cap fresh-empty -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
 cap full -> returned=True throw=none block_terraform=True block_fly=True allow_damage=True allow_land_resell=False restrict_pushing=True allow_land_join_divide=True block_show_in_search=True agent_limit=40 object_bonus=1.5 maturity=1
 cap clamp-agent_limit--2147483648 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0

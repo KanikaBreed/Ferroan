@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Q616 (P5.13): region-info write observations from the pinned estate module,
-// permissions gate and parser sniff. The row names these C# sites; every
-// observation here runs the pin's own code.
+// permissions gate, parser sniff and the client-stack parameter helpers. The
+// row names these C# sites; every observation here runs the pin's own code.
 //
 // The observations run the pin's own code: EstateManagementModule's
 // SetRegionInfobyCap (571-631) and its private EstateSetRegionInfoHandler
@@ -113,6 +113,7 @@ public static class Program
         CoerceCases(cases);
         UnicodeCases(cases);
         Convert260Cases(cases);
+        Param260Cases(cases);
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
@@ -516,6 +517,58 @@ public static class Program
         {
             cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
                 Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
+        }
+    }
+
+    /// The two client-stack helpers the (260) parameter decodes run through:
+    /// OpenMetaverse's Utils.BytesToString (UtilsConversions.cs 1894-1902, in
+    /// the UtopiaSkye.OpenMetaverse assembly the pin links) and
+    /// LLClientView's private static convertParamStringToBool
+    /// (LLClientView.cs 6491-6500), reached by reflection because the method
+    /// is private. The byte rows pin the single trailing NUL drop, the kept
+    /// embedded NULs, the UTF-8 decode and the per-byte replacement of
+    /// invalid sequences; the bool rows pin the exact comparison against
+    /// "1", "y", "yes" and "t" in any casing, with no trimming.
+    static void Param260Cases(List<string> cases)
+    {
+        string Show(string text) => text
+            .Replace("\\", "\\\\")
+            .Replace("\t", "\\t")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r")
+            .Replace("\0", "\\0");
+
+        var byteCases = new (string Label, byte[] Bytes)[]
+        {
+            ("", Array.Empty<byte>()),
+            ("\\0", new byte[] { 0 }),
+            ("a\\0", Encoding.UTF8.GetBytes("a\0")),
+            ("a\\0\\0", Encoding.UTF8.GetBytes("a\0\0")),
+            ("a\\0b", Encoding.UTF8.GetBytes("a\0b")),
+            ("éü", Encoding.UTF8.GetBytes("éü")),
+            ("\\xff\\xfeA", new byte[] { 0xff, 0xfe, 0x41 }),
+        };
+        foreach (var (label, bytes) in byteCases)
+        {
+            cases.Add($"param260 bytes [{label}] -> \"{Show(Utils.BytesToString(bytes))}\"");
+        }
+
+        var convert = typeof(OpenSim.Region.ClientStack.LindenUDP.LLClientView)
+            .GetMethod("convertParamStringToBool", BindingFlags.NonPublic | BindingFlags.Static);
+        if (convert is null)
+        {
+            throw new InvalidOperationException(
+                "the pin's LLClientView has no private static convertParamStringToBool");
+        }
+        foreach (var text in new[]
+        {
+            "1", "Y", "y", "YES", "Yes", "T", "t", "TRUE", "True", "true",
+            "0", "yes ", "", "  y", "2", "TRUE ",
+        })
+        {
+            cases.Add($"param260 bool [{Show(text)}] -> {Safe(() =>
+                ((bool)convert.Invoke(null, new object[] { Encoding.UTF8.GetBytes(text) }))
+                    .ToString())}");
         }
     }
 
