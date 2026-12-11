@@ -34,7 +34,13 @@
 //! round - the same pair under `RSA PRIVATE KEY` and `RSA PUBLIC KEY`, two on
 //! each side - are compared the same way: the pin signs the same deterministic
 //! signature under the private label, refuses the public label on the sign
-//! side, and verifies 1 under both.
+//! side, and verifies 1 under both. The eighteen cases of the marker-and-count
+//! FIX round of 11 December - ten on the sign side, eight on the verify side -
+//! compare the same way: the character allowed before a begin marker, what may
+//! follow the end marker (two or more glued characters refuse, exactly one
+//! still reads, and the scan carries on past a refused block to a valid one
+//! behind it), and the `ENCRYPTED PRIVATE KEY` block's place in the count in
+//! either order, twice over and alone.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -237,8 +243,10 @@ fn the_recording_covers_every_name_of_the_row() {
     }
     // Both key forms the pin's `ImportFromPem` reads, the one it refuses, the
     // six layout variants the PEM FIX round added: a one-line body, a
-    // 76-column wrap and an indented body of each block, and the two PKCS#1
-    // blocks the label round added. Each name is matched as a whole
+    // 76-column wrap and an indented body of each block, the two PKCS#1
+    // blocks the label round added, and the three the marker-and-count round
+    // added: the two tight blocks with no line break after the end marker and
+    // the real encrypted PKCS#8 block. Each name is matched as a whole
     // identifier, so every one of them has to be called by its own name in a
     // case expression.
     for pem in [
@@ -253,6 +261,9 @@ fn the_recording_covers_every_name_of_the_row() {
         "pubKeyIndented",
         "privKeyPkcs1",
         "pubKeyPkcs1",
+        "privKeyTight",
+        "pubKeyTight",
+        "encryptedPem",
     ] {
         assert!(
             called.iter().any(|expr| uses_name(expr, pem)),

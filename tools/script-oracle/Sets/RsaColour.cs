@@ -27,6 +27,17 @@
 // `RSA PUBLIC KEY`, the encodings .NET 10.0.15's own exporters write, measured in
 // `docs/found/Q344.md` - join them for the four label cases the second
 // first-pass review asked for.
+// The marker-and-count FIX round of 11 December adds three more blocks to the
+// prelude: the private and public blocks with no line break after the end
+// marker (`privKeyTight`, `pubKeyTight`, the shape the glued-character cases
+// build), and one real `ENCRYPTED PRIVATE KEY` block over the same pair
+// (`encryptedPem`, generated once with `openssl pkcs8 -topk8` - OpenSSL
+// 4.1.1, PBES2 AES-256-CBC - and verified to decrypt back to a key with the
+// pair's public half; the .NET 10 runtime's RSA exports no encrypted-PKCS#8
+// PEM on this SDK). The scan never decodes the encrypted block and the pin's
+// `ImportPem` never decrypts it; its label and its body's base64 validity are
+// what the cases measure, and `docs/found/Q344.md` records the runtime source
+// that settles the count.
 // Each block is held as its 64-character lines joined with `+` and a `\n` between them,
 // which is the form a PEM is written in. The pin's compiler was measured to accept a
 // single 1216-character string literal, so the split is the readable form and not a way
@@ -180,15 +191,51 @@ internal static partial class Program
         "cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB"
     };
 
+    /// <summary>The encrypted PKCS#8 body's 64-character lines, last one shorter. An `ENCRYPTED PRIVATE KEY` block over the same pair, generated once with `openssl pkcs8 -topk8` (OpenSSL 4.1.1, PBES2 AES-256-CBC, SHA-256 PRF) and verified to decrypt back to a key with the pair's public half; the file it came from is `.scratch/tmp/encgen/enc-priv.pem` of the round that added it, and the lines are pasted here so the recording stays reproducible. The scan never decodes the body and the pin never decrypts it: `ImportPem` throws on the label alone (`docs/found/Q344.md` records the runtime source and the probe).</summary>
+    private static readonly string[] EncPrivBody =
+    {
+        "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"
+    };
+
 
     /// <summary>
     /// The LSL value of one PEM block: the begin marker, the body literals as
-    /// given (each already carrying its own escapes), and the end marker. The
-    /// literals are joined with <c> + </c> exactly as the recording's first
-    /// declarations were written, so the canonical blocks keep their text.
+    /// given (each already carrying its own escapes), and the end marker,
+    /// with a line break after it unless <paramref name="trailingNewLine"/>
+    /// says the block ends at the marker's last dash - the tight shape the
+    /// glued-character cases of the marker round build. The literals are
+    /// joined with <c> + </c> exactly as the recording's first declarations
+    /// were written, so the canonical blocks keep their text.
     /// </summary>
-    private static string PemValue(string label, IEnumerable<string> bodyLiterals) =>
-        "\"-----BEGIN " + label + "-----\\n\" + " + string.Join(" + ", bodyLiterals) + " + \"-----END " + label + "-----\\n\"";
+    private static string PemValue(string label, IEnumerable<string> bodyLiterals, bool trailingNewLine = true) =>
+        "\"-----BEGIN " + label + "-----\\n\" + " + string.Join(" + ", bodyLiterals) + " + \"-----END " + label + "-----" + (trailingNewLine ? "\\n" : "") + "\"";
 
     /// <summary>One 64-character body line as an LSL literal carrying its newline.</summary>
     private static string BodyLine(string line) => "\"" + line + "\\n\"";
@@ -217,10 +264,13 @@ internal static partial class Program
     /// <summary>
     /// The LSL prelude: the two canonical blocks, the third that carries the
     /// public body under the private label, the two PKCS#1 blocks of the same
-    /// pair, and the six layout variants the
+    /// pair, the six layout variants the
     /// PEM FIX cases name - one-line bodies, a 76-column wrap and two-space
-    /// indented bodies of each block. The trailing-text and two-keys cases
-    /// concatenate at run time instead, so they need no literal of their own.
+    /// indented bodies of each block - and the marker round's three: the two
+    /// tight blocks with no line break after the end marker, and the real
+    /// encrypted PKCS#8 block. The trailing-text, two-keys and every glued
+    /// case concatenate at run time instead, so they need no literal of their
+    /// own beyond the tight blocks.
     /// </summary>
     private static string RsaColourPrelude()
     {
@@ -238,6 +288,9 @@ internal static partial class Program
         sb.Append("        string pubKeyIndented = ").Append(PemValue("PUBLIC KEY", PubBody.Select(l => BodyLine("  " + l)))).Append(";\n");
         sb.Append("        string privKeyPkcs1 = ").Append(PemValue("RSA PRIVATE KEY", PrivPkcs1Body.Select(BodyLine))).Append(";\n");
         sb.Append("        string pubKeyPkcs1 = ").Append(PemValue("RSA PUBLIC KEY", PubPkcs1Body.Select(BodyLine))).Append(";\n");
+        sb.Append("        string privKeyTight = ").Append(PemValue("PRIVATE KEY", PrivBody.Select(BodyLine), trailingNewLine: false)).Append(";\n");
+        sb.Append("        string pubKeyTight = ").Append(PemValue("PUBLIC KEY", PubBody.Select(BodyLine), trailingNewLine: false)).Append(";\n");
+        sb.Append("        string encryptedPem = ").Append(PemValue("ENCRYPTED PRIVATE KEY", EncPrivBody.Select(BodyLine))).Append(";\n");
         sb.Append("        string data = \"Ferroan Q344 RSA test data\";\n");
         sb.Append("        string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n");
         sb.Append("        string lone = iwInt2Char(55296);\n");
@@ -245,9 +298,11 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The 161 cases, in the order the script says them: 49 for the two RSA functions (25 sign, 24
-    /// verify - the ten the PEM-layout FIX added are five on each side, and the four the
-    /// PKCS#1-label round added are two on each side), 23 for the sRGB conversions
+    /// The 179 cases, in the order the script says them: 67 for the two RSA functions (35 sign, 32
+    /// verify - the ten the PEM-layout FIX added are five on each side, the four the
+    /// PKCS#1-label round added are two on each side, and the eighteen the
+    /// marker-and-count FIX of 11 December added are ten on the sign side and
+    /// eight on the verify side), 23 for the sRGB conversions
     /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
     /// 34 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
@@ -311,6 +366,32 @@ internal static partial class Program
         // private half, which the body's catch turns into "".
         ("sign_pkcs1_private", "llSignRSA(data, privKeyPkcs1, \"SHA256\")"),
         ("sign_pkcs1_public", "llSignRSA(data, pubKeyPkcs1, \"SHA256\")"),
+        // The ten cases of the marker-and-count FIX round, on the sign side.
+        // The first three are the pin's answers to the runtime's begin-marker
+        // rule - the one character before the marker must be a space, a tab,
+        // a CR or an LF, and text glued to the marker without one refuses the
+        // block - and the middle three are the end-marker rule: two or more
+        // characters glued after the end marker refuse the block and let the
+        // scan carry on past it (the sixth case is a refused block whose
+        // valid twin then imports, which is the resume the runtime performs
+        // and a count-both-blocks port refuses), while exactly one glued
+        // character is still read, the runtime's `Length - 1` bound. The last
+        // four are the encrypted count: an `ENCRYPTED PRIVATE KEY` block
+        // counts toward the count in either order, twice over, and alone.
+        // Every accepted answer here is the signature `sign_sha256` already
+        // answers, PKCS#1 v1.5 signing being deterministic, and every refusal
+        // is the empty string the pin's catch answers; docs/found/Q344.md
+        // records the runtime source and the .NET 10.0.15 probe behind each.
+        ("sign_prefixed_marker", "llSignRSA(data, \"key: \" + privKey, \"SHA256\")"),
+        ("sign_cr_before_marker", "llSignRSA(data, llChar(13) + privKey, \"SHA256\")"),
+        ("sign_glued_before_marker", "llSignRSA(data, \"key:\" + privKey, \"SHA256\")"),
+        ("sign_glued_after_end", "llSignRSA(data, privKeyTight + \"|v2\", \"SHA256\")"),
+        ("sign_glued_one_after_end", "llSignRSA(data, privKeyTight + \"|\", \"SHA256\")"),
+        ("sign_glued_block_then_valid", "llSignRSA(data, privKeyTight + \"|v2\\n\" + privKey, \"SHA256\")"),
+        ("sign_encrypted_plus_key", "llSignRSA(data, encryptedPem + privKey, \"SHA256\")"),
+        ("sign_key_plus_encrypted", "llSignRSA(data, privKey + encryptedPem, \"SHA256\")"),
+        ("sign_two_encrypted", "llSignRSA(data, encryptedPem + encryptedPem, \"SHA256\")"),
+        ("sign_encrypted_only", "llSignRSA(data, encryptedPem, \"SHA256\")"),
         ("verify_sha1", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA1\"), pubKey, \"SHA1\")"),
         ("verify_sha256", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
         ("verify_sha384", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA384\")"),
@@ -347,6 +428,20 @@ internal static partial class Program
         // what the pin's ImportFromPem gives VerifyData from either label.
         ("verify_pkcs1_public", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyPkcs1, \"SHA256\")"),
         ("verify_pkcs1_private", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), privKeyPkcs1, \"SHA256\")"),
+        // The eight cases of the marker-and-count FIX round on the verify
+        // side: the same marker rule, end-marker rule and encrypted count
+        // over a chained signature made under the canonical private key, so
+        // the accepted layouts answer 1 and the refused ones 0 - the pin's
+        // own answers, measured on .NET 10.0.15 with the probe
+        // docs/found/Q344.md names.
+        ("verify_prefixed_marker", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), \"key: \" + pubKey, \"SHA256\")"),
+        ("verify_cr_before_marker", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), llChar(13) + pubKey, \"SHA256\")"),
+        ("verify_glued_before_marker", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), \"key:\" + pubKey, \"SHA256\")"),
+        ("verify_glued_after_end", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyTight + \"|v2\", \"SHA256\")"),
+        ("verify_glued_one_after_end", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyTight + \"|\", \"SHA256\")"),
+        ("verify_glued_block_then_valid", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKeyTight + \"|v2\\n\" + pubKey, \"SHA256\")"),
+        ("verify_encrypted_plus_key", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), encryptedPem + privKey, \"SHA256\")"),
+        ("verify_key_plus_encrypted", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), privKey + encryptedPem, \"SHA256\")"),
         ("linear2srgb_zero", "V(llLinear2sRGB(<0.0,0.0,0.0>))"),
         ("linear2srgb_one", "V(llLinear2sRGB(<1.0,1.0,1.0>))"),
         ("linear2srgb_at_threshold", "V(llLinear2sRGB(<0.0031308,0.0031308,0.0031308>))"),
