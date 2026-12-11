@@ -766,6 +766,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RezObject(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
+            | SceneCall::ObjectSaleInfo(_)
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -3616,6 +3617,141 @@ async fn object_add_checks_the_session_and_a_rename_does_not() {
     assert!(matches!(seen[1], SceneCall::ObjectName(_)));
 }
 
+/// `ObjectSaleInfo` posts every block in packet order, and a packet whose
+/// AgentData does not name this circuit is dropped: the pin's
+/// `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331) runs on the packet's
+/// ids before the handler, and `HandleObjectSaleInfo`
+/// (`LLClientView.cs` 11443–11457) then reads the client's own agent and
+/// session, never the packet's.
+#[tokio::test]
+async fn object_sale_info_posts_every_block_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut sale = ferroan_protocol::msgs::ObjectSaleInfo::default();
+    sale.agent_data.agent_id = expect.agent_id;
+    sale.agent_data.session_id = Uuid::nil();
+    sale.object_data
+        .push(ferroan_protocol::msgs::object_sale_info::ObjectData {
+            local_id: 7,
+            sale_type: 1,
+            sale_price: 100,
+        });
+    let bytes = wire(&sale, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
+
+    sale.agent_data.session_id = expect.session_id;
+    sale.object_data
+        .push(ferroan_protocol::msgs::object_sale_info::ObjectData {
+            local_id: 9,
+            sale_type: 2,
+            sale_price: -5,
+        });
+    let bytes = wire(&sale, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSaleInfo(blocks)] => {
+            assert_eq!(blocks.as_slice(), &[(7, 1, 100), (9, 2, -5)]);
+        }
+        other => panic!("expected the sale info, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSaleInfo`:
+/// `fixtures/oracle/packet/ObjectSaleInfo.bin`, generated from the
+/// libopenmetaverse revision REFERENCES.md names as the OpenMetaverse build
+/// Tranquillity ships (NuGet `UtopiaSkye.OpenMetaverse` 1.2.9). Its AgentData
+/// and its one block carry the generator's fill values — agent and session
+/// `00112233-…-eeff`, local id and price `0x04030201`, sale type `42` — so
+/// the circuit must post exactly those blocks and no others. A field mapped
+/// to the wrong slot cannot pass: the three values differ.
+#[tokio::test]
+async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSaleInfo.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSaleInfo(blocks)] => {
+            // The fixture fills LocalID and SalePrice with the bytes
+            // 04 03 02 01. The wire is little-endian, so the production
+            // decoder reads 0x01020304; the protocol crate's rebuild test
+            // holds the same bytes.
+            let local = u32::from_le_bytes([0x04, 0x03, 0x02, 0x01]);
+            assert_eq!(blocks.as_slice(), &[(local, 42, local as i32)]);
+        }
+        other => panic!("expected the sale info, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_local_teleport_without_a_scene_cannot_be_processed() {
     let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
@@ -4510,6 +4646,113 @@ async fn a_queued_material_payload_is_reliable_plain_and_follows_full_and_terse(
         assert!(payload.coding == coding);
     }
     assert_eq!(state.pending_task.back().unwrap().bytes, captured);
+}
+
+/// Q572: the `HealthMessage` the heal tick, `setHealthWithUpdate` and the damage
+/// door send leaves the task outbox as the pinned capture's packet.
+///
+/// `fixtures/oracle/packet/HealthMessage.bin` is the OpenMetaverse oracle's
+/// datagram for the template's `HealthMessage Low 138 Trusted Zerocoded`
+/// (`message_template.msg` 2905), and `LLClientView.SendHealth`
+/// (`LLClientView.cs` 3439–3445) writes it through `OutPacket` on the task
+/// category. The capture's header is reliable, sequence 0 and unencoded: the
+/// template declares the message zerocoded and the send path keeps the plain
+/// form when the coded one is not shorter, which for one float it is not.
+/// `crates/ferroan-protocol/tests/oracle_fixtures.rs` already re-encodes the
+/// capture through the generated struct, so what this covers is the half that
+/// file cannot reach — the arm of `take_avatar_packets` that builds the message
+/// from the `f32` the frame queues, and the two payload flags it gives it. An
+/// arm that cleared `reliable` the way `Coarse` and `SimStats` do, or that
+/// carried `Coding::Plain`, or that hardcoded the capture's health instead of
+/// the number it was handed, fails here.
+#[tokio::test]
+async fn the_health_packet_leaves_the_outbox_as_the_captured_packet() {
+    use ferroan_protocol::Msg;
+    use ferroan_protocol::msgs::HealthMessage;
+
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/oracle/packet/HealthMessage.bin"
+    ))
+    .unwrap();
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(packet.id, <HealthMessage as Msg>::ID);
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(138));
+    assert!(packet.reliable(), "`OutPacket` writes a reliable packet");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the send path kept the plain form"
+    );
+
+    // The health the capture holds, read back through the generated struct. This
+    // is the one number the capture can fix; the second packet is one step past
+    // it and is checked against the arm's own encoding.
+    let health = HealthMessage::decode(&packet.body)
+        .unwrap()
+        .health_data
+        .health;
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        // The capture's own number and one step past it. Two is the point: an
+        // arm that hardcoded the capture's number would answer the first and
+        // hand the second back as the first's bytes.
+        packets.push(crate::AvatarPacket::Health(health));
+        packets.push(crate::AvatarPacket::Health(health + 1.0));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(HealthMessage::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both health packets left the outbox");
+    // Feed order: `take_avatar_packets` drains the queue front to back and the
+    // outbox keeps that order behind what was already there.
+    let (first, second) = (&queued[0], &queued[1]);
+    for payload in [&queued[0], &queued[1]] {
+        assert!(payload.reliable, "`SendHealth` is reliable");
+        assert!(
+            payload.coding == Coding::Zero,
+            "the template declares it zerocoded"
+        );
+    }
+    // The first is the capture's own message number and body, byte for byte past
+    // the capture's six-byte header.
+    assert_eq!(
+        first.bytes,
+        bytes[ferroan_protocol::packet::HEADER_SIZE..],
+        "the coded part of the capture"
+    );
+
+    // The second carries its own number, read back off the wire the way the
+    // viewer reads it and compared as bits, so a `-0` against a `0` fails and so
+    // does an arm that answered both packets with the capture's number.
+    let (_, id_len) = ferroan_protocol::MsgId::decode(&second.bytes).unwrap();
+    let stepped = HealthMessage::decode(&second.bytes[id_len..]).unwrap();
+    assert_eq!(
+        stepped.health_data.health.to_bits(),
+        (health + 1.0).to_bits()
+    );
+    assert_ne!(second.bytes, first.bytes);
 }
 
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
