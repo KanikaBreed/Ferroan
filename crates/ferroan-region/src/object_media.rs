@@ -1277,6 +1277,204 @@ mod tests {
         }
     }
 
+    /// Every recorded UPDATE replays through the cap (Q609): the part is
+    /// built from the row's input state — list, flags, version, owner and
+    /// masks — and the request bytes go through the handler exactly as
+    /// recorded. The answer and everything read back after it — the status,
+    /// the content type, the body, the stored list, the texture flags and
+    /// the version — match the pin's row, so a partial write is compared as
+    /// the pin leaves it in memory.
+    #[tokio::test]
+    async fn every_recorded_update_answers_the_pin() {
+        for row in cases()["updates"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            let frame = write_frame(row_part(row));
+            let media = Arc::new(ObjectMedia::new());
+            media.bind_scene(Arc::clone(&frame));
+            let answer = media
+                .handle(cap_call(
+                    MEDIA_CAP,
+                    row_uuid(row, "caller"),
+                    row["request"].as_str().unwrap(),
+                ))
+                .await;
+            assert_recorded_answer(row, label, &answer);
+            let facts = frame
+                .object_media(row_uuid(row, "part"))
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_recorded_state(row, label, &facts);
+        }
+    }
+
+    /// Every recorded navigate replays the same way, through the navigate
+    /// cap and its own request bytes.
+    #[tokio::test]
+    async fn every_recorded_navigate_answers_the_pin() {
+        for row in cases()["navigates"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            let frame = write_frame(row_part(row));
+            let media = Arc::new(ObjectMedia::new());
+            media.bind_scene(Arc::clone(&frame));
+            let answer = media
+                .handle(cap_call(
+                    NAVIGATE_CAP,
+                    row_uuid(row, "caller"),
+                    row["request"].as_str().unwrap(),
+                ))
+                .await;
+            assert_recorded_answer(row, label, &answer);
+            let facts = frame
+                .object_media(row_uuid(row, "part"))
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_recorded_state(row, label, &facts);
+        }
+    }
+
+    /// The answer the recording holds: the status, the content type and the
+    /// body — a null body the empty one.
+    fn assert_recorded_answer(row: &Value, label: &str, answer: &CapAnswer) {
+        assert_eq!(
+            answer.status.as_u16(),
+            row["status"].as_u64().unwrap() as u16,
+            "{label}"
+        );
+        assert_eq!(
+            answer.content_type,
+            row["content_type"].as_str().unwrap(),
+            "{label}"
+        );
+        match row["body"].as_str() {
+            None => assert!(answer.body.is_empty(), "{label}: {} bytes", answer.body.len()),
+            Some(text) => assert_eq!(std::str::from_utf8(&answer.body).unwrap(), text, "{label}"),
+        }
+    }
+
+    /// The state the recording holds after the call: the version, the
+    /// texture flags and the stored list, face by face — a null entry and a
+    /// null list both recording as JSON null.
+    fn assert_recorded_state(row: &Value, label: &str, facts: &MediaFacts) {
+        assert_eq!(
+            facts.media_url,
+            row["url_after"].as_str().unwrap(),
+            "{label}: version"
+        );
+        assert_eq!(
+            facts.flags,
+            row["media_flags_read_back"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|face| face.as_bool().unwrap())
+                .collect::<Vec<bool>>(),
+            "{label}: flags"
+        );
+        match row["stored_media_after"].as_array() {
+            None => assert!(facts.entries.is_none(), "{label}: the recording holds no list"),
+            Some(entries) => {
+                let stored = facts
+                    .entries
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{label}: the frame holds no list"));
+                assert_eq!(stored.len(), entries.len(), "{label}: list length");
+                for (index, (got, want)) in stored.iter().zip(entries).enumerate() {
+                    match (got, want.is_null()) {
+                        (None, true) => {}
+                        (Some(face), false) => {
+                            assert_eq!(face_to_json(face), *want, "{label}: face {index}")
+                        }
+                        (Some(_), true) => {
+                            panic!("{label}: face {index} holds an entry the recording nulled")
+                        }
+                        (None, false) => {
+                            panic!("{label}: face {index} is null, the recording holds an entry")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The part a recorded write row starts from: the input list, the input
+    /// flags, the stored version, the recorded owner and the recorded masks.
+    fn row_part(row: &Value) -> ferroan_scene::ObjectPart {
+        let mut part = blank_part();
+        part.uuid = row_uuid(row, "part");
+        part.owner_id = row_uuid(row, "owner");
+        part.owner_mask = row["owner_mask"].as_u64().unwrap() as u32;
+        part.base_mask = row["base_mask"].as_u64().unwrap() as u32;
+        part.media_url = row["url"].as_str().unwrap().to_owned();
+        part.shape.media_entries = row["input_entries"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        if item.is_null() {
+                            None
+                        } else {
+                            Some(face_from(item))
+                        }
+                    })
+                    .collect()
+            });
+        let mut textures = TextureEntry::new(Uuid::nil());
+        for (face, flagged) in row["input_flags"].as_array().unwrap().iter().enumerate() {
+            if flagged.as_bool().unwrap() {
+                textures
+                    .apply_face(
+                        face,
+                        &TextureFaceSet {
+                            media_flags: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        part.shape.texture = textures.to_bytes();
+        part
+    }
+
+    fn row_uuid(row: &Value, key: &str) -> Uuid {
+        row[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("the row holds no {key}"))
+            .parse()
+            .expect("the row's {key} is a UUID")
+    }
+
+    /// One stored face as the JSON the pin's `Describe` writes, so the
+    /// replay compares the recorded list field for field. The keys and the
+    /// null-vs-empty shapes are the recording's, not this projection's: a
+    /// field the port reads differently shows up as a mismatch here.
+    fn face_to_json(face: &MediaFace) -> Value {
+        serde_json::json!({
+            "alt_image_enable": face.alt_image_enable,
+            "auto_loop": face.auto_loop,
+            "auto_play": face.auto_play,
+            "auto_scale": face.auto_scale,
+            "auto_zoom": face.auto_zoom,
+            "controls": face.controls,
+            "current_url": face.current_url,
+            "first_click_interact": face.first_click_interact,
+            "height_pixels": face.height_pixels,
+            "home_url": face.home_url,
+            "perms_control": face.perms_control,
+            "perms_interact": face.perms_interact,
+            "whitelist": face.whitelist,
+            "whitelist_enable": face.whitelist_enable,
+            "width_pixels": face.width_pixels,
+        })
+    }
+
     /// A part the region does not hold answers the pin's bad request on
     /// every door: the get (286–292), the update and the navigate all
     /// resolve the part first — `GetSceneObjectPart` (351, 471) — so a miss
@@ -1521,9 +1719,14 @@ mod tests {
     /// the part's masks give no Modify skips the face that already holds an
     /// entry — `CanControlPrimMedia` asks for Modify only where one exists —
     /// while a face without one is "controllable (in this context, created)"
-    /// (2583–2585), so the stranger creates it and its write raises the media
-    /// flag. The answer is the same 200 with no body and the version still
-    /// bumps, under the stranger's id.
+    /// (2583–2585), so the stranger creates it. The answer is the same 200
+    /// with no body and the version still bumps, under the stranger's id.
+    ///
+    /// The created entry is read back through the frame's media read, not the
+    /// get's reply: the completed walk's put-back (434, TB324) erased the
+    /// flag the write ran, so face 1 holds an entry the reply renders
+    /// `<undef />` for — the same classification a face the flags never
+    /// marked takes (307–314). Face 0 keeps its entry and its input flag.
     #[tokio::test]
     async fn a_strangers_update_skips_the_stored_face_and_creates_the_null_one() {
         let owner = Uuid::from_u128(303);
@@ -1554,16 +1757,38 @@ mod tests {
         let answer = media.handle(cap_call(MEDIA_CAP, stranger, &body)).await;
         assert_eq!(answer.status, StatusCode::OK);
         assert!(answer.body.is_empty());
-        let (version, urls) = read_back(&media, uuid).await;
-        assert_eq!(version, format!("x-mv:0000000007/{stranger}"));
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(facts.media_url, format!("x-mv:0000000007/{stranger}"));
+        let entries = facts.entries.as_ref().expect("the stored list");
         assert_eq!(
-            urls,
-            vec![
-                Some("https://stored.example/0".to_owned()),
-                Some("https://stranger.example/1".to_owned()),
-            ],
-            "the stored face holds and the null one was created"
+            entries[0].as_ref().and_then(|face| face.current_url.as_deref()),
+            Some("https://stored.example/0"),
+            "the stored face holds"
         );
+        assert_eq!(
+            entries[1].as_ref().and_then(|face| face.current_url.as_deref()),
+            Some("https://stranger.example/1"),
+            "the null face was created"
+        );
+        // The input flag stands on face 0, and face 1's written flag was
+        // erased by the put-back.
+        assert_eq!(
+            facts.flags,
+            vec![true, false, false, false, false, false],
+            "the walk's flag write did not survive"
+        );
+        // The get's reply classifies face 1 as a null face and renders it
+        // `<undef />` whatever the stored entry holds.
+        let (_, urls) = read_back(&media, uuid).await;
+        assert_eq!(urls.len(), 2, "the stored list's own length bounds the reply");
+        assert_eq!(urls[0].as_deref(), Some("https://stored.example/0"));
+        assert_eq!(urls[1], None, "an unflagged face renders undef");
     }
 
     /// 460–541 end to end: a navigate from an agent the entry's

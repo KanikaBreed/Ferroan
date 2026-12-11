@@ -25426,13 +25426,15 @@ mod tests {
 
     /// Q609's viewer half: a successful update offers every open viewer the
     /// full update — the pin's `ScheduleFullUpdate` (443) — and the texture
-    /// in that offer is the stored one, the media bits the face-flag writes
-    /// set reading back off the offered bytes. This is the row's "the face
-    /// flag and the texture update match a capture": the capture is the
-    /// offered block, and the flag is read from it rather than from the part
-    /// the write produced.
+    /// in that offer is the stored one, byte for byte. This is the row's
+    /// "the face flag and the texture update match a capture": the capture is
+    /// the offered block, and the flag is read from it rather than from the
+    /// part the write produced — where the flag reads as the input's, because
+    /// the completed walk's put-back (434) erased the bits the writes ran
+    /// (TB324). The offer still carries the written entries' texture block;
+    /// the entries themselves reach the viewer through the get.
     #[test]
-    fn an_update_write_offers_the_full_update_with_the_media_bit() {
+    fn an_update_write_offers_the_full_update_with_the_wiped_texture() {
         let _limits = crate::parcels::limits_lock();
         let owner = Uuid::from_u128(96);
         // Three null entries — the stored list's own length bounds the walk
@@ -25473,15 +25475,15 @@ mod tests {
         );
 
         // The offered texture is the stored one, byte for byte, and the
-        // media bits read back off the offered bytes: faces 0 and 2 on —
-        // the non-null writes — face 1 off, the null write leaving the flag
-        // alone (417–419).
+        // media bits read back off the offered bytes are the input's: the
+        // walk's flag writes for faces 0 and 2 were erased by the put-back
+        // (434, TB324), and face 1's null write never ran one (417–419).
         let stored = frame.objects.view(local_id).expect("the part").part;
         assert_eq!(offered[0].2, stored.shape.texture, "the offered texture");
         let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
-        assert!(crate::prim_appearance::face_media_flags(&entry, 0));
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
         assert!(!crate::prim_appearance::face_media_flags(&entry, 1));
-        assert!(crate::prim_appearance::face_media_flags(&entry, 2));
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 2));
 
         // The read path agrees: the list, the flags and the version.
         let facts = frame
@@ -25490,7 +25492,7 @@ mod tests {
             .blocking_wait()
             .unwrap()
             .expect("the frame holds the part");
-        assert_eq!(facts.flags, vec![true, false, true, false, false, false]);
+        assert_eq!(facts.flags, vec![false; 6]);
         assert_eq!(
             facts
                 .entries
@@ -25562,7 +25564,10 @@ mod tests {
         );
         let entry = crate::prim_appearance::parsed_entry(&stored.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
-        assert!(crate::prim_appearance::face_media_flags(&entry, 1));
+        // Face 1's write ran the flag, and the completed walk's put-back
+        // erased it like every other (TB324) — the entry stands, the bit
+        // does not.
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 1));
     }
 
     /// A navigate write takes the entry's URL, bumps the version with the
@@ -25791,6 +25796,217 @@ mod tests {
             .blocking_wait()
             .unwrap();
         assert_eq!(outcome, Err(crate::media_write::MediaError::NoPart));
+    }
+
+    /// Every recorded script door replays (Q609): the fixture's `script_sets`
+    /// rows drive [`TerrainFrame::set_media_entry`] and
+    /// [`TerrainFrame::clear_media_entry`] on parts built from each row's
+    /// input state, and the stored list, the texture flags and the version
+    /// read back through the media read match the pin — or the door refuses
+    /// the face where the row records the pin's throw, leaving the state
+    /// untouched. The door runs no permission check, so the parcels' owner
+    /// is only there for the frame's estate.
+    #[test]
+    fn every_recorded_script_set_matches_the_pin() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-media/cases.json"))
+                .expect("the fixture parses");
+        let rows = cases["script_sets"]
+            .as_array()
+            .expect("the fixture holds script rows");
+        assert!(!rows.is_empty(), "the fixture holds no script rows");
+        for row in rows {
+            let label = row["label"].as_str().unwrap();
+            let _limits = crate::parcels::limits_lock();
+            let (frame, uuid) = script_frame(row);
+            let face = row["face"].as_i64().unwrap() as i32;
+            let entry = if row["entry"].is_null() {
+                None
+            } else {
+                Some(script_face(&row["entry"]))
+            };
+            let made = if row["call"].as_str().unwrap() == "set" {
+                frame.set_media_entry(uuid, face, entry)
+            } else {
+                frame.clear_media_entry(uuid, face)
+            };
+            let outcome = made.unwrap().blocking_wait().unwrap();
+            match row["threw"].as_str() {
+                None => assert_eq!(outcome, Ok(()), "{label}"),
+                Some(exception) => assert_eq!(
+                    outcome,
+                    Err(crate::media_write::MediaError::FaceInvalid),
+                    "{label}: the pin threw {exception}"
+                ),
+            }
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(
+                facts.media_url,
+                row["url_after"].as_str().unwrap(),
+                "{label}: version"
+            );
+            assert_eq!(
+                facts.flags,
+                row["media_flags_read_back"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|face| face.as_bool().unwrap())
+                    .collect::<Vec<bool>>(),
+                "{label}: flags"
+            );
+            match row["stored_media_after"].as_array() {
+                None => assert!(facts.entries.is_none(), "{label}: the recording holds no list"),
+                Some(entries) => {
+                    let stored = facts
+                        .entries
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{label}: the frame holds no list"));
+                    assert_eq!(stored.len(), entries.len(), "{label}: list length");
+                    for (index, (got, want)) in stored.iter().zip(entries).enumerate() {
+                        match (got, want.is_null()) {
+                            (None, true) => {}
+                            (Some(face), false) => {
+                                assert_eq!(recorded_face_json(face), *want, "{label}: face {index}")
+                            }
+                            (Some(_), true) => {
+                                panic!("{label}: face {index} holds an entry the recording nulled")
+                            }
+                            (None, false) => {
+                                panic!("{label}: face {index} is null, the recording holds an entry")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The frame a recorded script row runs on: the part the row's input
+    /// state describes — list, flags, version — in the owner's group.
+    fn script_frame(row: &serde_json::Value) -> (TerrainFrame, Uuid) {
+        use ferroan_types::{TextureEntry, TextureFaceSet};
+
+        let owner = Uuid::from_u128(96);
+        let mut part = crate::xml::blank_part();
+        part.uuid = row["part"].as_str().unwrap().parse().unwrap();
+        let uuid = part.uuid;
+        part.owner_id = owner;
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.media_url = row["url"].as_str().unwrap().to_owned();
+        part.shape.media_entries = row["input_entries"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        if item.is_null() {
+                            None
+                        } else {
+                            Some(script_face(item))
+                        }
+                    })
+                    .collect()
+            });
+        let mut textures = TextureEntry::new(Uuid::nil());
+        for (face, flagged) in row["input_flags"].as_array().unwrap().iter().enumerate() {
+            if flagged.as_bool().unwrap() {
+                textures
+                    .apply_face(
+                        face,
+                        &TextureFaceSet {
+                            media_flags: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        part.shape.texture = textures.to_bytes();
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        (frame, uuid)
+    }
+
+    /// One recorded face as the wire struct, reading the same keys the
+    /// fixture's `Describe` writes. A field the port reads differently shows
+    /// up as a mismatch in the replay below, not here.
+    fn script_face(value: &serde_json::Value) -> crate::MediaFace {
+        let flag = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let number = |key: &str| match value.get(key).and_then(serde_json::Value::as_i64) {
+            Some(number) => i32::try_from(number).unwrap_or(i32::MAX),
+            None => 0,
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        crate::MediaFace {
+            alt_image_enable: flag("alt_image_enable"),
+            auto_loop: flag("auto_loop"),
+            auto_play: flag("auto_play"),
+            auto_scale: flag("auto_scale"),
+            auto_zoom: flag("auto_zoom"),
+            controls: number("controls"),
+            current_url: text("current_url"),
+            first_click_interact: flag("first_click_interact"),
+            height_pixels: number("height_pixels"),
+            home_url: text("home_url"),
+            perms_control: number("perms_control"),
+            perms_interact: number("perms_interact"),
+            whitelist: value
+                .get("whitelist")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap().to_owned())
+                        .collect()
+                }),
+            whitelist_enable: flag("whitelist_enable"),
+            width_pixels: number("width_pixels"),
+        }
+    }
+
+    /// One stored face as the JSON the pin's `Describe` writes, so the
+    /// replay compares the recorded list field for field.
+    fn recorded_face_json(face: &crate::MediaFace) -> serde_json::Value {
+        serde_json::json!({
+            "alt_image_enable": face.alt_image_enable,
+            "auto_loop": face.auto_loop,
+            "auto_play": face.auto_play,
+            "auto_scale": face.auto_scale,
+            "auto_zoom": face.auto_zoom,
+            "controls": face.controls,
+            "current_url": face.current_url,
+            "first_click_interact": face.first_click_interact,
+            "height_pixels": face.height_pixels,
+            "home_url": face.home_url,
+            "perms_control": face.perms_control,
+            "perms_interact": face.perms_interact,
+            "whitelist": face.whitelist,
+            "whitelist_enable": face.whitelist_enable,
+            "width_pixels": face.width_pixels,
+        })
     }
 
     /// One packet naming two groups counts each copy against the updated

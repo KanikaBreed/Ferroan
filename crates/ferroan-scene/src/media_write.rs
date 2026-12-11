@@ -812,15 +812,22 @@ fn bump_version(part: &mut ObjectPart, update_id: Uuid) -> Result<(), MediaError
 ///
 /// The two list shapes take the pin's two branches. A part with no media
 /// list takes the request's list as it is, at the request's length, with no
-/// permission check on any face; a part with a list walks its own stored
-/// entries and checks each face, writing the request's entry over it — a
-/// null included — and flagging only the non-null writes, because the pin
-/// clears a face through the texture update and never through the flag
-/// (417–419). A stored list longer than the request's throws at the first
-/// face the gate admits; a stored list longer than the side count throws in
-/// the gate's own `CheckFaceParam`. Either way the faces written before the
-/// throw stay written, as at the pin, and the version at 440 runs last: its
-/// throw keeps the faces and flags and skips the update's schedule.
+/// permission check on any face, and every non-null write flags its face —
+/// that branch has no put-back, so the flags stand. A part with a list walks
+/// its own stored entries and checks each face, writing the request's entry
+/// over it — a null included — and calling the flag write for the non-null
+/// ones, because the pin clears a face through the texture update and never
+/// through the flag (417–419); but the branch's put-back at 434 then
+/// restores the texture the walk started from, erasing those flags (TB324),
+/// so a completed walk keeps its entries and none of its bits. A stored list
+/// longer than the request's throws at the first face the gate admits; a
+/// stored list longer than the side count throws in the gate's own
+/// `CheckFaceParam`. Either way the faces written before the throw stay
+/// written, and with them the flags the walk set, because a throw skips the
+/// put-back — as at the pin. The version at 440 runs last: in this branch it
+/// runs after the put-back, so its throw keeps the faces and the restored
+/// texture and skips the update's schedule; in the listless branch it keeps
+/// the flags too.
 pub(crate) fn run_update(
     part: &mut ObjectPart,
     faces: Option<Vec<Option<MediaFace>>>,
@@ -859,6 +866,17 @@ pub(crate) fn run_update(
         // the shape fields the count reads — and the list borrow ends at
         // each step, so the flag's texture write can take the part again.
         let stored_len = part.shape.media_entries.as_ref().map_or(0, Vec::len);
+        // 411: the texture copy the put-back at 434 stores. The property's
+        // getter decodes a new entry from the bytes on every read and its
+        // setter re-encodes on every write (`PrimitiveBaseShape.cs` 287–300
+        // at Pin10), so each flag the loop writes lands on a copy the next
+        // read never sees, and 434 restores the input texture: a completed
+        // existing-list update keeps no media bit it wrote (TB324). The
+        // capture is the pin's `te`; the put-back runs only when the loop
+        // completes — a throw at the gate (413) or the index (415) jumps to
+        // the handler's catch and 434 never runs, so the flags written
+        // before it stay.
+        let texture_before = part.shape.texture.clone();
         for face in 0..stored_len {
             let control = match part.shape.media_entries.as_ref() {
                 Some(list) => can_control(gates, Some(list.as_slice()), face, sides),
@@ -894,6 +912,12 @@ pub(crate) fn run_update(
                 return MediaRun::partial(error, wrote);
             }
         }
+        // 434: `part.Shape.Textures = te;` — the put-back that erases the
+        // walk's flags. The pin stores its decoded copy, which re-encodes
+        // the input; this stores the input bytes, so a canonical texture
+        // comes back byte-identical and a non-canonical one keeps the bytes
+        // it arrived with rather than a third encoding (docs/found/Q609.md).
+        part.shape.texture = texture_before;
     }
     // 440: the version, after every face write. Its throw keeps the faces
     // and flags and skips the schedule at 443. A version that ran always
@@ -1524,11 +1548,13 @@ mod tests {
         // takes the agent id.
         assert!(part.media_url.starts_with("x-mv:0000000001/"));
         assert!(part.media_url.ends_with(&agent.to_string()));
-        // The flag ran only for the face that took a non-null entry: face
-        // 1 on, the skipped faces 0 and 2 off (the pin clears through the
-        // texture update and never through the flag).
+        // The completed walk's put-back (434) restored the input texture:
+        // no face carries a media bit, not even the one whose non-null
+        // write ran the flag (TB324). The walk's flag write is observable
+        // only where a throw skips the put-back — the two partial rows
+        // below.
         let textures = parsed_entry(&part.shape.texture);
-        assert!(crate::prim_appearance::face_media_flags(&textures, 1));
+        assert!(!crate::prim_appearance::face_media_flags(&textures, 1));
         assert!(!crate::prim_appearance::face_media_flags(&textures, 0));
         assert!(!crate::prim_appearance::face_media_flags(&textures, 2));
     }
@@ -1543,9 +1569,11 @@ mod tests {
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://w.example/0"));
         assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://w.example/1"));
+        // Both faces took entries, and the put-back restored the input
+        // texture over the flags the walk wrote (TB324).
         let textures = parsed_entry(&part.shape.texture);
-        assert!(crate::prim_appearance::face_media_flags(&textures, 0));
-        assert!(crate::prim_appearance::face_media_flags(&textures, 1));
+        assert!(!crate::prim_appearance::face_media_flags(&textures, 0));
+        assert!(!crate::prim_appearance::face_media_flags(&textures, 1));
     }
 
     #[test]
@@ -1562,6 +1590,10 @@ mod tests {
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://partial.example"));
         assert_eq!(list[1].as_ref().unwrap().current_url.as_deref(), Some("https://one.example/a"));
+        // The throw skipped the put-back (434), so the flag face 0's write
+        // ran stands (TB324).
+        let textures = parsed_entry(&part.shape.texture);
+        assert!(crate::prim_appearance::face_media_flags(&textures, 0));
         // The version never ran.
         assert!(part.media_url.is_empty());
     }
@@ -1584,6 +1616,12 @@ mod tests {
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list.len(), 5);
         assert_eq!(list[3].as_ref().unwrap().current_url.as_deref(), Some("https://cut.example"));
+        // The gate's throw at face 4 skipped the put-back, so the flags the
+        // walk wrote for faces 0..3 stand (TB324).
+        let textures = parsed_entry(&part.shape.texture);
+        assert!(crate::prim_appearance::face_media_flags(&textures, 0));
+        assert!(crate::prim_appearance::face_media_flags(&textures, 3));
+        assert!(!crate::prim_appearance::face_media_flags(&textures, 4));
         assert!(part.media_url.is_empty());
     }
 
@@ -1601,8 +1639,47 @@ mod tests {
         let list = part.shape.media_entries.as_ref().unwrap();
         assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://kept.example"));
         assert_eq!(part.media_url, "garbage");
+        // The put-back (434) runs before the version (440), so the walk
+        // completed and its flag is erased like any completed walk's (TB324).
         let textures = parsed_entry(&part.shape.texture);
-        assert!(crate::prim_appearance::face_media_flags(&textures, 0));
+        assert!(!crate::prim_appearance::face_media_flags(&textures, 0));
+    }
+
+    /// The put-back's two halves in one row (TB324): the input texture's own
+    /// bit stands, and the bit the completed walk wrote does not. The pin's
+    /// recording shows both — `owner-writes-stored-and-null` in
+    /// `fixtures/object-media` writes face 1 and reads its flag back off —
+    /// and the fixture replay asserts the same through the cap.
+    #[test]
+    fn the_completed_walk_restores_the_input_texture() {
+        let mut part = media_part();
+        part.shape.media_entries = Some(vec![None, None]);
+        let mut textures = parsed_entry(&part.shape.texture);
+        textures
+            .apply_face(
+                1,
+                &TextureFaceSet {
+                    media_flags: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        part.shape.texture = textures.to_bytes();
+        assert!(crate::prim_appearance::face_media_flags(&parsed_entry(&part.shape.texture), 1));
+        let faces = vec![
+            Some(face_with_url("https://erased.example/0")),
+            None,
+        ];
+        let run = run_update(&mut part, Some(faces), &gates(true, false, false), Uuid::nil());
+        assert_eq!(run.outcome, Ok(()));
+        let after = parsed_entry(&part.shape.texture);
+        // The write's flag is gone; the input's bit stands.
+        assert!(!crate::prim_appearance::face_media_flags(&after, 0));
+        assert!(crate::prim_appearance::face_media_flags(&after, 1));
+        // And the entries the walk wrote stay.
+        let list = part.shape.media_entries.as_ref().unwrap();
+        assert_eq!(list[0].as_ref().unwrap().current_url.as_deref(), Some("https://erased.example/0"));
+        assert!(list[1].is_none());
     }
 
     // -- The navigate write.
