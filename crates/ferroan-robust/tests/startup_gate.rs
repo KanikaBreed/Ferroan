@@ -31,8 +31,17 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
+        // A name unique to this run - pid, nanoseconds and a per-process
+        // counter - so the Drop below only ever removes a directory this run
+        // created; a reused pid over a leftover directory from a killed run
+        // cannot make this name an existing one. ferroan-testkit's TempDir
+        // names its folder the same way.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default();
         let dir = std::env::temp_dir().join(format!(
-            "ferroan-robust-startup-{tag}-{}-{}",
+            "ferroan-robust-startup-{tag}-{}-{nanos}-{}",
             std::process::id(),
             DIRS.fetch_add(1, Ordering::SeqCst)
         ));

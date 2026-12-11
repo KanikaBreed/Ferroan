@@ -846,7 +846,14 @@ static class Program
             "-2147483649", "", " ", "0x10", "7\u0000", "\u0000 7", "99999999999999",
             "007", "3.0", "7 ", " true", "\t9", "7\u00005 ",
         };
-        var path = Path.Combine(Path.GetTempPath(), "q36a-login-nini-recording.ini");
+        // A name unique to this run, so the write below and the finally's
+        // Delete touch only this invocation's own scratch file; a concurrent
+        // generate, or a stale file from a killed run, cannot clobber or
+        // delete it. The recorded content does not name the path, so the
+        // fixtures are unchanged.
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "q36a-login-nini-recording-" + Guid.NewGuid().ToString("N") + ".ini");
         var document = new StringBuilder();
         document.Append("[LoginService]\n");
         document.Append("LocalServiceModule = OpenSim.Server.Handlers.Login.LLLoginServiceInConnector\n");
