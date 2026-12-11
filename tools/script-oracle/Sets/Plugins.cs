@@ -201,37 +201,61 @@ internal static partial class Program
             throw new InvalidOperationException("the plugins run needs YEngine on the scene");
 
         string document = PluginsDocument();
-        StartPluginsScript(h, document);
-
-        // The restore is synchronous inside CreateScriptInstances (XMREngine.cs 2021's comment
-        // names RegisterInstance -> LoadThreadWork as the synchronous path), so the plugins
-        // hold the restored state by the time the run reads them. The wait is a bounded
-        // confirmation, not a wait for work: the condition holds on its first check.
-        if (!h.PumpUntil(() => PluginsRestored(h), Cap))
-            throw new InvalidOperationException("the plugins run never saw the restored state: " + DiagnosePlugins(h));
-
-        (string engine, bool running) = CarriedScript(h, PluginsItem);
-        RequirePlugins(running, "the document's Running flag did not start the script");
-        XMRInst instance = h.YEngine.GetInstance(PluginsItem);
-        if (instance is null)
-            throw new InvalidOperationException("YEngine holds no instance for the item");
-        string state = StateName(instance);
-        if (state != "default")
-            throw new InvalidOperationException(
-                "script oracle plugins run: the restored state is " + state);
-
+        // The instance is handed back through the start so the release below can name the
+        // item's plugins on every exit, including one part-way through the start, as the
+        // sensor run hands its item back through a reference for the same reason.
+        XMRInst instance = null;
+        // Set only when the recording itself threw, so the release can quote its own failure
+        // beside that exception and never instead of it.
+        bool recordingFailed = false;
         try
         {
+            StartPluginsScript(h, document, ref instance);
+            if (instance is null)
+                throw new InvalidOperationException("YEngine holds no instance for the item");
+
+            // The restore is synchronous inside CreateScriptInstances (XMREngine.cs 2021's
+            // comment names RegisterInstance -> LoadThreadWork as the synchronous path), so
+            // the plugins hold the restored state by the time the run reads them. The wait is
+            // a bounded confirmation, not a wait for work: the condition holds on its first
+            // check.
+            if (!h.PumpUntil(() => PluginsRestored(h), Cap))
+                throw new InvalidOperationException("the plugins run never saw the restored state: " + DiagnosePlugins(h));
+
+            (string engine, bool running) = CarriedScript(h, PluginsItem);
+            RequirePlugins(running, "the document's Running flag did not start the script");
+            string state = StateName(instance);
+            if (state != "default")
+                throw new InvalidOperationException(
+                    "script oracle plugins run: the restored state is " + state);
+
             return RecordPlugins(h, revision, engine, instance, state, running, document);
+        }
+        catch
+        {
+            recordingFailed = true;
+            throw;
         }
         finally
         {
             // The timer and the sensor are an hour out, so the pin's process-wide command
             // handler cannot fire them, and the listeners die with the scene; the release is
-            // still run so a later run of the same process never inherits this item's plugins.
-            Exception release = ReleasePlugins(h, instance.m_LocalID);
-            if (release != null)
-                Console.Error.WriteLine("script oracle: the plugins cleanup failed: " + release);
+            // still run on every exit so a later run of the same process never inherits this
+            // item's plugins. A recording that succeeded and still left one behind is not a
+            // warning: generate would write the fixture and exit 0 over a plugin the pin's
+            // pump still owns, so that failure fails the run too, as the sensor run's does.
+            if (instance is not null)
+            {
+                Exception release = ReleasePlugins(h, instance.m_LocalID);
+                if (release != null)
+                {
+                    Console.Error.WriteLine("script oracle: the plugins cleanup failed: " + release);
+                    if (!recordingFailed)
+                        throw new InvalidOperationException(
+                            "the plugins cleanup failed, so the run holds a plugin the pin's pump still owns",
+                            release);
+                }
+            }
         }
     }
 
@@ -239,14 +263,21 @@ internal static partial class Program
     /// Write the document as this engine's carried state, add the item, and let the region
     /// place and start the script. <c>SetXMLState</c> writes the <c>.state</c> file the
     /// region's saved-state lookup then finds, so it goes first (as the variables run does).
+    /// The started instance is handed back through <paramref name="instance"/> as soon as
+    /// <c>CreateScriptInstances</c> has created it, so the caller can release the item's
+    /// plugins even when the count check or the resume below throws.
     /// </summary>
-    private static void StartPluginsScript(SchedulerHarness h, string document)
+    private static void StartPluginsScript(SchedulerHarness h, string document, ref XMRInst instance)
     {
         if (!h.YEngine.SetXMLState(PluginsItem, document))
             throw new InvalidOperationException("YEngine.SetXMLState refused the plugins document");
         TaskInventoryHelpers.AddScript(
             h.Scene.AssetService, h.Prim, PluginsItem, PluginsAsset, "plugins", PluginsScript);
         int started = h.Prim.ParentGroup.CreateScriptInstances(0, false, PhloxEngineName, 0);
+        // CreateScriptInstances instantiates synchronously (XMREngine.cs 2021's RegisterInstance
+        // -> LoadThreadWork), so the instance and its plugins exist by here. Capture it before
+        // the count check and the resume can throw, so the caller can release them on any exit.
+        instance = h.YEngine.GetInstance(PluginsItem);
         RequirePlugins(started == 1, "the region started " + started + " scripts, not one");
         h.Prim.ParentGroup.ResumeScripts();
     }
