@@ -9,10 +9,12 @@
 //! owns the scene state, and the script thread blocks for the answer while
 //! this frame thread answers its own request loop).
 //!
-//! The two rules the recording cannot carry are tested beside the replay —
-//! the gone part's null-host answer and the one-call-in-flight refusal —
-//! together with the rezzed script's own-part owner, driven on the frame's
-//! rez path where the pin posts the part by local id.
+//! The rules the recording cannot carry are tested beside the replay — the
+//! gone part's null-host answer and the one-call-in-flight refusal —
+//! together with the rezzed script's own-part owner and the physical-prim
+//! no-op's reading of the linkset root's `PrimFlags.Physics` rather than the
+//! calling part's, both driven on the frame's rez path where the pin posts
+//! the part by local id.
 //!
 //! The recording holds three sections, one per part state: the root prim's
 //! own scale written and read back, the physical prim's no-op, and the
@@ -677,6 +679,116 @@ fn a_rezzed_script_answers_its_own_part() {
     );
     assert!(
         same_scale(read_scale(&frame, live), SCALE_ROOT_SCALE),
+        "the root moved"
+    );
+}
+
+/// The physical-prim rule's root resolution (D181, Q432c): the pin's
+/// `ParentGroup.UsesPhysics` reads the ROOT's `PrimFlags.Physics`, not the
+/// calling part's (`SceneObjectGroup.cs` 510-514, the bit `llSetScale`'s
+/// no-op reads at `LSLSystemAPI.cs` 2043). The recording cannot carry it —
+/// its physical section is a solo root, so every recorded case puts the
+/// script in its own root, and a handler that read the calling part's own
+/// flag instead of the root's (or dropped the root resolution entirely)
+/// would pass every recorded section. This drives the frame's rez path into
+/// the child of a physical root: the pin answers the write nothing, so the
+/// child's scale must be untouched. A member-flag handler resizes the child
+/// and fails here, with the root's own scale as the second compare.
+#[test]
+fn a_physical_root_leaves_its_non_physical_child_alone() {
+    let root = Uuid::from_u128(SCALE_ROOT_UUID);
+    let child = Uuid::from_u128(SCALE_CHILD_UUID);
+    let frame = scale_frame(vec![
+        scale_part(root, SCALE_ROOT_SCALE, SCALE_PHYSICS, None),
+        scale_part(child, SCALE_CHILD_SCALE, 0, None),
+    ]);
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child)
+        .expect("the frame holds the child");
+    // The write run says only a marker: the rez path's default-script runner
+    // refuses a run whose `state_entry` says nothing (`state_entry did not
+    // say`, executor.cpp 2995), and the write is proven by the frame's own
+    // read, not by that say — so the marker's content carries nothing.
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                llSetScale(<9.0, 8.0, 7.0>);\n\
+                llSay(0, \"wrote\");\n\
+            }\n\
+        }\n";
+    let routing = RezRouting {
+        object: u64::from(child_local),
+        flags: 0,
+        layout: shipped_layout(),
+    };
+    match frame
+        .rez_script(9, source, true, routing)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+    {
+        Ok(_) => {}
+        Err(error) => panic!("the write rez did not run: {error:?}"),
+    }
+    assert!(
+        same_scale(read_scale(&frame, child), SCALE_CHILD_SCALE),
+        "the physical root's child was resized: the handler read the member's flag, not the root's"
+    );
+    assert!(
+        same_scale(read_scale(&frame, root), SCALE_ROOT_SCALE),
+        "the root moved"
+    );
+}
+
+/// The mirror of the physical-root test, and the half that turns the
+/// root-vs-member mutation red from the other side: the calling part is
+/// physical but the root is not, so the pin's `ParentGroup.UsesPhysics`
+/// rule reads the non-physical root and the write resizes the child
+/// (`LSLSystemAPI.cs` 2043, `SceneObjectGroup.cs` 510-514). A handler that
+/// read the calling part's own flag would answer the no-op and leave the
+/// child where it was — failing here.
+#[test]
+fn a_non_physical_root_resizes_its_physical_child() {
+    let root = Uuid::from_u128(SCALE_ROOT_UUID);
+    let child = Uuid::from_u128(SCALE_CHILD_UUID);
+    let frame = scale_frame(vec![
+        scale_part(root, SCALE_ROOT_SCALE, 0, None),
+        scale_part(child, SCALE_CHILD_SCALE, SCALE_PHYSICS, None),
+    ]);
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child)
+        .expect("the frame holds the child");
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                llSetScale(<9.0, 8.0, 7.0>);\n\
+                llSay(0, \"wrote\");\n\
+            }\n\
+        }\n";
+    let routing = RezRouting {
+        object: u64::from(child_local),
+        flags: 0,
+        layout: shipped_layout(),
+    };
+    match frame
+        .rez_script(10, source, true, routing)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+    {
+        Ok(_) => {}
+        Err(error) => panic!("the write rez did not run: {error:?}"),
+    }
+    assert!(
+        same_scale(read_scale(&frame, child), [9.0, 8.0, 7.0]),
+        "the non-physical root's physical child was not resized: the handler read the member's flag, not the root's"
+    );
+    assert!(
+        same_scale(read_scale(&frame, root), SCALE_ROOT_SCALE),
         "the root moved"
     );
 }
