@@ -22,13 +22,18 @@
 //   unconditional zero for a link naming several prims, the out-of-range
 //   face), the three override writes — ALL_SIDES, one face, and the face
 //   whose base colour reads as unset — then a face-3 material clear and an
-//   override write to that material-less face, all as statements, because the
+//   override write to that material-less face, then a same-material rewrite
+//   of face four and an unset write to it, all as statements, because the
 //   pinned engine declares the function void (builtins.txt) even though
 //   Phlox's body answers whether a face changed. The unset-base-colour write
 //   pins what survives a failed read: the face's stored alpha, so the codec's
-//   own default colour comes back in the data; the material clear pins that a
-//   material write takes the face's overrides with it; and the write after it
-//   pins the edit's rule that a face without a material stores nothing. The
+//   own default colour comes back in the data; the face-3 write pins the
+//   edit's rule that a face without a material stores nothing; and the
+//   face-four pair pins that a material write takes the face's overrides with
+//   it — the rewrite leaves the entry untouched and clears the override, and
+//   the unset write after it stores nothing, where an override that survived
+//   the rewrite would seed the edit and come back as the codec's default
+//   colour over its surviving alpha. The
 //   recording's state lines carry the part's final render-material entries
 //   and stored override data, hex-encoded: the override data is the pin's own
 //   ToData serialization, so the Ferroan codec's bytes — key order,
@@ -184,6 +189,8 @@ internal static partial class Program
         ("ovrunset", "OVRL(LINK_THIS, 2, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, \"\"])"),
         ("matclear3", "SM(\"" + GltfNullKey + "\", 3)"),
         ("ovrnomat3", "OVRL(LINK_THIS, 3, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, <0.25, 0.5, 0.75>])"),
+        ("remat4", "SM(\"" + GltfMatName + "\", 4)"),
+        ("unset4", "OVRL(LINK_THIS, 4, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, \"\"])"),
     };
 
     // ── The linkset cases ────────────────────────────────────────────────────

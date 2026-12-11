@@ -49,5 +49,7 @@ default
         llSay(0, "ovrunset " + OVRL(LINK_THIS, 2, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, ""]));
         llSay(0, "matclear3 " + SM("00000000-0000-0000-0000-000000000000", 3));
         llSay(0, "ovrnomat3 " + OVRL(LINK_THIS, 3, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, <0.25, 0.5, 0.75>]));
+        llSay(0, "remat4 " + SM("Q505Mat", 4));
+        llSay(0, "unset4 " + OVRL(LINK_THIS, 4, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, ""]));
     }
 }
