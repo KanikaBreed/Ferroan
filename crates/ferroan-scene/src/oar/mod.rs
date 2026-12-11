@@ -65,7 +65,7 @@ mod control;
 mod save;
 mod save_console;
 mod settings;
-mod tar;
+pub(crate) mod tar;
 mod tar_writer;
 mod xml_text;
 
