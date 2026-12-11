@@ -329,7 +329,7 @@ pub fn environment_apply() -> ExitCode {
 
 /// Record the cell's own observations at the pin (Q569b / P5.80b): the stored
 /// text and its round trip, the five tracks in `CompareTrackEntries` order,
-/// `FindTrack` and `FindSkies` at three altitudes and four day fractions, and
+/// `FindTrack` and `FindSkies` at four altitudes and four day fractions, and
 /// the sun and moon direction and rotation at each, every float as raw bits.
 ///
 /// A second fixture beside `environment-apply.json`, which stays at Pin9: that
