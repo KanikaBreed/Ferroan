@@ -95,6 +95,7 @@ jobs:
           cargo xtask creator-name verify
           cargo xtask skywater verify
           cargo xtask vector-render verify
+          cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
