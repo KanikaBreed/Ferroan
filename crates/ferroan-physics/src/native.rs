@@ -5372,6 +5372,7 @@ impl RegionScene {
             activated: false,
             #[cfg(test)]
             mass: 0.0,
+            rotation_locks: 0,
         });
         Ok(self.more_bodies.len() - 1)
     }
@@ -5465,6 +5466,7 @@ impl RegionScene {
             activated: false,
             #[cfg(test)]
             mass: recorded_mass,
+            rotation_locks: 0,
         });
         Ok(self.more_bodies.len() - 1)
     }
