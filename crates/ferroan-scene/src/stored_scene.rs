@@ -574,6 +574,11 @@ struct RuntimeObjects {
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
     text: HashMap<u32, (Option<String>, Option<String>)>,
+    /// Sale type and price written onto an admitted root
+    /// (`BuySellModule.ObjectSaleInfo`). Keyed by the root's local id: the
+    /// pin re-reads `RootPart` before the write, so a child's address lands
+    /// on the root.
+    sale: HashMap<u32, (u8, i32)>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -1522,7 +1527,7 @@ impl StoredScene {
                 .get(&root_local)
                 .map(|posed| Arc::clone(&posed.part))
                 .unwrap_or_else(|| Arc::clone(&root.snapshot));
-            return Some((self.with_text(part), self.with_text(root_part)));
+            return Some((self.with_edits(part), self.with_edits(root_part)));
         }
         None
     }
@@ -1936,6 +1941,7 @@ impl StoredScene {
                 None => runtime.selected.contains(id),
             };
             runtime.text.remove(id);
+            runtime.sale.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             overrides.forget(*id);
@@ -1988,6 +1994,7 @@ impl StoredScene {
             None => runtime.selected.contains(&id),
         };
         runtime.text.remove(&id);
+        runtime.sale.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         self.actor_overrides().forget(id);
@@ -2363,6 +2370,38 @@ impl StoredScene {
         true
     }
 
+    /// `BuySellModule.ObjectSaleInfo` (`BuySellModule.cs` 97–102) on the
+    /// group root: the sale type and price are stored as they arrive — the
+    /// pin's `SalePrice` and `ObjectSaleType` are plain fields, so a negative
+    /// price and every sale-type byte land unchanged — and `HasGroupChanged`
+    /// marks the root, which stamps `timeLastChanged` and the backup window
+    /// the way the other viewer edits do. The caller resolves the root: a
+    /// child's address lands on the root, as the pin's `RootPart` re-read
+    /// does. A runtime part takes the write on its live part; an admitted
+    /// root takes it on the overlay [`Self::with_edits`] applies, so the
+    /// properties reply, the backup and the later rebuilds all carry it.
+    /// A hidden or unknown root returns false and changes nothing.
+    pub(crate) fn set_sale(&self, root: u32, sale_type: u8, sale_price: i32) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&root);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.sale_type = sale_type;
+            prim.part.sale_price = sale_price;
+            self.stamp_changed(&mut runtime, root, window);
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sale.insert(root, (sale_type, sale_price));
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590):
     /// a negative `TotalMass` nulls the root part's `PhysicsInertia`, any
     /// other value stores it, and `HasGroupChanged` stays false — the probe in
@@ -2651,7 +2690,7 @@ impl StoredScene {
         let Some(view) = self.view(local_id) else {
             return none;
         };
-        let mut part = (*self.with_text(Arc::clone(&view.part))).clone();
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
         let mut effect = crate::prim_appearance::apply_edit(&mut part, edit);
         // `UpdateExtraParam` calls `ScheduleFullAnimUpdate` after the shape write.
         if matches!(edit, crate::prim_appearance::AppearanceEdit::Extra { .. }) && effect.full {
@@ -2717,7 +2756,7 @@ impl StoredScene {
         };
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
@@ -2846,7 +2885,7 @@ impl StoredScene {
             .collect::<Option<Vec<_>>>()?;
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         // The split below guards this same list; an empty one would index past
         // its end on a database-derived id. `admit` prepares no part for an
@@ -3010,7 +3049,7 @@ impl StoredScene {
             if id == local_id {
                 parts.push((*part).clone());
             } else {
-                parts.push((*self.with_text(part)).clone());
+                parts.push((*self.with_edits(part)).clone());
             }
         }
         let Some((root, children)) = parts.split_first() else {
@@ -3063,6 +3102,7 @@ impl StoredScene {
                     runtime.rezzed.remove(id);
                     runtime.link_meta.remove(id);
                     runtime.text.remove(id);
+                    runtime.sale.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.link_of.remove(id);
@@ -3427,8 +3467,8 @@ impl StoredScene {
             let group = self.parts[index].group;
             let root_local = self.groups[group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
-            let part = self.with_text(Arc::clone(&self.parts[index].snapshot));
-            let root = self.with_text(Arc::clone(&self.parts[root_index].snapshot));
+            let part = self.with_edits(Arc::clone(&self.parts[index].snapshot));
+            let root = self.with_edits(Arc::clone(&self.parts[root_index].snapshot));
             let mut children = Vec::new();
             for prepared in &self.parts {
                 if prepared.group != group || prepared.part == 0 {
@@ -3437,7 +3477,7 @@ impl StoredScene {
                 if self.hidden(prepared.snapshot.local_id) {
                     continue;
                 }
-                children.push((*self.with_text(Arc::clone(&prepared.snapshot))).clone());
+                children.push((*self.with_edits(Arc::clone(&prepared.snapshot))).clone());
             }
             return Some((part, root, children));
         }
@@ -3841,7 +3881,7 @@ impl StoredScene {
                     return None;
                 }
                 let view = self.view(part.local_id)?;
-                parts.push((*self.with_text(Arc::clone(&view.part))).clone());
+                parts.push((*self.with_edits(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
                 from_item_id: stored.from_item_id,
@@ -3902,19 +3942,28 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// The part with the name and description overlay applied. A link commit
-    /// bakes the overlay into the live part and drops the entry (Q71).
-    pub(crate) fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+    /// The part with the name, description and sale overlays applied. A link
+    /// commit bakes the overlays into the live part and drops the entries
+    /// (Q71, Q710).
+    pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
-        let Some((name, description)) = runtime.text.get(&part.local_id) else {
+        let text = runtime.text.get(&part.local_id);
+        let sale = runtime.sale.get(&part.local_id);
+        if text.is_none() && sale.is_none() {
             return part;
-        };
-        let mut owned = (*part).clone();
-        if let Some(name) = name {
-            owned.name.clone_from(name);
         }
-        if let Some(description) = description {
-            owned.description.clone_from(description);
+        let mut owned = (*part).clone();
+        if let Some((name, description)) = text {
+            if let Some(name) = name {
+                owned.name.clone_from(name);
+            }
+            if let Some(description) = description {
+                owned.description.clone_from(description);
+            }
+        }
+        if let Some((sale_type, sale_price)) = sale {
+            owned.sale_type = *sale_type;
+            owned.sale_price = *sale_price;
         }
         Arc::new(owned)
     }

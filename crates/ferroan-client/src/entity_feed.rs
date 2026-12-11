@@ -123,6 +123,10 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
     /// and reliable (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer. Reliable, and zero-coded
+    /// as the template declares it (`LLClientView.cs` 3439–3445).
+    Health(f32),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
@@ -292,6 +296,13 @@ pub trait EntityUpdates: Send + Sync {
     /// A feed that never reaches that gate leaves this false.
     fn take_land_pass(&self) -> bool {
         false
+    }
+    /// The wind `LayerData` the frame produced for this viewer since the last
+    /// take. `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded. A feed that never reaches the wind
+    /// gate leaves this `None`.
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        None
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {

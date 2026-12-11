@@ -1,0 +1,160 @@
+format 1
+source JoltScene.cs 811-845
+dispatch JoltScene.cs 665-687
+dispatch JoltScene.cs 727-730
+step 37
+region North
+filter Terrain
+origin Z 459C4000
+max 461C4000
+native not_called
+clock none
+case no-backend 24
+[JOLT SCENE] no backend.
+case no-avatars 109
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] no avatars in the physics scene - log in first, then re-run.
+case pass-terrain 629
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=4200   'AlphaNight' pos=(128.50,256.25,27.000) speed=2.512 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case pass-prim 640
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=7      'BetaDay' pos=(64.00,32.50,26.750) speed=3.742 m/s flying=N
+        supported=Y sliding=Y groundNormal=(0.30,-0.20,0.93) groundBody=body(900)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=0.750  [PASS: supported, standing on a prim above the terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case prim-arm-invalid-ground 641
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=51     'QuebecGroundless' pos=(16.00,48.00,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=1.000  [OFF: supported but not at terrain height (check dZ)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case prim-arm-unsupported 636
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=52     'RomeoUnsupported' pos=(80.00,16.00,27.000) speed=1.250 m/s flying=N
+        supported=N sliding=N groundNormal=(0.00,0.00,1.00) groundBody=body(900)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=1.000  [off: not supported (in the air / falling)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case off-not-supported 625
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=900    'GammaFall' pos=(16.00,16.00,40.000) speed=3.500 m/s flying=N
+        supported=N sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=14.000  [off: not supported (in the air / falling)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case off-supported-wrong-height 641
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=12     'DeltaSunk' pos=(8.00,8.00,30.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=4.000  [OFF: supported but not at terrain height (check dZ)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case flying-wins 632
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=31     'EchoFly' pos=(200.00,100.00,27.000) speed=4.000 m/s flying=Y
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [flying (gravity off - ground checks N/A)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case flying-unsupported 626
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=32     'FoxtrotGone' pos=(20.00,20.00,60.000) speed=0.000 m/s flying=Y
+        supported=N sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=34.000  [flying (gravity off - ground checks N/A)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case nan-gate 934
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (2 in scene, step 37):
+  id=11     'GolfNaN' pos=(NaN,256.25,27.000) speed=1.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=NaN expectedCentreZ=NaN dZ=NaN  [FAIL: NaN position]
+  id=12     'HotelGood' pos=(128.50,256.25,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case terrain-miss 630
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=13     'IndiaMiss' pos=(4.00,4.00,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(0)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=NaN expectedCentreZ=NaN dZ=NaN  [OFF: supported but not at terrain height (check dZ)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case dz-boundary-terrain 646
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=14     'JulietHalf' pos=(256.00,256.00,27.500) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.500  [OFF: supported but not at terrain height (check dZ)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case prim-dz-boundary 984
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (2 in scene, step 37):
+  id=21     'KiloNeg' pos=(32.00,32.00,25.500) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=body(900)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=-0.500  [OFF: supported but not at terrain height (check dZ)]
+  id=22     'LimaPos' pos=(48.00,48.00,26.500) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=body(900)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=25.000 expectedCentreZ=26.000 dZ=0.500  [PASS: supported, standing on a prim above the terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case nan-beats-everything 1227
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (3 in scene, step 37):
+  id=41     'NaNFlying' pos=(NaN,8.00,27.000) speed=1.000 m/s flying=Y
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=NaN expectedCentreZ=NaN dZ=NaN  [FAIL: NaN position]
+  id=42     'NaNFalling' pos=(8.00,NaN,60.000) speed=0.000 m/s flying=N
+        supported=N sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=NaN expectedCentreZ=NaN dZ=NaN  [FAIL: NaN position]
+  id=43     'Falling' pos=(16.00,16.00,60.000) speed=0.000 m/s flying=N
+        supported=N sliding=N groundNormal=(0.00,0.00,0.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=33.000  [off: not supported (in the air / falling)]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case ground-body-forms 1286
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar status (3 in scene, step 37):
+  id=4200   'MikeTerrain' pos=(128.50,256.25,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
+  id=7      'NoneBody' pos=(64.00,32.50,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=none
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
+  id=900    'OscarInvalid' pos=(12.00,12.00,26.750) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(0)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.250
+        terrainZ=25.500 expectedCentreZ=26.750 dZ=0.000  [PASS: supported, seated on terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+case region-scoped 591
+[JOLT SCENE] avatar status (1 in scene, step 37):
+  id=15     'PapaScoped' pos=(96.00,96.00,27.000) speed=0.000 m/s flying=N
+        supported=Y sliding=N groundNormal=(0.00,0.00,1.00) groundBody=terrain(1201)
+        capsule: halfHeight=0.750 radius=0.250 standHalf=1.000 feetOffset=0.000
+        terrainZ=26.000 expectedCentreZ=27.000 dZ=0.000  [PASS: supported, seated on terrain]
+  PASS = supported=Y, not NaN, |dZ|<0.5 (capsule centre ~ terrain + standHalf), or supported=Y on a prim (groundBody=body(..)) above the terrain. After walking: pos tracks, supported stays Y on flat terrain.
+digest 02E98D5285F5E2FFDB1FD248D91887354D77841DFBB2B32D0613415E13566B52
