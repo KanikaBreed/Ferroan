@@ -91,7 +91,7 @@ internal static partial class Program
     // The sensor: a 3600 s repeat (again far out, so no sweep comes while the recorder
     // reads), filtering on the name and key below, type AGENT, range 20 m and arc a little
     // over half a turn. Its six fields are what AsyncCommandManager's "sensor" tag carries
-    // (AsyncCommandManager.cs 405-411) and what the recording gives back.
+    // (AsyncCommandManager.cs 413-419) and what the recording gives back.
     private const double SensorIntervalSeconds = 3600.0;
     private const string SensorName = "gamma";
     private static readonly UUID SensorKey = new("00000000-0000-0000-0000-000000000002");
