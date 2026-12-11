@@ -20597,6 +20597,18 @@ mod tests {
     #[test]
     fn the_unbury_law_lifts_only_below_its_seat() {
         let seat = 27.0f32 + 1.05;
+        // The epsilon the pin carries, pinned by bits: `TerrainUnburyEps` 0.05
+        // (`JoltScene.cs` 3619). The recording cannot separate an epsilon under
+        // the two-metre swap gap (docs/found/Q147.md), and the boundary cases
+        // below take their epsilon from this constant — so `seat - eps` and
+        // `seat - 2 * eps` hold for any eps in (0, 0.55) and nothing here would
+        // turn red on a changed constant. This pin is what makes a wrong value
+        // (0.5 would lift avatars the pin leaves) turn the test red.
+        assert_eq!(
+            crate::TERRAIN_UNBURY_EPS.to_bits(),
+            0.05f32.to_bits(),
+            "TerrainUnburyEps"
+        );
         let eps = crate::TERRAIN_UNBURY_EPS;
         assert_eq!(
             crate::try_compute_unbury(seat, 27.0, 1.05, 0.0, eps),
