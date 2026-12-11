@@ -94,6 +94,7 @@ jobs:
           cargo xtask oar-owners verify
           cargo xtask creator-name verify
           cargo xtask skywater verify
+          cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
@@ -105,6 +106,7 @@ jobs:
           cargo xtask mutelist service-verify
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
+          cargo xtask wind verify
       - name: Run the live harness
         run: |
           set -euo pipefail

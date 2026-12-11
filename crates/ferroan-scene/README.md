@@ -128,6 +128,33 @@ The scene aggregates the root's permission masks with every linked part's invent
 
 `money.rs` is the region's money module: a shipped region registers `BetaGridLikeMoneyModule`, Tranquillity's free module, and registers nothing under any other name — `None` included — so a named-elsewhere module answers no economy packet and no balance reply. The module keeps no money: `get_balance`, `upload_charge` and `group_creation_charge` are 0, `upload_covered`, `amount_covered` and `do_money_transfer` are true, and the balance reply carries balance 0 with success and empty description fields. `economy_data` advertises the resolved prices — `PriceUpload` 0, `PriceGroupCreate` −1 and `PricePublicObjectDecay` 4 on the shipped region — with the parcel region's object capacity. A balance request whose agent or session does not match the client's answers the mismatch alert `Unable to send your money balance to you!`; that branch is unreachable from the wire, because the UDP gate drops a `MoneyBalanceRequest` whose ids disagree before the event fires, and it stays as the module's own behaviour, driven directly as the oracle drives the C#. `ferroan-region` resolves the `[Economy]` section into the module's config and the frame thread holds the installed module, answering `economy_data_request` and `money_balance_request` on it. The [money oracle](../../tools/money-oracle/README.md) records the configuration verdicts and the four captured datagrams the circuit test compares byte for byte (docs/found/Q614.md).
 
+## Linkset data
+
+`linkset_store.rs` is the root prim's live key-value store (Q600):
+`add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
+cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
+to Pin9. The order of the four tests in a write is the pin's — the full-store
+test first, then the blank key, then the stored password, then the unchanged
+value — and only then does the old cost leave and the new one arrive. So a
+write that still sees a positive `BytesFree` is stored and can carry
+`BytesUsed` past `LINKSETDATA_MAX` 131072 while `BytesFree` clamps at 0, and
+every later write is refused even when it would shrink an entry (TB224,
+section 5 item 6 of the plan, decided by the maintainer on 10 December 2026).
+An entry whose stored password is empty accepts any supplied pass, and a
+stored password cannot be changed without knowing it. `GetCost` counts UTF-8
+bytes, charges a whitespace-only value nothing and applies a 32-byte floor to
+a password. `to_payload` hands the store to the payload the object XML writer
+already serialises and the region-store reader already parses, so the JSON a
+later read sees is the blob that parser accepts; the pin orders its keys
+culturally and this one ordinally, which changes the key sequence inside the
+document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
+`Clear`, `Count`, the delete, find, list and count-matches methods and the
+merge are P5.49 and P5.50, and the `llLinksetData*` functions and the
+`linkset_data` event are P4.G4.1 and P4.G4.2. The
+[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
+fifteen cases under `fixtures/linkset-data`, and
+`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+
 ## Terrain
 
 A height change sets the 16 m patch taint. `check_terrain_updates` clears those patches and raises the save flag only when one was set. `save_terrain_on_tick` clears that flag and stores the live terrain row; a clear flag writes nothing. After a merge, `store_loaded_baked_terrain` stores a clean copy as the baked row and leaves the live map tainted.
@@ -153,6 +180,12 @@ at or below, while a four-component one keeps the `W` its text supplies; `Vector
 `ViewerEnvironment.cs` 180's `-0.12` is a `double` literal beside a `float`. The [sky and water
 oracle](../../tools/skywater-oracle/README.md) records eight frames and 95 reads, and
 `tests/sky_water_frames.rs` compares both halves. The crate holds a second and reduced model of both frames in `viewer_environment.rs`, which Q222 landed for the `regionenvironment` document over `crate::environment::Osd`: 45 sky and 13 water fields, `new`, `apply_osd` and `to_osd` and nothing else, no WindLight form, no `gather_assets` and no `Name`, its water fields named after the wire keys rather than the C# ones. Its module is private and re-exports only `ViewerEnvironment`, so the crate's public `SkyData` and `WaterData` are the two files above, and which of the two models a later row extends is a choice for that row rather than something these two decide.
+
+## Wind
+
+`wind.rs` ports `IWindModule`: the `[Wind]` gates and defaults, plugin discovery with the shipped `SimpleRandomWind`, and the 150-frame update rate with its below-1 warning. The frame runs `WindUpdate` every tick (`Scene.cs` 1871–1878); a due tick prunes expired volumes, regenerates the 16×16 cells and hands one `LayerData` packet — layer type 0x37 — to every open viewer, rebuilt only when the data version changed and cached otherwise, as `SendWindData` (`LLClientView.cs` 1900–1949) does. That packet leaves reliable and zero-coded — the pin constructs the `LayerDataPacket` with a header carrying `Reliable = true` (`TerrainCompressor.cs` 69) and `SendWindData` sets only the zero-code bit (`LLClientView.cs` 1937) — so the circuit codes it `Coding::Zero`, sends it through the retry window like the land path, and spends the wind throttle bucket (slot 2, 1750 B/s by default); one wind packet waits per viewer feed and a newer one replaces a waiting one, where the pin queues every update and the found record keeps that as Ferroan's choice. The `wind base` and `wind <plugin> <param>` console commands answer with the pin's text, and a parameter value echoes in the pin's general format — `1E+20`, not the expanded decimal — through the `ferroan-format` port `tools/format-oracle` verifies (docs/found/Q570.md). A grouped value is the one text the pin stores and Ferroan refuses: its console parse is `float.TryParse` under the server's culture (`WindModule.cs` 379), which reads `1,024` as 1024 under invariant, so the command answers `Invalid value 1,024` and leaves the stored value alone; the oracle's `console_grammar` scenario measures both sides over 25 texts. `WindParamSet` refuses a non-finite value with the pin's warning one level above the plugin, which stores anything (`WindModule.cs` 604–610), and the script rows reach the same gate as `OSSL_Api.cs` 1706 does. Both ported `(int)` casts — the patch `Range` of `PrescanPatch` and `WindSpeed`'s cell lookup — saturate as the pinned runtime's does, so a NaN casts to 0 and a positive overflow to `i32::MAX`, not to a minimum. Region wind stays zero in the physics: Phase 3's question 10 leaves injection to P3.23d.
+
+`wind_volumes.rs` ports the `[Weather]` volume store: off unless enabled, the rules and caps that refuse with the pin's error codes before anything stores, each of the six `[Weather]` caps reporting its refusal through `ferroan_diag` under its own id listed in `docs/LIMITS.md`, the four size caps' readout carrying whole metres with the cap rounded down and the refused value rounded up so the pair never reads equal on a refusal, and the two count caps reporting the live count on both sides, which does read equal there; expiry on the store's own monotonic clock (an `Instant` taken when the store is constructed, where the pin reads `Environment.TickCount64`; only the store's own comparisons read the number, so its epoch is unobservable), falloff sampling whose sum clamps to the speed cap, the cylinder's end bands, and the `weather volumes` / `weather clear` console text. Every path that drops an object group from the scene ends that creator's volumes, as the pin's one `DeleteSceneObject` trigger does. The wind oracle (`tools/wind-oracle`) records the pin's compressor bytes for nine fixed matrices — the ninth past int's range — the store, console, finite-float, Nini-getter and plugin verdicts, the module's parameter gate, its `Initialise` rate gate with the below-1 warning a region start writes, the console value grammar and the `[Weather]` reads in `fixtures/wind/round.json` — the last twice, over texts the parsers refuse and over the non-finite numbers `ReadNumber`'s `IsFinite` half refuses — and `wind_oracle_tests.rs` replays every line through this crate.
 
 ## OAR loads
 
@@ -217,6 +250,10 @@ That sequence is one clock per parcel, shared by every client. `parcel.reply` ca
 `cargo test -p ferroan-scene parcels::properties` and `cargo test -p ferroan-region land_properties` run those checks. `send_land_properties_matches_each_captured_element` matches the five files.
 
 The element reads Regions.ini `MaxPrims`, the regionsettings `ObjectBonus`, and estate `TaxFree` and `AllowEnviromentOverride`, and its prim tally counts only the groups admitted at startup (runtime rez, moves, selection and sitting are not counted; MySQL and PostgreSQL regions send the stored object bonus and the stored estate tax-free and allow-environment flags when those rows are present). Before logins the region installs the sender and points it at that agent's event queue.
+
+### Fake parcel ids and the clipped lookup
+
+`land_id` builds the synthetic parcel id `Util.BuildFakeParcelID` packs — the region handle little-endian at bytes 0–7, x at 8–9, y at 12–13 — and `uuid::Uuid::from_bytes` renders it to the same string the pinned `OpenMetaverse.UUID` does. `bytes_to_u64_big` is `Util.BytesToUInt64Big` (`Util.cs` 2476-2481), the big-endian read the cap makes of the request's `region_handle` OSDBinary, and zero when fewer than eight bytes arrive. `ParcelMap::at_metres_clipped` is `GetLandObjectClippedXY`'s round-half-to-even and clamp into the 4 m cells, distinct from the truncating `at_metres`, which refuses a point off the region; `ParcelMap::parcel_fake_id` walks the parcel's marked cells x-outer and y-inner and packs the final one, the per-parcel `LandData.FakeID`. `ferroan-region`'s `RemoteParcelRequest` cap resolves a viewer point with these, and [tools/parcel-id-oracle](../../tools/parcel-id-oracle/README.md) renders each fake id's UUID and both LLSD reply forms through the pinned `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies (`OpenMetaverse.UUID`, `LLSDxmlEncode2`); the byte packing, the handle read, the clipped cells and the per-parcel extent are transcribed from `Util.cs` 2476-2495, `LandManagementModule.cs` 985-1018 and `LandObject.cs` 1203-1253 at Pin10, as its README states.
 
 ### Hidden avatars
 
