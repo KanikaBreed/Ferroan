@@ -670,11 +670,11 @@ mod tests {
     /// channels record — one sign only, and never beside a leading one.
     #[test]
     fn the_trailing_sign_table_matches_the_fixture() {
-        let cases: &[(
-            &str,
-            Result<Decimal, ConversionError>,
-            Result<i16, ConversionError>,
-        )] = &[
+        // What the two channels answer on each row: the decimal parse, and the
+        // nested `ToInt16(ToDecimal(s))` the fixture's i16 column records.
+        type Parsed = Result<Decimal, ConversionError>;
+        type Converted = Result<i16, ConversionError>;
+        let cases: &[(&str, Parsed, Converted)] = &[
             ("5-", ok_decimal(true, 5, 0), Ok(-5)),
             ("20-", ok_decimal(true, 20, 0), Ok(-20)),
             ("5+", ok_decimal(false, 5, 0), Ok(5)),
