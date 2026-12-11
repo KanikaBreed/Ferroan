@@ -264,6 +264,26 @@ impl StaffGate {
             || self.is_estate_staff(agent)
     }
 
+    /// `Scene.Permissions.CanIssueEstateCommand` (`Scene.Permissions.cs`
+    /// 867-880) with the permissions module's handler behind it
+    /// (`PermissionsModule.cs` 1548-1560). Both region-info write paths ask
+    /// with `ownerCommand` false (`DispatchRegionInfo.cs` 30,
+    /// `LLClientView.cs` 11031), so the chain is the bypass value, then
+    /// `IsAdministrator` (617-631), then `IsEstateManager` (674-679) — each
+    /// rejecting the nil UUID first. With no module the event has no handler
+    /// and every caller is allowed; the module's bypass returns its value,
+    /// which defaults to true (82) and only the console changes (483),
+    /// unmodeled here as everywhere else.
+    pub fn can_issue_estate_command(&self, agent: Uuid) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass => true,
+            StaffPermissions::Enforce => {
+                !agent.is_nil() && (self.is_administrator(agent) || self.is_estate_staff(agent))
+            }
+        }
+    }
+
     fn is_estate_staff(&self, agent: Uuid) -> bool {
         agent == self.owner || self.managers.contains(&agent)
     }
@@ -396,6 +416,50 @@ mod tests {
         };
         gate.set_managers(vec![Uuid::from_u128(2), Uuid::nil()]);
         gate
+    }
+
+    /// `CanIssueEstateCommand` with `ownerCommand` false
+    /// (`PermissionsModule.cs` 1548-1560): the estate owner, an estate
+    /// manager, or an administrator — and the two handler-less modes answer
+    /// true for anyone, the nil UUID included (`Scene.Permissions.cs`
+    /// 867-880).
+    #[test]
+    fn estate_commands_need_the_staff_the_owner_or_a_god() {
+        let mut gate = sample(false, false, false, false);
+        assert!(
+            gate.can_issue_estate_command(Uuid::from_u128(1)),
+            "the estate owner"
+        );
+        assert!(
+            gate.can_issue_estate_command(Uuid::from_u128(2)),
+            "an estate manager"
+        );
+        assert!(
+            !gate.can_issue_estate_command(Uuid::from_u128(3)),
+            "a stranger is neither"
+        );
+        assert!(
+            !gate.can_issue_estate_command(Uuid::nil()),
+            "IsAdministrator and IsEstateManager each reject nil first"
+        );
+        // No module: the event has no handler, and the default is true.
+        gate.permissions = StaffPermissions::NoModule;
+        assert!(gate.can_issue_estate_command(Uuid::from_u128(3)));
+        assert!(gate.can_issue_estate_command(Uuid::nil()));
+        // Bypass: the module returns its value, which defaults to true (82).
+        gate.permissions = StaffPermissions::Bypass;
+        assert!(gate.can_issue_estate_command(Uuid::from_u128(3)));
+        // A grid god is an administrator (617-631 through IsGridAdministrator
+        // 641-660) even outside the estate, at level 200 and above.
+        let gate = sample(true, false, false, false);
+        gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
+        assert!(gate.can_issue_estate_command(Uuid::from_u128(3)));
+        gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL - 1);
+        assert!(!gate.can_issue_estate_command(Uuid::from_u128(3)));
+        // Without grid gods allowed, the same level is nothing.
+        let gate = sample(false, false, false, false);
+        gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
+        assert!(!gate.can_issue_estate_command(Uuid::from_u128(3)));
     }
 
     #[test]

@@ -61,6 +61,10 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // RemoteParcelRequest on every agent's cap set, independent of the
     // client-stack section below, so it is granted like the inventory upload.
     grants.grant("RemoteParcelRequest", CapTarget::Local);
+    // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
+    // on every region's cap set (`BunchOfCaps.cs` 231-232), in the same
+    // unconditional group and before the section check below.
+    grants.grant("DispatchRegionInfo", CapTarget::Local);
     // MoapModule registers both names on the region's own event, not through
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
@@ -142,13 +146,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_section_grants_the_two_unconditional_caps() {
-        // BunchOfCaps' upload cap and LandManagementModule's parcel-id cap are
-        // registered on every region; the client-stack caps are not, without
-        // the section.
+    fn a_missing_section_grants_the_unconditional_caps() {
+        // BunchOfCaps' upload and region-info caps and LandManagementModule's
+        // parcel-id cap are registered on every region; the client-stack caps
+        // are not, without the section.
         let grants = grants("[Startup]\n");
         assert!(grants.contains("NewFileAgentInventory"));
         assert!(grants.contains("RemoteParcelRequest"));
+        assert!(grants.contains("DispatchRegionInfo"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
     }
