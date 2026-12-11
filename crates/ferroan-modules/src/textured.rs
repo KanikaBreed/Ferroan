@@ -433,22 +433,35 @@ fn decode_average_colour(bytes: &[u8]) -> Result<Option<Rgba>, TileFailure> {
         Some(pixels) => pixels,
         None => return Ok(None),
     };
-    // A buffer that is not exactly the image's own pixel count is a decode the
-    // pin's CoreJ2K would not have answered with a bitmap either, so it takes
-    // the default colour rather than averaging what is there.
-    let expected = usize::try_from(u64::from(image.width()) * u64::from(image.height()) * 3);
-    match expected {
-        Ok(expected) if pixels.len() == expected => {}
-        _ => return Ok(None),
-    }
     // The bound above measures the size the codestream *declares*; the divisor
     // `average_colour` divides by is the area of the image the decode
     // *answered*. `Limits` caps what `pnj2k` will allocate, but that is the
     // decoder's bound and not this row's, so the same figure is applied to the
     // second measurement rather than assumed from the first.
+    //
+    // It runs before anything is computed from the two dimensions. Both are
+    // `u32`, so their product is at most 18,446,744,065,119,617,025 and cannot
+    // itself overflow `u64`, but the `* 3` below does: a product past
+    // 6,148,914,691,236,517,205 — `u64::MAX / 3`, reached by two sides of
+    // 3,000,000,000 — overflows, which is a panic under `-C overflow-checks=on`
+    // and a wrap in release. A bound six lines further down protects neither.
     let area = u64::from(image.width()) * u64::from(image.height());
     if area > MAX_TEXTURE_SAMPLES {
         return Err(refuse_samples(area));
+    }
+    // With the bound above, `area` is at most `MAX_TEXTURE_SAMPLES` and
+    // `area * 3` at most 12,582,912, so neither multiply needs a checked form
+    // and a checked one would only add an arm that answers the default colour
+    // where an overflow should be loud. `usize::try_from` stays: it is the
+    // conversion this code has always used and the one a 32-bit target needs.
+    //
+    // A buffer that is not exactly the image's own pixel count is a decode the
+    // pin's CoreJ2K would not have answered with a bitmap either, so it takes
+    // the default colour rather than averaging what is there.
+    let expected = usize::try_from(area * 3);
+    match expected {
+        Ok(expected) if pixels.len() == expected => {}
+        _ => return Ok(None),
     }
     Ok(Some(average_colour(pixels, image.width(), image.height())?))
 }
