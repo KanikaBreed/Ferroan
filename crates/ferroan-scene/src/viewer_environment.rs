@@ -1102,6 +1102,174 @@ impl Default for ViewerEnvironment {
     }
 }
 
+/// The four `ViewerEnvironment.cs` statics the row's geometry half reads, and
+/// the OpenMetaverse helpers beside them. They are declared by
+/// `ViewerEnvironment.cs` 131-210 and live here because that is their class's
+/// module; `crate::sky` imports the two its WindLight forms call, as
+/// `docs/found/Q569a.md`'s scope-overlap entry asks rather than keeping a copy.
+/// `OpenMetaverse.Utils.TWO_PI`, `0x40c90fdb`.
+pub(crate) const TWO_PI: f32 = std::f32::consts::TAU;
+
+/// The tolerance `ViewerEnvironment.AzAlToRot` 133 and 139 pass to
+/// `Utils.ApproxEqual`.
+pub(crate) const ANGLE_TOLERANCE: f32 = 1e-3;
+
+/// The smallest squared length `Vector3.Normalize` and `Quaternion.Normalize`
+/// divide by. Measured against the pinned OpenMetaverse: a squared length of
+/// `1e-6` exactly is left alone and one float above it is divided, so the test
+/// is strict. See [`normalize3`] and [`normalize_quat`].
+pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
+
+/// The `NaN` bits `MathF.Asin` answers outside its domain.
+pub(crate) const NET_ASIN_NAN: f32 = f32::from_bits(0x7fc0_0000);
+/// `ViewerEnvironment.AzAlToRot`, 131-155.
+pub(crate) fn az_al_to_rot(az: f32, al: f32) -> [f32; 4] {
+    if approx_equal(al, 0.0, ANGLE_TOLERANCE) || approx_equal(al.abs(), TWO_PI, ANGLE_TOLERANCE) {
+        let half = az * 0.5;
+        return [0.0, 0.0, half.sin(), half.cos()];
+    }
+    if approx_equal(az, 0.0, ANGLE_TOLERANCE) || approx_equal(az.abs(), TWO_PI, ANGLE_TOLERANCE) {
+        let half = al * 0.5;
+        return [0.0, -half.sin(), 0.0, half.cos()];
+    }
+    let az_half = az * 0.5;
+    let sin_az = az_half.sin();
+    let cos_az = az_half.cos();
+    let al_half = al * 0.5;
+    let sin_al = al_half.sin();
+    let cos_al = al_half.cos();
+    let mut rot = [
+        sin_al * sin_az,
+        -(sin_al * cos_az),
+        cos_al * sin_az,
+        cos_al * cos_az,
+    ];
+    normalize_quat(&mut rot);
+    rot
+}
+
+/// `ViewerEnvironment.convertFromAngles`, 157-164.
+pub(crate) fn convert_from_angles(sky: &mut crate::sky::SkyData, sun_angle: f32, east_angle: f32) {
+    let az = -east_angle;
+    let al = sun_angle;
+    sky.sun_rotation = az_al_to_rot(az, al);
+    sky.moon_rotation = az_al_to_rot(az, al + std::f32::consts::PI);
+}
+
+/// `ViewerEnvironment.Xrot`, 166-172.
+pub(crate) fn x_rot(rot: &[f32; 4]) -> [f32; 3] {
+    let mut rot = *rot;
+    normalize_quat(&mut rot);
+    let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
+    [
+        2.0 * (x * x + w * w) - 1.0,
+        2.0 * (x * y + z * w),
+        2.0 * (x * z - y * w),
+    ]
+}
+
+/// `ViewerEnvironment.convertToAngles`, 174-210, returning `sun_angle`,
+/// `east_angle` and `lightnorm`. The commented block at 197-204 is not code.
+///
+/// `lightnorm` has three arms on the normalised `Xrot` direction's Z, and the
+/// recording reaches each: `v[2] >= 0` answers `(v[1], v[2], v[0], 1)` at
+/// 178-179, `-0.12 < v[2] < 0` answers the rescaled pair with a zero second at
+/// 180-184, and `v[2] <= -0.12` negates all three at 186-187. The third is the
+/// one no frame or recorded body reached until `sky_below_horizon`, whose
+/// `sun_rotation` is `(1, 2, 3, 4)`: `Xrot` normalises it first, so the
+/// direction is exactly `(2/15, 14/15, -1/3)` and `v[2]` is a third below the
+/// horizon.
+///
+/// The middle arm's threshold is compared in `f64`, not `f32`. `ViewerEnvironment.cs`
+/// 180 is `else if (v.Z > -0.12)` where `v.Z` is a `float` and `-0.12` is a C#
+/// `double` literal, so the pin widens the float before comparing. At
+/// `v[2] == -0.12f32` the widened value is `-0.119999997317790985107421875`,
+/// which is above the `double` `-0.12`, so the pin takes the middle arm; an
+/// `f32` comparison takes the third and negates all three components. Measured
+/// against the assembly: `float z = -0.12f; z > -0.12` is `true` and
+/// `z > (float)(-0.12)` is `false`. The first arm's `0` is an `int` literal,
+/// which C# promotes to `float` beside a `float`, so that test stays in `f32`.
+pub(crate) fn convert_to_angles(sky: &crate::sky::SkyData) -> (f32, f32, [f32; 4]) {
+    let v = normalize3(x_rot(&sky.sun_rotation));
+    let lightnorm = if v[2] >= 0.0 {
+        [v[1], v[2], v[0], 1.0]
+    } else if f64::from(v[2]) > -0.12 {
+        let m = v[1] * v[1] + v[2] * v[2];
+        let m = 1.0 / m.sqrt();
+        [v[1] * m, 0.0, v[0] * m, 1.0]
+    } else {
+        [-v[1], -v[2], -v[0], 1.0]
+    };
+    let mut sun_angle = dotnet_asin(v[2]);
+    let mut east_angle = -(v[1].atan2(v[0]));
+    if east_angle.abs() < 1e-6 {
+        east_angle = 0.0;
+    } else if east_angle < 0.0 {
+        east_angle += TWO_PI;
+    }
+    if sun_angle.abs() < 1e-6 {
+        sun_angle = 0.0;
+    } else if sun_angle < 0.0 {
+        sun_angle += TWO_PI;
+    }
+    (sun_angle, east_angle, lightnorm)
+}
+
+/// `Utils.ApproxEqual(a, b, tolerance)`, the three-argument form
+/// `AzAlToRot` 133 and 139 call. The pin's overload takes a fourth
+/// `reltolerance` argument defaulting to `1E-45`; measured against
+/// `OpenMetaverse.Types` 1.2.9 the three-argument form is `|a - b| <=
+/// tolerance`, and a `NaN` or an infinite difference compares false.
+pub(crate) fn approx_equal(a: f32, b: f32, tolerance: f32) -> bool {
+    (a - b).abs() <= tolerance
+}
+
+/// `MathF.Asin`. Measured against `OpenMetaverse.Types` 1.2.9 over 4139
+/// inputs: inside `[-1, 1]` Rust's and .NET's agree on every one, and outside
+/// it .NET answers a positive `NaN` for a finite argument and for either
+/// infinity while libm answers a negative one. A `NaN` argument comes back
+/// unchanged on both.
+pub(crate) fn dotnet_asin(value: f32) -> f32 {
+    let result = value.asin();
+    if result.is_nan() && !value.is_nan() {
+        return NET_ASIN_NAN;
+    }
+    result
+}
+
+/// OpenMetaverse `Vector3.Normalize`, as `Xrot` 168 and `convertToAngles` 177
+/// call it: divide each component by the length when the squared length is
+/// above `1e-6`, and zero the vector when it is not. Measured against
+/// `OpenMetaverse.Types` 1.2.9: a squared length of `1e-6` exactly is left
+/// alone, one float above it is divided, `NaN` is zeroed, and an infinity
+/// divides into `NaN` and zeros.
+pub(crate) fn normalize3(value: [f32; 3]) -> [f32; 3] {
+    let squared = value[0] * value[0] + value[1] * value[1] + value[2] * value[2];
+    if squared > NORMALISE_MIN_SQ {
+        let length = squared.sqrt();
+        [value[0] / length, value[1] / length, value[2] / length]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+/// OpenMetaverse `Quaternion.Normalize`, as `AzAlToRot` 153 and `Xrot` 168
+/// call it: the same squared-length test, dividing into `X, Y, Z, W`, and the
+/// identity `(0, 0, 0, 1)` when the length is not above it.
+pub(crate) fn normalize_quat(value: &mut [f32; 4]) {
+    let squared =
+        value[0] * value[0] + value[1] * value[1] + value[2] * value[2] + value[3] * value[3];
+    if squared > NORMALISE_MIN_SQ {
+        let length = squared.sqrt();
+        value[0] /= length;
+        value[1] /= length;
+        value[2] /= length;
+        value[3] /= length;
+    } else {
+        *value = [0.0, 0.0, 0.0, 1.0];
+    }
+}
+
 /// `List<TrackEntry>.Sort` with `x.time.CompareTo(y.time)`. The C# sort is
 /// unstable, so equal times can come out in any order there; the stable sort
 /// keeps document order for ties (docs/found/Q222.md).
@@ -1342,8 +1510,9 @@ fn default_uuid(text: &str) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::{
-        HashMap, TrackEntry, ViewerEnvironment, as_string, compare_times, parse_uuid,
-        parse_uuid_ignoring_tail,
+        HashMap, TrackEntry, ViewerEnvironment, approx_equal, as_string, compare_times,
+        convert_to_angles, dotnet_asin, normalize_quat, normalize3, parse_uuid,
+        parse_uuid_ignoring_tail, x_rot,
     };
     use uuid::Uuid;
 
@@ -1866,5 +2035,113 @@ mod tests {
         assert_eq!(compare_times(1.0, f32::NAN), std::cmp::Ordering::Greater);
         assert_eq!(compare_times(f32::NAN, f32::NAN), std::cmp::Ordering::Equal);
         assert_eq!(compare_times(0.0, -0.0), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn approx_equal_is_the_absolute_form() {
+        assert!(approx_equal(1.0, 1.0, 1e-3));
+        assert!(approx_equal(0.0, 1e-4, 1e-3));
+        // The boundary itself. `(0.0 - 1e-3f32).abs()` is `1e-3f32` exactly, so
+        // `<=` answers true where `<` answers false, and `Utils.ApproxEqual` is
+        // the inclusive form — measured against the 1.2.9 assembly. Without
+        // this line nothing in the test tells the two operators apart.
+        assert!(approx_equal(0.0, 1e-3, 1e-3));
+        // 1 + 0.001f rounds above the tolerance, which is what the pin does too.
+        assert!(!approx_equal(1.0, 1.0 + 0.001, 1e-3));
+        assert!(approx_equal(3.0, 3.0 + 0.001, 1e-3));
+        assert!(!approx_equal(f32::NAN, 0.0, 1e-3));
+        assert!(!approx_equal(f32::INFINITY, f32::INFINITY, 1e-3));
+    }
+
+    #[test]
+    fn asin_answers_a_positive_nan_outside_its_domain() {
+        // The literal, not `NET_ASIN_NAN`. Comparing the shim against the
+        // constant it returns cannot fail when the constant's sign changes, and
+        // the sign is the whole observation: outside the domain .NET answers
+        // `0x7fc00000` where libm answers `0xffc00000`. Measured against the
+        // pinned OpenMetaverse's `MathF`; `docs/found/Q569a.md` records it.
+        const DOTNET_NAN: u32 = 0x7fc0_0000;
+        assert_eq!(dotnet_asin(2.0).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(-2.0).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(f32::INFINITY).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(f32::NEG_INFINITY).to_bits(), DOTNET_NAN);
+        assert_eq!(dotnet_asin(0.5), 0.5f32.asin());
+        // A NaN argument is not replaced: .NET hands back the bits it was given,
+        // and so does libm, so the guard must leave it alone.
+        assert_eq!(
+            dotnet_asin(f32::from_bits(0xffc0_0000)).to_bits(),
+            0xffc0_0000
+        );
+    }
+
+    #[test]
+    fn normalise_keeps_the_squared_length_test_strict() {
+        // The pair that makes this test strict rather than `>=`. `(1e-3, 0, 0)`
+        // squares to `1.0000001e-6`, one float above `1e-6f`, so it divides;
+        // `(0.0008, 0.0006, 0)` squares to `1e-6f` **exactly**, so it is zeroed.
+        // A vector merely below the boundary, such as `(9.999999e-4, 0, 0)`,
+        // answers the same under both rules and proves nothing. Measured against
+        // the pinned OpenMetaverse; `docs/found/Q569a.md` records it.
+        assert_eq!(normalize3([1e-3, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+        assert_eq!(normalize3([0.0008, 0.0006, 0.0]), [0.0, 0.0, 0.0]);
+        assert_eq!(normalize3([9.999999e-4, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        assert_eq!(normalize3([0.0; 3]), [0.0, 0.0, 0.0]);
+        assert_eq!(normalize3([f32::NAN, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        // The same boundary on the quaternion side: `[0.0008, 0.0006, 0, 0]`
+        // squares to `1e-6f` exactly, so the strict test takes the identity and
+        // a `>=` would divide it to `(0.8, 0.6, 0, 0)`.
+        let mut at_boundary = [0.0008, 0.0006, 0.0, 0.0];
+        normalize_quat(&mut at_boundary);
+        assert_eq!(at_boundary, [0.0, 0.0, 0.0, 1.0]);
+        let mut zero = [0.0, 0.0, 0.0, 0.0];
+        normalize_quat(&mut zero);
+        assert_eq!(zero, [0.0, 0.0, 0.0, 1.0]);
+        let mut two = [2.0, 0.0, 0.0, 0.0];
+        normalize_quat(&mut two);
+        assert_eq!(two, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_middle_lightnorm_arm_compares_in_a_double() {
+        // `ViewerEnvironment.cs` 180 is `else if (v.Z > -0.12)` where `v.Z` is
+        // a `float` and `-0.12` a C# `double` literal, so the pin widens the
+        // float before comparing. This rotation is the input that tells the
+        // two widths apart: `Xrot` normalises `(0, 0.060217574, 0, 1)` to
+        // `(0, 0.060108695, 0, 0.9981919)`, the direction it gives is
+        // `(0.9927739, 0, -0.12)`, and `normalize3` then divides by a length
+        // of exactly one, so `v[2]` is `-0.12f32` — `0xbdf5c28f`, which as a
+        // `double` is `-0.119999997317790985107421875`, above the `double`
+        // `-0.12`. The pin takes the middle arm; an `f32` comparison takes the
+        // third at 186-187 and answers `(-v.Y, -v.Z, -v.X, 1)`, which is
+        // `(0, 0.12, -0.9927739, 1)` — a different value in three of the four
+        // components, so this case cannot pass on the wrong arm. Measured
+        // against the assembly: `float z = -0.12f; z > -0.12` is `true` and
+        // `z > (float)(-0.12)` is `false`. The literals are the pin's own,
+        // which `sky_lightnorm_boundary` in `fixtures/skywater/frames.json`
+        // records through `ToWLOSD`; a float one step either side of the
+        // boundary answers the same arm under both rules and would prove
+        // nothing.
+        let sky = crate::sky::SkyData {
+            sun_rotation: [0.0, 0.060217574, 0.0, 1.0],
+            ..Default::default()
+        };
+        let v = normalize3(x_rot(&sky.sun_rotation));
+        assert_eq!(
+            v[2].to_bits(),
+            0xbdf5_c28f,
+            "the input is not at the boundary"
+        );
+        assert_eq!(f64::from(v[2]), -0.119_999_997_317_790_99);
+        assert!(f64::from(v[2]) > -0.12, "the pin's widened comparison");
+        assert!(
+            v[2] <= -0.12f32,
+            "an f32 comparison would take the third arm"
+        );
+
+        let (_sun_angle, east_angle, lightnorm) = convert_to_angles(&sky);
+        // `0x41045eaf` is the pin's `8.273116111755371`, the widening of the
+        // `f32` `1 / sqrt(v.Y² + v.Z²) · v.X` the middle arm rescales to.
+        assert_eq!(lightnorm, [0.0, 0.0, f32::from_bits(0x4104_5eaf), 1.0]);
+        assert_eq!(east_angle, 0.0);
     }
 }
