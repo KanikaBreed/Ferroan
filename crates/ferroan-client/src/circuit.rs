@@ -99,11 +99,11 @@ use ferroan_protocol::msgs::{
     EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -417,6 +417,12 @@ pub enum SceneCall {
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
     ObjectDescription(Vec<(u32, String)>),
+    /// `ObjectSaleInfo`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. The frame decides per
+    /// block; the circuit reads no AgentData, because the pin's handler reads
+    /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
+    /// before the handler.
+    ObjectSaleInfo(Vec<(u32, u8, i32)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -2370,6 +2376,19 @@ impl State {
                     .map(|block| (block.local_id, field_str(&block.description)))
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
+            }
+        } else if packet.id == ObjectSaleInfo::ID {
+            // HandleObjectSaleInfo (LLClientView.cs 11443–11457) invokes the
+            // module once per block with the client's own agent and session,
+            // never the packet's; NeedValidateIDs already dropped a mismatched
+            // packet before the handler ran.
+            if let Ok(request) = packet.decode::<ObjectSaleInfo>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
             }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
@@ -5308,6 +5327,7 @@ mod tests {
                 | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
+                | SceneCall::ObjectSaleInfo(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
