@@ -2052,6 +2052,1089 @@
           "op": "over-limit"
         }
       ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "alpha"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131022,
+          "bytes_used": 50,
+          "keys": [
+            "alpha",
+            "shared"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131065,
+          "bytes_used": 7,
+          "keys": [
+            "beta"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131054,
+          "bytes_used": 18,
+          "keys": [
+            "beta",
+            "shared"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131012,
+          "bytes_used": 60,
+          "keys": [
+            "beta",
+            "gamma",
+            "shared"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131012,
+            "bytes_used": 60,
+            "count": 3,
+            "keys": [
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "count": 4,
+            "keys": [
+              "alpha",
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "alpha",
+              "shared"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "root_column_length": 207,
+          "root_column_sha256": "86ace1892ed1b6b443a9b438c2854eccb1b4406815e137aaab03b078e2ab5786",
+          "root_reload": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "count": 4,
+            "keys": [
+              "alpha",
+              "beta",
+              "gamma",
+              "shared"
+            ]
+          },
+          "source_order": [
+            "beta",
+            "gamma",
+            "shared"
+          ]
+        },
+        {
+          "bytes_free": 131063,
+          "bytes_used": 9,
+          "keys": [
+            "delta"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "op": "read",
+          "value": "two"
+        },
+        {
+          "op": "read",
+          "value": "three"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "root"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022},\u0022beta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022two\u0022},\u0022gamma\u0022:{\u0022Password\u0022:\u0022secret\u0022,\u0022Value\u0022:\u0022three\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022}},\u0022BytesFree\u0022:130973,\u0022BytesUsed\u0022:99}",
+          "reload": {
+            "bytes_free": 130973,
+            "bytes_used": 99,
+            "entries": [
+              {
+                "key": "alpha",
+                "password": "",
+                "value": "one"
+              },
+              {
+                "key": "beta",
+                "password": "",
+                "value": "two"
+              },
+              {
+                "key": "gamma",
+                "password": "secret",
+                "value": "three"
+              },
+              {
+                "key": "shared",
+                "password": "pw",
+                "value": "root"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-basic",
+      "steps": [
+        {
+          "op": "write",
+          "key": "alpha",
+          "value": "one",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "shared",
+          "value": "root",
+          "pass": "pw"
+        },
+        {
+          "op": "write-child",
+          "key": "beta",
+          "value": "two",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "shared",
+          "value": "child",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "gamma",
+          "value": "three",
+          "pass": "secret"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "write-child",
+          "key": "delta",
+          "value": "four",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "beta",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "gamma",
+          "pass": "secret"
+        },
+        {
+          "op": "read",
+          "key": "gamma",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "pw"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "fill",
+          "rets": "0"
+        },
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "keys": [
+            "z0"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "keys": [
+            "z0",
+            "z1"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131063,
+          "bytes_used": 9,
+          "keys": [
+            "z0",
+            "z1",
+            "z2"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131056,
+          "bytes_used": 16,
+          "keys": [
+            "b0",
+            "z0",
+            "z1",
+            "z2"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131056,
+            "bytes_used": 16,
+            "count": 4,
+            "keys": [
+              "b0",
+              "z0",
+              "z1",
+              "z2"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 0,
+            "bytes_used": 131074,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z0"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 1,
+            "bytes_used": 131071,
+            "count": 1,
+            "keys": [
+              "b0"
+            ]
+          },
+          "root_column": null,
+          "root_column_length": 131177,
+          "root_column_sha256": "d64a3a0aba07f392160e38ee947f12127ca94dafd6d5b4453b6c22eec266c21c",
+          "root_reload": {
+            "bytes_free": 0,
+            "bytes_used": 131074,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z0"
+            ]
+          },
+          "source_order": [
+            "b0",
+            "z0",
+            "z1",
+            "z2"
+          ]
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "keys": [
+            "b0",
+            "z0"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131074,
+          "keys": [
+            "b0",
+            "z0"
+          ],
+          "op": "write",
+          "ret": 1
+        },
+        {
+          "length": 131069,
+          "op": "read-length"
+        },
+        {
+          "length": 1,
+          "op": "read-length"
+        }
+      ],
+      "name": "merge-near-cap",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "b",
+          "count": 1,
+          "bytes": 131069,
+          "char": "x"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write-child",
+          "key": "z0",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "z1",
+          "value": "w",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "z2",
+          "value": "u",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "b0",
+          "value": "other",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write",
+          "key": "new",
+          "value": "value",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "b0",
+          "value": "s",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "b0",
+          "pass": ""
+        },
+        {
+          "op": "read-length",
+          "key": "z0",
+          "pass": ""
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 1,
+          "bytes_used": 131071,
+          "op": "fill",
+          "rets": "0"
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "keys": [
+            "b0",
+            "z"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "keys": [
+            "c0"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "keys": [
+            "c0",
+            "c1"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131066,
+            "bytes_used": 6,
+            "count": 2,
+            "keys": [
+              "c0",
+              "c1"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "root_column": null,
+          "root_column_length": 131176,
+          "root_column_sha256": "d480b16da8bc7277d9708998ae73dff2145ab80da7abaf395477650aa39f54e4",
+          "root_reload": {
+            "bytes_free": 0,
+            "bytes_used": 131073,
+            "count": 2,
+            "keys": [
+              "b0",
+              "z"
+            ]
+          },
+          "source_order": [
+            "c0",
+            "c1"
+          ]
+        },
+        {
+          "bytes_free": 0,
+          "bytes_used": 131073,
+          "op": "over-limit",
+          "over": true
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "op": "read",
+          "value": "v"
+        }
+      ],
+      "name": "merge-over-limit",
+      "steps": [
+        {
+          "op": "fill",
+          "pass": "",
+          "prefix": "b",
+          "count": 1,
+          "bytes": 131069,
+          "char": "x"
+        },
+        {
+          "op": "write",
+          "key": "z",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "write-child",
+          "key": "c0",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write-child",
+          "key": "c1",
+          "value": "w",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "c0",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "z",
+          "pass": ""
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131030,
+          "bytes_used": 42,
+          "keys": [
+            "shared"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131049,
+          "bytes_used": 23,
+          "count": 3,
+          "keys": [
+            "",
+            "shared",
+            "zeta"
+          ],
+          "op": "load-child"
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131049,
+            "bytes_used": 23,
+            "count": 3,
+            "keys": [
+              "",
+              "shared",
+              "zeta"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "shared",
+              "zeta"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131030,
+            "bytes_used": 42,
+            "count": 1,
+            "keys": [
+              "shared"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "root_column_length": 124,
+          "root_column_sha256": "aadb2d46cc8e2b444fe44c8cce85487500da8ea23bb950bfebd19ad783ec0871",
+          "root_reload": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "count": 2,
+            "keys": [
+              "shared",
+              "zeta"
+            ]
+          },
+          "source_order": [
+            "",
+            "shared",
+            "zeta"
+          ]
+        },
+        {
+          "op": "read",
+          "value": "nine"
+        },
+        {
+          "op": "read",
+          "value": "nine"
+        },
+        {
+          "op": "read",
+          "value": "root"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022shared\u0022:{\u0022Password\u0022:\u0022pw\u0022,\u0022Value\u0022:\u0022root\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131022,\u0022BytesUsed\u0022:50}",
+          "reload": {
+            "bytes_free": 131022,
+            "bytes_used": 50,
+            "entries": [
+              {
+                "key": "shared",
+                "password": "pw",
+                "value": "root"
+              },
+              {
+                "key": "zeta",
+                "password": "",
+                "value": "nine"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-seeded-column",
+      "steps": [
+        {
+          "op": "write",
+          "key": "shared",
+          "value": "root",
+          "pass": "pw"
+        },
+        {
+          "op": "load-child",
+          "text": "{\u0022Data\u0022:{\u0022\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022blank\u0022},\u0022shared\u0022:{\u0022Password\u0022:\u0022child-pw\u0022,\u0022Value\u0022:\u0022from-column\u0022},\u0022zeta\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022nine\u0022}},\u0022BytesFree\u0022:131049,\u0022BytesUsed\u0022:23}"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "read",
+          "key": "zeta",
+          "pass": ""
+        },
+        {
+          "op": "read",
+          "key": "zeta",
+          "pass": "anything"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "pw"
+        },
+        {
+          "op": "read",
+          "key": "shared",
+          "pass": "child-pw"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131000,
+          "bytes_used": 72,
+          "count": 2,
+          "keys": [
+            "a",
+            "b"
+          ],
+          "op": "load"
+        },
+        {
+          "bytes_free": 131068,
+          "bytes_used": 4,
+          "keys": [
+            "c"
+          ],
+          "op": "write-child",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131068,
+            "bytes_used": 4,
+            "count": 1,
+            "keys": [
+              "c"
+            ]
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "count": 3,
+            "keys": [
+              "a",
+              "b",
+              "c"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131000,
+            "bytes_used": 72,
+            "count": 2,
+            "keys": [
+              "a",
+              "b"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "root_column_length": 144,
+          "root_column_sha256": "13afe94e5b463fbaee2cd2df9b63fa0de50f3ee3c9f21e3bd826274b8f45896d",
+          "root_reload": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "count": 3,
+            "keys": [
+              "a",
+              "b",
+              "c"
+            ]
+          },
+          "source_order": [
+            "c"
+          ]
+        },
+        {
+          "bytes_free": 130996,
+          "bytes_used": 76,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "op": "read",
+          "value": "22"
+        },
+        {
+          "op": "read",
+          "value": ""
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022},\u0022c\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022333\u0022}},\u0022BytesFree\u0022:130996,\u0022BytesUsed\u0022:76}",
+          "reload": {
+            "bytes_free": 130996,
+            "bytes_used": 76,
+            "entries": [
+              {
+                "key": "a",
+                "password": "",
+                "value": "1"
+              },
+              {
+                "key": "b",
+                "password": "p",
+                "value": "22"
+              },
+              {
+                "key": "c",
+                "password": "",
+                "value": "333"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-loaded-root",
+      "steps": [
+        {
+          "op": "load",
+          "text": "{\u0022Data\u0022:{\u0022a\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022b\u0022:{\u0022Password\u0022:\u0022p\u0022,\u0022Value\u0022:\u002222\u0022}},\u0022BytesFree\u0022:131000,\u0022BytesUsed\u0022:72}"
+        },
+        {
+          "op": "write-child",
+          "key": "c",
+          "value": "333",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "read",
+          "key": "b",
+          "pass": "p"
+        },
+        {
+          "op": "read",
+          "key": "b",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "alpha"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "root_column_length": 81,
+          "root_column_sha256": "c6d11e06a50093e62d7053007e76784470b708de61a88c29faf03c13f2723f53",
+          "root_reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "source_order": []
+        },
+        {
+          "child": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_before": {
+            "bytes_free": 131072,
+            "bytes_used": 0,
+            "count": 0,
+            "keys": []
+          },
+          "child_column": null,
+          "child_column_length": -1,
+          "child_column_sha256": null,
+          "child_reload": null,
+          "op": "merge",
+          "root": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_before": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "root_column": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "root_column_length": 81,
+          "root_column_sha256": "c6d11e06a50093e62d7053007e76784470b708de61a88c29faf03c13f2723f53",
+          "root_reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "count": 1,
+            "keys": [
+              "alpha"
+            ]
+          },
+          "source_order": []
+        },
+        {
+          "op": "read",
+          "value": "one"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022alpha\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022one\u0022}},\u0022BytesFree\u0022:131064,\u0022BytesUsed\u0022:8}",
+          "reload": {
+            "bytes_free": 131064,
+            "bytes_used": 8,
+            "entries": [
+              {
+                "key": "alpha",
+                "password": "",
+                "value": "one"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "merge-empty-child",
+      "steps": [
+        {
+          "op": "write",
+          "key": "alpha",
+          "value": "one",
+          "pass": ""
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "merge"
+        },
+        {
+          "op": "read",
+          "key": "alpha",
+          "pass": ""
+        },
+        {
+          "op": "json"
+        }
+      ]
     }
   ],
   "culture": "",

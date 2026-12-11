@@ -52,10 +52,20 @@
 // `Clear` 42–50, `DeleteLinksetDataKey` 170–194, `FindLinksetDataKeys`
 // 205–221, `GetLinksetDataSubList` 229–243, `LinksetDataCountMatches`
 // 250–267 and `LinksetDataMultiDelete` 270–280 belong to P5.49 (Q601);
-// `MergeLinksetData` 321–355 and the stored column belong to P5.50 (Q667);
+// `MergeLinksetData` 321–355 is ported here by P5.50 (Q667), as are the two
+// column lines that read and write it: `Source/OpenSim.Data.SQLite/
+// SQLiteSimulationData.cs` 2391–2394, which writes the `prims.linksetdata`
+// cell from `SerializeLinksetData`, and 1952–1958, which loads it back
+// through `DeserializeLinksetData`. The object XML element the row also names
+// needs no line of its own: `SceneObjectSerializer.cs` 1828–1830 writes it
+// from `SceneObjectPart.SerializeLinksetData` 6199–6207 under an
+// `IsNullOrWhiteSpace` guard, and `xml.rs` already writes the same document
+// under the same guard, so the element and the column carry one text.
 // `SerializeLinksetData` 60–67 and `DeserializeLinksetData` 69–115 are the
-// existing parser's, in `payloads.rs` and `xml.rs`, and the old-format
-// fallback at 84–105 is not ported here.
+// existing parser's, in `payloads.rs` and `xml.rs`; the old-format fallback at
+// 84–105 was unreachable from a store this crate built, and
+// [`LinksetStore::from_column`] is what makes it reachable, because a column
+// is a cell another server wrote.
 //
 // The LLS functions are
 // `Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs` 21306–21553,
@@ -86,12 +96,14 @@
 //! empty accepts *any* supplied pass, including one that is not empty, while
 //! the comment above that line in the pin describes the opposite.
 //!
-//! Nothing in this crate holds a store yet. The rows that wire it are the
-//! LLS functions, which call [`LinksetStore::add_or_update_key`] and
+//! Nothing in this crate holds a store on a part yet. The rows that wire it
+//! are the LLS functions, which call [`LinksetStore::add_or_update_key`] and
 //! [`LinksetStore::read_key`] and post `linkset_data` on a 0 (P4.G4.1, Q440,
-//! and P4.G4.2, Q441), and the stored column, which persists
-//! [`LinksetStore::to_payload`] and loads a blob back (P5.50, Q667). This row
-//! is the store and its recording.
+//! and P4.G4.2, Q441); this row is the store's merge and the two column
+//! figures, [`LinksetStore::merge`], [`LinksetStore::to_column`] and
+//! [`LinksetStore::from_column`]. A merge posts no `linkset_data` event: the
+//! pin's `MergeLinksetData` 321–355 posts nothing, and the only post in the
+//! file is the LLS layer's, on a write that answers 0.
 //!
 //! The keys are held in a [`BTreeMap`], so they are ordered ordinally. The
 //! pin's `SortedList<string, LinksetDataEntry>` orders them with
@@ -115,6 +127,32 @@ pub const LINKSETDATA_MAX: i32 = 131_072;
 /// (`LinksetDataEntry.GetCost` 456, "For parity, the password adds 32 bytes
 /// regardless of the length. See LL caveats").
 const PASSWORD_FLOOR: i32 = 32;
+
+/// The most bytes a `prims.linksetdata` cell can carry and still load into a
+/// store, under `region.linkset-column-bytes`.
+///
+/// The pin bounds nothing — `DeserializeLinksetData` 69–115 parses whatever the
+/// cell holds — so this is a Ferroan bound on a cell another server wrote, and
+/// it is sized above the largest document the pinned writer can produce. The
+/// writer's only ceiling is the account: `LinksetDataOverLimit` is tested before
+/// every write (131), so a store it maintains carries at most [`LINKSETDATA_MAX`]
+/// 131072 accounted bytes plus the cost of the write that crossed the cap, and
+/// `GetCost` 440–461 charges that cost in UTF-8 bytes whose length nothing
+/// bounds. The account bounds the entry count with it, because every entry needs
+/// a non-blank key and a non-blank key costs at least one accounted byte. The
+/// serializer writes with default options (65), which turns a one-byte character
+/// into `\u00XX`, so an accounted byte becomes at most six serialised bytes, and
+/// the syntax around an entry is 29 bytes plus one separator: 30 as the writer
+/// spells it with two empty members, 34 with two null members as a deserialized
+/// document can carry, both measured on the recorded 207-byte `merge-basic`
+/// column, which this arithmetic reproduces byte for byte. A cell is therefore
+/// at most forty times the account plus its overshoot — the frame around the
+/// entries, `{"Data":{…},"BytesFree":…,"BytesUsed":…}`, is under sixty bytes and
+/// sits inside that slack — and eight MiB is exactly sixty-four times 131072:
+/// forty of those sixty-four carry the whole account at the worst ratio, and the
+/// other twenty-four, exactly 3 MiB, absorb an overshoot of up to about 78,000
+/// accounted bytes.
+const COLUMN_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// The pin's `AddOrUpdateLinksetDataKey` return codes (120–126). The doc
 /// comment above that method says −1 for protected data and −1 for a blank
@@ -225,6 +263,69 @@ impl LinksetStore {
         code::OK
     }
 
+    /// `MergeLinksetData` (321–355): take the incoming store's entries into
+    /// this one, this store's own key winning, and then clear the incoming
+    /// store whole.
+    ///
+    /// Four things the pin does here are load-bearing and easy to lose. The
+    /// copy `break`s at the cap rather than continuing (340–341), so a source
+    /// holding keys past the first that does not fit loses all of them. The
+    /// blank-key and already-present tests run *before* the cap test
+    /// (332–337), so a source of nothing but those two keys never stops the
+    /// copy and never reaches the test at all. The clear (349–353) empties the
+    /// incoming store whether or not the copy visited it, and resets its
+    /// account to the fresh figures instead of recomputing what it held —
+    /// section 5 item 17 of the plan, decided by the maintainer on 10 December
+    /// 2026: match the pin and record the loss. And the entry is cloned (343),
+    /// so the two stores share nothing afterwards.
+    ///
+    /// The pin's null guard at 324–325 has no counterpart here. A Rust
+    /// `&mut LinksetStore` is never null, and the figure that decides whether
+    /// there is a store to merge at all is the caller's:
+    /// `payloads::merge_linkset_data` ports `SceneObjectGroup.LinkPartsToGroup`
+    /// 4335–4350, which tests `is not null` and `Count() > 0` before it calls
+    /// this and clones when the root has no store.
+    ///
+    /// The pin walks the incoming `SortedList` in its cultural key order and
+    /// this store walks a [`BTreeMap`] ordinally (the module comment). Where
+    /// the two orders differ *and* the cap bites inside the source, the two
+    /// sides copy different keys. [`docs/found/Q667.md`](../../../docs/found/Q667.md)
+    /// records the measurement, and every recorded merge case builds a source
+    /// whose two orders coincide, which the `source_order` field of the
+    /// recording proves rather than assumes.
+    pub fn merge(&mut self, other: &mut LinksetStore) {
+        // 329: the incoming store's entries. Taking them is also the 350
+        // `Data.Clear()`, so the keys the copy never visited go with them.
+        let incoming = std::mem::take(&mut other.entries);
+        for (key, entry) in incoming {
+            // 331–333: "Shouldn't happen but we wont add invalid kvps".
+            if is_blank(&key) {
+                continue;
+            }
+            // 335–337: "If its already present skip it" — this key wins.
+            if self.entries.contains_key(&key) {
+                continue;
+            }
+            // 339–341: "Do we have space for another entry?" A break, not a
+            // continue, and tested after the two skips above.
+            if self.over_limit() {
+                break;
+            }
+            // 343–346. The pin clones the entry, inserts it and then charges
+            // `val.GetCost(kvp.Key)`; `GetCost` reads only the key and the
+            // entry, so charging the same figures before the move is the same
+            // account, and the move carries the clone's guarantee.
+            let cost = LinksetStoreEntry::cost(&key, &entry.value, &entry.password);
+            self.entries.insert(key, entry);
+            self.accounting_delta(cost);
+        }
+        // 349–353: the incoming store's account is reset to a fresh store's
+        // figures, not recomputed from what it held. `entries` is already the
+        // empty map `Data.Clear()` leaves behind.
+        other.bytes_used = 0;
+        other.bytes_free = LINKSETDATA_MAX;
+    }
+
     /// `ReadLinksetData` (364–377) with `CheckPasswordAndGetValue` (424–427).
     /// An empty store, an absent key and a password that does not match all
     /// answer the empty string, as the pin's `string.Empty` does.
@@ -285,6 +386,100 @@ impl LinksetStore {
             bytes_used: self.bytes_used,
             bytes_free: self.bytes_free,
         }
+    }
+
+    /// `SQLiteSimulationData.cs` 2391–2394: the text the `prims.linksetdata`
+    /// cell carries for this store, or [`None`] where the pin writes NULL.
+    ///
+    /// The pin writes NULL when the part's store is null, and
+    /// `SerializeLinksetData` 60–67 answers null for an empty store, so an
+    /// empty store writes NULL as well. The document is the one
+    /// [`LinksetStore::to_payload`] feeds the object XML writer, which Q600
+    /// compared byte for byte against the pin's serializer, so the column and
+    /// the `LinksetData` element carry one text and neither side re-derives
+    /// it.
+    pub fn to_column(&self) -> Option<String> {
+        crate::xml::linkset_json(&self.to_payload())
+    }
+
+    /// `SQLiteSimulationData.cs` 1952–1958: the store a column's text loads
+    /// into, or [`None`] where the cell is NULL, whitespace, or a document the
+    /// pin's own `DeserializeLinksetData` 69–115 would have answered null for.
+    ///
+    /// A column is a cell another server wrote, so this is outside input and
+    /// the cell's length is measured before it is parsed: the parse below
+    /// allocates a map entry per document member, and every member costs at
+    /// least a byte of key and 30 bytes of syntax, so a byte bound bounds the
+    /// entry count with it. A cell past [`COLUMN_MAX_BYTES`] reports through
+    /// `region.linkset-column-bytes` and answers [`None`], which the caller
+    /// reads as the pin answers a NULL cell. The pin bounds nothing, and the
+    /// reader this cell already goes through in
+    /// `crates/ferroan-scene/src/objects.rs` (`optional_text`) puts no cap on
+    /// it either, so this bound is Ferroan's own and is recorded in
+    /// [the limits](../../../docs/LIMITS.md).
+    ///
+    /// Three figures of the pin are kept as it reads them. `BytesUsed` and
+    /// `BytesFree` come out of the document verbatim, so a store that ran past
+    /// [`LINKSETDATA_MAX`] loads with the account it saved rather than a
+    /// recomputed one. A blank key in such a document is kept, because the
+    /// pin's deserialiser keeps it and `GetCost` 444 charges it nothing. And
+    /// the old-format fallback — a document with no `BytesUsed`, which
+    /// `payloads`' `linkset_fallback` answers by charging every entry and
+    /// leaving `BytesFree` unclamped exactly as 104 does — is reachable here,
+    /// though no store this crate builds can produce one.
+    ///
+    /// One figure is *not* the pin's, and [D195](../../../docs/DECISIONS.md)
+    /// records it. A document that carries `BytesUsed` but no `BytesFree` reads
+    /// here as the whole account free, because `payloads`' `linkset_record`
+    /// 803–806 answers `LINKSET_MAX` for a missing one; the pin's `BytesFree`
+    /// is an `int` auto-property that is not `[JsonRequired]`, so its
+    /// deserialiser leaves it at 0 and `LinksetDataOverLimit` answers the
+    /// opposite. That reader is on main before this row and serves the object
+    /// XML element and the archive member paths too, so the divergence is
+    /// recorded rather than changed here. No server's serializer writes such a
+    /// document.
+    ///
+    /// A null `Value` or `Password` loads as the empty string. The pin's two
+    /// properties are nullable and keep the null, and that changes no figure:
+    /// `GetCost` charges a null value nothing and a null password nothing, and
+    /// `CheckPassword` 421 answers true for a null stored password whatever
+    /// pass is supplied. Only re-saving such a document would differ, writing
+    /// `""` where the pin wrote `null`, and neither the pin's own writer nor
+    /// the LLS layer produces a null.
+    pub fn from_column(text: &str) -> Option<LinksetStore> {
+        // Measured before the text is parsed, and it bounds the entry count
+        // with it: every document member costs at least a byte of key and 30
+        // bytes of syntax.
+        if text.len() > COLUMN_MAX_BYTES {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_LINKSET_COLUMN_BYTES,
+                ferroan_diag::Kind::Hard,
+                COLUMN_MAX_BYTES as u64,
+                text.len() as u64,
+                "linkset",
+            );
+            return None;
+        }
+        let payload = payloads::parse_linkset(text)?;
+        // `Data` null: the pin hands back a store whose `Data` is null and
+        // throws on the first read of it, which no column this crate wrote
+        // holds. `parse_linkset` answers that document as `entries: None`.
+        let entries = payload.entries?;
+        let mut store = LinksetStore {
+            entries: BTreeMap::new(),
+            bytes_used: payload.bytes_used,
+            bytes_free: payload.bytes_free,
+        };
+        for entry in entries {
+            store.entries.insert(
+                entry.key,
+                LinksetStoreEntry {
+                    value: entry.value.unwrap_or_default(),
+                    password: entry.password.unwrap_or_default(),
+                },
+            );
+        }
+        Some(store)
     }
 
     /// `LinksetDataAccountingDelta` (385–391): add the delta, recompute

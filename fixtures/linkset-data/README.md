@@ -19,15 +19,16 @@ documents and the escapes, and checks the fixture's own `revision` against
 The header carries the pin, the culture the run was in — the invariant
 culture, whose empty name is what the oracle pins rather than inherits, so
 the key orders and the name are the same on any host — whether that runtime
-had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the fifteen
-cases is a `name`, the `steps` that were run and the `log` the pin answered for
-them, so the steps are the input both sides replay and the log is the evidence.
+had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the
+twenty-one cases is a `name`, the `steps` that were run and the `log` the pin
+answered for them, so the steps are the input both sides replay and the log is
+the evidence.
 
 `LinksetData.cs` keeps the byte account, so every step that can move it
 records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
-Ferroan's is ordinal, so the two differ on seven of the 44 key-listing
+Ferroan's is ordinal, so the two differ on seven of the 64 key-listing
 steps, and the membership differs only for a key built from U+001C–U+001F,
 which the pin's comparer makes one key and this store keeps four. Every
 `json` step records the document twice, in that cultural order and
@@ -42,3 +43,24 @@ record the lengths, which the key order does not change, and their
 `json-reload` steps record the pin's own `DeserializeLinksetData` verdict on
 each: `bytes_used` 131073 and 131414 with `bytes_free` clamped at 0, and 2
 and 131 entries.
+
+The six Q667 cases run a second store beside the first — the incoming store
+`SceneObjectGroup.LinkPartsToGroup` 4345 hands to `MergeLinksetData` — and each
+`merge` step records both roots: `source_order`, the key order the pin's
+`SortedList` walked; `root_before` and `child_before`, the two accounts the
+merge started from; `root` and `child`, the surviving keys, `bytes_used`,
+`bytes_free` and entry count each root was left holding; `root_column` and
+`child_column`, the `prims.linksetdata` text each would write with its length
+and its SHA-256 beside them; and `root_reload` and `child_reload`, what the
+pin's own `DeserializeLinksetData` makes of each column, which is the state of
+both sides after a restart. A column over 4096 UTF-16 code units is carried by
+its length and its digest rather than its text, so the two near-cap cases hold
+documents of 131177 and 131176 bytes without putting them in the file. None of
+the six sources has a cultural and an ordinal order that differ, which is what
+makes a copy that stopped at the cap comparable at all: the pin walks a
+`SortedList` and Ferroan a `BTreeMap`, and where the two orders differ and the
+cap bites inside the source the two sides copy different keys. Every recorded
+source order is asserted to be this store's own, and at least one recorded copy
+is asserted to have stopped early, so neither fact can quietly stop being
+measured. [docs/found/Q667.md](../../docs/found/Q667.md) records the
+measurement and the rest of the row.

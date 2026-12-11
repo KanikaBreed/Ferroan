@@ -15,7 +15,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, code};
+use crate::linkset_store::{
+    COLUMN_MAX_BYTES, LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, code,
+};
 use crate::payloads::parse_linkset;
 use crate::xml::{linkset_json, push_json_string};
 
@@ -129,29 +131,46 @@ fn escaped(value: &str) -> String {
 
 // ------------------------------------------------------------------ the replay
 
-/// One recorded step, answered from the store. The shape is the oracle's:
-/// every field it logs is logged here, so a step the store answers differently
-/// is a difference in the comparison below.
-fn replay(store: &mut LinksetStore, step: &Value) -> Value {
+/// One recorded step, answered from the two stores the case runs. The shape is
+/// the oracle's: every field it logs is logged here, so a step the store
+/// answers differently is a difference in the comparison below.
+///
+/// `root` is the destination and `incoming` the store `MergeLinksetData` takes
+/// from. A case that never merges leaves `incoming` empty, and the extra store
+/// changes nothing a Q600 step recorded.
+fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) -> Value {
     match text(step, "op") {
         "write" => {
             let ret =
-                store.add_or_update_key(text(step, "key"), text(step, "value"), text(step, "pass"));
-            let mut entry = account(store, json!({ "op": "write", "ret": ret }));
-            entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+                root.add_or_update_key(text(step, "key"), text(step, "value"), text(step, "pass"));
+            let mut entry = account(root, json!({ "op": "write", "ret": ret }));
+            entry["keys"] = json!(root.keys().collect::<Vec<_>>());
             entry
         }
+        "write-child" => {
+            let ret = incoming.add_or_update_key(
+                text(step, "key"),
+                text(step, "value"),
+                text(step, "pass"),
+            );
+            let mut entry = account(incoming, json!({ "op": "write-child", "ret": ret }));
+            entry["keys"] = json!(incoming.keys().collect::<Vec<_>>());
+            entry
+        }
+        "load-child" => loaded(incoming, step, "load-child"),
+        "load" => loaded(root, step, "load"),
+        "merge" => merge(root, incoming),
         "read" => json!({
             "op": "read",
-            "value": store.read_key(text(step, "key"), text(step, "pass")),
+            "value": root.read_key(text(step, "key"), text(step, "pass")),
         }),
         "read-length" => json!({
             "op": "read-length",
-            "length": utf16_units(store.read_key(text(step, "key"), text(step, "pass"))),
+            "length": utf16_units(root.read_key(text(step, "key"), text(step, "pass"))),
         }),
         "over-limit" => account(
-            store,
-            json!({ "op": "over-limit", "over": store.over_limit() }),
+            root,
+            json!({ "op": "over-limit", "over": root.over_limit() }),
         ),
         "cost" => json!({
             "op": "cost",
@@ -176,7 +195,7 @@ fn replay(store: &mut LinksetStore, step: &Value) -> Value {
             // same text here. [`normalise`] rewrites only the first, so the
             // second reaches [`the_recorded_steps_match_the_pin`] and
             // [`ferroan_writes_the_same_document_as_the_pin`] as bytes.
-            let document = linkset_json(&store.to_payload());
+            let document = linkset_json(&root.to_payload());
             let ordinal = document.as_deref().map(str::to_owned);
             let reloaded = ordinal.as_deref().map(reload);
             json!({
@@ -187,22 +206,22 @@ fn replay(store: &mut LinksetStore, step: &Value) -> Value {
             })
         }
         "json-length" => {
-            let blob = linkset_json(&store.to_payload());
+            let blob = linkset_json(&root.to_payload());
             json!({
                 "op": "json-length",
                 "length": blob.as_deref().map_or(-1, utf16_units),
             })
         }
         "json-reload" => {
-            let blob = linkset_json(&store.to_payload());
+            let blob = linkset_json(&root.to_payload());
             json!({
                 "op": "json-reload",
                 "length": blob.as_deref().map_or(-1, utf16_units),
                 "reload": blob.as_deref().map(reload_account),
             })
         }
-        "order" => json!({ "op": "order", "keys": store.keys().collect::<Vec<_>>() }),
-        "fill" => fill(store, step),
+        "order" => json!({ "op": "order", "keys": root.keys().collect::<Vec<_>>() }),
+        "fill" => fill(root, step),
         other => panic!("the recording holds a step this store does not answer: {other}"),
     }
 }
@@ -230,6 +249,129 @@ fn fill(store: &mut LinksetStore, step: &Value) -> Value {
         "bytes_used": store.bytes_used(),
         "bytes_free": store.bytes_free(),
     })
+}
+
+/// The longest column the recording carries whole: `ColumnRecordLimit` in
+/// `tools/linkset-data-oracle/Program.cs`, in UTF-16 code units, which is what
+/// .NET's `string.Length` counts and what [`utf16_units`] counts here. A
+/// store at the cap serialises to about 131 KiB, so its column is carried by
+/// its length and its digest instead, and this side has to leave the text out
+/// of the comparison at the same line or the two logs differ on every
+/// near-cap case.
+const COLUMN_RECORD_LIMIT: i64 = 4096;
+
+/// `MergeLinksetData` and both roots afterwards, in the recording's shape.
+///
+/// Every figure is kept on its own side: the surviving keys, the byte account
+/// and the entry count of each root, the column each would write with its
+/// length in UTF-16 code units and its SHA-256 over the UTF-8 bytes, and what
+/// [`LinksetStore::from_column`] makes of each column — which is the pin's own
+/// `DeserializeLinksetData` verdict on the same bytes, recorded in the
+/// fixture, so this is Ferroan reading the column the pin wrote.
+///
+/// `source_order` is the one key list [`normalise`] does not sort. It is the
+/// order the pin's `SortedList` walked, and a source whose cultural and
+/// ordinal orders differ would copy different keys at a cap, so
+/// [`the_merge_source_order_is_the_pins_and_not_the_ordinals`] holds it to
+/// this store's own order rather than letting the comparison's sort hide it.
+fn merge(root: &mut LinksetStore, incoming: &mut LinksetStore) -> Value {
+    let source_order: Vec<String> = incoming.keys().map(str::to_owned).collect();
+    let root_before = roots(root);
+    let child_before = roots(incoming);
+    root.merge(incoming);
+    let root_column = root.to_column();
+    let child_column = incoming.to_column();
+    json!({
+        "op": "merge",
+        "source_order": source_order,
+        "root_before": root_before,
+        "child_before": child_before,
+        "root": roots(root),
+        "child": roots(incoming),
+        "root_column": recorded(&root_column),
+        "root_column_length": root_column.as_deref().map_or(-1, utf16_units),
+        "root_column_sha256": digest(root_column.as_deref()),
+        "child_column": recorded(&child_column),
+        "child_column_length": child_column.as_deref().map_or(-1, utf16_units),
+        "child_column_sha256": digest(child_column.as_deref()),
+        "root_reload": restored(root_column.as_deref()),
+        "child_reload": restored(child_column.as_deref()),
+    })
+}
+
+/// A column loaded into one of the two stores: `SQLiteSimulationData.cs` 1958
+/// on a cell another server wrote. A document the pin's own deserialiser could
+/// not build a store from is a difference between the recording and the port,
+/// not a state to carry on past.
+fn loaded(store: &mut LinksetStore, step: &Value, op: &str) -> Value {
+    let parsed = LinksetStore::from_column(text(step, "text"))
+        .unwrap_or_else(|| panic!("the recording loaded a column this store cannot: {step}"));
+    *store = parsed;
+    let mut entry = account(store, json!({ "op": op, "count": store.keys().count() }));
+    entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+    entry
+}
+
+/// The oracle's `Record`: a column text, or null when it is too long to carry
+/// whole. The length and the digest are recorded beside it either way, and
+/// [`restored`] reads the whole text whatever this answers, as the oracle's
+/// `root_reload` does.
+fn recorded(blob: &Option<String>) -> Option<String> {
+    blob.as_deref()
+        .filter(|text| utf16_units(text) <= COLUMN_RECORD_LIMIT)
+        .map(str::to_owned)
+}
+
+/// One root's surviving keys, byte account and entry count.
+fn roots(store: &LinksetStore) -> Value {
+    json!({
+        "keys": store.keys().collect::<Vec<_>>(),
+        "bytes_used": store.bytes_used(),
+        "bytes_free": store.bytes_free(),
+        "count": store.keys().count(),
+    })
+}
+
+/// What the pin's later read makes of a column: the store it loads into, with
+/// the account the document carried and its keys. Null for a null column.
+fn restored(blob: Option<&str>) -> Value {
+    let Some(blob) = blob else {
+        return Value::Null;
+    };
+    let Some(store) = LinksetStore::from_column(blob) else {
+        return json!({ "failed": true });
+    };
+    json!({
+        "bytes_used": store.bytes_used(),
+        "bytes_free": store.bytes_free(),
+        "count": store.keys().count(),
+        "keys": store.keys().collect::<Vec<_>>(),
+    })
+}
+
+/// The SHA-256 of a column over its UTF-8 bytes, lowercase hex, as the oracle
+/// writes it. Both sides hash one byte sequence: .NET's string is UTF-16 and
+/// Rust's is UTF-8, and encoding either gives the same bytes.
+fn digest(blob: Option<&str>) -> Value {
+    match blob {
+        None => Value::Null,
+        Some(text) => {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(text.as_bytes());
+            json!(hex_lower(&hasher.finalize()))
+        }
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; b"0123456789abcdef".len()] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn account(store: &LinksetStore, mut entry: Value) -> Value {
@@ -339,12 +481,13 @@ fn the_recorded_steps_match_the_pin() {
     for case in cases(&fixture) {
         let name = text(case, "name");
         let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
         let mut log = Vec::new();
         for step in case["steps"]
             .as_array()
             .unwrap_or_else(|| panic!("case {name} holds no steps"))
         {
-            log.push(replay(&mut store, step));
+            log.push(replay(&mut store, &mut incoming, step));
         }
         let mut expected = case["log"].clone();
         let mut got = Value::Array(log);
@@ -368,11 +511,12 @@ fn the_pinned_blob_is_the_blob_the_existing_parser_accepts() {
     for case in cases(&fixture) {
         let name = text(case, "name");
         let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
         for step in case["steps"]
             .as_array()
             .unwrap_or_else(|| panic!("case {name} holds no steps"))
         {
-            replay(&mut store, step);
+            replay(&mut store, &mut incoming, step);
             if text(step, "op") != "json" {
                 continue;
             }
@@ -445,10 +589,11 @@ fn ferroan_writes_the_same_document_as_the_pin() {
     for case in cases(&fixture) {
         let name = text(case, "name");
         let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
         let steps = case["steps"].as_array().unwrap();
         let log = case["log"].as_array().unwrap();
         for (step, recorded) in steps.iter().zip(log) {
-            replay(&mut store, step);
+            replay(&mut store, &mut incoming, step);
             if text(step, "op") != "json" {
                 continue;
             }
@@ -535,6 +680,7 @@ fn the_recorded_key_order_is_the_pins_and_not_ordinals() {
     for case in cases(&fixture) {
         let name = text(case, "name");
         let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
         let steps = case["steps"].as_array().unwrap();
         let log = case["log"].as_array().unwrap();
         assert_eq!(
@@ -543,7 +689,7 @@ fn the_recorded_key_order_is_the_pins_and_not_ordinals() {
             "case {name}: the steps and the log disagree"
         );
         for (step, recorded) in steps.iter().zip(log) {
-            let replayed = replay(&mut store, step);
+            let replayed = replay(&mut store, &mut incoming, step);
             let Some(pinned) = recorded["keys"].as_array() else {
                 continue;
             };
@@ -577,6 +723,476 @@ fn the_recorded_key_order_is_the_pins_and_not_ordinals() {
         "every recorded key order is ordinal, so the cultural-versus-ordinal \
          divergence docs/found/Q600.md records is no longer measured"
     );
+}
+
+// ------------------------------------------------- the merge and the column
+
+/// Every recorded merge walks a source whose cultural order and ordinal order
+/// coincide, and the recording says so: `source_order` is the one key list
+/// [`normalise`] leaves alone, so [`the_recorded_steps_match_the_pin`] already
+/// compares it field for field. This test is what keeps that comparison from
+/// passing vacuously, and it requires that at least one recorded merge actually
+/// stops at the cap — a case set of nothing but whole merges would walk one key
+/// sources in an order that decides nothing.
+#[test]
+fn the_merge_source_order_is_the_pins_and_not_the_ordinals() {
+    let fixture = fixture();
+    let mut merged = 0usize;
+    let mut multi_key_source = 0usize;
+    let mut stopped_early = 0usize;
+    for case in cases(&fixture) {
+        let name = text(case, "name");
+        let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
+        let steps = case["steps"].as_array().unwrap();
+        let log = case["log"].as_array().unwrap();
+        for (step, recorded) in steps.iter().zip(log) {
+            if text(step, "op") == "merge" {
+                merged += 1;
+                let pinned = strings(recorded, "source_order", name);
+                let mut ordinal = pinned.clone();
+                ordinal.sort();
+                assert_eq!(
+                    ordinal, pinned,
+                    "case {name}: the pin walked its source in an order this \
+                     store cannot reproduce, so the two would copy different \
+                     keys wherever the cap bites inside the source"
+                );
+                if pinned.len() > 1 {
+                    multi_key_source += 1;
+                }
+                // The keys the root gained, against the candidates it could
+                // have taken: fewer than the candidates is a copy that stopped.
+                let held = strings(&recorded["root_before"], "keys", name);
+                let candidates = pinned
+                    .iter()
+                    .filter(|key| !key.trim().is_empty() && !held.contains(key))
+                    .count();
+                let after = strings(&recorded["root"], "keys", name);
+                let gained = after.len().saturating_sub(held.len());
+                assert!(
+                    gained <= candidates,
+                    "case {name}: the root gained {gained} keys from {candidates} candidates"
+                );
+                if gained < candidates {
+                    stopped_early += 1;
+                }
+            }
+            replay(&mut store, &mut incoming, step);
+        }
+    }
+    assert!(merged > 0, "the recording holds no merge");
+    assert!(
+        multi_key_source > 0,
+        "every recorded merge source holds one key, so the walk order is \
+         decided by nothing"
+    );
+    assert!(
+        stopped_early > 0,
+        "every recorded merge copied every candidate, so no case reaches the \
+         cap and section 5 item 17's loss is unrecorded"
+    );
+}
+
+/// One recorded key list, as owned strings.
+fn strings(value: &Value, field: &str, name: &str) -> Vec<String> {
+    value[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {name}: {field} is not a list"))
+        .iter()
+        .map(|key| key.as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Both directions of the row's cross-read, counted so neither can go vacuous.
+///
+/// Ferroan reads the column the pin wrote: every recorded merge column is
+/// loaded through [`LinksetStore::from_column`] and answers the account, the
+/// entry count and the surviving keys the pin's own `DeserializeLinksetData`
+/// recorded for it. The pin reads the column Ferroan wrote: the column this
+/// store writes is the recorded text byte for byte, or — when the fixture
+/// carries a digest and a length instead of the text, which is how a 131 KiB
+/// near-cap column is carried — it hashes to the recorded digest and measures
+/// the recorded length.
+#[test]
+fn ferroan_and_the_pin_read_each_others_column() {
+    let fixture = fixture();
+    let mut loaded_theirs = 0usize;
+    let mut matched_theirs = 0usize;
+    let mut digested_theirs = 0usize;
+    for case in cases(&fixture) {
+        let name = text(case, "name");
+        let mut store = LinksetStore::new();
+        let mut incoming = LinksetStore::new();
+        let steps = case["steps"].as_array().unwrap();
+        let log = case["log"].as_array().unwrap();
+        for (step, recorded) in steps.iter().zip(log) {
+            replay(&mut store, &mut incoming, step);
+            if text(step, "op") != "merge" {
+                continue;
+            }
+            // Ferroan reads the column the pin wrote.
+            if let Some(column) = recorded["root_column"].as_str() {
+                let back = LinksetStore::from_column(column)
+                    .unwrap_or_else(|| panic!("case {name}: the pin's column does not load"));
+                let want = &recorded["root_reload"];
+                assert_eq!(
+                    i64::from(back.bytes_used()),
+                    want["bytes_used"].as_i64().unwrap(),
+                    "case {name}: BytesUsed after the pin's restart"
+                );
+                assert_eq!(
+                    i64::from(back.bytes_free()),
+                    want["bytes_free"].as_i64().unwrap(),
+                    "case {name}: BytesFree after the pin's restart"
+                );
+                assert_eq!(
+                    back.keys().count(),
+                    want["count"].as_u64().unwrap() as usize,
+                    "case {name}: the entry count after the pin's restart"
+                );
+                assert_eq!(
+                    back.keys().collect::<Vec<_>>(),
+                    strings(want, "keys", name),
+                    "case {name}: the surviving keys after the pin's restart"
+                );
+                loaded_theirs += 1;
+            }
+            // The pin reads the column Ferroan wrote.
+            let mine = store.to_column();
+            let length = recorded["root_column_length"].as_i64().unwrap();
+            assert_eq!(
+                mine.as_deref().map_or(-1, utf16_units),
+                length,
+                "case {name}: the column length"
+            );
+            match recorded["root_column"].as_str() {
+                Some(theirs) => {
+                    assert_eq!(
+                        mine.as_deref(),
+                        Some(theirs),
+                        "case {name}: the column is not the pin's bytes"
+                    );
+                    matched_theirs += 1;
+                }
+                None => {
+                    let pinned = recorded["root_column_sha256"].as_str().unwrap_or_else(|| {
+                        panic!(
+                            "case {name}: a column the fixture does not carry whole has no digest"
+                        )
+                    });
+                    let hashed = digest(mine.as_deref());
+                    assert_eq!(
+                        hashed.as_str(),
+                        Some(pinned),
+                        "case {name}: the column is not the pin's bytes"
+                    );
+                    assert!(
+                        length > COLUMN_RECORD_LIMIT,
+                        "case {name}: the fixture carried no text for a column of {length} units"
+                    );
+                    digested_theirs += 1;
+                }
+            }
+            // The incoming store is cleared, so it writes no column either.
+            assert!(
+                recorded["child_column"].is_null(),
+                "case {name}: the pin recorded a column for a cleared store"
+            );
+            assert_eq!(
+                incoming.to_column(),
+                None,
+                "case {name}: a cleared store wrote a column"
+            );
+        }
+    }
+    assert!(
+        loaded_theirs > 0,
+        "the recording holds no column for Ferroan to read"
+    );
+    assert!(
+        matched_theirs > 0,
+        "the recording holds no column to compare byte for byte"
+    );
+    assert!(
+        digested_theirs > 0,
+        "every recorded merge column is small enough to carry whole, so the \
+         digest path that carries a 131 KiB one is untested"
+    );
+}
+
+/// `MergeLinksetData` 349–353: the incoming store is cleared whole and its
+/// account is reset to a fresh store's figures. The clear drops the keys the
+/// copy never visited, which is section 5 item 17's loss and the figure the
+/// maintainer decided to keep.
+#[test]
+fn the_incoming_store_is_cleared_whole_and_its_account_reset() {
+    let mut root = LinksetStore::new();
+    let wide = "x".repeat(131_069);
+    assert_eq!(root.add_or_update_key("b0", &wide, ""), code::OK);
+    // One byte free, so the write below carries the account past the maximum
+    // and `BytesFree` clamps at 0: the cap is reached, not merely approached.
+    assert_eq!(root.add_or_update_key("z", "v", ""), code::OK);
+    assert_eq!(root.bytes_used(), 131_073);
+    assert_eq!(root.bytes_free(), 0);
+    assert!(root.over_limit());
+
+    let mut incoming = LinksetStore::from_column(
+        r#"{"Data":{"":{"Password":"","Value":"blank"},"c0":{"Password":"","Value":"v"},"c1":{"Password":"","Value":"w"}},"BytesFree":131066,"BytesUsed":6}"#,
+    )
+    .expect("the recorded column loads");
+    assert_eq!(
+        incoming.bytes_used(),
+        6,
+        "the document's own account, read verbatim"
+    );
+    assert_eq!(incoming.keys().count(), 3);
+
+    root.merge(&mut incoming);
+
+    assert_eq!(
+        root.keys().collect::<Vec<_>>(),
+        ["b0", "z"],
+        "the cap stopped the copy before the first candidate"
+    );
+    assert_eq!(
+        incoming.keys().count(),
+        0,
+        "the clear dropped all three keys"
+    );
+    assert_eq!(incoming.bytes_used(), 0);
+    assert_eq!(incoming.bytes_free(), LINKSETDATA_MAX);
+    assert!(!incoming.over_limit());
+}
+
+/// `MergeLinksetData` 339–341: the copy stops at the cap. The destination has
+/// one byte free, so the first incoming key is copied and carries the account
+/// past [`LINKSETDATA_MAX`], and the two after it are never visited. The three
+/// sources carry different values, so a walk in any other order answers a
+/// different key.
+#[test]
+fn the_copy_stops_at_the_cap_and_the_rest_is_lost() {
+    let mut root = LinksetStore::new();
+    let wide = "x".repeat(131_069);
+    root.add_or_update_key("b0", &wide, "");
+    assert_eq!(root.bytes_free(), 1);
+    let mut incoming = LinksetStore::new();
+    for (key, value) in [("z0", "v0"), ("z1", "v1"), ("z2", "v2")] {
+        assert_eq!(incoming.add_or_update_key(key, value, ""), code::OK);
+    }
+    root.merge(&mut incoming);
+    assert_eq!(root.keys().collect::<Vec<_>>(), ["b0", "z0"]);
+    assert_eq!(root.bytes_used(), 131_075, "131071 plus the copied 4");
+    assert_eq!(root.bytes_free(), 0);
+    assert_eq!(root.read_key("z0", ""), "v0");
+    assert_eq!(root.read_key("z1", ""), "");
+    assert_eq!(root.read_key("z2", ""), "");
+    assert_eq!(incoming.keys().count(), 0);
+}
+
+/// `MergeLinksetData` 331–337: a blank key is skipped and a key the root
+/// already holds is skipped, so the root's value and password survive and the
+/// source's do not arrive. Both skips run before the cap test at 339–341, and
+/// neither reaches it.
+#[test]
+fn the_roots_own_key_wins_and_a_blank_key_is_not_copied() {
+    let mut root = LinksetStore::new();
+    assert_eq!(root.add_or_update_key("shared", "root", "pw"), code::OK);
+    let mut incoming = LinksetStore::from_column(
+        r#"{"Data":{"":{"Password":"","Value":"blank"},"shared":{"Password":"child","Value":"from-column"},"zeta":{"Password":"","Value":"nine"}},"BytesFree":131049,"BytesUsed":23}"#,
+    )
+    .expect("the recorded column loads");
+    assert_eq!(
+        incoming.bytes_used(),
+        23,
+        "read verbatim, not the 57 the three entries cost"
+    );
+    root.merge(&mut incoming);
+    assert_eq!(root.keys().collect::<Vec<_>>(), ["shared", "zeta"]);
+    assert_eq!(root.read_key("shared", "pw"), "root");
+    assert_eq!(root.read_key("shared", "child"), "");
+    assert_eq!(root.read_key("zeta", ""), "nine");
+    assert_eq!(
+        root.read_key("zeta", "anything"),
+        "nine",
+        "an empty stored password accepts any pass"
+    );
+    assert_eq!(root.bytes_used(), 50, "42 plus the copied 8");
+}
+
+/// The merged entry is the source's entry: its value, its password and its
+/// cost, which carries the 32-byte floor.
+#[test]
+fn a_merged_entry_carries_its_password_and_its_cost() {
+    let mut root = LinksetStore::new();
+    let mut incoming = LinksetStore::new();
+    assert_eq!(
+        incoming.add_or_update_key("secret", "value", "pass"),
+        code::OK
+    );
+    assert_eq!(LinksetStoreEntry::cost("secret", "value", "pass"), 43);
+    root.merge(&mut incoming);
+    assert_eq!(root.read_key("secret", "pass"), "value");
+    assert_eq!(root.read_key("secret", ""), "");
+    assert_eq!(root.read_key("secret", "wrong"), "");
+    assert_eq!(root.get("secret"), Some(("value", "pass")));
+    assert_eq!(root.bytes_used(), 43);
+}
+
+/// `MergeLinksetData` charges `LinksetDataAccountingDelta` per copied entry, so
+/// the account it answers is the account the root already had plus the costs it
+/// added — not a figure rebuilt from the entries the root now holds. A column
+/// whose account does not match the sum of its entries is the only state in
+/// which the two differ, and a column is a cell another server wrote.
+#[test]
+fn the_merge_adds_to_a_loaded_account_rather_than_rebuilding_it() {
+    let mut root = LinksetStore::from_column(
+        r#"{"Data":{"a":{"Password":"","Value":"1"},"b":{"Password":"p","Value":"22"}},"BytesFree":131000,"BytesUsed":72}"#,
+    )
+    .expect("the recorded column loads");
+    assert_eq!(
+        root.bytes_used(),
+        72,
+        "the document's account, read verbatim"
+    );
+    assert_eq!(LinksetStoreEntry::cost("a", "1", ""), 2);
+    assert_eq!(LinksetStoreEntry::cost("b", "22", "p"), 35);
+    let mut incoming = LinksetStore::new();
+    incoming.add_or_update_key("c", "333", "");
+    root.merge(&mut incoming);
+    assert_eq!(
+        root.bytes_used(),
+        76,
+        "72 plus the copied 4, not the 41 the three entries cost"
+    );
+    assert_eq!(root.bytes_free(), 130_996);
+    assert_eq!(root.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
+}
+
+/// The column figure both ways: `SQLiteSimulationData.cs` 2391–2394 writes
+/// `SerializeLinksetData` and 1952–1958 reads it back through
+/// `DeserializeLinksetData`, and a store that goes out and comes back is the
+/// same store. An empty store writes no column, as the pin's serializer answers
+/// null, and so does a cell that is empty, whitespace or not JSON.
+#[test]
+fn the_column_round_trips_through_the_store() {
+    let mut store = LinksetStore::new();
+    store.add_or_update_key("alpha", "one", "");
+    store.add_or_update_key("beta", "two", "pw");
+    let column = store
+        .to_column()
+        .expect("a store with entries writes a column");
+    assert_eq!(
+        LinksetStore::from_column(&column).as_ref(),
+        Some(&store),
+        "the store that comes back out of the column is the store that went in"
+    );
+    assert_eq!(
+        LinksetStore::new().to_column(),
+        None,
+        "an empty store writes NULL"
+    );
+    assert_eq!(LinksetStore::from_column(""), None);
+    assert_eq!(LinksetStore::from_column("   \t\n"), None);
+    assert_eq!(LinksetStore::from_column("not json"), None);
+}
+
+/// What a column load keeps: the account the document carried, a blank key the
+/// pin's deserialiser keeps and charges nothing, a store that ran past the
+/// maximum loaded with the account it saved, and the old-format fallback a
+/// document with no `BytesUsed` reaches.
+///
+/// The last three are `payloads.rs`' existing reader, on main before this row,
+/// and the pin's lines are 27–28 (`[JsonRequired] BytesUsed`), 79–107 (the
+/// `catch` and its `finally`) and 104 (`BytesFree` unclamped). The fixture does
+/// not record a document of any of the three: what it records is the columns
+/// the pin's own serializer wrote, and [`ferroan_and_the_pin_read_each_others_column`]
+/// compares those. So these four figures are the port read against the cited
+/// lines, not against a recording.
+#[test]
+fn a_column_load_keeps_its_account_its_blank_key_and_the_old_format() {
+    let store = LinksetStore::from_column(
+        r#"{"Data":{"":{"Password":"","Value":"blank"},"a":{"Password":"","Value":"1"}},"BytesFree":131070,"BytesUsed":2}"#,
+    )
+    .expect("the column loads");
+    assert_eq!(store.bytes_used(), 2);
+    assert_eq!(store.bytes_free(), 131_070);
+    assert_eq!(
+        store.keys().collect::<Vec<_>>(),
+        ["", "a"],
+        "a blank key is kept, as the pin's deserialiser keeps it"
+    );
+    assert_eq!(store.read_key("", ""), "blank");
+    assert_eq!(
+        LinksetStoreEntry::cost("", "blank", ""),
+        0,
+        "and it costs nothing, so the merge's guard at 332 is what skips it"
+    );
+
+    // `BytesUsed` 0 parses, so the recompute at 94–105 — which is inside the
+    // `catch` — is not reached and the store keeps the 0.
+    let zero = LinksetStore::from_column(
+        r#"{"Data":{"a":{"Password":"","Value":"1"}},"BytesFree":131072,"BytesUsed":0}"#,
+    )
+    .expect("the column loads");
+    assert_eq!(zero.bytes_used(), 0);
+    assert_eq!(zero.bytes_free(), LINKSETDATA_MAX);
+
+    // No `BytesUsed` at all: the old format, and the account is recomputed.
+    let old = LinksetStore::from_column(r#"{"a":{"Password":"","Value":"1"}}"#)
+        .expect("the old format loads");
+    assert_eq!(old.bytes_used(), 2, "the key and the value");
+    assert_eq!(old.bytes_free(), LINKSETDATA_MAX - 2);
+    assert_eq!(old.read_key("a", ""), "1");
+
+    // A store that ran past the maximum keeps the account it saved.
+    let over = LinksetStore::from_column(
+        r#"{"Data":{"b0":{"Password":"","Value":"x"}},"BytesFree":0,"BytesUsed":131073}"#,
+    )
+    .expect("the column loads");
+    assert_eq!(over.bytes_used(), 131_073);
+    assert_eq!(over.bytes_free(), 0);
+    assert!(over.over_limit());
+}
+
+/// A cell past the bound refuses and reports; a cell of exactly the bound
+/// loads. The bound is measured on the text before it is parsed, so the text
+/// need not be a document for the refusal to be the bound's: without it
+/// `parse_linkset` would answer `None` for the same bytes and report nothing,
+/// and the counter is what tells the two apart. `region.linkset-column-bytes`
+/// is raised by no other test in this crate, so the delta is this test's alone.
+#[test]
+fn a_cell_past_the_bound_refuses_and_reports() {
+    let hits = || crate::parcels::limit_hits(ferroan_diag::REGION_LINKSET_COLUMN_BYTES, "refuse");
+    let before = hits();
+
+    let oversized = "x".repeat(super::COLUMN_MAX_BYTES + 1);
+    assert_eq!(LinksetStore::from_column(&oversized), None);
+    assert_eq!(
+        hits(),
+        before + 1,
+        "the refusal reports through region.linkset-column-bytes"
+    );
+
+    // The test is `>`, so a cell of exactly the bound is parsed. The document
+    // is padded to that length with one long value, and its account is the
+    // document's, read verbatim.
+    let head = r#"{"Data":{"a":{"Password":"","Value":""#;
+    let tail = r#""}},"BytesFree":131070,"BytesUsed":2}"#;
+    let pad = COLUMN_MAX_BYTES
+        .checked_sub(head.len() + tail.len())
+        .expect("the bound is larger than the document around it");
+    let mut exact = String::with_capacity(COLUMN_MAX_BYTES);
+    exact.push_str(head);
+    exact.push_str(&"v".repeat(pad));
+    exact.push_str(tail);
+    assert_eq!(exact.len(), COLUMN_MAX_BYTES);
+    let loaded = LinksetStore::from_column(&exact).expect("a cell of exactly the bound loads");
+    assert_eq!(hits(), before + 1, "a cell at the bound does not report");
+    assert_eq!(loaded.bytes_used(), 2);
+    assert_eq!(loaded.bytes_free(), 131_070);
+    assert_eq!(loaded.keys().collect::<Vec<_>>(), ["a"]);
+    assert_eq!(loaded.read_key("a", "").len(), pad);
 }
 
 // ------------------------------------------------------------- the store itself
