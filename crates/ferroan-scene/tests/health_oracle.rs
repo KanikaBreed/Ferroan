@@ -562,25 +562,31 @@ fn the_collision_batch_matches_the_recording() {
                 }
             })
             .collect();
-        // `part <localId> damage <F> volume-detect <bool> owner <uuid>`. The part's
-        // UUID is the recording's `-`, so the replay supplies one.
-        let part = field(lines, "part ").map(|one| {
-            let found: Vec<&str> = one.split_whitespace().collect();
-            assert_eq!(found.len(), 7, "the part {one:?}");
-            ContactPart {
-                uuid: SOURCE,
-                owner: Uuid::parse_str(found[6]).expect("an owner"),
-                local_id: found[0].parse().expect("a local id"),
-                damage: number(found[2]),
-                volume_detect: found[4] == "true",
-            }
-        });
+        // `part <localId> damage <F> volume-detect <bool> owner <uuid> root <rootId>`,
+        // one line per part the case records; a linkset case carries both of its
+        // parts, each with the group's root. The part's UUID is the recording's
+        // `-`, so the replay supplies one.
+        let parts: Vec<ContactPart> = fields(lines, "part ")
+            .iter()
+            .map(|one| {
+                let found: Vec<&str> = one.split_whitespace().collect();
+                assert_eq!(found.len(), 9, "the part {one:?}");
+                ContactPart {
+                    uuid: SOURCE,
+                    owner: Uuid::parse_str(found[6]).expect("an owner"),
+                    local_id: found[0].parse().expect("a local id"),
+                    damage: number(found[2]),
+                    volume_detect: found[4] == "true",
+                    root_local_id: found[8].parse().expect("a root local id"),
+                }
+            })
+            .collect();
         let built = collision_damage(&health, god, &contacts, |local_id| {
-            part.filter(|info| info.local_id == local_id)
+            parts.iter().find(|info| info.local_id == local_id).copied()
         });
 
-        // The batch the pin handed its door is the batch this built, and the roots
-        // it deleted are the ones the recording read back off the scene.
+        // The batch the pin handed its door is the batch this built, and the
+        // deletions are the ones the recording read back off the scene.
         let want: Vec<Entry> = field(lines, "raise on_damage ")
             .map(entries)
             .unwrap_or_default();
@@ -595,10 +601,28 @@ fn the_collision_batch_matches_the_recording() {
                     .iter()
                     .map(|text| text.parse().expect("a deleted local id"))
                     .collect();
-                assert_eq!(
-                    deleted, built.deleted,
-                    "{name}: the roots deleted on contact"
-                );
+                // The recording reads the scene back: a `deleted` line is every
+                // contacted local id the scene held before the call and does not
+                // hold after, so a part of a group an earlier contact in the same
+                // call deleted is a deletion even though that contact itself
+                // added nothing. The port lists the roots of the groups it
+                // deleted; expand each to the contacted ids whose part belongs to
+                // it, in contact order, and the two lists must be the same.
+                let root_of = |local_id: u32| {
+                    parts
+                        .iter()
+                        .find(|info| info.local_id == local_id)
+                        .map(|info| info.root_local_id)
+                };
+                let gone: Vec<u32> = contacts
+                    .iter()
+                    .map(|contact| contact.local_id)
+                    .filter(|local_id| {
+                        *local_id != 0
+                            && root_of(*local_id).is_some_and(|root| built.deleted.contains(&root))
+                    })
+                    .collect();
+                assert_eq!(deleted, gone, "{name}: the roots deleted on contact");
             }
         }
 
@@ -619,7 +643,7 @@ fn the_collision_batch_matches_the_recording() {
         compare(name, lines, &health, &tapped, outcome.as_ref());
         checked += 1;
     }
-    assert_eq!(checked, 11, "the recorded collision cases");
+    assert_eq!(checked, 12, "the recorded collision cases");
 }
 
 #[test]

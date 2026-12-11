@@ -73,6 +73,15 @@
 //      `HealRate = 0.5f` 1243; `lastHealthSent` and the heal tick 1316–1358; the
 //      collision damage batch 5747–5795; `setHealthWithUpdate` 5799–5803 and
 //      `ApplyDamage` 5815–5855)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (`DeleteSceneObject` 2934–2983 and `UnlinkSceneObject` 2992–3015: the
+//      collision path's deletion runs the scene's own)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (`DeleteSceneObject` 540 with its part-removal loop 590–595 and
+//      `GetSceneObjectPart` 1279–1280: a deleted group's parts resolve to null)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (`DeleteGroupFromScene` 3014–3052, which sets `IsDeleted` at 3017, and
+//      `LinkToGroup` 4257–4275: the group identity the deletion targets)
 //   Source/OpenSim.Region.Framework/Scenes/DamageEntry.cs 22–53
 //   Source/OpenSim.Region.Framework/Scenes/EventManager.cs
 //     (`TriggerAvatarDamage` 2513–2525, `TriggerAvatarDamageApplied`
@@ -154,11 +163,11 @@ pub const ON_DAMAGE_WAIT_MS: u64 = 500;
 /// against the health the batch started from (5853).
 pub const HEALTH_SEND_DELTA: f32 = 1.0;
 /// The collision batch's speed threshold, `rvel < -5.0f` (`ScenePresence.cs`
-/// 5760 and 5786). Relative speed is negative on approach.
+/// 5765 and 5786). Relative speed is negative on approach.
 pub const GROUND_RELATIVE_SPEED: f32 = -5.0;
-/// The ground formula, `0.01f * rvel * rvel` (`ScenePresence.cs` 5762).
+/// The ground formula, `0.01f * rvel * rvel` (`ScenePresence.cs` 5767).
 pub const GROUND_DAMAGE_FACTOR: f32 = 0.01;
-/// The ordinary prim formula, `0.005f * rvel * rvel` (`ScenePresence.cs` 5789).
+/// The ordinary prim formula, `0.005f * rvel * rvel` (`ScenePresence.cs` 5788).
 pub const PRIM_DAMAGE_FACTOR: f32 = 0.005;
 
 /// `region.damage-batch`: entries one damage batch may hold.
@@ -756,7 +765,7 @@ pub struct Contact {
     pub relative_speed: f32,
 }
 
-/// What the part lookup answers for a non-zero local id: the four fields the
+/// What the part lookup answers for a non-zero local id: the five fields the
 /// collision batch reads off `Scene.GetSceneObjectPart(localid)` and its group
 /// (`ScenePresence.cs` 5770–5793).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -773,6 +782,14 @@ pub struct ContactPart {
     /// `part.ParentGroup.IsVolumeDetect`: a detector takes nothing and is not
     /// deleted.
     pub volume_detect: bool,
+    /// `part.ParentGroup.RootPart.LocalId`: the group's root, which is the
+    /// identity `DeleteSceneObject` targets (`ScenePresence.cs` 5780 deletes
+    /// `part.ParentGroup`, and every part of one group shares it). A standalone
+    /// prim is its own root. The batch uses it to tell the parts of one deleted
+    /// linkset apart from another group's parts (5775–5780: the first contact
+    /// with a damage-bearing group deletes the whole group, and a later contact
+    /// with another of its parts resolves to null).
+    pub root_local_id: u32,
 }
 
 /// The batch one frame's contacts make, and the roots it deletes.
@@ -780,9 +797,12 @@ pub struct ContactPart {
 pub struct CollisionBatch {
     /// The entries, in contact order, every one [`TYPE_IMPACT`].
     pub entries: Vec<DamageEntry>,
-    /// The local ids whose group the batch deletes
+    /// The roots of the groups the batch deletes
     /// (`part.ParentGroup.Scene.DeleteSceneObject(part.ParentGroup, false)`,
-    /// `ScenePresence.cs` 5777): the damage-bearing prims only.
+    /// `ScenePresence.cs` 5780): the damage-bearing prims' groups only, each
+    /// once, in the order the batch first deleted them. A standalone prim's
+    /// group is its own root, so its entry is the prim's local id; a linkset's
+    /// is the root part's, whatever part the contact struck.
     pub deleted: Vec<u32>,
 }
 
@@ -811,19 +831,27 @@ fn charge(batch: &mut CollisionBatch, over: &mut usize, entry: DamageEntry, dele
 /// The answer is `None` when the pin returns without building a batch: a god or
 /// an invulnerable presence takes nothing and no contact becomes an entry, so no
 /// damage-bearing prim is deleted either, an empty contact set has nothing to
-/// build (5757–5758), and a contact set that would carry more than
+/// build (5754), and a contact set that would carry more than
 /// [`DAMAGE_BATCH`] entries is refused whole here rather than grown to a length
 /// the door would turn away (`region.damage-batch`).
 ///
 /// Three formulas, all [`TYPE_IMPACT`]:
 ///
-/// - the ground (local id 0) past −5 m/s at `0.01 · rvel²` (5759–5764);
-/// - a damage-bearing prim, which deals its group damage and deletes itself
-///   whatever the relative speed is (5770–5778);
-/// - an ordinary prim past −5 m/s at `0.005 · rvel²` (5780–5792).
+/// - the ground (local id 0) past −5 m/s at `0.01 · rvel²` (5761–5768);
+/// - a damage-bearing prim, which deals its group damage and deletes its group
+///   whatever the relative speed is (5775–5780);
+/// - an ordinary prim past −5 m/s at `0.005 · rvel²` (5782–5789).
 ///
 /// `part` answers what `Scene.GetSceneObjectPart` would: `None` for a local id
-/// the scene does not hold, which contributes nothing (5772).
+/// the scene does not hold, which contributes nothing (5773). The pin's lookup
+/// is live, and a contact with a part whose group an earlier contact in the same
+/// batch deleted resolves to `null` (5780 deletes the group, `SceneGraph.cs`
+/// 590–595 removes every part of it and 1279–1280 refuses a deleted group), so
+/// a damage-bearing linkset struck at two parts in one frame deals its damage
+/// once. This builder's `part` is a static snapshot, so it models the deletion
+/// itself: it remembers the roots [`CollisionBatch::deleted`] names and skips a
+/// contact whose part belongs to one of them, exactly as the pin's lookup skips
+/// it.
 pub fn collision_damage(
     health: &AvatarHealth,
     viewer_god: bool,
@@ -834,15 +862,22 @@ pub fn collision_damage(
     if health.invulnerable || viewer_god {
         return None;
     }
-    // 5757: `if (coldata.Count > 0)`.
+    // 5754: `if (coldata.Count > 0)`.
     if contacts.is_empty() {
         return None;
     }
     let mut batch = CollisionBatch::default();
     let mut over = 0_usize;
+    // The roots of the groups this batch has deleted so far, in the order it
+    // deleted them. The pin deletes a damage-bearing group synchronously inside
+    // the walk (5778–5780), before the batch reaches the door, so a group is
+    // marked here whether or not its entry was stored: a batch past
+    // [`DAMAGE_BATCH`] is refused whole below, and the pin's walk had already
+    // deleted the group by then.
+    let mut deleted_groups: Vec<u32> = Vec::new();
     for contact in contacts {
         if contact.local_id == 0 {
-            // 5759–5764: 0 is the ground.
+            // 5761–5768: 0 is the ground.
             let rvel = contact.relative_speed;
             if rvel < GROUND_RELATIVE_SPEED {
                 charge(
@@ -853,11 +888,20 @@ pub fn collision_damage(
                 );
             }
         } else if let Some(info) = part(contact.local_id) {
-            // 5770–5772: a part the scene holds and that is not a detector.
+            // The pin's lookup answers null for a part whose group this batch
+            // already deleted (SceneGraph.cs 590–595, 1279–1280), and a null
+            // part contributes nothing at all (5773).
+            if deleted_groups.contains(&info.root_local_id) {
+                continue;
+            }
+            // 5771–5773: a part the scene holds and that is not a detector.
             if !info.volume_detect {
                 if info.damage > 0.0 {
-                    // 5774–5778: something with damage. It deals its group damage
-                    // at any relative speed and dies on contact.
+                    // 5775–5780: something with damage. It deals its group damage
+                    // at any relative speed and dies on contact. The deletion is
+                    // the pin's and synchronous with the walk, and it targets the
+                    // group: the root's local id is the group's identity.
+                    deleted_groups.push(info.root_local_id);
                     charge(
                         &mut batch,
                         &mut over,
@@ -868,10 +912,10 @@ pub fn collision_damage(
                             info.damage,
                             TYPE_IMPACT,
                         ),
-                        Some(info.local_id),
+                        Some(info.root_local_id),
                     );
                 } else {
-                    // 5780–5792: an ordinary prim.
+                    // 5782–5789: an ordinary prim.
                     let rvel = contact.relative_speed;
                     if rvel < GROUND_RELATIVE_SPEED {
                         charge(
@@ -924,6 +968,8 @@ mod tests {
             local_id: 77,
             damage,
             volume_detect,
+            // A standalone prim is its own root.
+            root_local_id: 77,
         }
     }
 
@@ -1067,7 +1113,7 @@ mod tests {
         .expect("ground batch");
         assert_eq!(batch.entries.len(), 1);
         // `0.01f * -10f * -10f` in `f32`, left to right as the pin writes it
-        // (5762), is 0.99999994 and not 1. The pin's own test allows three digits
+        // (5767), is 0.99999994 and not 1. The pin's own test allows three digits
         // for the same reason (`DamageDoorTests.cs` 71, `Assert.Equal(99f, sp.Health, 3)`).
         // The oracle comparison at the pin reads the bits, not this tolerance.
         assert!((batch.entries[0].original_damage - 1.0).abs() < 1e-6);
@@ -1078,7 +1124,7 @@ mod tests {
         assert_eq!(batch.entries[0].source_owner, Uuid::nil());
         assert!(batch.deleted.is_empty());
 
-        // At -5 and above: nothing (5760, `rvel < -5.0f`).
+        // At -5 and above: nothing (5765, `rvel < -5.0f`).
         for speed in [-5.0_f32, -4.999, 0.0, 3.0] {
             assert!(
                 collision_damage(
@@ -1153,6 +1199,103 @@ mod tests {
     }
 
     #[test]
+    fn a_linkset_struck_at_two_parts_in_one_frame_deals_its_damage_once() {
+        // The pin's first damage contact deletes the group synchronously
+        // (5778–5780), which removes every part of it from the scene's part
+        // table (`SceneGraph.cs` 590–595) and marks the group `IsDeleted`
+        // (`SceneObjectGroup.cs` 3017), so a later contact with another of its
+        // parts resolves to null (`SceneGraph.cs` 1279–1280) and adds nothing.
+        // The replay's `two-parts-one-group` case records that against the pin;
+        // this pins the same shapes without the recording.
+        let health = vulnerable();
+        let link_part = |local_id: u32| ContactPart {
+            uuid: Uuid::from_u128(SOURCE),
+            owner: Uuid::from_u128(OWNER),
+            local_id,
+            damage: 25.0,
+            volume_detect: false,
+            // One linkset: both parts share the root 720011.
+            root_local_id: 720011,
+        };
+        let table =
+            |local_id: u32| (local_id == 720011 || local_id == 720013).then(|| link_part(local_id));
+
+        // The root struck first: one entry, for the root, at the group damage,
+        // and the group deleted once by its root.
+        let batch = collision_damage(
+            &health,
+            false,
+            &[
+                Contact {
+                    local_id: 720011,
+                    relative_speed: -1.0,
+                },
+                Contact {
+                    local_id: 720013,
+                    relative_speed: -1.0,
+                },
+            ],
+            table,
+        )
+        .expect("the linkset batch");
+        assert_eq!(batch.entries.len(), 1);
+        assert_eq!(batch.entries[0].source_local_id, 720011);
+        assert_eq!(batch.entries[0].amount, 25.0);
+        assert_eq!(batch.deleted, vec![720011]);
+
+        // The child struck first: the entry carries the struck part's local id
+        // (5775 takes `localid`, the contact's), and the deletion is still the
+        // group's root, not the struck part.
+        let batch = collision_damage(
+            &health,
+            false,
+            &[
+                Contact {
+                    local_id: 720013,
+                    relative_speed: -1.0,
+                },
+                Contact {
+                    local_id: 720011,
+                    relative_speed: -1.0,
+                },
+            ],
+            table,
+        )
+        .expect("the child-first linkset batch");
+        assert_eq!(batch.entries.len(), 1);
+        assert_eq!(batch.entries[0].source_local_id, 720013);
+        assert_eq!(batch.deleted, vec![720011]);
+
+        // Two damage-bearing parts of two different groups deal twice, and the
+        // skip is per group, not per batch.
+        let two_groups = |local_id: u32| {
+            let root = if local_id == 720021 { 720021 } else { 720011 };
+            (local_id == 720011 || local_id == 720021).then(|| ContactPart {
+                root_local_id: root,
+                ..link_part(local_id)
+            })
+        };
+        let batch = collision_damage(
+            &health,
+            false,
+            &[
+                Contact {
+                    local_id: 720011,
+                    relative_speed: -1.0,
+                },
+                Contact {
+                    local_id: 720021,
+                    relative_speed: -1.0,
+                },
+            ],
+            two_groups,
+        )
+        .expect("the two-group batch");
+        assert_eq!(batch.entries.len(), 2);
+        assert_eq!(batch.deleted, vec![720011, 720021]);
+    }
+
+    #[test]
     fn the_collision_batch_takes_nothing_from_a_god_or_a_detector() {
         let invulnerable = AvatarHealth::default();
         let ground = || {
@@ -1179,7 +1322,7 @@ mod tests {
             )
             .is_none()
         );
-        // A volume-detect prim contributes nothing and is not deleted (5772).
+        // A volume-detect prim contributes nothing and is not deleted (5773).
         assert!(
             collision_damage(
                 &vulnerable,
@@ -1192,7 +1335,7 @@ mod tests {
             )
             .is_none()
         );
-        // A local id the scene does not hold contributes nothing (5772).
+        // A local id the scene does not hold contributes nothing (5773).
         assert!(
             collision_damage(
                 &vulnerable,
@@ -1205,7 +1348,7 @@ mod tests {
             )
             .is_none()
         );
-        // An empty contact set builds nothing (5757).
+        // An empty contact set builds nothing (5754).
         assert!(collision_damage(&vulnerable, false, &[], |_| None).is_none());
     }
 
@@ -1372,7 +1515,7 @@ mod tests {
             "the batch past the cap is refused before it is built"
         );
         // A contact set that damages nothing is not refused by the charge: it has
-        // no entries to cap, and 5794 hands the door nothing (5757–5758).
+        // no entries to cap, and 5794 hands the door nothing (5754).
         let still = Contact {
             local_id: 0,
             relative_speed: -1.0,

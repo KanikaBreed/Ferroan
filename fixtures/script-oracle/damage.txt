@@ -295,7 +295,7 @@ health 100
 last-health-sent 0
 kills 0
 case prim-damage
-part 720005 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732
+part 720005 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720005
 contact 720005 -1
 invulnerable false
 god false
@@ -306,27 +306,42 @@ kills 0
 raise on_damage - 00000000-0000-0000-0000-000000005732 720005 25 25 -1
 raise final_damage - 00000000-0000-0000-0000-000000005732 720005 25 25 -1
 deleted 720005
+case two-parts-one-group
+part 720008 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720007
+part 720007 damage 25 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720007
+contact 720008 -1
+contact 720007 -1
+invulnerable false
+god false
+health 75
+last-health-sent 0
+sent 75
+kills 0
+raise on_damage - 00000000-0000-0000-0000-000000005732 720008 25 25 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 720008 25 25 -1
+deleted 720008
+deleted 720007
 case prim-speed
-part 720007 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732
-contact 720007 -10
+part 720012 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720012
+contact 720012 -10
 invulnerable false
 god false
 health 99.5
 last-health-sent 0
 kills 0
-raise on_damage - 00000000-0000-0000-0000-000000005732 720007 0.49999997 0.49999997 -1
-raise final_damage - 00000000-0000-0000-0000-000000005732 720007 0.49999997 0.49999997 -1
+raise on_damage - 00000000-0000-0000-0000-000000005732 720012 0.49999997 0.49999997 -1
+raise final_damage - 00000000-0000-0000-0000-000000005732 720012 0.49999997 0.49999997 -1
 case prim-slow
-part 720007 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732
-contact 720007 -3
+part 720012 damage 0 volume-detect false owner 00000000-0000-0000-0000-000000005732 root 720012
+contact 720012 -3
 invulnerable false
 god false
 health 100
 last-health-sent 0
 kills 0
 case volume-detect
-part 720009 damage 30 volume-detect true owner 00000000-0000-0000-0000-000000005732
-contact 720009 -20
+part 720014 damage 30 volume-detect true owner 00000000-0000-0000-0000-000000005732 root 720014
+contact 720014 -20
 invulnerable false
 god false
 health 100

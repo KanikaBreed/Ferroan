@@ -309,6 +309,9 @@ fn an_injected_contact_batch_lands_through_the_door() {
             local_id,
             damage: 0.0,
             volume_detect: false,
+            // A standalone prim is its own root; the contact here is the
+            // ground's, so the lookup is never read.
+            root_local_id: local_id,
         })
     };
     // 598: the presence the batch is built for is a cleared one, as the frame's

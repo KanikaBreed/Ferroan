@@ -25,10 +25,11 @@
 // value it produced; the heal tick at two rates, one of which clamps at 100 and
 // one of which stays under the pin's 1.0 delta rule for most ticks; the collision
 // damage batch driven through PhysicsCollisionUpdate, one case per branch of
-// ScenePresence.cs 5747-5795 (ground, damaged prim, ordinary prim, volume detect,
-// missing part, the Invulnerable guard and the god guard) with the batch both
-// raises saw and the prims the pin deleted; and the door itself through
-// ApplyDamage, with the announce rule, both clamps, the killer walk, the
+// ScenePresence.cs 5747-5795 (ground, damaged prim, a damage linkset struck at
+// two parts in one frame, ordinary prim, volume detect, missing part, the
+// Invulnerable guard and the god guard) with the batch both raises saw and the
+// prims the pin deleted; and the door itself through ApplyDamage, with the
+// announce rule, both clamps, the killer walk, the
 // empty-batch, Invulnerable and god guards, an on_damage handler that adjusts the
 // amount between the two raises, and setHealthWithUpdate.
 //
@@ -369,20 +370,29 @@ internal static partial class Program
             return group.RootPart;
         }
 
-        /// One collision case: the part and the contacts as the run handed them,
-        /// then what `PhysicsCollisionUpdate` left behind. A part is recorded as
-        /// deleted only when the scene held it before the call and not after, so a
-        /// contact whose part was never there (5774's skip) is not a deletion.
+        /// One collision case: the parts and the contacts as the run handed them,
+        /// then what `PhysicsCollisionUpdate` left behind. Each part carries the
+        /// local id of its group's root — the identity the pin's deletion targets,
+        /// since 5780 deletes `part.ParentGroup` and every part of one group
+        /// shares it. A part is recorded as deleted only when the scene held it
+        /// before the call and not after, so a contact whose part was never there
+        /// (5773's skip) is not a deletion, and a part of a group an earlier
+        /// contact in the same call deleted is a deletion even though that contact
+        /// itself added nothing (SceneGraph.cs 590-595 removes every part of the
+        /// group and 1279-1280 refuses a deleted group).
         private static void Collide(
             StringBuilder sb, SchedulerHarness h, ScenePresence sp, HealthClient client,
             List<string> raises, List<uint> kills, List<UUID> killed, string name,
-            CollisionEventUpdate contacts, SceneObjectPart? part)
+            CollisionEventUpdate contacts, SceneObjectPart[]? parts)
         {
             Clear(client, raises, kills, killed);
             Case(sb, name);
-            if (part is not null)
-                Line(sb, "part " + part.LocalId + " damage " + F(part.ParentGroup.Damage)
-                    + " volume-detect " + Lower(part.ParentGroup.IsVolumeDetect) + " owner " + part.OwnerID);
+            if (parts is not null)
+                foreach (SceneObjectPart part in parts)
+                    Line(sb, "part " + part.LocalId + " damage " + F(part.ParentGroup.Damage)
+                        + " volume-detect " + Lower(part.ParentGroup.IsVolumeDetect)
+                        + " owner " + part.OwnerID
+                        + " root " + part.ParentGroup.RootPart.LocalId);
             var present = new List<uint>();
             foreach (uint localId in contacts.m_objCollisionList.Keys)
             {
@@ -422,31 +432,58 @@ internal static partial class Program
             ground.Health = 100f;
 
             // A prim whose group carries Damage deals that damage at any relative
-            // speed and dies on the contact (5774-5786).
+            // speed and dies on the contact (5775-5780).
             var (damaged, damagedClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005741"));
             var hot = Prim(h, "spike", 25f, false);
             Collide(sb, h, damaged, damagedClient, raises, kills, killed, "prim-damage",
-                Contacts((hot.LocalId, -1f)), hot);
+                Contacts((hot.LocalId, -1f)), new[] { hot });
+
+            // Two parts of one damage linkset, both in one contact set, the
+            // child first: the first contact deals the group damage and deletes
+            // the group synchronously (5778-5780), which removes every part of
+            // it from the scene's part table (SceneGraph.cs 590-595) and marks
+            // it IsDeleted (SceneObjectGroup.cs 3017), so the second contact's
+            // GetSceneObjectPart answers null (SceneGraph.cs 1279-1280) and
+            // adds nothing. One entry, carrying the struck child's local id
+            // (5778), one deleted group listed by its root rather than by the
+            // struck part, and the health drops once — an implementation that
+            // dealt the group damage per contact would deal it twice here, and
+            // one that listed the struck part instead of the group's root would
+            // not match the deleted lines.
+            var (twoparts, twopartsClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005747"));
+            var linkRootGroup = SceneHelpers.AddSceneObject(h.Scene, "linkroot", Owner);
+            var linkChildGroup = SceneHelpers.AddSceneObject(h.Scene, "linkchild", Owner);
+            var rootPart = linkRootGroup.RootPart;
+            var childPart = linkChildGroup.RootPart;
+            linkRootGroup.LinkToGroup(linkChildGroup);
+            Require(
+                childPart.ParentID == rootPart.LocalId
+                    && childPart.ParentGroup.RootPart.LocalId == rootPart.LocalId,
+                "the two prims did not link into one group");
+            linkRootGroup.Damage = 25f;
+            Collide(sb, h, twoparts, twopartsClient, raises, kills, killed, "two-parts-one-group",
+                Contacts((childPart.LocalId, -1f), (rootPart.LocalId, -1f)),
+                new[] { childPart, rootPart });
 
             // An ordinary prim at -10 m/s is `0.005f * 100`, 0.5: a real entry, and
             // under the announce rule, so the pin is silent.
             var (ordinary, ordinaryClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005742"));
             var plain = Prim(h, "plain", 0f, false);
             Collide(sb, h, ordinary, ordinaryClient, raises, kills, killed, "prim-speed",
-                Contacts((plain.LocalId, -10f)), plain);
+                Contacts((plain.LocalId, -10f)), new[] { plain });
             ordinary.Health = 100f;
             Collide(sb, h, ordinary, ordinaryClient, raises, kills, killed, "prim-slow",
-                Contacts((plain.LocalId, -3f)), plain);
+                Contacts((plain.LocalId, -3f)), new[] { plain });
             ordinary.Health = 100f;
 
-            // A volume-detect part contributes nothing at any speed (5770-5772),
+            // A volume-detect part contributes nothing at any speed (5773),
             // and does not die either.
             var (detect, detectClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005743"));
             var ghost = Prim(h, "ghost", 30f, true);
             Collide(sb, h, detect, detectClient, raises, kills, killed, "volume-detect",
-                Contacts((ghost.LocalId, -20f)), ghost);
+                Contacts((ghost.LocalId, -20f)), new[] { ghost });
 
-            // A contact whose part is gone is skipped without an entry (5774), and
+            // A contact whose part is gone is skipped without an entry (5773), and
             // is not a deletion: the scene never held it.
             var (missing, missingClient) = Vulnerable(h, new UUID("00000000-0000-0000-0000-000000005744"));
             Collide(sb, h, missing, missingClient, raises, kills, killed, "missing-part",
