@@ -334,7 +334,10 @@ pub struct BuyJob {
     pub contents: Option<ContentsSnapshot>,
 }
 
-/// The contents buy's root snapshot.
+/// The contents buy's root snapshot: the root part's own inventory — the
+/// pin's move lists `rootpart.Inventory.GetInventoryList()`
+/// (`BuySellModule.cs` 243), so a child part's items are never listed and
+/// never moved.
 #[derive(Clone, Debug)]
 pub struct ContentsSnapshot {
     /// The root's local id at plan time.

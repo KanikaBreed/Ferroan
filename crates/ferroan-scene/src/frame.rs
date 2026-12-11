@@ -27522,8 +27522,8 @@ mod tests {
         }
     }
 
-    /// The Q711 buy fixture: 30 buy cases replayed against the rebuilt
-    /// world. The 31st entry carries the crc probes, which
+    /// The Q711 buy fixture: 32 buy cases replayed against the rebuilt
+    /// world. The 33rd entry carries the crc probes, which
     /// [`crate::descendents`]'s tests own.
     #[test]
     fn the_buy_fixture_matches_pin10() {
@@ -27536,7 +27536,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the buy fixture parses");
         let cases = cases.as_array().expect("the buy fixture is an array");
-        assert_eq!(cases.len(), 31, "the buy fixture case count");
+        assert_eq!(cases.len(), 33, "the buy fixture case count");
         let mut buys = 0;
         for case in cases {
             if case.get("probes").is_some() {
@@ -27551,7 +27551,7 @@ mod tests {
             buys += 1;
             replay_buy_case(case);
         }
-        assert_eq!(buys, 30, "the buy case count");
+        assert_eq!(buys, 32, "the buy case count");
     }
 
     /// One case: the world rebuild under the case's money state and
@@ -27848,7 +27848,7 @@ mod tests {
                     }
                     if let Some(asset) = services["assets"].as_array().and_then(|rows| rows.first())
                     {
-                        assert_copy_asset_digest(&name, world, group, asset);
+                        assert_copy_asset_digest(&name, case, world, group, asset);
                     }
                 }
                 crate::buy::SALE_TYPE_CONTENTS => {
@@ -28389,11 +28389,12 @@ mod tests {
     }
 
     /// The copy's stored asset: ferroan's serialization of the job's group
-    /// under the world's region handle, pinned to the pin's local id at the
-    /// one element the two worlds seed differently, against the recorded
+    /// under the world's region handle, pinned to the recording's local ids
+    /// at the elements the two worlds seed differently, against the recorded
     /// length and digest.
     fn assert_copy_asset_digest(
         name: &str,
+        case: &serde_json::Value,
         world: &serde_json::Value,
         group: &crate::ObjectGroup,
         asset: &serde_json::Value,
@@ -28405,11 +28406,25 @@ mod tests {
         // Both worlds seed their local ids from a clock — the pin's Scene.cs
         // from Random.Shared through the fixture's base, ferroan's
         // first_local_id from the nanoseconds — and AllocateLocalId
-        // pre-increments (SceneBase.cs 290–293), so the first part carries
-        // the base plus one. The replay pins ferroan's one LocalId element
-        // to the recording's value before hashing.
-        let base = world["local_id_base"].as_u64().expect("a local id base") as u32;
-        let masked = mask_single_local_id(&xml, base + 1);
+        // pre-increments (SceneBase.cs 290–293). The xml carries one LocalId
+        // element per part, in the group's own order, so the replay pins each
+        // of ferroan's to the recording's value for the same part — matched
+        // by uuid, the recording's members riding the same link order —
+        // before hashing.
+        let mut pin_locals = Vec::with_capacity(group.parts.len());
+        for part in &group.parts {
+            let member = case["before"]["groups"]
+                .as_array()
+                .expect("before groups")
+                .iter()
+                .flat_map(|row| row["members"].as_array().into_iter().flatten())
+                .find(|member| fx_uuid(&member["uuid"]) == part.uuid)
+                .unwrap_or_else(|| {
+                    panic!("{name}: the snapshot's part {} was not recorded", part.name)
+                });
+            pin_locals.push(member["local"].as_u64().expect("a local") as u32);
+        }
+        let masked = mask_local_ids(&xml, &pin_locals);
         let mut data = masked.into_bytes();
         // StringToBytes' terminator: the stored asset carries the xml plus a
         // NUL.
@@ -28426,21 +28441,69 @@ mod tests {
         );
     }
 
-    /// The one `<LocalId>` element's value replaced, the single-part group's
-    /// only such element.
-    fn mask_single_local_id(xml: &str, pin_local: u32) -> String {
-        let open = "<LocalId>";
-        assert_eq!(
-            xml.matches(open).count(),
-            1,
-            "the copy's group carries one part"
-        );
-        let start = xml.find(open).expect("the opening tag") + open.len();
-        let end = start + xml[start..].find('<').expect("the closing tag");
+    /// The run-seeded values replaced, in document order: every
+    /// `<LocalId>` takes the pin's recorded local for the part in the same
+    /// position, and every part-level `<ParentID>` — the decimal one; the
+    /// task items' are uuid literals the recording already carries — takes
+    /// the pin's own rule, zero for the root and the root's local for every
+    /// child (SceneObjectGroup.cs 2384, 2404). The serializer writes the
+    /// group's parts in order and the recording's members ride the same link
+    /// order, and the count assertions keep a shape change from masking the
+    /// wrong element.
+    fn mask_local_ids(xml: &str, pin_locals: &[u32]) -> String {
         let mut masked = String::with_capacity(xml.len());
-        masked.push_str(&xml[..start]);
-        masked.push_str(&pin_local.to_string());
-        masked.push_str(&xml[end..]);
+        let mut rest = xml;
+        let mut locals = 0usize;
+        let mut parents = 0usize;
+        loop {
+            let local_at = rest.find("<LocalId>");
+            let parent_at = rest.find("<ParentID>");
+            let (at, tag) = match (local_at, parent_at) {
+                (Some(a), Some(b)) => {
+                    if a <= b {
+                        (a, "<LocalId>")
+                    } else {
+                        (b, "<ParentID>")
+                    }
+                }
+                (Some(a), None) => (a, "<LocalId>"),
+                (None, Some(b)) => (b, "<ParentID>"),
+                (None, None) => break,
+            };
+            let start = at + tag.len();
+            let end = start + rest[start..].find('<').expect("the closing tag");
+            masked.push_str(&rest[..start]);
+            if tag == "<LocalId>" {
+                let pin = *pin_locals
+                    .get(locals)
+                    .unwrap_or_else(|| panic!("the xml carries more LocalIds than parts"));
+                locals += 1;
+                masked.push_str(&pin.to_string());
+            } else if rest[start..].starts_with('<') {
+                // A task item's uuid ParentID: the nested <UUID> element the
+                // recording already carries, byte for byte.
+            } else {
+                let pin = if parents == 0 {
+                    0
+                } else {
+                    *pin_locals.first().expect("the pin's root local")
+                };
+                parents += 1;
+                masked.push_str(&pin.to_string());
+            }
+            rest = &rest[end..];
+        }
+        assert_eq!(
+            locals,
+            pin_locals.len(),
+            "the copy's xml carries one LocalId per part"
+        );
+        assert_eq!(
+            parents,
+            pin_locals.len(),
+            "the copy's xml carries one part ParentID per part"
+        );
+        masked.push_str(rest);
         masked
     }
 

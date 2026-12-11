@@ -457,6 +457,23 @@ public static class Program
             Op("copy-buy-copies", "buy", ("agent", S("stranger")),
                 ("blocks", Arr(Block("a-root", 2, 0))))));
 
+        // The copy serializes the whole group (184) into the one asset and
+        // creates the one item (200-227): the child's task item rides inside
+        // the xml and never becomes an inventory item of its own, and the
+        // item's per-owner masks read the ROOT part — its next-owner mask
+        // (217, 223), its everyone (224) and its group (225) — while the fold
+        // itself (213) aggregates every part. A child carrying different
+        // masks therefore moves the fold and nothing else.
+        var multiChild = P("a-child", 126, items: new[] { T("card-b", MoveTransferCopy) });
+        multiChild.NextOwnerMask = FullGeneral;
+        multiChild.EveryoneMask = FullGeneral;
+        multiChild.GroupMask = (uint)Mask.Move;
+        cases.Add(Case(W(G("a", P("a-root", 120, sale: 2, click: 2,
+                               items: new[] { T("card-a", MoveTransferCopy) }),
+                           multiChild)),
+            Op("copy-buy-multi-part-single-item", "buy", ("agent", S("stranger")),
+                ("blocks", Arr(Block("a-root", 2, 0))))));
+
         // Transfer but no Copy: the copy sale's second gate.
         var copyless = P("a-root", 120, sale: 2);
         copyless.BaseMask = copyless.OwnerMask = MoveTransfer;
@@ -494,6 +511,18 @@ public static class Program
                     T("card-a", MoveTransferCopy),
                 }))),
             Op("contents-buy-owner-takes", "buy", ("agent", S("owner")),
+                ("blocks", Arr(Block("a-root", 3, 0))))));
+
+        // The contents move lists the root part's own inventory (243): a
+        // child's items never enter the list, so the child's locked item
+        // neither refuses the buy — the gate (247-256) sees only the root's
+        // list — nor moves: the child keeps it while the root's card moves.
+        cases.Add(Case(W(G("a", P("a-root", 120, sale: 3,
+                               items: new[] { T("card-a", MoveTransfer) }),
+                           P("a-child", 126, items: new[]
+                               { T("locked-child",
+                                  (uint)(Mask.Move | Mask.Modify), type: AssetObject) }))),
+            Op("contents-buy-child-items-stay", "buy", ("agent", S("stranger")),
                 ("blocks", Arr(Block("a-root", 3, 0))))));
 
         // One item without Transfer refuses the whole buy, with no folder.

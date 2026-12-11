@@ -1345,6 +1345,217 @@ mod tests {
         assert_eq!(form_field(&folders[1], "ID"), new_folder.to_string());
     }
 
+    /// The root-plus-child contents recording: the snapshot carries the
+    /// root's single card — the pin lists the root part's own inventory
+    /// (243), so the child's locked item neither refuses the buy (the gate
+    /// at 247–256 sees only the root's list) nor appears in a single
+    /// request — and the connector path runs on that one card.
+    #[tokio::test]
+    async fn the_root_plus_child_contents_move_moves_only_the_root_card() {
+        let case = case_named("contents-buy-child-items-stay");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+        let moved = case["scene"]["services"]["items"]
+            .as_array()
+            .cloned()
+            .expect("the moved items");
+        assert_eq!(moved.len(), 1, "the pin moved the root's single card");
+
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_CONTENTS,
+            category,
+            group: None,
+            contents: Some(ferroan_scene::ContentsSnapshot {
+                root: recorded_root["local"].as_u64().expect("a local") as u32,
+                name: recorded_root["name"].as_str().expect("a name").to_owned(),
+                owner: fx_uuid(&recorded_root["owner"]),
+                items: recorded_root["items"]
+                    .as_array()
+                    .expect("the task items")
+                    .iter()
+                    .map(task_item)
+                    .collect(),
+            }),
+        };
+
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let frame = test_frame();
+        contents_job(&job, &inventory, &frame, true, false).await;
+
+        // The sequence the one-card move rides: the root folder, the new
+        // folder, the single add, then each `SendInventoryUpdate`'s content
+        // read followed by its folder read (2361–2369).
+        assert_eq!(
+            services.methods(),
+            vec![
+                "GETROOTFOLDER",
+                "ADDFOLDER",
+                "ADDITEM",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+            ],
+            "the request sequence"
+        );
+
+        // The new folder (2260–2262): the root's id as its parent, type −1,
+        // the root folder's version, the root's name as its name, the buyer
+        // as its owner, and an id of its own.
+        let folder_body = services.of_method("ADDFOLDER").remove(0);
+        let folder = fields_of(&folder_body);
+        assert_eq!(
+            folder.get("ParentID").map(String::as_str),
+            Some(root_folder_id.to_string().as_str())
+        );
+        assert_eq!(folder.get("Type").map(String::as_str), Some("-1"));
+        assert_eq!(folder.get("Version").map(String::as_str), Some("1"));
+        assert_eq!(folder.get("Name").map(String::as_str), Some("a-root"));
+        assert_eq!(
+            folder.get("Owner").map(String::as_str),
+            Some(buyer.to_string().as_str())
+        );
+        let new_folder =
+            Uuid::parse_str(folder.get("ID").expect("a folder id")).expect("the new folder");
+        assert_ne!(new_folder, Uuid::nil());
+
+        // The single add carries the recording's service row.
+        let adds = services.of_method("ADDITEM");
+        assert_eq!(adds.len(), moved.len());
+        for (body, recorded) in adds.iter().zip(&moved) {
+            let fields = fields_of(body);
+            let name = recorded["name"].as_str().expect("a name");
+            assert_eq!(
+                fields.get("Folder").map(String::as_str),
+                Some(new_folder.to_string().as_str()),
+                "{name}: the folder"
+            );
+            assert_eq!(
+                fields.get("Owner").map(String::as_str),
+                Some(buyer.to_string().as_str()),
+                "{name}: the owner"
+            );
+            assert_eq!(
+                fields.get("AssetID").map(String::as_str),
+                Some(recorded["asset_id"].as_str().expect("an asset")),
+                "{name}: the asset"
+            );
+            assert_eq!(
+                fields.get("AssetType").map(String::as_str),
+                Some(
+                    recorded["asset_type"]
+                        .as_i64()
+                        .expect("an asset type")
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}: the asset type"
+            );
+            assert_eq!(
+                fields.get("InvType").map(String::as_str),
+                Some(
+                    recorded["inv_type"]
+                        .as_i64()
+                        .expect("an inv type")
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}: the inv type"
+            );
+            assert_eq!(fields.get("Name").map(String::as_str), Some(name));
+            assert_eq!(
+                fields.get("Description").map(String::as_str),
+                Some(""),
+                "{name}: the description"
+            );
+            assert_eq!(
+                fields.get("CreatorId").map(String::as_str),
+                Some(recorded["creator_id"].as_str().expect("a creator")),
+                "{name}: the creator"
+            );
+            assert_eq!(
+                fields.get("CreatorData").map(String::as_str),
+                Some(""),
+                "{name}: the creator data"
+            );
+            for (field, key) in [
+                ("BasePermissions", "base"),
+                ("CurrentPermissions", "current"),
+                ("NextPermissions", "next"),
+                ("EveryOnePermissions", "everyone"),
+                ("GroupPermissions", "group"),
+            ] {
+                assert_eq!(
+                    fields.get(field).map(String::as_str),
+                    Some(recorded[key].as_i64().expect("a mask").to_string().as_str()),
+                    "{name}: the {field}"
+                );
+            }
+            assert_eq!(
+                fields.get("GroupID").map(String::as_str),
+                Some(recorded["group_id"].as_str().expect("a group id")),
+                "{name}: the group id"
+            );
+            assert_eq!(
+                fields.get("GroupOwned").map(String::as_str),
+                Some(group_owned_text(recorded)),
+                "{name}: the group owned"
+            );
+            assert_eq!(
+                fields.get("Flags").map(String::as_str),
+                Some(
+                    recorded["flags"]
+                        .as_i64()
+                        .expect("flags")
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}: the flags"
+            );
+            assert_eq!(
+                fields.get("SalePrice").map(String::as_str),
+                Some("0"),
+                "{name}: the sale price"
+            );
+            assert_eq!(
+                fields.get("SaleType").map(String::as_str),
+                Some("0"),
+                "{name}: the sale type"
+            );
+            assert_ne!(
+                fields.get("CreationDate").map(String::as_str),
+                Some("0"),
+                "{name}: the initializer's date"
+            );
+            assert_ne!(
+                fields.get("ID").map(String::as_str),
+                Some(Uuid::nil().to_string().as_str()),
+                "{name}: the id"
+            );
+        }
+
+        // The two updates' read-backs: the root folder's content and row,
+        // then the new folder's, each for the buyer.
+        let contents = services.of_method("GETFOLDERCONTENT");
+        assert_eq!(contents.len(), 2);
+        assert_eq!(form_field(&contents[0], "PRINCIPAL"), buyer.to_string());
+        assert_eq!(
+            form_field(&contents[0], "FOLDER"),
+            root_folder_id.to_string()
+        );
+        assert_eq!(form_field(&contents[1], "PRINCIPAL"), buyer.to_string());
+        assert_eq!(form_field(&contents[1], "FOLDER"), new_folder.to_string());
+        let folders = services.of_method("GETFOLDER");
+        assert_eq!(folders.len(), 2);
+        assert_eq!(form_field(&folders[0], "ID"), root_folder_id.to_string());
+        assert_eq!(form_field(&folders[1], "ID"), new_folder.to_string());
+    }
+
     /// A service that cannot name the buyer's root folder moves nothing: the
     /// lookup is the first request and the only one (2256–2258).
     #[tokio::test]
@@ -2202,6 +2413,194 @@ mod tests {
         );
         // The pin's fresh item (200–227 name no group field): the recording's
         // nil group and false.
+        assert_eq!(
+            fields.get("GroupID").map(String::as_str),
+            Some(recorded_item["group_id"].as_str().expect("a group id"))
+        );
+        assert_eq!(
+            fields.get("GroupOwned").map(String::as_str),
+            Some(group_owned_text(recorded_item))
+        );
+        assert_eq!(
+            fields.get("Flags").map(String::as_str),
+            Some(
+                recorded_item["flags"]
+                    .as_i64()
+                    .expect("flags")
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            fields.get("Folder").map(String::as_str),
+            Some(category.to_string().as_str()),
+            "the category as it arrives"
+        );
+        assert_eq!(
+            fields.get("Owner").map(String::as_str),
+            Some(buyer.to_string().as_str())
+        );
+        assert_eq!(
+            fields.get("AssetID").map(String::as_str),
+            Some(decoded.asset.id.to_string().as_str()),
+            "the stored asset"
+        );
+        assert_eq!(fields.get("SalePrice").map(String::as_str), Some("0"));
+        assert_eq!(fields.get("SaleType").map(String::as_str), Some("0"));
+        assert_eq!(fields.get("Name").map(String::as_str), Some("a-root"));
+        assert_eq!(fields.get("Description").map(String::as_str), Some(""));
+        assert_eq!(
+            fields.get("CreatorId").map(String::as_str),
+            Some(world["creator"].as_str().expect("a creator"))
+        );
+        assert_ne!(
+            fields.get("ID").map(String::as_str),
+            Some(Uuid::nil().to_string().as_str())
+        );
+        assert_ne!(fields.get("CreationDate").map(String::as_str), Some("0"));
+    }
+
+    /// The root-plus-child copy recording: the serializer carries both parts
+    /// in the one stored asset (184) and the branch creates the one item
+    /// (200–227) — the child's task item rides inside the xml and never
+    /// becomes an inventory item of its own — with the fold aggregating every
+    /// part (213) while the item's next, everyone and group masks read the
+    /// ROOT part (217, 223–225). The child carries different masks, so the
+    /// recording's next, everyone and group pin those reads, and the fold's
+    /// recorded base and current pin the aggregation.
+    #[tokio::test]
+    async fn the_root_plus_child_copy_stores_one_item_with_the_root_masks() {
+        let case = case_named("copy-buy-multi-part-single-item");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let handle = world["region_handle"].as_u64().expect("a region handle");
+        let members = case["before"]["groups"][0]["members"]
+            .as_array()
+            .expect("the members");
+        let recorded_items = case["scene"]["services"]["items"]
+            .as_array()
+            .cloned()
+            .expect("the items");
+        assert_eq!(
+            recorded_items.len(),
+            1,
+            "the child's task item stays the child's"
+        );
+        let recorded_item = &recorded_items[0];
+
+        // The snapshot the serializer sees: both parts with the root's sale
+        // reset (0, 10, 0 — 176–188) and the child keeping its recorded sale
+        // fields, each part's recorded masks and task items.
+        let mut parts = Vec::new();
+        for (index, member) in members.iter().enumerate() {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = fx_uuid(&member["uuid"]);
+            part.name = member["name"].as_str().expect("a name").to_owned();
+            // The recording tracks no part description; the copy asset's own
+            // description is the empty text the branch serializes.
+            part.description = String::new();
+            part.owner_id = fx_uuid(&member["owner"]);
+            part.group_id = fx_uuid(&member["group_id"]);
+            part.last_owner_id = fx_uuid(&member["last_owner"]);
+            part.creator_id = world["creator"].as_str().expect("a creator").to_owned();
+            part.base_mask = member["base_mask"].as_u64().expect("a base mask") as u32;
+            part.owner_mask = member["owner_mask"].as_u64().expect("an owner mask") as u32;
+            part.next_owner_mask = member["next_owner_mask"].as_u64().expect("a next mask") as u32;
+            part.everyone_mask = member["everyone_mask"].as_u64().expect("an everyone mask") as u32;
+            part.group_mask = member["group_mask"].as_u64().expect("a group mask") as u32;
+            if index == 0 {
+                part.sale_type = 0;
+                part.sale_price = 10;
+                part.click_action = 0;
+            } else {
+                part.sale_type = member["sale_type"].as_u64().expect("a sale type") as u8;
+                part.sale_price = member["sale_price"].as_i64().expect("a sale price") as i32;
+                part.click_action = member["click_action"].as_u64().expect("a click action") as u8;
+            }
+            part.items = member["items"]
+                .as_array()
+                .expect("the task items")
+                .iter()
+                .map(task_item)
+                .collect();
+            parts.push(part);
+        }
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        };
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_COPY,
+            category,
+            group: Some(group.clone()),
+            contents: None,
+        };
+
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        copy_job(&job, &inventory, &assets, &frame, handle).await;
+
+        // The one request: the copy's single add — the child's item never
+        // becomes one of its own.
+        assert_eq!(
+            services.methods(),
+            vec!["ADDITEM"],
+            "the copy's only inventory request"
+        );
+        let stored = services.stored_asset();
+        let decoded = ferroan_services::decode_asset(&stored).unwrap();
+        let xml = to_original_xml_in_region(&group, handle);
+        let mut expected = xml.as_bytes().to_vec();
+        expected.push(0);
+        assert_eq!(decoded.asset.data, expected, "the stored asset bytes");
+        assert_eq!(decoded.asset.name, "a-root");
+        assert_eq!(decoded.asset.type_code, ASSET_TYPE_OBJECT as i8);
+        assert_eq!(
+            decoded.asset.creator_id,
+            world["creator"].as_str().expect("a creator")
+        );
+
+        // The serializer's shape against the recording's xml extracts: both
+        // parts and both task items ride the one document.
+        let extracts = &case["scene"]["services"]["assets"][0]["xml"];
+        assert_eq!(
+            xml.matches("<SceneObjectPart").count(),
+            extracts["parts"].as_u64().expect("a part count") as usize,
+            "the xml's parts"
+        );
+        assert_eq!(
+            xml.matches("<TaskInventoryItem").count(),
+            extracts["items"].as_u64().expect("an item count") as usize,
+            "the xml's items"
+        );
+
+        // The item: the recorded copy's masks and slam flag, the category as
+        // it arrives, the buyer, the fresh zero sale and the stored asset.
+        let add = services.of_method("ADDITEM").remove(0);
+        let fields = fields_of(&add);
+        for (field, key) in [
+            ("BasePermissions", "base"),
+            ("CurrentPermissions", "current"),
+            ("NextPermissions", "next"),
+            ("EveryOnePermissions", "everyone"),
+            ("GroupPermissions", "group"),
+        ] {
+            assert_eq!(
+                fields.get(field).map(String::as_str),
+                Some(
+                    recorded_item[key]
+                        .as_i64()
+                        .expect("a mask")
+                        .to_string()
+                        .as_str()
+                ),
+                "the {field}"
+            );
+        }
         assert_eq!(
             fields.get("GroupID").map(String::as_str),
             Some(recorded_item["group_id"].as_str().expect("a group id"))
