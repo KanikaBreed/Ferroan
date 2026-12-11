@@ -1180,10 +1180,9 @@ fn a_column_load_keeps_its_account_its_blank_key_and_the_old_format() {
 #[test]
 fn a_null_data_cell_answers_no_store_and_null_members_load_as_empty() {
     // `"Data":null`: no store, and the bound is not what answers here.
-    assert!(LinksetStore::from_column(
-        r#"{"Data":null,"BytesFree":131072,"BytesUsed":2}"#
-    )
-    .is_none());
+    assert!(
+        LinksetStore::from_column(r#"{"Data":null,"BytesFree":131072,"BytesUsed":2}"#).is_none()
+    );
 
     // Null members: the document loads, the members read as the empty string
     // whatever the pass, and the account is the document's verbatim.
