@@ -28343,6 +28343,17 @@ mod tests {
             before + 1,
             "the seventeenth job was refused and reported"
         );
+        // The record's own fields, read the way the window bound's test
+        // reads its line: the bound, and the count the queue would hold had
+        // the refused block been admitted. The fallback's record is unreachable
+        // by design — the counter never trails the queue — so this is the one
+        // site the bound can report from.
+        let report = ferroan_diag::render();
+        assert!(
+            report
+                .contains("limit region.buy-jobs hard refuse configured=16 observed=17 route=buy"),
+            "{report}"
+        );
         for index in 0..BUY_JOBS {
             let job = inbox
                 .try_recv()
