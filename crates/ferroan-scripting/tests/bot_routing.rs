@@ -277,6 +277,18 @@ fn the_compile_cases_match_the_phlox_recording() {
         declared.iter().map(String::as_str).collect::<Vec<_>>(),
         "the case list is not one call of each declared signature, in order"
     );
+    // The 58 declared signatures each compiled on the pin. The name list ties
+    // the first 58 cases to the declarations by name and order, but nothing
+    // else compares their verdicts: a case body whose arity or argument type
+    // was wrong would be refused by both compilers and pass as a mutual
+    // refusal, and the signature would go unexercised as a call. All 58
+    // compiling is what makes the list a list of calls and not of names.
+    assert!(
+        cases[..declared.len()]
+            .iter()
+            .all(|(_, compiled)| *compiled),
+        "a declared signature's case was refused by the pin, so the recording no longer exercises it as a call"
+    );
     let mut worker = ScriptThread::start().unwrap();
     for (index, ((name, body), (case, compiled))) in bodies.iter().zip(&cases).enumerate() {
         assert_eq!(name, case, "the case lists are out of order");
