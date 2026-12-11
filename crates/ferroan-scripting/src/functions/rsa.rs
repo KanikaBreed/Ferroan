@@ -1274,8 +1274,7 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
     fn the_marker_rules_and_the_encrypted_count_are_the_runtime_s() {
         let lines: Vec<&str> = WIDE_KEY_PEM.lines().collect();
         let body = lines[1..lines.len() - 1].concat();
-        let one_line =
-            format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        let one_line = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
         let tight = one_line
             .strip_suffix('\n')
             .expect("the one-line layout ends in a newline")
