@@ -49,17 +49,18 @@ static class ServiceMode
     /// its own, leaving the shared `regions` table of the cross-read alone.
     const string Realm = "grid_service";
 
-    /// The nil UUID, and it has to be the real one: `GridService.cs` 276
+    /// The nil UUID, and it has to be the real one: `GridService.cs` 283
     /// compares a reservation's `PrincipalID` cell against `UUID.ZeroString`,
     /// and `MySQLRegionData` appends `and ScopeID = ?scopeID` only for a
     /// non-zero scope (63–81 for the name search, 147–164 for the id read,
-    /// 166–215 for the overlap box), while `NullRegionData` never reads the
-    /// scope at all (196–214). Every seed row is stored under `UUID.Zero` (the
-    /// `Row` helper's `ScopeID`), so a registration carrying any other scope
-    /// sees none of them on MySQL and sees all of them on Null. A placeholder
-    /// here would silently drop the reservation, authenticate, NoMove and
-    /// LockedOut branches from the MySQL recording, and leave the two providers
-    /// agreeing for the wrong reason.
+    /// 166–215 for the overlap box), while `NullRegionData`'s overlap box
+    /// (196–214) takes a scope and never filters on it, the file's only other
+    /// mention of `ScopeID` being the commented-out debug log at 222. Every
+    /// seed row is stored under `UUID.Zero` (the `Row` helper's `ScopeID`), so
+    /// a registration carrying any other scope sees none of them on MySQL and
+    /// sees all of them on Null. A placeholder here would silently drop the
+    /// reservation, authenticate, NoMove and LockedOut branches from the MySQL
+    /// recording, and leave the two providers agreeing for the wrong reason.
     const string Nil = "00000000-0000-0000-0000-000000000000";
     const string Scope = "dddddddd-dddd-4000-8000-0000000000f1";
     const string OtherScope = "dddddddd-dddd-4000-8000-0000000000f2";
