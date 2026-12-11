@@ -35,7 +35,7 @@ pub enum TerrainError {
     /// The region ini's engine throttles could not be read:
     /// `FormatStringThrottle` or `ChatThrottle` is neither `true` nor
     /// `false`. The pin's `PhloxEngine.Initialise` throws there too
-    /// (`PhloxEngine.cs` 305, 310), and the region does not start (Q348).
+    /// (`PhloxEngine.cs` 304, 310), and the region does not start (Q348).
     #[error("engine throttle configuration: {0}")]
     EngineThrottle(#[from] ferroan_scripting::EngineThrottleError),
 }

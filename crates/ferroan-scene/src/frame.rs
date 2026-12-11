@@ -2082,7 +2082,7 @@ impl TerrainFrame {
         // refuses throws out of the module's `Initialise`, and the region
         // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
         let ossl = Arc::new(OsslGate::new(&frame_physics.config)?);
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 305, 310) reads
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
@@ -5785,7 +5785,7 @@ fn install_ossl_gate(thread: &ScriptThread, gate: Arc<OsslGate>) {
 
 /// Put the engine's two anti-abuse switches in front of the scripts on the
 /// thread before any script starts on it (Q348): the pin's engine holds the
-/// switches it read at `Initialise` (`PhloxEngine.cs` 305, 310) and every
+/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310) and every
 /// `iwFormatString` call meets them. The thread is fresh and nothing in the
 /// command can fail, so the only refusals left are a stopped thread or a
 /// full command queue, neither possible before the first command; either is
@@ -11172,7 +11172,7 @@ mod tests {
     /// boolean shape (Q348): a `ChatThrottle` or `FormatStringThrottle` that
     /// is neither `true` nor `false` fails the frame's start with the
     /// throttle's structured error — the section, key and value the pin's
-    /// `PhloxEngine.Initialise` threw on (`PhloxEngine.cs` 305, 310) — so
+    /// `PhloxEngine.Initialise` threw on (`PhloxEngine.cs` 304, 310) — so
     /// the region does not start, the same refusal the gate's gets above.
     #[test]
     fn unreadable_engine_throttle_switches_fail_the_frame_start() {

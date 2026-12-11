@@ -7,7 +7,7 @@
 //! `ChatSleep` takes).
 //!
 //! The pin reads both in `PhloxEngine.Initialise`
-//! (`PhloxEngine.cs` 305 and 310), default `true`
+//! (`PhloxEngine.cs` 304 and 310), default `true`
 //! (`PhloxEngine.cs` 185 and 203-204), through Nini's `GetBoolean`, which
 //! raises on a value that is neither `true` nor `false` — the same raise the
 //! OSSL gate's booleans make (`OsslGate.cs` 94-95), and the same refusal
@@ -37,7 +37,7 @@ pub struct EngineThrottles {
     /// clock moves during a replacement.
     pub format_string_throttle: bool,
     /// `[InWorldz.Phlox] ChatThrottle`, default `true`
-    /// (`PhloxEngine.cs` 185, 305): the 15 ms `ChatSleep` after a shout,
+    /// (`PhloxEngine.cs` 185, 304): the 15 ms `ChatSleep` after a shout,
     /// and (for the chat row) after every say.
     pub chat_throttle: bool,
 }

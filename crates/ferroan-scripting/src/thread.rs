@@ -2537,7 +2537,7 @@ impl ScriptThread {
     /// Puts the engine's two anti-abuse switches in front of the scripts on
     /// this thread from now on (Q348): the `iwFormatString` throttle and the
     /// chat pause, as the pin's `PhloxEngine.Initialise` reads them
-    /// (`PhloxEngine.cs` 305, 310). A thread that never gets them runs both
+    /// (`PhloxEngine.cs` 304, 310). A thread that never gets them runs both
     /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
     /// in order, so a script started after this returns sees them. The
     /// region frame calls this beside [`Self::set_ossl_gate`].

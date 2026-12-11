@@ -41,13 +41,15 @@
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 12323-12327 (osFormatString),
 //     15733-15766 (iwFormatString), 241-250 (ScriptSleep), 258-262 (ChatSleep),
-//     269-276 (ScriptShoutError and the LSLError wrapper), 658-662 (ShoutError),
-//     16128-16129 (keys are strings in Phlox's lists)
-//   Source/Phlox.ScriptEngine/PhloxEngine.cs 203-204, 305, 310
-//     (ChatThrottle and FormatStringThrottle, both default true)
+//     269-273 (ScriptShoutError), 277-279 (the LSLError, NotImplemented and
+//     Deprecated wrappers that call it), 658-662 (ShoutError), 16128-16129
+//     (keys are strings in Phlox's lists)
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs 185 and 204 (ChatThrottle and
+//     FormatStringThrottle, both `= true`) and 304 and 310, the two
+//     GetBoolean reads in Initialise
 //   Source/InWorldz.Phlox/Types/LSLList.cs 437-464 (GetLSLStringItem)
-//   Source/InWorldz.Phlox/Util/Encoding.cs 120-159 (Fixed and the six-digit
-//     vector, rotation and float texts)
+//   Source/InWorldz.Phlox/Util/Encoding.cs 120-165 (Fixed at 128, the three
+//     six-digit texts at 151, 156 and 162-165)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The vector and rotation frames of osFormatString are the pinned OpenMetaverse
 // `Vector3.ToString` / `Quaternion.ToString` (NuGet UtopiaSkye.OpenMetaverse

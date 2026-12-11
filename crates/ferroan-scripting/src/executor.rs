@@ -830,7 +830,7 @@ thread_local! {
     static OSSL_GATE: RefCell<Option<Arc<OsslGate>>> = const { RefCell::new(None) };
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
-    /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 305), read by the
+    /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
     /// over-limit shout's `ChatSleep`.
     static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// The `iwFormatString` walk's clock on this thread: `None` runs the real
