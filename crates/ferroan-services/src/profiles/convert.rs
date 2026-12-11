@@ -42,6 +42,16 @@ pub(super) const PREFERENCE_READ_FAILURE: &str =
 pub(super) const APP_DATA_INSERT_FAILURE: &str =
     "Object reference not set to an instance of an object.";
 
+/// `GetUserAppData` on SQLite answers this when the row it found holds a SQL
+/// NULL in `DataKey` or `DataVal`. Those two are the only nullable columns in
+/// the six tables, the `(string)` casts at 842-843 throw `InvalidCastException`
+/// on `DBNull`, and the catch at 866-871 copies the message into `result` and
+/// answers false. A `varchar` column is materialised as a `String` from
+/// whatever class it stores, so a NULL is the only value those two casts can
+/// refuse, and one message covers both columns.
+pub(super) const APP_DATA_NULL_CAST_FAILURE: &str =
+    "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
+
 /// One column value as `System.Data.SQLite` materialises it.
 ///
 /// The driver picks the CLR type from the declared column type, not from the
@@ -416,8 +426,10 @@ mod tests {
         }
     }
 
-    /// The two texts the pinned plugin writes into `result`, measured by the
-    /// oracle's `get` on a migrated database.
+    /// The texts the pinned plugin writes into `result`, measured by the
+    /// oracle's `get` on a migrated database, and the third, which is the
+    /// runtime's own `InvalidCastException` message for a NULL in either of the
+    /// two nullable columns.
     #[test]
     fn the_failure_texts_are_the_pinned_ones() {
         assert_eq!(
@@ -427,6 +439,10 @@ mod tests {
         assert_eq!(
             APP_DATA_INSERT_FAILURE,
             "Object reference not set to an instance of an object."
+        );
+        assert_eq!(
+            APP_DATA_NULL_CAST_FAILURE,
+            "Unable to cast object of type 'System.DBNull' to type 'System.String'."
         );
     }
 

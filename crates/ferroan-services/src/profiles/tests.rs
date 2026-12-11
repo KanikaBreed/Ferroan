@@ -664,31 +664,33 @@ const RENDERED_AD: &str = "c3333333-3333-4000-8000-000000000000";
 const RENDERED_CREATOR: &str = "c4444444-4444-4111-8111-111111111111";
 
 /// A bound charged only over the columns the pin materialises as text leaves
-/// every column `any_cell` can render as text uncharged, and those are reachable:
-/// `userpicks.toppick` and `userpicks.enabled` are declared `int`, and so are
-/// `classifieds.creationdate` and its four integer peers, SQLite's integer
-/// affinity keeps text that is not a number as text, so a database written by
-/// anything other than the pin can hold a megabyte in one — and `bool_cell` and
-/// `any_cell` copy all of it before a parse refuses it. Both reads therefore
-/// charge those columns. This is the test that says so: each row is refused
-/// before it is decoded and each refusal reports the limit, and the same two
-/// reads on ordinary rows still answer, so the wider charge did not turn every
-/// row into a refusal.
+/// every column a read decodes into owned text uncharged, and those are
+/// reachable: SQLite gives a declared length no effect, so a `varchar` or `text`
+/// column can hold a megabyte in a database written by anything other than the
+/// pin, and `text_cell` and `any_cell` copy all of it before anything refuses.
+/// The `int`-declared columns are **not** among them and must not be charged:
+/// every read that reaches one casts it in its own SELECT, so what arrives is an
+/// integer whatever class the column stores and there is no text to copy. This
+/// is the test that says both halves — an ordinary text column past the bound is
+/// refused and reports the limit, an `int` column past the same bound is not
+/// refused and reads as the number SQLite's own conversion gives — and the same
+/// two reads on ordinary rows still answer, so neither half turned every row
+/// into a refusal.
 #[tokio::test]
-async fn the_profiles_bounds_charge_every_column_a_read_renders_as_text() {
+async fn the_profiles_bounds_charge_the_text_columns_and_only_those() {
     let _bounds = bounds().await;
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-rendered-columns");
     let db = dir.path().join("rendered.db");
     std::fs::copy(fixture_db(), &db).unwrap();
 
-    // One byte past the bound, in a column the pin reads as a number.
+    // One byte past the bound, in a text column and in an `int` column.
     let over = "x".repeat(DOCUMENTED_MAX_LIST_BYTES + 1);
     seed_row(
         &db,
         "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
          description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
-         enabled) VALUES (?, ?, ?, ?, '', '', '', '', '', '', '<0,0,0>', 0, 0)",
-        &[RENDERED_PICK_ID, RENDERED_PICK_CREATOR, &over, PARCEL],
+         enabled) VALUES (?, ?, 0, ?, ?, '', '', '', '', '', '<0,0,0>', 0, 0)",
+        &[RENDERED_PICK_ID, RENDERED_PICK_CREATOR, PARCEL, &over],
     )
     .await;
     seed_row(
@@ -704,27 +706,37 @@ async fn the_profiles_bounds_charge_every_column_a_read_renders_as_text() {
     let store = open(&db).await;
     let before = refuse_count("profiles.row-bytes");
 
+    // The text column: refused before a byte of it is decoded.
     let error = store
         .get_pick_info(uuid(RENDERED_PICK_CREATOR), uuid(RENDERED_PICK_ID))
         .await
-        .expect_err("a toppick past the bound must be refused");
+        .expect_err("a name past the bound must be refused");
     assert!(matches!(error, StoreError::RowBytes), "{error:?}");
 
+    // The `int` column: cast in the SELECT, so nothing is copied and nothing is
+    // refused. SQLite's own conversion of text that is not a number is 0, which
+    // is what the pin's driver reads there too.
     let mut ad = UserClassifiedAdd::new();
     ad.classified_id = uuid(RENDERED_AD);
-    let error = store
-        .get_classified_info(&mut ad)
-        .await
-        .expect_err("a creationdate past the bound must be refused");
-    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+    assert!(
+        store
+            .get_classified_info(&mut ad)
+            .await
+            .expect("an int column is cast in the SELECT and charges nothing"),
+        "the read answers rather than refusing"
+    );
+    assert_eq!(
+        ad.creation_date, 0,
+        "a megabyte of 'x' converts to 0, as it does through the pin's driver"
+    );
 
     store.close().await;
 
     let after = refuse_count("profiles.row-bytes");
     assert_eq!(
         after,
-        before + 2,
-        "both refusals must each report: {before} -> {after}"
+        before + 1,
+        "only the text column reports: {before} -> {after}"
     );
 
     // The same two reads on rows with ordinary values still answer.
@@ -1605,80 +1617,58 @@ fn profile_image_sql(user: &str, image: &str) -> String {
     )
 }
 
-/// A row whose text column holds a BLOB ends the read, and the rows already read
-/// are the answer.
+/// A BLOB in a `char`, `varchar` or `text` column reads as the text the pin's
+/// driver materialises for it, and the read carries on.
 ///
-/// Nothing the pin writes can put one there — every value goes in through
+/// **This is the pin's measured behaviour, not this store's reading of it.**
+/// `System.Data.SQLite` picks the CLR type from the *declared* column type, so a
+/// blob in one of these columns is materialised as `System.String`: the oracle's
+/// dump at Pin10 `7dbaf74dd6` reports `typeof() = blob` beside `$clr =
+/// System.String`, with `x'c3a9'` as `"é"`, `x'41c3a9'` as `"Aé"` and `x'ff'` as
+/// U+FFFD. `(string)reader[...]` therefore cannot throw, the `catch` is never
+/// reached, `GetAvatarPicks` answers every row it was given, `GetAvatarNotes`
+/// assigns the blob's text and `GetUserImageAssets` answers all of its strings.
+/// `docs/found/Q34a.md` divergence 5 carries the record.
+///
+/// Nothing the pin writes can put a blob there — every value goes in through
 /// `AddWithValue(name, value.ToString())` or an `int`, and SQLite converts
 /// numeric data to text in a text-affinity column but never a blob — so this is
 /// outside input like any other row, from a database written by something else.
-///
-/// **This test records Ferroan's side of a divergence, not the pin's**, and the
-/// two were measured against each other at Pin10 `7dbaf74dd6` through
-/// `tools/profiles-oracle` rather than read out of either source. The pinned
-/// `System.Data.SQLite` picks the CLR type from the *declared* column type, so a
-/// blob in a `varchar` or `text` column is materialised as `System.String`: the
-/// dump reports `typeof() = blob` beside `$clr = System.String`, with `x'c3a9'`
-/// as `"é"`, `x'41c3a9'` as `"Aé"` and `x'ff'` as U+FFFD. `(string)reader[...]`
-/// therefore cannot throw at 311, the `catch` at 318 is never reached, and
-/// `GetAvatarPicks` answers **every** row — four of four measured, including both
-/// blob rows — while `GetUserImageAssets` answers all four of its strings and
-/// `GetAvatarNotes` assigns the blob's text.
-///
-/// Ferroan reads through sqlx, which checks the *stored* type: `String` is not
-/// compatible with `BLOB`, so `text_cell` and `any_cell` in `store.rs` both
-/// report `ColumnDecode` and `ends_the_fill` classifies that as the value the
-/// pin could not read. The read ends and the rows it had are the answer. That
-/// refusal is of the class and not of the bytes, which is why the row above holds
-/// `x'616263'`, valid UTF-8: a refusal of the encoding would have stopped at the
-/// next row instead. `docs/found/Q34a.md` divergence 5 carries the same record, and the
-/// faithful fix — reading the column's bytes and replacing what is not valid
-/// UTF-8, which is what .NET does — is left to the manager's decision, because
-/// mirroring `any_cell` needs each column's declared type and sqlx exposes only
-/// the stored one.
-///
-/// The test is worth having for that reason. The branch is the only thing that
-/// keeps a change to it deliberate, and a store that returned the error instead
-/// of breaking would otherwise pass the whole suite.
 #[tokio::test]
-async fn the_profiles_reads_end_where_a_column_holds_a_blob() {
+async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-blob");
 
-    // GetAvatarPicks: a row the read keeps, a blob `name`, then a row after it,
-    // so a read that stopped is told apart from one that simply ended.
-    // `x'616263'` is "abc", valid UTF-8, which is what separates a refusal of
-    // the stored class from a refusal of the bytes.
+    // GetAvatarPicks: a row before, then two blobs, so a read that stopped is
+    // told apart from one that decoded. `x'616263'` is "abc" and `x'c3a9'` is
+    // "é", both the oracle's own measurements.
     let picks = dir.path().join("picks.db");
     std::fs::copy(fixture_db(), &picks).unwrap();
-    seed_sql(
-        &picks,
-        &pick_sql(BLOB_PICK_ONE, BLOB_CREATOR, "'pick-before'"),
-    )
-    .await;
+    seed_sql(&picks, &pick_sql(BLOB_PICK_ONE, BLOB_CREATOR, "'pick-before'")).await;
     seed_sql(&picks, &pick_sql(BLOB_PICK_TWO, BLOB_CREATOR, "x'616263'")).await;
-    seed_sql(
-        &picks,
-        &pick_sql(BLOB_PICK_THREE, BLOB_CREATOR, "'pick-after'"),
-    )
-    .await;
+    seed_sql(&picks, &pick_sql(BLOB_PICK_THREE, BLOB_CREATOR, "x'c3a9'")).await;
     let store = open(&picks).await;
     let records = store
         .get_avatar_picks(uuid(BLOB_CREATOR))
         .await
-        .expect("a blob ends the read rather than failing it");
+        .expect("a blob in a text column is text to the pin and to this store");
+    let seen: Vec<(String, String)> = records
+        .into_iter()
+        .map(|record| (record.pick_uuid, record.name))
+        .collect();
     assert_eq!(
-        records,
-        vec![PickRecord {
-            pick_uuid: BLOB_PICK_ONE.to_string(),
-            name: "pick-before".to_string(),
-        }],
-        "the rows read before the blob are the answer, and the read stops there"
+        seen,
+        vec![
+            (BLOB_PICK_ONE.to_string(), "pick-before".to_string()),
+            (BLOB_PICK_TWO.to_string(), "abc".to_string()),
+            (BLOB_PICK_THREE.to_string(), "é".to_string()),
+        ],
+        "every row the pin answers, with each blob decoded as its UTF-8 text"
     );
     store.close().await;
 
     // GetAvatarNotes 472-505: the catch leaves the caller's value standing and
-    // still answers true. `x'ff'` is not valid UTF-8, so this is the case where
-    // the two sides' rendered text would differ even if the class were accepted.
+    // still answers true. `x'ff'` is not valid UTF-8, so the replacement
+    // character is the whole of this answer.
     let notes = dir.path().join("notes.db");
     std::fs::copy(fixture_db(), &notes).unwrap();
     seed_sql(
@@ -1695,36 +1685,40 @@ async fn the_profiles_reads_end_where_a_column_holds_a_blob() {
         store
             .get_avatar_notes(&mut note)
             .await
-            .expect("a blob ends the read rather than failing it"),
+            .expect("a blob in a text column is text to the pin and to this store"),
         "GetAvatarNotes answers true whatever the row holds"
     );
-    assert!(
-        note.notes.is_none(),
-        "the blob is not decoded into the caller's value"
+    assert_eq!(
+        note.notes.as_deref(),
+        Some("\u{FFFD}"),
+        "the invalid byte is replaced the way the pin's UTF-8 decode replaces it"
     );
     store.close().await;
 
-    // GetUserImageAssets 907-969: all three queries sit inside the pin's one
-    // `try`, so a failure in the first skips the other two. The profile row is
-    // seeded to prove the skip: a read that carried on would answer it.
+    // GetUserImageAssets 907-969: the blob is in the first query's column and
+    // the two queries behind it still answer, which is what the pin's single
+    // `try` gives once nothing inside it throws.
     let assets = dir.path().join("assets.db");
     std::fs::copy(fixture_db(), &assets).unwrap();
     seed_sql(&assets, &classified_sql(BLOB_AD, BLOB_CREATOR, "x'ff'")).await;
     seed_sql(&assets, &profile_image_sql(BLOB_CREATOR, "'image'")).await;
     let store = open(&assets).await;
-    let snapshots = store
-        .get_user_image_assets(uuid(BLOB_CREATOR))
-        .await
-        .expect("a blob ends the read rather than failing it");
-    assert!(
-        snapshots.is_empty(),
-        "the queries after the failed one are not reached: {snapshots:?}"
+    assert_eq!(
+        store
+            .get_user_image_assets(uuid(BLOB_CREATOR))
+            .await
+            .expect("a blob in a text column is text to the pin and to this store"),
+        vec![
+            "\u{FFFD}".to_string(),
+            "image".to_string(),
+            String::new()
+        ],
+        "the snapshot the first query reads, then the profile's two images"
     );
     store.close().await;
 
-    // The same read with the blob in the *third* query: the snapshot the first
-    // kept is the answer, which is what separates ending the read from failing
-    // it, and the profile image behind the failure is not there.
+    // The same read with the blob in the *third* query's column and a valid
+    // snapshot in the first, so the order of the answers is the proof.
     let kept = dir.path().join("assets-kept.db");
     std::fs::copy(fixture_db(), &kept).unwrap();
     seed_sql(
@@ -1742,10 +1736,236 @@ async fn the_profiles_reads_end_where_a_column_holds_a_blob() {
         store
             .get_user_image_assets(uuid(BLOB_ASSET_CREATOR))
             .await
-            .expect("a blob ends the read rather than failing it"),
-        vec![BLOB_SNAPSHOT.to_string()],
-        "the items the queries before the blob kept are the answer"
+            .expect("a blob in a text column is text to the pin and to this store"),
+        vec![
+            BLOB_SNAPSHOT.to_string(),
+            "\u{3}\u{4}".to_string(),
+            String::new()
+        ],
+        "the first query's snapshot, then the third query's two images"
     );
+    store.close().await;
+
+    dir.assert_removed();
+}
+
+/// An `int`-declared column reads the way the pin's driver reads one: SQLite's
+/// own integer conversion of whatever class the column stores, cut to 32 bits.
+///
+/// **Measured at Pin10 `7dbaf74dd6` through the compiled
+/// `SQLiteUserProfilesData`,** not read out of either source. The driver
+/// materialises an `int` column as `System.Int32` through `sqlite3_column_int`,
+/// whatever class the column stores, so `'True'` and `'abc'` read as 0, a value
+/// past 32 bits keeps its low 32 bits, and nothing but a SQL NULL can make the
+/// pin's `(int)` cast, its `Convert.ToInt32` or its `bool.TryParse` meet a
+/// non-number. The five rows below are the five the oracle answered:
+///
+/// | Read | Seeded row | Pin10 |
+/// | --- | --- | --- |
+/// | `GetPickInfo` 358-359 | `toppick = 'True'`, `enabled = 'true'` | `TopPick` false, `Enabled` false |
+/// | `GetPickInfo` 365 | `sortorder = 4294967301` | `SortOrder` 5 |
+/// | `GetClassifiedInfo` 266 | `creationdate = 'abc'` | `CreationDate` 0, every later field filled |
+/// | `GetClassifiedInfo` 266 | `creationdate = 4294967301` | `CreationDate` 5, every later field filled |
+/// | `GetAvatarProperties` 584 | `profileWantToMask = 'zz'` | true, `WantToMask` 0, every later field read |
+///
+/// SQLite's text affinity keeps text that is not numeric as text, so a database
+/// written by anything other than the pin can hold one of these in an `int`
+/// column, and the pin reads it as a number all the same.
+#[tokio::test]
+async fn the_int_declared_columns_read_the_way_the_driver_reads_them() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-int-columns");
+
+    // GetPickInfo: `toppick` and `enabled` go through `bool_cell`, which renders
+    // the driver's `Int32` and parses it, and `sortorder` through `int_cell`.
+    let picks = dir.path().join("picks.db");
+    std::fs::copy(fixture_db(), &picks).unwrap();
+    seed_sql(
+        &picks,
+        &format!(
+            "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
+             description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
+             enabled) VALUES ('{BLOB_PICK_ONE}', '{BLOB_CREATOR}', 'True', '{BLOB_PARCEL}', \
+             'pick', '', '', '', '', '', '<0,0,0>', 4294967301, 'true')"
+        ),
+    )
+    .await;
+    let store = open(&picks).await;
+    let pick = store
+        .get_pick_info(uuid(BLOB_CREATOR), uuid(BLOB_PICK_ONE))
+        .await
+        .expect("the driver converts every class an int column can store");
+    assert!(
+        !pick.top_pick && !pick.enabled,
+        "'True' and 'true' read as the integer 0, and bool.TryParse refuses \"0\""
+    );
+    assert_eq!(
+        pick.sort_order, 5,
+        "4294967301 keeps its low 32 bits, which is what the driver's Int32 holds"
+    );
+    store.close().await;
+
+    // GetClassifiedInfo 266: `creationdate` goes through `Convert.ToInt32` of
+    // the driver's `Int32`, and the fill carries on past it.
+    let ad_sql = |id: &str, creation: &str| {
+        format!(
+            "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+             expirationdate, category, name, description, parceluuid, parentestate, \
+             snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
+             priceforlisting) VALUES ('{id}', '{BLOB_CREATOR}', {creation}, 0, '0', \
+             'name3', '', '{BLOB_PARCEL}', 0, '{BLOB_SNAPSHOT}', '', '<0,0,0>', '', 0, 5)"
+        )
+    };
+    let text_date = dir.path().join("text-date.db");
+    std::fs::copy(fixture_db(), &text_date).unwrap();
+    seed_sql(&text_date, &ad_sql(BLOB_AD, "'abc'")).await;
+    let store = open(&text_date).await;
+    let mut ad = UserClassifiedAdd::new();
+    ad.classified_id = uuid(BLOB_AD);
+    assert!(
+        store
+            .get_classified_info(&mut ad)
+            .await
+            .expect("the driver converts every class an int column can store"),
+        "GetClassifiedInfo always answers true"
+    );
+    assert_eq!(ad.creation_date, 0, "'abc' reads as the integer 0");
+    assert_eq!(ad.name, "name3", "the fill carries on past it");
+    assert_eq!(ad.price, 5, "and reaches the last column the read fills");
+    store.close().await;
+
+    let wide_date = dir.path().join("wide-date.db");
+    std::fs::copy(fixture_db(), &wide_date).unwrap();
+    seed_sql(&wide_date, &ad_sql(BLOB_AD, "4294967301")).await;
+    let store = open(&wide_date).await;
+    let mut ad = UserClassifiedAdd::new();
+    ad.classified_id = uuid(BLOB_AD);
+    assert!(
+        store
+            .get_classified_info(&mut ad)
+            .await
+            .expect("the driver converts every class an int column can store"),
+        "GetClassifiedInfo always answers true"
+    );
+    assert_eq!(
+        ad.creation_date, 5,
+        "4294967301 keeps its low 32 bits, as the driver's Int32 does"
+    );
+    assert_eq!(ad.name, "name3");
+    store.close().await;
+
+    // GetAvatarProperties 584: `profileWantToMask` is an `int` column and the
+    // eleven fields after it are read.
+    let props = dir.path().join("props.db");
+    std::fs::copy(fixture_db(), &props).unwrap();
+    seed_sql(
+        &props,
+        &format!(
+            "INSERT INTO userprofile (useruuid, profilePartner, profileAllowPublish, \
+             profileMaturePublish, profileURL, profileWantToMask, profileWantToText, \
+             profileSkillsMask, profileSkillsText, profileLanguages, profileImage, \
+             profileAboutText, profileFirstImage, profileFirstText) VALUES ('{BLOB_CREATOR}', \
+             '{BLOB_PARCEL}', 0, 0, 'http://example.invalid/p', 'zz', 'want-text', 7, \
+             'skills-text', 'en', '{BLOB_SNAPSHOT}', 'about-text', '{BLOB_ASSET_AD}', \
+             'first-text')"
+        ),
+    )
+    .await;
+    let store = open(&props).await;
+    let mut read = UserProfileProperties::new();
+    read.user_id = uuid(BLOB_CREATOR);
+    assert!(
+        store
+            .get_avatar_properties(&mut read)
+            .await
+            .expect("the driver converts every class an int column can store"),
+        "a row the table holds answers true"
+    );
+    assert_eq!(read.want_to_mask, 0, "'zz' reads as the integer 0");
+    assert_eq!(read.skills_mask, 7, "the other mask is a plain integer");
+    assert_eq!(read.want_to_text, "want-text");
+    assert_eq!(read.language, "en");
+    assert_eq!(read.about_text, "about-text");
+    assert_eq!(
+        read.first_life_text, "first-text",
+        "every field after the mask is read, which is the pin's answer"
+    );
+    store.close().await;
+
+    dir.assert_removed();
+}
+
+/// `GetUserAppData` answers false with the runtime's own cast message when the
+/// row it found holds a SQL NULL in either nullable column, and keeps the field
+/// the cast at 842 already assigned.
+///
+/// **Measured at Pin10 `7dbaf74dd6`.** The method's whole body sits in a `try`
+/// (830-871), the `(string)` cast of `DBNull` at 842 throws
+/// `InvalidCastException`, the catch at 866-871 copies its message into `result`
+/// and answers false, and a row the table does not hold is a different refusal
+/// with a different message (TB315). `DataKey` and `DataVal` are the only
+/// nullable columns in the six tables, so a NULL is the one value these two
+/// casts can refuse.
+#[tokio::test]
+async fn a_null_in_either_app_data_column_answers_false_with_the_pins_message() {
+    const NULL_CAST: &str = "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-app-data-null");
+
+    let app_data_sql = |key: &str, value: &str| {
+        format!(
+            "INSERT INTO userdata (UserId, TagId, DataKey, DataVal) VALUES ('{CREATOR}', \
+             'tag-one', {key}, {value})"
+        )
+    };
+
+    // DataKey NULL: 842 throws, so neither field is assigned.
+    let key_null = dir.path().join("key-null.db");
+    std::fs::copy(fixture_db(), &key_null).unwrap();
+    seed_sql(&key_null, &app_data_sql("NULL", "'seed-val'")).await;
+    let store = open(&key_null).await;
+    let mut app = UserAppData {
+        user_id: CREATOR.to_string(),
+        tag_id: "tag-one".to_string(),
+        ..UserAppData::new()
+    };
+    let mut result = String::new();
+    assert!(
+        !store
+            .get_user_app_data(&mut app, &mut result)
+            .await
+            .expect("a NULL is the pin's refusal, not a database failure"),
+        "the pin answers false rather than throwing out of the method"
+    );
+    assert_eq!(result, NULL_CAST, "the runtime's own cast message");
+    assert!(
+        app.data_key.is_empty() && app.data_val.is_empty(),
+        "842 threw before it assigned anything"
+    );
+    store.close().await;
+
+    // DataVal NULL: 842 assigns and 843 throws, so `data_key` keeps the row's.
+    let value_null = dir.path().join("value-null.db");
+    std::fs::copy(fixture_db(), &value_null).unwrap();
+    seed_sql(&value_null, &app_data_sql("'seed-key'", "NULL")).await;
+    let store = open(&value_null).await;
+    let mut app = UserAppData {
+        user_id: CREATOR.to_string(),
+        tag_id: "tag-one".to_string(),
+        ..UserAppData::new()
+    };
+    let mut result = String::new();
+    assert!(
+        !store
+            .get_user_app_data(&mut app, &mut result)
+            .await
+            .expect("a NULL is the pin's refusal, not a database failure"),
+        "the pin answers false rather than throwing out of the method"
+    );
+    assert_eq!(result, NULL_CAST, "the runtime's own cast message");
+    assert_eq!(
+        app.data_key, "seed-key",
+        "842 assigned it before 843 threw, and the pin keeps that"
+    );
+    assert!(app.data_val.is_empty(), "843 threw before it assigned");
     store.close().await;
 
     dir.assert_removed();

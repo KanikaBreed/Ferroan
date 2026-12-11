@@ -101,8 +101,8 @@ use sqlx::sqlite::{SqlitePool, SqliteRow};
 use uuid::Uuid;
 
 use super::convert::{
-    APP_DATA_INSERT_FAILURE, Cell, Convert, PREFERENCE_READ_FAILURE, dotnet_bool_try_parse,
-    dotnet_int_try_parse, dotnet_new_uuid, dotnet_uuid_try_parse,
+    APP_DATA_INSERT_FAILURE, APP_DATA_NULL_CAST_FAILURE, Cell, Convert, PREFERENCE_READ_FAILURE,
+    dotnet_bool_try_parse, dotnet_int_try_parse, dotnet_new_uuid, dotnet_uuid_try_parse,
 };
 use super::model::{
     ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserPreferences,
@@ -253,12 +253,11 @@ impl ProfilesStore {
         pick_id: Uuid,
     ) -> Result<UserProfilePick, StoreError> {
         let pool = self.sqlite()?;
-        // 348-365 materialise ten columns as owned text, and `toppick` and
-        // `enabled` are read through `bool_cell`, which renders any stored class
-        // as text and so copies whichever of the two the row holds. The bound is
-        // charged over all twelve before any of them is decoded. `sortorder` is
-        // not charged: `int_cell` reports a class it cannot cast rather than
-        // copying one.
+        // 348-365 materialise ten columns as owned text and the bound is charged
+        // over those ten before any of them is decoded. `toppick`, `enabled` and
+        // `sortorder` are declared `int` and are no longer charged: the read
+        // casts each one, so what reaches `bool_cell` or `int_cell` is an integer
+        // whatever class the column stores and no text is copied.
         let oversize = row_oversize_sql(&[
             "description",
             "pickuuid",
@@ -270,12 +269,12 @@ impl ProfilesStore {
             "user",
             "originalname",
             "simname",
-            "toppick",
-            "enabled",
         ]);
         let sql = format!(
-            "SELECT pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, toppick, \
-             enabled, name, description, user, originalname, simname, sortorder, {oversize} \
+            "SELECT pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, \
+             CAST(toppick AS INTEGER) AS toppick, CAST(enabled AS INTEGER) AS enabled, \
+             name, description, user, originalname, simname, \
+             CAST(sortorder AS INTEGER) AS sortorder, {oversize} \
              FROM {USERPICKS} WHERE creatoruuid = ? AND pickuuid = ?"
         );
         let Some(row) = sqlx::query(&sql)
@@ -368,8 +367,10 @@ impl ProfilesStore {
         ]);
         let sql = format!(
             "SELECT profileURL, profileImage, profileAboutText, profileFirstImage, \
-             profileFirstText, profilePartner, profileWantToMask, profileWantToText, \
-             profileSkillsMask, profileSkillsText, profileLanguages, {oversize} \
+             profileFirstText, profilePartner, \
+             CAST(profileWantToMask AS INTEGER) AS profileWantToMask, profileWantToText, \
+             CAST(profileSkillsMask AS INTEGER) AS profileSkillsMask, profileSkillsText, \
+             profileLanguages, {oversize} \
              FROM {USERPROFILE} WHERE useruuid = ?"
         );
         let Some(row) = sqlx::query(&sql)
@@ -418,12 +419,11 @@ impl ProfilesStore {
         // 263-276 materialise nine columns as owned text: the three UUID
         // columns through `new UUID(text)`, `category` through `Convert.ToInt32`
         // (a `varchar` the driver gives as text), and the five free-text columns
-        // through `.ToString()`. The five integer columns are charged as well:
-        // `any_cell` renders a stored class that is not an integer as text and
-        // copies all of it before `Convert.ToInt32` refuses it, and SQLite's
-        // integer affinity keeps text that is not numeric as text, so a database
-        // written by anything other than the pin can hold a megabyte in one. The
-        // bound is charged over all fourteen before any is decoded.
+        // through `.ToString()`. The bound is charged over those nine before any
+        // of them is decoded. The five `int`-declared columns are not charged
+        // and cannot be: the read casts each one, so `any_cell` is handed an
+        // integer whatever class the column stores and copies no text, which is
+        // what the driver does with `sqlite3_column_int`.
         let oversize = row_oversize_sql(&[
             "creatoruuid",
             "parceluuid",
@@ -434,15 +434,14 @@ impl ProfilesStore {
             "simname",
             "posglobal",
             "parcelname",
-            "creationdate",
-            "expirationdate",
-            "parentestate",
-            "classifiedflags",
-            "priceforlisting",
         ]);
         let sql = format!(
-            "SELECT creatoruuid, parceluuid, snapshotuuid, creationdate, expirationdate, \
-             parentestate, classifiedflags, category, priceforlisting, name, description, \
+            "SELECT creatoruuid, parceluuid, snapshotuuid, \
+             CAST(creationdate AS INTEGER) AS creationdate, \
+             CAST(expirationdate AS INTEGER) AS expirationdate, \
+             CAST(parentestate AS INTEGER) AS parentestate, \
+             CAST(classifiedflags AS INTEGER) AS classifiedflags, category, \
+             CAST(priceforlisting AS INTEGER) AS priceforlisting, name, description, \
              simname, posglobal, parcelname, {oversize} \
              FROM {CLASSIFIEDS} WHERE classifieduuid = ?"
         );
@@ -471,9 +470,12 @@ impl ProfilesStore {
     /// `GetUserAppData` (821-874). A key the table holds reads back through two
     /// hard casts, and `DataKey` and `DataVal` are the only nullable columns in
     /// the six tables, so a SQL NULL there is the one cast failure this read can
-    /// meet. A key it does not answer false with the pinned message, because the
-    /// fallback at 847-861 appends its INSERT to the SELECT text and never
-    /// assigns `CommandText`, so `ExecuteNonQuery` throws and nothing is written.
+    /// meet: the cast at 842 or 843 throws on `DBNull`, the catch at 866-871
+    /// copies its message into `result` and answers false, and a field whose cast
+    /// already ran keeps the value it was given. A key it does not answer false
+    /// with the pinned message, because the fallback at 847-861 appends its INSERT
+    /// to the SELECT text and never assigns `CommandText`, so `ExecuteNonQuery`
+    /// throws and nothing is written.
     pub async fn get_user_app_data(
         &self,
         props: &mut UserAppData,
@@ -496,8 +498,24 @@ impl ProfilesStore {
             return Ok(false);
         };
         single_row_bound(&row)?;
-        props.data_key = text_cell(&row, "DataKey")?.cast_string()?.to_string();
-        props.data_val = text_cell(&row, "DataVal")?.cast_string()?.to_string();
+        // 842 then 843, both inside the `try` whose catch answers false with the
+        // exception's own message, so a NULL in either column is the pin's
+        // refusal and not a database failure this store reports. `DataKey` keeps
+        // what 842 gave it when 843 is the one that throws.
+        match text_cell(&row, "DataKey")?.cast_string() {
+            Ok(text) => props.data_key = text.to_string(),
+            Err(_) => {
+                *result = APP_DATA_NULL_CAST_FAILURE.to_string();
+                return Ok(false);
+            }
+        }
+        match text_cell(&row, "DataVal")?.cast_string() {
+            Ok(text) => props.data_val = text.to_string(),
+            Err(_) => {
+                *result = APP_DATA_NULL_CAST_FAILURE.to_string();
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 
@@ -855,12 +873,11 @@ fn list_sql(table: &str, first: &str, second: &str, key: &str) -> String {
 /// `varchar` or `text` column can hold any size; the flag is computed from the
 /// stored length and checked before a single byte is decoded, the way [`list_sql`]
 /// charges a list row. The columns listed are exactly those a read can decode
-/// into an owned [`String`], which is wider than the columns the pin
-/// materialises as text: [`any_cell`] renders a stored class that is not an
-/// integer as text and copies all of it, so the `int`-declared columns a read
-/// reaches through it or through [`bool_cell`] are listed too. [`int_cell`]
-/// columns are the only ones left out: it reports a class it cannot cast rather
-/// than copying one, as does [`any_cell`] for a BLOB.
+/// into an owned [`String`], which is every `char`, `varchar` and `text` column
+/// the read materialises: [`any_cell`] and [`text_cell`] both copy the stored
+/// bytes, a BLOB included. No `int`-declared column is listed, because each read
+/// casts one in its own SELECT and [`int_cell`] is then handed an integer, so
+/// there is no text anywhere to copy.
 /// Each length is wrapped in `coalesce` because a nullable column (`userdata`'s
 /// two) reads as SQL NULL, and `length(NULL)` is NULL rather than zero.
 fn row_oversize_sql(columns: &[&str]) -> String {
@@ -915,19 +932,30 @@ fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) ->
 }
 
 /// A column the pin reads as text: `char`, `varchar` and `text` all give the
-/// driver a `String`, and a SQL NULL is `DBNull`.
+/// driver a `String`, and a SQL NULL is `DBNull`. The driver decodes the bytes
+/// the column stores as UTF-8 and replaces an invalid byte with U+FFFD, so a
+/// BLOB in one of these columns reads as text here rather than ending the read:
+/// sqlx hands the stored bytes to `Vec<u8>` for either class, and
+/// [`String::from_utf8_lossy`] is the replacement the pin's own decode makes.
 fn text_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
-    Ok(match row.try_get::<Option<String>, _>(name)? {
-        Some(text) => Cell::Text(text),
+    Ok(match row.try_get::<Option<Vec<u8>>, _>(name)? {
+        Some(bytes) => Cell::Text(String::from_utf8_lossy(&bytes).into_owned()),
         None => Cell::Null,
     })
 }
 
-/// A column the pin reads as a number: `int` and its variants give the driver an
-/// `Int32`, which this reads as an `i64` and range-checks where it is used.
+/// A column the pin reads as a number: `int` and its variants.
+/// `System.Data.SQLite` materialises one as an `Int32` through
+/// `sqlite3_column_int`, whatever class the column stores, so every read that
+/// reaches this selects `CAST(column AS INTEGER)` — SQLite's own conversion,
+/// and the one `sqlite3_column_int` applies — and the result is cut to 32 bits
+/// here the way the driver's `Int32` does. A SQL NULL is `DBNull` and stays one.
+/// Reading such a column uncast refuses a class the driver converts instead:
+/// `'True'` reads as 0 there and as a decode error here, and 4294967301 keeps
+/// its low 32 bits there and overflows here.
 fn int_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
     Ok(match row.try_get::<Option<i64>, _>(name)? {
-        Some(value) => Cell::Int(value),
+        Some(value) => Cell::Int(i64::from(value as i32)),
         None => Cell::Null,
     })
 }
@@ -958,25 +986,33 @@ fn bool_cell(row: &SqliteRow, name: &str) -> Result<bool, StoreError> {
 /// decides what the driver materialises and `Cell::to_string` is that
 /// rendering. Only the reads that call `.ToString()` before a parse or a
 /// constructor need it. Every other read hard-casts, and [`text_cell`] and
-/// [`int_cell`] reproduce the cast by refusing a class it would have thrown on.
+/// [`int_cell`] reproduce the cast by reading the class the driver materialises
+/// for the column's *declared* type rather than for the class the column stores.
+///
+/// No `int`-declared column reaches this: each read that does selects
+/// `CAST(column AS INTEGER)` and goes through [`int_cell`], so `any_cell` only
+/// ever sees a `char`, `varchar` or `text` column.
 ///
 /// `userpicks.toppick` and `userpicks.enabled` are declared `int`, and
-/// `UpdatePicksRecord` 415-418 and 434 bind an `int`, so those two arrive as
-/// INTEGER and `.ToString()` gives `"0"`, which `bool.TryParse` refuses. A text
-/// column arrives as TEXT and gives its text.
+/// `UpdatePicksRecord` 415-418 and 434 bind an `int`, so the read casts them and
+/// `.ToString()` gives `"0"`, which `bool.TryParse` refuses. A text column
+/// arrives as TEXT and gives its text.
 ///
-/// A BLOB is a third class. SQLite's text affinity converts numeric data to text
-/// but never a blob, so a database written by anything other than the pin's own
+/// A BLOB is the third class, and the driver decodes it as it decodes text.
+/// SQLite's text affinity converts numeric data to text but never a blob, so a
+/// database written by anything other than the pin's own
 /// `AddWithValue(name, value.ToString())` calls can hold one: a declared length
-/// and `NOT NULL` do not stop it. sqlx asks for the *stored* type and reports
-/// `ColumnDecode`, where the pinned driver asks for the *declared* type and gives
-/// a `String`; [`ends_the_fill`] carries the measurement and the divergence.
+/// and `NOT NULL` do not stop it. The driver materialises such a column as a
+/// `String`, decoding the bytes as UTF-8 with U+FFFD for an invalid byte. sqlx
+/// asks for the *stored* type and reports `ColumnDecode` for a `String`, so the
+/// bytes are read here and converted the same way; [`ends_the_fill`] carries the
+/// measurement.
 fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
     match row.try_get::<Option<i64>, _>(name) {
         Ok(Some(value)) => Ok(Cell::Int(value)),
         Ok(None) => Ok(Cell::Null),
-        Err(_) => Ok(match row.try_get::<Option<String>, _>(name)? {
-            Some(text) => Cell::Text(text),
+        Err(_) => Ok(match row.try_get::<Option<Vec<u8>>, _>(name)? {
+            Some(bytes) => Cell::Text(String::from_utf8_lossy(&bytes).into_owned()),
             None => Cell::Null,
         }),
     }
@@ -1080,13 +1116,13 @@ fn fill_classified(row: &SqliteRow, ad: &mut UserClassifiedAdd) -> Result<(), St
     ad.creator_id = new_uuid_cell(row, "creatoruuid")?;
     ad.parcel_id = new_uuid_cell(row, "parceluuid")?;
     ad.snapshot_id = new_uuid_cell(row, "snapshotuuid")?;
-    ad.creation_date = any_cell(row, "creationdate")?.convert_to_int32()?;
-    ad.expiration_date = any_cell(row, "expirationdate")?.convert_to_int32()?;
-    ad.parent_estate = any_cell(row, "parentestate")?.convert_to_int32()?;
-    let flags = any_cell(row, "classifiedflags")?.convert_to_uint32()?;
+    ad.creation_date = int_cell(row, "creationdate")?.convert_to_int32()?;
+    ad.expiration_date = int_cell(row, "expirationdate")?.convert_to_int32()?;
+    ad.parent_estate = int_cell(row, "parentestate")?.convert_to_int32()?;
+    let flags = int_cell(row, "classifiedflags")?.convert_to_uint32()?;
     ad.flags = (flags & 0xff) as u8;
     ad.category = any_cell(row, "category")?.convert_to_int32()?;
-    ad.price = i32::from(any_cell(row, "priceforlisting")?.convert_to_int16()?);
+    ad.price = i32::from(int_cell(row, "priceforlisting")?.convert_to_int16()?);
     ad.name = any_cell(row, "name")?.to_string();
     ad.description = any_cell(row, "description")?.to_string();
     ad.sim_name = any_cell(row, "simname")?.to_string();
