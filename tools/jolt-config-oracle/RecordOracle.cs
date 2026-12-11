@@ -256,6 +256,7 @@ static partial class RecordOracle
         manifest.Append("avatar-fly-buoyancy-0").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
+        manifest.Append("fast-body").Append('\n');
         manifest.Append("push-box").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -406,6 +407,9 @@ static partial class RecordOracle
         string inertia = InertiaText();
         RejectMachinePaths(inertia, reference);
         File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
+        string fastBody = FastBodyText();
+        RejectMachinePaths(fastBody, reference);
+        File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
