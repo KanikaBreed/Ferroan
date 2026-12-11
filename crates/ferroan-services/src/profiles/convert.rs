@@ -49,6 +49,15 @@ pub(super) const APP_DATA_INSERT_FAILURE: &str =
 /// answers false. A `varchar` column is materialised as a `String` from
 /// whatever class it stores, so a NULL is the only value those two casts can
 /// refuse, and one message covers both columns.
+///
+/// The text is measured and not recalled. `(string)` of `DBNull.Value` on
+/// .NET 10.0.15 throws `System.InvalidCastException` with exactly this message,
+/// and `(string)null` throws nothing, which is what makes a SQL NULL — which is
+/// `DBNull.Value` and never a CLR null — the one value that reaches those casts.
+/// The pin's side is read at the lines named. What is **not** done is the
+/// oracle's `get` over a seeded NULL row, which would record the plugin's own
+/// `result` string beside this constant; `docs/found/Q34a.md` carries why and
+/// what it would take.
 pub(super) const APP_DATA_NULL_CAST_FAILURE: &str =
     "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
 
@@ -426,10 +435,12 @@ mod tests {
         }
     }
 
-    /// The texts the pinned plugin writes into `result`, measured by the
-    /// oracle's `get` on a migrated database, and the third, which is the
-    /// runtime's own `InvalidCastException` message for a NULL in either of the
-    /// two nullable columns.
+    /// The first two are what the pinned plugin writes into `result`, measured
+    /// by the oracle's `get` on a migrated database. The third is the message
+    /// .NET 10.0.15 throws for `(string)DBNull.Value`, measured outside this
+    /// tree and written down here: the assertion compares the store's constant
+    /// with that text, so it fails when either moves, but the measurement
+    /// itself is one run and not a checked-in recording.
     #[test]
     fn the_failure_texts_are_the_pinned_ones() {
         assert_eq!(
