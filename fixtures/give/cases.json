@@ -172,7 +172,12 @@
   "crc": {
     "value": 234882773,
     "bytes": "0E0006D5",
-    "base64": "DgAG1Q=="
+    "base64": "DgAG1Q==",
+    "bulk": {
+      "value": 771753685,
+      "bytes": "2E0006D5",
+      "base64": "LgAG1Q=="
+    }
   },
   "text": {
     "name": {

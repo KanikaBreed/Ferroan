@@ -426,6 +426,7 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
         creator,
         copy.id,
         copy.folder,
+        crate::create_update::BULK_FULL_MASK_PERMISSIONS,
     );
     let mut element = String::new();
     element.push_str("<map><key>message</key><string>BulkUpdateInventory</string>");
@@ -1141,6 +1142,20 @@ mod replay {
         value: u32,
         bytes: String,
         base64: String,
+        /// `SendBulkUpdateInventoryItem`'s own sum over the same fixed ids.
+        /// Its `FULL_MASK_PERMISSIONS` (`EventQueueGetHandlers.cs` 468) is
+        /// seven hex F and the create-update one
+        /// (`LLClientView.cs` 2869) is eight, so the two values differ and
+        /// neither can stand in for the other.
+        bulk: FixtureCrcBulk,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureCrcBulk {
+        value: u32,
+        bytes: String,
+        base64: String,
     }
 
     #[derive(Deserialize)]
@@ -1315,9 +1330,34 @@ mod replay {
                 creator(),
                 fixed_id(),
                 object_folder(),
+                crate::create_update::FULL_MASK_PERMISSIONS,
             ),
             fixture.crc.value,
-            "the element's CRC over the fixture's fixed ids"
+            "the create-update CRC over the fixture's fixed ids"
+        );
+        // The bulk-update element is the one this row writes, and its call
+        // site declares a different mask under the same name. The two recorded
+        // sums are the pinned library's own over the same sixteen arguments,
+        // so this is what tells them apart: Ferroan's `bulk_update_element`
+        // has to carry the second one.
+        assert_eq!(
+            crate::create_update::inventory_crc(
+                6,
+                6,
+                source_asset(),
+                Uuid::nil(),
+                recipient(),
+                creator(),
+                fixed_id(),
+                object_folder(),
+                crate::create_update::BULK_FULL_MASK_PERMISSIONS,
+            ),
+            fixture.crc.bulk.value,
+            "the bulk-update CRC over the fixture's fixed ids"
+        );
+        assert_ne!(
+            fixture.crc.value, fixture.crc.bulk.value,
+            "the two call sites' masks give different sums, so a swapped mask is visible"
         );
         assert_eq!(
             upper_hex(&fixture.crc.value.to_be_bytes()),
@@ -1849,6 +1889,10 @@ mod replay {
 
     fn assert_element(name: &str, recorded: &str, copy: &GiveCopy, recipient: Uuid) {
         let transaction = Uuid::from_u128(0x725);
+        // The bulk mask, not the create-update one: `tokenise` below asserts
+        // the element carries this value, and the recording strips the
+        // element's own CRC to `«crc»` (`tools/give-oracle/Program.cs`
+        // 602-603), so this is the only place the element's CRC is checked.
         let crc = crate::create_update::inventory_crc(
             copy.inv_type as i8,
             copy.asset_type as i8,
@@ -1858,6 +1902,7 @@ mod replay {
             creator_uuid(&copy.creator_id),
             copy.id,
             copy.folder,
+            crate::create_update::BULK_FULL_MASK_PERMISSIONS,
         );
         // 2855-2859: the queue is handed the viewer's own agent id, which is
         // the recipient the copy was made for.

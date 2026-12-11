@@ -733,25 +733,40 @@ static class Program
     }
 
     /// <summary>
-    /// <c>Helpers.InventoryCRC</c> as both bulk-update call sites pass it
-    /// (<c>EventQueueGetHandlers.cs</c> 505-512 and
-    /// <c>LLClientView.cs</c> 2908-2915): the same sixteen arguments over a
-    /// fixed item id, so the element's <c>«crc»</c> has a value to compare
-    /// against. The bytes are the encoder's own, big-endian as the masks
-    /// above are.
+    /// <c>Helpers.InventoryCRC</c> over a fixed item id, at the mask each of
+    /// the two pin call sites declares. They pass the same sixteen arguments
+    /// in the same order — <c>EventQueueGetHandlers.cs</c> 505-512 and
+    /// <c>LLClientView.cs</c> 2908-2915 — but the same-named
+    /// <c>FULL_MASK_PERMISSIONS</c> is <c>(uint)0x7fffffff</c> (eight hex F)
+    /// in <c>SendInventoryItemCreateUpdate</c>, <c>LLClientView.cs</c> 2869,
+    /// and <c>(uint)0x7ffffff</c> (seven) in <c>SendBulkUpdateInventoryItem</c>,
+    /// <c>EventQueueGetHandlers.cs</c> 468. The library adds all four to its
+    /// running sum, so the two elements carry CRCs differing by
+    /// <c>0x20000000</c> and the recording carries both: <c>value</c> is the
+    /// create-update one and <c>bulk</c> the one the give element must carry.
+    /// The bytes are the encoder's own, big-endian as the masks above are.
     /// </summary>
     static object Crc()
     {
         const uint Full = 0x7fffffff;
-        uint value = Helpers.InventoryCRC(
+        const uint BulkFull = 0x07ffffff;
+        static uint Sum(uint mask) => Helpers.InventoryCRC(
             1000, 0, (sbyte)InventoryType.Object, (sbyte)AssetType.Object, SourceAsset,
             UUID.Zero, 100, Recipient, Creator, FixedId, ObjectFolder,
-            Full, 1, Full, Full, Full);
+            mask, 1, mask, mask, mask);
+        uint value = Sum(Full);
+        uint bulk = Sum(BulkFull);
         return new
         {
             value,
             bytes = Convert.ToHexString(CrcBytes.ToBigEndianBytes(value)),
             base64 = Convert.ToBase64String(CrcBytes.ToBigEndianBytes(value)),
+            bulk = new
+            {
+                value = bulk,
+                bytes = Convert.ToHexString(CrcBytes.ToBigEndianBytes(bulk)),
+                base64 = Convert.ToBase64String(CrcBytes.ToBigEndianBytes(bulk)),
+            },
         };
     }
 
