@@ -2068,11 +2068,12 @@ void register_intconv(lua_State *L, const char *table) {
 }
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
-// the four `iw` functions of P4.F1.7, each under two keys: the cut name SLua
-// scripts call (`iw.ReverseString`), and the full name the patched LSL
-// compiler imports (`iw.iwReverseString`, D167), so an LSL call reaches the
-// body and not register_ossl's placeholder. `SubStringIndex` is the same
-// arity-dispatch entry the `ll` table carries.
+// the four `iw` functions of P4.F1.7 and the three local-time functions of
+// P4.G27.11, each under two keys: the cut name SLua scripts call
+// (`iw.ReverseString`, `iw.FormatTime`), and the full name the patched LSL
+// compiler imports (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an
+// LSL call reaches the body and not register_ossl's placeholder.
+// `SubStringIndex` is the same arity-dispatch entry the `ll` table carries.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -2085,10 +2086,16 @@ void register_iw(lua_State *L) {
     pure_set(L, "ReverseString", ll_reverse_string);
     pure_set(L, "Char2Int", ll_char2int);
     pure_set(L, "Int2Char", ll_int2char);
+    pure_set(L, "GetLocalTime", ll_get_local_time);
+    pure_set(L, "GetLocalTimeOffset", ll_get_local_time_offset);
+    pure_set(L, "FormatTime", ll_format_time);
     pure_set(L, "iwSubStringIndex", ll_substring_index);
     pure_set(L, "iwReverseString", ll_reverse_string);
     pure_set(L, "iwChar2Int", ll_char2int);
     pure_set(L, "iwInt2Char", ll_int2char);
+    pure_set(L, "iwGetLocalTime", ll_get_local_time);
+    pure_set(L, "iwGetLocalTimeOffset", ll_get_local_time_offset);
+    pure_set(L, "iwFormatTime", ll_format_time);
     lua_setglobal(L, "iw");
 }
 
