@@ -20254,13 +20254,18 @@ mod tests {
             assert_eq!(latched, i == JUMP_AIR_BEAT, "state {i} latch");
         }
         // The port's half: the press did not lift. The step after the press
-        // is still in the air, and its reported vertical is far below the
-        // launch speed a supported press would have asked.
+        // is still in the air, and its reported vertical is still downward.
         let after = &rec.states[JUMP_AIR_BEAT + 1];
         assert!(!after.supported, "the air step leaves it unsupported");
         assert_eq!(after.gstate, "InAir", "the air step is in the air");
         let vz = f32::from_bits(after.velocity[2]);
-        assert!(vz < LAUNCH_SPEED, "the press did not launch it: vz {vz}");
+        // A launched press would carry it up — about +3.55 at the 4 m/s
+        // launch speed — so the bound that says "the press did not launch
+        // it" is zero, not the launch speed: a launched avatar's upward
+        // vertical satisfies any bound above it. The replay above already
+        // compares the state lines against the recording bit for bit; this
+        // assertion states the intent independently of those.
+        assert!(vz < 0.0, "the press did not launch it: vz {vz}");
         // And the landing did not re-jump: the run ends supported and at
         // rest, at the seat the fall gives, not above it.
         let last = rec.states.len() - 1;
