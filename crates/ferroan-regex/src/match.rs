@@ -1715,4 +1715,53 @@ mod deadline_tests {
             BOUND.id
         );
     }
+
+    /// One deadline for a whole call: [`MatchClock`] shares it across every
+    /// subject it is asked about, so a subject that exhausts it leaves the next
+    /// one no time and that one refuses without being searched.
+    ///
+    /// The difference is in the answer and not only in the elapsed time, which
+    /// is what makes this safe to run on a loaded host. `"ab"` matches
+    /// `(a+)+b` in a handful of steps, so a clock that started a fresh deadline
+    /// per subject gives it 120 ms and answers `true`; one shared deadline has
+    /// already passed and `refuse_if_late` answers a timeout before the search
+    /// starts. A per-subject clock is therefore red here and green nowhere
+    /// else, because every caller in the tree abandons a call at the first
+    /// error it meets — `clock.is_match(...)?` in `find_keys`,
+    /// `count_matches` and `multi_delete` — so no store-level test can reach a
+    /// second subject after the deadline has gone.
+    ///
+    /// The id is a test-only string no production code reports, so it has no
+    /// `docs/LIMITS.md` row; `a_callers_own_bound_stops_the_search_and_names_its_own_id`
+    /// uses a private id the same way, and no assertion here reads the counter,
+    /// so a parallel test raising this id cannot move the result.
+    #[test]
+    fn a_shared_clock_leaves_the_next_subject_no_time() {
+        const BOUND: MatchBound = MatchBound {
+            id: "test.match-clock-shared",
+            millis: 120,
+            route: "test.match-clock-shared",
+        };
+        // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run
+        // and never answers, so the first subject runs until the call's
+        // deadline and takes it with it.
+        let prepared = super::prepare_match("(a+)+b").expect("the pattern parses");
+        let mut clock = super::MatchClock::new(BOUND);
+        let error = clock
+            .is_match(&prepared, &"a".repeat(40))
+            .expect_err("the caller's deadline must stop the first subject");
+        assert!(
+            matches!(&error, MatchError::Timeout { message }
+                if message.starts_with("The Regex engine has timed out")),
+            "{error:?} is not a timeout"
+        );
+        // The second subject matches in microseconds. Under one shared deadline
+        // it is refused before the search; under a per-subject deadline it would
+        // be answered.
+        let second = clock.is_match(&prepared, "ab");
+        assert!(
+            matches!(second, Err(MatchError::Timeout { .. })),
+            "the second subject answered {second:?}: a per-subject deadline would answer it"
+        );
+    }
 }

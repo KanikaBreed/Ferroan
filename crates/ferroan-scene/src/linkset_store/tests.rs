@@ -1637,6 +1637,14 @@ fn a_pattern_past_the_bound_stops_the_call_and_reports_the_id() {
 /// `MatchClock` serves the whole call, so the second key is matched against the
 /// deadline the first one started rather than against a fresh one: a store of
 /// many keys does not multiply the bound.
+///
+/// Nothing in this file can show that, and the test is in `ferroan-regex`'s
+/// `deadline_tests`, `a_shared_clock_leaves_the_next_subject_no_time`. All
+/// three callers here write `clock.is_match(...)?`, so the first subject to
+/// pass the deadline abandons the call and a second one is never matched;
+/// the sharing is observable only by asking one clock about two subjects,
+/// which is what that test does, and its difference is in the answer rather
+/// than in a duration, so it does not depend on how loaded the host is.
 #[test]
 fn a_bound_that_stops_a_multi_delete_part_way_leaves_the_earlier_deletion() {
     let mut store = LinksetStore::new();
