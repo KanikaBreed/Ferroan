@@ -1963,8 +1963,9 @@ mod tests {
 
     /// 546–585: a priced upload the module does not cover is refused at the
     /// offer in the pin's own spelling (573), and the refusal leaves no slot
-    /// behind — the same offer passes once the module covers it. An
-    /// unpriced upload and a zero-charge upload never reach the check.
+    /// behind — the slot list is empty right after it, asserted directly;
+    /// the same offer passes once the module covers it. An unpriced upload
+    /// and a zero-charge upload never reach the check.
     #[test]
     fn an_uncovered_upload_is_refused_at_the_offer() {
         let agent = Uuid::from_u128(0x709);
@@ -1991,8 +1992,21 @@ mod tests {
         );
         assert_eq!(map.get("error").get("identifier").as_uuid(), Uuid::nil());
 
-        // The refusal leaves no slot behind: the same offer passes once the
-        // module covers it.
+        // The refusal leaves no slot behind, asserted directly: the pin's
+        // covered check runs before the uploader path exists (605) and the
+        // refusal returns before the slot push the same way. The offers
+        // below cannot carry the claim — the busy gate tolerates existing
+        // non-storing slots and the agent limit is 8 — so the list is
+        // checked here, the way the completion test checks the passed
+        // offer's single slot.
+        {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert!(slots.is_empty(), "the refused offer left a slot behind");
+        }
+        // The same offer passes once the module covers it.
         covered.store(true, std::sync::atomic::Ordering::Relaxed);
         let passed = caps.upload_offer(&exchange(
             agent,
