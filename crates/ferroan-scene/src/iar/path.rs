@@ -131,8 +131,11 @@ pub(super) fn find_folders_by_path(
 ) -> Vec<IarFolder> {
     let mut out = Vec::new();
     let Some(frame) = frame_for(inventory, &start, path) else {
-        // The pin returns the start folder itself for an empty, whitespace or
-        // `/` path.
+        // The pin answers a raw-empty path, and one that trims to `/`, with
+        // the start folder itself. A whitespace-only path fails the raw
+        // length test, trims to empty, is not the delimiter, and falls
+        // through to the component match against the empty name, which
+        // finds nothing — `inv-path-whitespace` records that answer.
         out.push(start);
         return out;
     };

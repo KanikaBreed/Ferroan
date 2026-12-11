@@ -2046,6 +2046,136 @@ static class CaseList
             });
         }
 
+        // 59. item-ten-structural: the tenth failure is a structural one at
+        // the top level. The pin's reader breaks on the failed element's
+        // start tag, the caller's final ReadEndElement throws, and the load
+        // fails; the summary and the event carry the XmlException's line and
+        // position, which the compare drops.
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            string creator = user.ToString();
+            cases.Add(new CaseSpec
+            {
+                Name = "item-ten-structural",
+                Compare = "prefix",
+                User = user,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", "", Pw, Oracle.ArchiveName],
+                InvPath = "",
+                BuildArchive = (_, _) => Archive.Gzip(w =>
+                {
+                    var builder = new StringBuilder();
+                    builder.Append("<InventoryItem>");
+                    builder.Append($"<ID>{Ids.OldItem(c, 0)}</ID>");
+                    builder.Append($"<AssetID>{Ids.Asset(c, 0)}</AssetID>");
+                    builder.Append("<AssetType>1</AssetType>");
+                    builder.Append($"<CreatorUUID>{creator}</CreatorUUID>");
+                    for (int k = 0; k < 9; k++)
+                        builder.Append("<InvType>abc</InvType>");
+                    builder.Append("<Name><SaleType>3</SaleType></Name>");
+                    builder.Append("</InventoryItem>");
+                    w.WriteFile(Archive.ItemFileAtRoot("TenStructural", Ids.OldItem(c, 0)), builder.ToString());
+                }),
+            });
+        }
+
+        // 60. item-nested-ten-content: the tenth failure is a content one
+        // reached inside a structurally failed element. The nested
+        // processor consumes its element before it throws, the reader sits
+        // at the outer element's end when the loop breaks, the final
+        // ReadEndElement runs, and the partial item still loads.
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            string creator = user.ToString();
+            cases.Add(new CaseSpec
+            {
+                Name = "item-nested-ten-content",
+                User = user,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", "", Pw, Oracle.ArchiveName],
+                InvPath = "",
+                BuildArchive = (_, _) => Archive.Gzip(w =>
+                {
+                    var builder = new StringBuilder();
+                    builder.Append("<InventoryItem>");
+                    builder.Append($"<ID>{Ids.OldItem(c, 0)}</ID>");
+                    builder.Append($"<AssetID>{Ids.Asset(c, 0)}</AssetID>");
+                    builder.Append("<AssetType>1</AssetType>");
+                    builder.Append($"<CreatorUUID>{creator}</CreatorUUID>");
+                    for (int k = 0; k < 8; k++)
+                        builder.Append("<InvType>abc</InvType>");
+                    builder.Append("<Name><InvType>abc</InvType></Name>");
+                    builder.Append("</InventoryItem>");
+                    w.WriteFile(Archive.ItemFileAtRoot("NestedTenContent", Ids.OldItem(c, 0)), builder.ToString());
+                }),
+            });
+        }
+
+        // 61. item-nested-ten-structural: the tenth failure is a structural
+        // one reached inside a structurally failed element. The reader breaks
+        // on that element's start tag, the final ReadEndElement throws, and
+        // the load fails.
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            string creator = user.ToString();
+            cases.Add(new CaseSpec
+            {
+                Name = "item-nested-ten-structural",
+                Compare = "prefix",
+                User = user,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", "", Pw, Oracle.ArchiveName],
+                InvPath = "",
+                BuildArchive = (_, _) => Archive.Gzip(w =>
+                {
+                    var builder = new StringBuilder();
+                    builder.Append("<InventoryItem>");
+                    builder.Append($"<ID>{Ids.OldItem(c, 0)}</ID>");
+                    builder.Append($"<AssetID>{Ids.Asset(c, 0)}</AssetID>");
+                    builder.Append("<AssetType>1</AssetType>");
+                    builder.Append($"<CreatorUUID>{creator}</CreatorUUID>");
+                    for (int k = 0; k < 8; k++)
+                        builder.Append("<InvType>abc</InvType>");
+                    builder.Append("<Name><Description><Foo>bar</Foo></Description></Name>");
+                    builder.Append("</InventoryItem>");
+                    w.WriteFile(Archive.ItemFileAtRoot("NestedTenStructural", Ids.OldItem(c, 0)), builder.ToString());
+                }),
+            });
+        }
+
+        // 62. inv-path-whitespace: an inventory path of one space is not the
+        // raw-empty path the pin answers with the start folder. The pin
+        // checks the raw length first, then trims and compares against the
+        // delimiter, so a whitespace-only path falls through to the
+        // component match on the empty name and finds nothing.
+        {
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            cases.Add(new CaseSpec
+            {
+                Name = "inv-path-whitespace",
+                User = user,
+                Accounts = [ new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw } ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", " ", Pw, Oracle.ArchiveName],
+                InvPath = " ",
+                BuildArchive = (_, _) => Archive.Gzip(w =>
+                {
+                    w.WriteFile("archive.xml", Archive.Control());
+                }),
+            });
+        }
+
         return cases;
     }
 

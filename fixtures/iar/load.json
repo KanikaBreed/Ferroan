@@ -8728,6 +8728,641 @@
         ]
       },
       "part_b": null
+    },
+    {
+      "name": "item-ten-structural",
+      "compare": "prefix",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002BySvW7DIBDHeZS\u002BAAXKGTyckKp4YemSZI5oxFDJdipCouTtKyC49dRulSX/hvvifyehu4/x6sd4Cne28\u002BM2hssxXoLrDwf5gAIAUGiahrZKKcoz0iX7fBt68jtJqrUuXsHM55hLIgQXmkst5QvhQoMC8sTJguCFyS8EtPUAbPSDQduZv2weme0Mvp7PPtrOJGERT6ZNZt5R1aVtd//0RjyqOcFN8C6ewn5vO1NvI8\u002BgkExb0\u002B\u002BRmx8d6Sd5jns/IqvJ4qpvbvAGt673OZfIphhZeWTznf33Ca2srJBl8gUAAP//AwDLRKaaAAgAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003a0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003a0000",
+            "owner": "00000000-0000-4000-8000-0000003a0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Archive load for Percy Shelley failed - \u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 408."
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": false,
+          "load_count": 0,
+          "exception": "\u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 408."
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003a0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [],
+        "logs": [
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          }
+        ],
+        "loaded": [],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "item-nested-ten-content",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002BySz27CMAzG8yh7gRCH/OshioToJRdOcEZl82HSmqI2QvD2UxrC1sM0boypv8Nn2flsKbLfwwlD7PoL2\u002BAQ8W2LYd2FiCHu9\u002BIKlVJKKpVStNJaUxgRh6SLc/tBfiH5jDE5ajmJCa0U4Ry4AWGEWBJYAgcgL0CeCMjc4pNgfTkAH7F11tfunrVb5mtnV8OA0dcuGbP5JlWSaUdx57bt5YiOX6tjYtc9NrHrdztfu3Ib4wwqk1Ql/Rr5vSP9ZJzTHF4tK8kfrm6a9sc3lh/ZdDuPPpaZmRnyn/gEAAD//wMAT4Mv\u002BwAIAAA=",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003b0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003b0000",
+            "owner": "00000000-0000-4000-8000-0000003b0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 1 items from archive  for Percy Shelley"
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": true,
+          "load_count": 1,
+          "exception": null
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003b0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:1\u003E",
+            "folder": "00000000-0000-4000-8001-0000003b0000",
+            "name": "",
+            "description": "",
+            "inv_type": 0,
+            "asset_id": "\u003Cuuid:2\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000003b0000",
+            "creator_data": ""
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [
+          {
+            "kind": "item",
+            "id": "\u003Cuuid:0\u003E",
+            "folder": "00000000-0000-4000-8001-0000003b0000",
+            "name": "",
+            "description": "",
+            "inv_type": 0,
+            "asset_id": "\u003Cuuid:1\u003E",
+            "asset_type": 1,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_permissions": 0,
+            "current_permissions": 0,
+            "everyone_permissions": 0,
+            "next_permissions": 0,
+            "group_permissions": 0,
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "flags": 0,
+            "creation_date": "\u003Cnow\u003E",
+            "experience_id": "00000000-0000-0000-0000-000000000000",
+            "creator_id": "00000000-0000-4000-8000-0000003b0000",
+            "creator_data": ""
+          }
+        ],
+        "logs": [
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          }
+        ],
+        "loaded": [
+          {
+            "id": "00000000-0000-4000-8001-0000003b0000",
+            "kind": "item",
+            "name": ""
+          }
+        ],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "item-nested-ten-structural",
+      "compare": "prefix",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        "",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": "",
+      "archive": "H4sIAAAAAAAAA\u002BySvW7DIBDHeZS\u002BAAUbDB4QUhRUiSVLkzkiLoOl2ESYVM3bV0BI66Xq1lryb7gv/ncSuuvHdzsG529oZ6dg3/Z2fA3\u002B2oWrN\u002BfjkdyBlFIKadM0sGWMQZwgXbTPH8MZ/EQUcc6zZ3TmU4wxqCpccUw4ITXANWY1A08YLAicefiFIHQ5AB3sIIVW8jc7F0grKTbTZINWMgqz\u002BGHaaOYdRZ3b9reLldW9mhKx9dYE5w8HrWS5jTQD0mjakn6N3H7riD9Jc8ypE6gk/7i6M4OVQtmp8/0l9G6U4sU5eTJeoBgINHtDWY/mC/vr\u002B1lZWQGL5RMAAP//AwAzobOEAAgAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003c0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003c0000",
+            "owner": "00000000-0000-4000-8000-0000003c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path  for Percy Shelley"
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Description "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Archive load for Percy Shelley failed - \u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 399."
+          }
+        ],
+        "option_exception": null,
+        "event": {
+          "succeeded": false,
+          "load_count": 0,
+          "exception": "\u0027Element\u0027 is an invalid XmlNodeType. Line 1, position 399."
+        },
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003c0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [],
+        "logs": [
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element InvType "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Name "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Error while parsing element Description "
+          },
+          {
+            "level": "Debug",
+            "message": "[ExternalRepresentationUtils]: Aborting ExecuteReadProcessors due to too many parsing errors"
+          }
+        ],
+        "loaded": [],
+        "stores": [],
+        "refuse_items": []
+      }
+    },
+    {
+      "name": "inv-path-whitespace",
+      "compare": "full",
+      "command": [
+        "load",
+        "iar",
+        "Percy",
+        "Shelley",
+        " ",
+        "pw",
+        "archive.iar"
+      ],
+      "merge": false,
+      "inv_path": " ",
+      "archive": "H4sIAAAAAAAAA\u002BzSsQrCMBAG4Mx5ipDd9pKIcUjTzdcooY0aSVJo2tLHF6kUdRcp9lt\u002B\u002BDluOM509dWNNpuCR98CACClnPOwf8sHzgRiDJgEIYXgCBhwwREBtCIwW3IlVDkFT0bbJdfGgrIMKLGxbhsXLwUd\u002BvPuSEuNlZn/hARza7tqmQdKgouvjaAaE6JMSrZPlYu1Hxrb6JPxyar8s8Yqf27W\u002BNen2Gw2G/RP7gAAAP//AwBrLFFnAAgAAA==",
+      "user": {
+        "first": "Percy",
+        "last": "Shelley"
+      },
+      "pre_runs": [],
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-0000003d0000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-0000003d0000",
+            "owner": "00000000-0000-4000-8000-0000003d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ]
+      },
+      "part_a": {
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive archive.iar to inventory path   for Percy Shelley"
+          },
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Inventory path   does not exist"
+          }
+        ],
+        "option_exception": null,
+        "event": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-0000003d0000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          }
+        ]
+      },
+      "part_b": {
+        "calls": [],
+        "logs": [
+          {
+            "level": "Error",
+            "message": "[INVENTORY ARCHIVER]: Inventory path   does not exist"
+          }
+        ],
+        "loaded": [],
+        "stores": [],
+        "refuse_items": []
+      }
     }
   ]
 }

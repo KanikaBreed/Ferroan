@@ -162,9 +162,16 @@ fn apply(el: &Element, state: &mut Loop) -> Outcome {
             }
             if structural {
                 // The pin's reader runs this element's own children through
-                // the same table and stops at the element's end.
-                run_children(el, state);
-                return Outcome::Stopped;
+                // the same table and stops at the element's end; a tenth
+                // failure the children reach propagates out — the pin's
+                // final `ReadEndElement` throws when the reader sits on the
+                // failed child's start tag (a structural tenth fails the
+                // load) and runs when it sits on an end tag (a content
+                // tenth returns the partial item).
+                return match run_children(el, state) {
+                    Abort::None => Outcome::Stopped,
+                    abort => Outcome::Aborted(abort),
+                };
             }
             Outcome::Done
         }
