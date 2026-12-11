@@ -102,7 +102,7 @@ use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
-use crate::money::MoneyAction;
+use crate::money::{MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -202,6 +202,10 @@ const SOURCE_OBJECT: u8 = 2;
 const CHAT_SAY: u8 = 1;
 /// `ChatAudibleLevel.Fully`.
 const AUDIBLE_FULLY: u8 = 1;
+/// The refusal `BuySellModule.ObjectSaleInfo` sends when
+/// `CanSellObject` refuses (`BuySellModule.cs` 93). `SendAgentAlertMessage`
+/// adds the leading slash the pin adds for a non-modal alert.
+const SELL_DENIED: &str = "You don't have permission to set object on sale";
 
 /// Clears the object-say flag when the blocking call returns, including
 /// [`TerrainError::Stopped`].
@@ -1187,6 +1191,14 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<(u32, String)>,
     },
+    /// `ObjectSaleInfo`. Every block in packet order: the addressed local id,
+    /// the sale type and the price. The frame writes the root's sale fields,
+    /// marks `HasGroupChanged`, and sends the root's properties back to the
+    /// client that asked. A refused block gets the alert instead.
+    ObjectSaleInfo {
+        agent: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    },
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
@@ -1261,6 +1273,19 @@ enum Inbound {
         request_agent: Uuid,
         request_session: Uuid,
         transaction_id: Uuid,
+    },
+    /// `RequestPayPrice` with the packet's `ObjectData.ObjectID` — the part's
+    /// full id, which the viewer writes as the object's own uuid
+    /// (`HandleRequestPayPrice`, `LLClientView.cs` 11437–11441, fires the
+    /// event with that field alone). The packet carries no agent ids and
+    /// sets no `NeedValidateIDs` (libopenmetaverse `_Packets_.cs`
+    /// 28597–28608), so the circuit's id check does not touch it.
+    /// `requestPayPrice` (`SampleMoneyModule.cs` 667–680) answers with the
+    /// root part's pay price, or nothing when the agent is not a live root
+    /// here or the part is absent (Q615).
+    RequestPayPrice {
+        agent: Uuid,
+        object_id: Uuid,
     },
 }
 
@@ -2263,6 +2288,13 @@ impl TerrainFrame {
         })
     }
 
+    /// `RequestPayPrice`: the frame answers with the root part's pay price,
+    /// or nothing. `agent` is the seated client's agent; `object_id` is the
+    /// packet's `ObjectData.ObjectID`, the part's full id (Q615).
+    pub fn request_pay_price(&self, agent: Uuid, object_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestPayPrice { agent, object_id })
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -2456,6 +2488,16 @@ impl TerrainFrame {
         edits: Vec<(u32, String)>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDescription { agent, edits })
+    }
+
+    /// `ObjectSaleInfo`. One inbound slot, no answer. Every block travels in
+    /// packet order; a refused post is lost, as the other object edits are.
+    pub fn object_sale_info(
+        &self,
+        agent: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectSaleInfo { agent, blocks })
     }
 
     /// `ObjectDeselect`. One inbound slot, no answer.
@@ -3382,6 +3424,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectAdd { agent, request } => scene.add_prim(agent, &request),
         Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
+        Inbound::ObjectSaleInfo { agent, blocks } => scene.set_sale_info(agent, &blocks),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -3452,6 +3495,34 @@ fn apply(post: Inbound, scene: &mut Scene) {
             }
             MoneyAction::None => {}
         },
+        Inbound::RequestPayPrice { agent, object_id } => {
+            // `LocateSceneClientIn` (615–627): the answer comes from the
+            // scene where the agent is a live root presence — not deleted,
+            // not a child. A departure removes the presence, so membership
+            // is the liveness half; the frame is the agent's scene here,
+            // the circuit's own region, so the search collapses to this.
+            let rooted = presences
+                .get(&agent)
+                .is_some_and(|avatar| !avatar.body.is_child());
+            // `GetSceneObjectPart(objectID)` (Scene.cs 5894) matches the
+            // part by its full id and drops a deleted group (SceneGraph.cs
+            // 1316–1334). `root_of_uuid` resolves the root whichever part
+            // was asked, as `enqueue_family` does for the properties
+            // family, and `parts_of` hides a removed one the same way.
+            if rooted
+                && let Some(root) = scene
+                    .objects
+                    .root_of_uuid(object_id)
+                    .and_then(|root| scene.objects.parts_of(root).map(|(_, root)| root))
+            {
+                match scene.money.request_pay_price(object_id, root.pay_price) {
+                    PayPriceAction::Reply(reply) => {
+                        scene.send(&agent, AvatarPacket::PayPriceReply(reply));
+                    }
+                    PayPriceAction::None => {}
+                }
+            }
+        }
     }
 }
 
@@ -6663,6 +6734,38 @@ impl Scene {
         }
     }
 
+    /// `BuySellModule.ObjectSaleInfo` (`BuySellModule.cs` 79–105), per block
+    /// in packet order. A missing part returns without a word, and so does a
+    /// part whose group is gone; `HandleObjectSaleInfo` invokes the module
+    /// once per block, so one block's refusal never stops the next. A caller
+    /// `CanSellObject` refuses gets the alert and nothing else changes. An
+    /// admitted block writes the sale type and price on the group root — the
+    /// pin re-reads `RootPart` before the write, so a child's address lands
+    /// on the root — marks `HasGroupChanged`, and sends the root's properties
+    /// back to the client that asked. No full update is scheduled, as at the
+    /// pin.
+    fn set_sale_info(&self, agent: Uuid, blocks: &[(u32, u8, i32)]) {
+        for &(local_id, sale_type, sale_price) in blocks {
+            // `m_scene.GetSceneObjectPart(localID)`, then the group's null and
+            // deleted guards: a part the scene does not hold returns.
+            if self.objects.view(local_id).is_none() {
+                continue;
+            }
+            let Some(root) = self.objects.root_local(local_id) else {
+                continue;
+            };
+            if !self.allows_sell(agent, local_id, sale_type) {
+                self.send(&agent, AvatarPacket::AgentAlert(SELL_DENIED.to_owned()));
+                continue;
+            }
+            if self.objects.set_sale(root, sale_type, sale_price) {
+                // `sog.HasGroupChanged = true` stamped inside `set_sale`, then
+                // `part.SendPropertiesToClient(client)` on the root.
+                self.offer_properties(agent, root);
+            }
+        }
+    }
+
     /// `AddNewPrim` when `CanRezObject` allows it. A parcel denial and a rez
     /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
@@ -6950,6 +7053,38 @@ impl Scene {
                 friend_grant: &no_friend_grant,
             };
             actor.allows(ObjectAction::Move, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `CanSellObject` (`Scene.Permissions.cs` 365–381 over
+    /// `PermissionsModule.cs` 1924–1963): the attachment refusal, then god,
+    /// then the group's effective owner masks — Transfer always, Copy only
+    /// for a copy sale — then the owner, and only a deeded group's members
+    /// reach the `ObjectSetForSale` power. God mode is not granted in
+    /// production, so `is_god` stays false as every other live-client gate
+    /// passes it (`ViewerLink.rights`); the pin's god branch stays with the
+    /// GodController row.
+    fn allows_sell(&self, agent: Uuid, local_id: u32, sale_type: u8) -> bool {
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
+        self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
+            actor.allows(ObjectAction::Sell(sale_type), Some(target))
         })
         .unwrap_or(false)
     }
@@ -7484,7 +7619,7 @@ impl Scene {
         let mut parts = Vec::with_capacity(ids.len());
         for id in ids {
             let view = self.objects.view(id)?;
-            parts.push(self.objects.with_text(view.part).as_ref().clone());
+            parts.push(self.objects.with_edits(view.part).as_ref().clone());
         }
         if parts.first().map(|part| part.local_id) != Some(root) {
             return None;
@@ -11585,6 +11720,314 @@ mod tests {
         assert_eq!(reply.money_data.money_balance, 0);
     }
 
+    /// A group whose parts each carry a pay price, the first the root
+    /// (`SceneObjectGroup.RootPart`). The uuids are what the viewer writes
+    /// into `RequestPayPrice`'s `ObjectData.ObjectID`.
+    fn priced_group(parts: &[(Uuid, [i32; 5])]) -> crate::ObjectGroup {
+        let mut made = Vec::new();
+        for (index, (uuid, pay_price)) in parts.iter().enumerate() {
+            let mut part = crate::xml::blank_part();
+            part.uuid = *uuid;
+            part.pay_price = *pay_price;
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.link_num = index as i32;
+            made.push(part);
+        }
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: made,
+        }
+    }
+
+    /// Q615: the pay price answer rides the frame queue. `requestPayPrice`
+    /// (667–680) answers a `RequestPayPrice` with the root part's pay price:
+    /// the default five −2s, a priced part's values, or a child part's
+    /// linkset root's values with the child's id echoed. Any rooted
+    /// resident's request answers — the handler checks no ownership — and
+    /// answers that resident only: the neighbour sub-test's second rooted
+    /// viewer proves the reply never lands on another open viewer's feed.
+    /// A missing scene (no presence, a child agent) or a missing part (an
+    /// unknown id, a removed group) sends nothing — and so does the all-zero
+    /// price `SendPayPrice` skips (2341–2346) and a module named elsewhere,
+    /// whose arrival never subscribed the handler (302).
+    #[test]
+    fn pay_price_requests_answer_on_the_viewer_s_feed() {
+        let default_uuid = Uuid::from_u128(0x6150_0001);
+        let priced_uuid = Uuid::from_u128(0x6150_0002);
+        let root_uuid = Uuid::from_u128(0x6150_0003);
+        let child_uuid = Uuid::from_u128(0x6150_0004);
+        let zero_uuid = Uuid::from_u128(0x6150_0005);
+        let mut scene = object_scene(
+            vec![
+                priced_group(&[
+                    (root_uuid, [10, 20, 30, 40, 50]),
+                    (child_uuid, [90, 91, 92, 93, 94]),
+                ]),
+                priced_group(&[(default_uuid, [-2; 5])]),
+                priced_group(&[(priced_uuid, [7, 8, 9, 10, 11])]),
+                priced_group(&[(zero_uuid, [0; 5])]),
+            ],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(6150);
+        let feed = open_stored_viewer(&mut scene, agent);
+        // `CompleteMovement` makes the arrival root (`arrive_at_rest`):
+        // before it the presence is a child, as in C#, and
+        // `LocateSceneClientIn` would find no scene.
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // Whatever the attach and the arrival queued is not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The default price answers: the five −2s and the requested id.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the default price answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, default_uuid);
+        assert_eq!(reply.object_data.default_pay_price, -2);
+        assert_eq!(reply_buttons(reply), [-2, -2, -2, -2]);
+
+        // A priced part answers with its own price.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: priced_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "a priced part answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, priced_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 7);
+        assert_eq!(reply_buttons(reply), [8, 9, 10, 11]);
+
+        // A child part answers with the linkset root's price, echoing the
+        // child's id — `task.ParentGroup.RootPart`, not the asked part.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: child_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child part answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, child_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 10);
+        assert_eq!(reply_buttons(reply), [20, 30, 40, 50]);
+
+        // The linkset root answers with its own price.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: root_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the linkset root answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, root_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 10);
+        assert_eq!(reply_buttons(reply), [20, 30, 40, 50]);
+
+        // The all-zero price sends nothing: `SendPayPrice`'s guard (2341–2346).
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: zero_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an all-zero price sends nothing"
+        );
+
+        // An unknown id sends nothing: the part is missing (674–676).
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: Uuid::from_u128(0x9999),
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a missing part sends nothing"
+        );
+
+        // A child agent is not a live root: `LocateSceneClientIn` (615–627)
+        // finds no scene, and nothing is sent.
+        apply(Inbound::Child { agent, child: true }, &mut scene);
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a child agent sends nothing"
+        );
+        apply(
+            Inbound::Child {
+                agent,
+                child: false,
+            },
+            &mut scene,
+        );
+
+        // An agent with a viewer but no presence has no scene here either.
+        let stranger = Uuid::from_u128(6151);
+        let stranger_feed = open_stored_viewer(&mut scene, stranger);
+        let _ = stranger_feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::RequestPayPrice {
+                agent: stranger,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            stranger_feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an agent without a presence sends nothing"
+        );
+
+        // Another live resident's request answers too: `requestPayPrice`
+        // (667–680) has no ownership or permission check, so any rooted
+        // agent in the scene reads any part's price.
+        let neighbor = Uuid::from_u128(6152);
+        let neighbor_feed = open_stored_viewer(&mut scene, neighbor);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: neighbor,
+                pose: pose_at([130.0, 130.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = neighbor_feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::RequestPayPrice {
+                agent: neighbor,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        let packets = neighbor_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "another resident's request answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, default_uuid);
+        assert_eq!(reply.object_data.default_pay_price, -2);
+        // The neighbor's arrival broadcast to this viewer is not this test's
+        // subject, but the reply must not ride it: the pin answers the
+        // requesting client only (`client.SendPayPrice`, 679, out-packeting
+        // that client's own queue), so a reply broadcast to every open
+        // viewer would land here as a `PayPriceReply` on this feed.
+        let arrival = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            !arrival
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::PayPriceReply(_))),
+            "the pay price reply reached another open viewer"
+        );
+
+        // A removed group is a missing part: the deleted-group filter
+        // (SceneGraph.cs 1316–1334) drops it.
+        let priced_root = scene.objects.root_of_uuid(priced_uuid).expect("admitted");
+        assert!(scene.objects.remove_group(priced_root));
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: priced_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a removed group sends nothing"
+        );
+
+        // A module named elsewhere registers nothing: its arrival never
+        // subscribed the handler, so nothing is sent whatever the price.
+        let (config_tx, _config_answer) = oneshot::channel();
+        answer(
+            Request::MoneyConfig {
+                config: crate::money::MoneyModuleConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                reply: config_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        );
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a disabled module sends nothing"
+        );
+    }
+
+    /// The four button values of a pay price reply, in order.
+    fn reply_buttons(reply: &ferroan_protocol::msgs::PayPriceReply) -> Vec<i32> {
+        reply
+            .button_data
+            .iter()
+            .map(|button| button.pay_button)
+            .collect()
+    }
+
     /// Q627: the NPC presence. `Scene.AddNewAgent(npcAvatar,
     /// PresenceType.Npc)` (`NPCModule.cs` 228) seats a presence with no
     /// `viewers` entry, so it has no UDP session and no caps. The grid presence
@@ -11785,8 +12228,8 @@ mod tests {
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
-                // The money answers (Q614) fall on a viewer's own request,
-                // never on an arrival.
+                // The money answers (Q614, Q615) fall on a viewer's own
+                // request, never on an arrival.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
@@ -11794,7 +12237,8 @@ mod tests {
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
-                | AvatarPacket::Health(_) => None,
+                | AvatarPacket::Health(_)
+                | AvatarPacket::PayPriceReply(_) => None,
             })
             .collect()
     }
@@ -18060,6 +18504,472 @@ mod tests {
         assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Group");
     }
 
+    /// The `ObjectSaleInfo` world: the stored groups admitted, the viewers
+    /// attached and logged in, and the logins' queued traffic drained. Returns
+    /// the frame, one feed per agent, and the groups' root local ids in group
+    /// order.
+    fn sale_test_frame(
+        agents: &[Uuid],
+        groups: Vec<crate::ObjectGroup>,
+    ) -> (TerrainFrame, Vec<Arc<ViewerFeed>>, Vec<u32>) {
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let mut feeds = Vec::new();
+        for &agent in agents {
+            let feed = attach(&frame, agent).1;
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+            feeds.push(feed);
+        }
+        // Initial data runs over the frames after the reply; let it land, then
+        // clear it so a feed holds the sale's own traffic only.
+        wait_frames(&frame, 6);
+        for (feed, &agent) in feeds.iter().zip(agents) {
+            let _ = full_flags(feed, agent);
+            let _ = feed.drain_properties(10_000);
+            let _ = agent_alert_texts(feed);
+        }
+        let locals = frame
+            .stored_groups()
+            .iter()
+            .map(|group| group.parts[0].local_id)
+            .collect();
+        (frame, feeds, locals)
+    }
+
+    fn sale_part(uuid: u128, owner: Uuid, group: Uuid, position: f32) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.owner_id = owner;
+        part.group_id = group;
+        part.name = format!("Box {uuid}");
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.group_position = [6.0, 2.0, position];
+        part
+    }
+
+    fn sale_block(bytes: &[u8]) -> ferroan_protocol::msgs::object_properties::ObjectData {
+        use ferroan_protocol::Reader;
+        let mut reader = Reader::new(bytes);
+        ferroan_protocol::msgs::object_properties::ObjectData::decode(&mut reader)
+            .expect("an object properties block")
+    }
+
+    /// The owner's sale lands on the root, `HasGroupChanged` marks it, and the
+    /// properties reply carrying the sale reaches that client only. No full
+    /// update is scheduled, as at the pin.
+    #[test]
+    fn an_owner_puts_an_object_on_sale_and_only_that_viewer_hears() {
+        let owner = Uuid::from_u128(7100);
+        let stranger = Uuid::from_u128(7101);
+        let part = sale_part(710, owner, Uuid::nil(), 30.0);
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner, stranger],
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let stored_id = locals[0];
+        let ticks_before = frame.objects.changed_ticks_for_test(stored_id);
+
+        frame
+            .object_sale_info(owner, vec![(stored_id, 1, 100)])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let (root_part, _) = frame.objects.parts_of(stored_id).unwrap();
+        assert_eq!(root_part.sale_type, 1);
+        assert_eq!(root_part.sale_price, 100);
+        assert!(frame.objects.changed_ticks_for_test(stored_id) > ticks_before);
+
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1, "the owner's properties reply");
+        let block = sale_block(&drained.objects[0]);
+        assert_eq!(block.sale_type, 1);
+        assert_eq!(block.sale_price, 100);
+
+        assert!(
+            feeds[1].drain_properties(10_000).objects.is_empty(),
+            "the stranger hears nothing"
+        );
+        assert!(agent_alert_texts(&feeds[0]).is_empty());
+        assert!(agent_alert_texts(&feeds[1]).is_empty());
+        assert!(full_flags(&feeds[0], owner).is_empty(), "no full update");
+        assert!(full_flags(&feeds[1], stranger).is_empty(), "no full update");
+    }
+
+    /// A caller `CanSellObject` refuses gets the alert and nothing else: no
+    /// state, no properties, and the owner is not told.
+    #[test]
+    fn a_stranger_gets_the_alert_and_nothing_changes() {
+        let owner = Uuid::from_u128(7102);
+        let stranger = Uuid::from_u128(7103);
+        let part = sale_part(711, owner, Uuid::nil(), 30.0);
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner, stranger],
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let stored_id = locals[0];
+        let ticks_before = frame.objects.changed_ticks_for_test(stored_id);
+
+        frame
+            .object_sale_info(stranger, vec![(stored_id, 1, 100)])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        assert_eq!(
+            agent_alert_texts(&feeds[1]),
+            ["You don't have permission to set object on sale"]
+        );
+        let (root_part, _) = frame.objects.parts_of(stored_id).unwrap();
+        assert_eq!(root_part.sale_type, 0);
+        assert_eq!(root_part.sale_price, 0);
+        assert_eq!(
+            frame.objects.changed_ticks_for_test(stored_id),
+            ticks_before
+        );
+        assert!(feeds[0].drain_properties(10_000).objects.is_empty());
+        assert!(feeds[1].drain_properties(10_000).objects.is_empty());
+        assert!(agent_alert_texts(&feeds[0]).is_empty());
+    }
+
+    /// A missing part returns without a word: no alert, no properties, no
+    /// state. A second block in the same packet still runs.
+    #[test]
+    fn a_missing_part_returns_without_a_word() {
+        let owner = Uuid::from_u128(7104);
+        let part = sale_part(712, owner, Uuid::nil(), 30.0);
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner],
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let stored_id = locals[0];
+
+        frame
+            .object_sale_info(owner, vec![(999_999, 1, 5), (stored_id, 2, 7)])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        assert!(agent_alert_texts(&feeds[0]).is_empty());
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(
+            drained.objects.len(),
+            1,
+            "the missing block returns, the admitted one runs"
+        );
+        let block = sale_block(&drained.objects[0]);
+        assert_eq!(block.sale_type, 2);
+        assert_eq!(block.sale_price, 7);
+    }
+
+    /// A child's address lands on the root: the pin re-reads `RootPart`
+    /// before the write. The child keeps its own fields, and the reply is the
+    /// root's block.
+    #[test]
+    fn a_child_address_lands_on_the_root() {
+        let owner = Uuid::from_u128(7105);
+        let root = sale_part(713, owner, Uuid::nil(), 30.0);
+        let mut child = sale_part(714, owner, Uuid::nil(), 30.0);
+        child.name = "Child".into();
+        child.link_num = 2;
+        child.offset = [0.0, 0.0, 2.0];
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner],
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let group = &frame.stored_groups()[0];
+        let child_id = group.parts[1].local_id;
+
+        frame
+            .object_sale_info(owner, vec![(child_id, 1, 100)])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let (child_part, root_part) = frame.objects.parts_of(child_id).unwrap();
+        assert_eq!(root_part.local_id, locals[0]);
+        assert_eq!(root_part.sale_type, 1);
+        assert_eq!(root_part.sale_price, 100);
+        assert_eq!(child_part.sale_type, 0, "the child keeps its fields");
+        assert_eq!(child_part.sale_price, 0);
+
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1);
+        let block = sale_block(&drained.objects[0]);
+        assert_eq!(block.object_id, root_part.uuid, "the reply is the root");
+        assert_eq!(block.sale_type, 1);
+    }
+
+    /// Every block runs in packet order: a refusal alerts but never stops the
+    /// next, a missing part is silent, and the admitted replies queue in that
+    /// order. The alert goes to the caller, not to the object's owner.
+    #[test]
+    fn every_block_runs_in_packet_order() {
+        let owner = Uuid::from_u128(7106);
+        let stranger = Uuid::from_u128(7107);
+        let first = sale_part(715, owner, Uuid::nil(), 30.0);
+        let foreign = sale_part(716, stranger, Uuid::nil(), 34.0);
+        let second = sale_part(717, owner, Uuid::nil(), 38.0);
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner, stranger],
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![foreign],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+        );
+
+        frame
+            .object_sale_info(
+                owner,
+                vec![
+                    (locals[1], 1, 7),
+                    (locals[0], 1, 100),
+                    (999_998, 3, 0),
+                    (locals[2], 2, -5),
+                ],
+            )
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(
+            drained.objects.len(),
+            2,
+            "the refused and the missing blocks reply nothing"
+        );
+        let first_block = sale_block(&drained.objects[0]);
+        let second_block = sale_block(&drained.objects[1]);
+        assert_eq!((first_block.sale_type, first_block.sale_price), (1, 100));
+        assert_eq!((second_block.sale_type, second_block.sale_price), (2, -5));
+        assert_eq!(
+            agent_alert_texts(&feeds[0]),
+            ["You don't have permission to set object on sale"],
+            "one alert for the refused block, and the packet ran on"
+        );
+        let foreign_part = frame.objects.parts_of(locals[1]).unwrap().0;
+        assert_eq!(
+            foreign_part.sale_type, 0,
+            "the refused block changed nothing"
+        );
+        assert_eq!(foreign_part.sale_price, 0);
+        let first_part = frame.objects.parts_of(locals[0]).unwrap().0;
+        assert_eq!((first_part.sale_type, first_part.sale_price), (1, 100));
+        let second_part = frame.objects.parts_of(locals[2]).unwrap().0;
+        assert_eq!((second_part.sale_type, second_part.sale_price), (2, -5));
+        assert!(feeds[1].drain_properties(10_000).objects.is_empty());
+        assert!(agent_alert_texts(&feeds[1]).is_empty());
+    }
+
+    /// The owner masks gate every sale: Transfer on every type, Copy on a copy
+    /// sale only, and a base mask without Transfer refuses the owner too —
+    /// the pin checks the masks before the owner.
+    #[test]
+    fn the_owner_masks_gate_every_sale() {
+        use ferroan_types::{PERM_MODIFY, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(7108);
+        // Transfer but no Copy, in both masks.
+        let mut copyless = sale_part(717, owner, Uuid::nil(), 30.0);
+        copyless.base_mask = PERM_TRANSFER | PERM_MODIFY;
+        copyless.owner_mask = PERM_TRANSFER | PERM_MODIFY;
+        // No Transfer anywhere: the pin's fold adds Transfer when both Copy
+        // and Transfer are missing, then the base mask removes it again.
+        let mut untransferable = sale_part(718, owner, Uuid::nil(), 34.0);
+        untransferable.base_mask = PERM_MODIFY;
+        untransferable.owner_mask = PERM_MODIFY;
+        let (frame, feeds, locals) = sale_test_frame(
+            &[owner],
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![copyless],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![untransferable],
+                },
+            ],
+        );
+
+        // A copy sale on the copyless object: refused.
+        frame
+            .object_sale_info(owner, vec![(locals[0], 2, 50)])
+            .unwrap();
+        // The same object sells as an original: admitted.
+        frame
+            .object_sale_info(owner, vec![(locals[0], 1, 50)])
+            .unwrap();
+        // A base mask without Transfer refuses the owner itself.
+        frame
+            .object_sale_info(owner, vec![(locals[1], 1, 50)])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        assert_eq!(
+            agent_alert_texts(&feeds[0]),
+            [
+                "You don't have permission to set object on sale".to_owned(),
+                "You don't have permission to set object on sale".to_owned(),
+            ],
+            "one alert per refused block, in packet order"
+        );
+        let part = frame.objects.parts_of(locals[0]).unwrap().0;
+        assert_eq!((part.sale_type, part.sale_price), (1, 50));
+        let part = frame.objects.parts_of(locals[1]).unwrap().0;
+        assert_eq!(part.sale_type, 0, "the refused block changed nothing");
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1, "only the admitted block replied");
+        assert_eq!(sale_block(&drained.objects[0]).sale_type, 1);
+    }
+
+    /// A deeded group's member needs `ObjectSetForSale`: the power admits the
+    /// sale, its absence and a non-member both refuse.
+    #[test]
+    fn a_deeded_group_member_needs_the_sale_power() {
+        use crate::client_flags::OBJECT_SET_FOR_SALE;
+
+        let group = Uuid::from_u128(7109);
+        let with_power = Uuid::from_u128(7110);
+        let without_power = Uuid::from_u128(7111);
+        let outsider = Uuid::from_u128(7112);
+        let part = sale_part(719, group, group, 30.0);
+        let (frame, feeds, locals) = sale_test_frame(
+            &[with_power, without_power, outsider],
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let stored_id = locals[0];
+
+        let mut granted = DeleteRights::default();
+        granted.groups.insert(group, OBJECT_SET_FOR_SALE);
+        frame.set_delete_rights(with_power, granted).unwrap();
+        let mut other = DeleteRights::default();
+        other.groups.insert(group, 1);
+        frame.set_delete_rights(without_power, other).unwrap();
+
+        // The member without the power, and the non-member, are refused.
+        frame
+            .object_sale_info(without_power, vec![(stored_id, 1, 10)])
+            .unwrap();
+        frame
+            .object_sale_info(outsider, vec![(stored_id, 1, 10)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            agent_alert_texts(&feeds[1]),
+            ["You don't have permission to set object on sale"]
+        );
+        assert_eq!(
+            agent_alert_texts(&feeds[2]),
+            ["You don't have permission to set object on sale"]
+        );
+        assert!(feeds[1].drain_properties(10_000).objects.is_empty());
+        assert!(feeds[2].drain_properties(10_000).objects.is_empty());
+
+        // The member with the power sells the deeded object.
+        frame
+            .object_sale_info(with_power, vec![(stored_id, 1, 10)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let root_part = frame.objects.parts_of(stored_id).unwrap().0;
+        assert_eq!(root_part.sale_type, 1);
+        assert_eq!(root_part.sale_price, 10);
+        let drained = feeds[0].drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1);
+        assert_eq!(sale_block(&drained.objects[0]).sale_price, 10);
+        assert!(agent_alert_texts(&feeds[0]).is_empty());
+    }
+
+    /// A runtime prim takes the sale on its live part, and a second sale
+    /// replaces the first — the pin stores the packet's values as they arrive,
+    /// including a clear back to not for sale. The drain between the two
+    /// sales keeps each reply apart; the queue itself coalesces a part's
+    /// pending replies (Q71), so a viewer that has not drained sees the
+    /// latest state in one block.
+    #[test]
+    fn a_runtime_prim_takes_the_sale_and_a_second_sale_replaces_it() {
+        use crate::rez::CREATE_SELECTED;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(7113);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _seeds) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .object_add(owner, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let _ = full_flags(&owner_feed, owner);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+
+        frame
+            .object_sale_info(owner, vec![(local_id, 1, 100)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(frame.objects.view(local_id).unwrap().part.sale_type, 1);
+        assert_eq!(frame.objects.view(local_id).unwrap().part.sale_price, 100);
+        let drained = owner_feed.drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1);
+        let block = sale_block(&drained.objects[0]);
+        assert_eq!((block.sale_type, block.sale_price), (1, 100));
+
+        frame
+            .object_sale_info(owner, vec![(local_id, 0, 0)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let part = frame.objects.view(local_id).unwrap();
+        assert_eq!(part.part.sale_type, 0);
+        assert_eq!(part.part.sale_price, 0);
+        let drained = owner_feed.drain_properties(10_000);
+        assert_eq!(drained.objects.len(), 1, "the clear reaches the client");
+        let block = sale_block(&drained.objects[0]);
+        assert_eq!((block.sale_type, block.sale_price), (0, 0));
+        assert!(agent_alert_texts(&owner_feed).is_empty());
+    }
+
     /// A cypress keeps AdaptTree's scale when ClampPrimSize is unset.
     /// CreateSelected does not select it.
     #[test]
@@ -18258,6 +19168,17 @@ mod tests {
             .into_iter()
             .filter_map(|packet| match packet {
                 AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `SendAgentAlertMessage` alerts, in the order the frame sent them.
+    fn agent_alert_texts(feed: &ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
                 _ => None,
             })
             .collect()
@@ -22172,6 +23093,416 @@ mod tests {
             array[2].as_f64().expect("a number") as f32,
             array[3].as_f64().expect("a number") as f32,
         ]
+    }
+
+    /// The object sale fixture: the digest, the case count, then one replay
+    /// per case. [`tools/object-sale-oracle`] recorded it at the pin through
+    /// the pin's own handler; the world rebuilds the way the link fixture's
+    /// does, and the operation runs through the same inbound the packet
+    /// raises.
+    #[test]
+    fn the_sale_info_fixture_matches_pin10() {
+        let text = include_str!("../../../fixtures/object-sale/cases.json");
+        let recorded = include_str!("../../../fixtures/object-sale/digest.txt").trim();
+        assert_eq!(
+            link_fixture_sha256(text.as_bytes()),
+            recorded,
+            "the object-sale fixture digest changed: regenerate with cargo xtask object-sale generate"
+        );
+        let cases: serde_json::Value = serde_json::from_str(text).expect("the sale fixture parses");
+        let cases = cases.as_array().expect("the sale fixture is an array");
+        assert_eq!(cases.len(), 21, "the sale fixture case count");
+        for case in cases {
+            replay_sale_case(case);
+        }
+    }
+
+    /// One case: the world rebuild, the case's group powers, the blocks, then
+    /// the scene and the wire against the recording. The god and attachment
+    /// cases deviate by design (docs/found/Q710.md): the frame grants no god
+    /// on a sale and a restored group is never an attachment, so those assert
+    /// Ferroan's documented behaviour instead of the pin's.
+    fn replay_sale_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        assert!(case["threw"].is_null(), "{name}: the pin threw");
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "third", "group_g", "region"] {
+            agents.insert(
+                key.to_owned(),
+                Uuid::parse_str(
+                    world["agents"][key]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name}: agent {key}")),
+                )
+                .expect("a fixture uuid"),
+            );
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        // The parcel: the fixture owner's, the default flags. A sale never
+        // rez, so the land answers nothing the operation reads.
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    link_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(parcels, groups);
+
+        // The two viewers; the logins settle over their initial-data frames,
+        // then the queues clear so a feed holds the operation only.
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+
+        // The fixture uuid to the ferroan local id, and the part name to it.
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let feed = if agent == owner {
+            &owner_feed
+        } else {
+            &stranger_feed
+        };
+
+        // The group powers the case grants the acting viewer: Ferroan's
+        // membership map is the login rights, the way the unit tests set it.
+        if let Some(member) = input["member"].as_str() {
+            let power = match input["power"].as_str().unwrap_or("none") {
+                "object_set_for_sale" => crate::client_flags::OBJECT_SET_FOR_SALE,
+                "object_manipulate" => crate::client_flags::OBJECT_MANIPULATE,
+                other => panic!("{name}: power {other}"),
+            };
+            let mut rights = DeleteRights::default();
+            rights.groups.insert(agents[member], power);
+            frame.set_delete_rights(agent, rights).unwrap();
+        }
+
+        // The operation's blocks, resolved through the fixture's names.
+        let blocks: Vec<(u32, u8, i32)> = input["blocks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: blocks"))
+            .iter()
+            .map(|block| {
+                let local = match block["local"].as_str() {
+                    Some(part_name) => *name_local
+                        .get(part_name)
+                        .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+                    None => block["local"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                        as u32,
+                };
+                (
+                    local,
+                    block["type"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: type")) as u8,
+                    block["price"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: price")) as i32,
+                )
+            })
+            .collect();
+
+        // The stamp baseline: the recording's changed flag is the operation's
+        // own stamp — the oracle cleared the admission stamp at setup.
+        let mut ticks_before: HashMap<u32, i64> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                ticks_before.insert(
+                    part.local_id,
+                    frame.objects.changed_ticks_for_test(part.local_id),
+                );
+            }
+        }
+
+        // The pin's recorded starting state. The two preset-sale cases only
+        // mean something from their preset, and an admitted sale overwrites
+        // unconditionally, so the after-the-op assertions cannot tell a world
+        // rebuilt at the fixture's sale fields from one rebuilt at (0, 0):
+        // every case must start where the oracle recorded it starting.
+        for recorded in case["before"]["parts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: before parts"))
+        {
+            let part_name = recorded["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a recorded part name"));
+            let local = *name_local
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: recorded part {part_name}"));
+            let part = frame.objects.parts_of(local).unwrap().0;
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (
+                    recorded["sale_type"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a recorded sale type"))
+                        as u8,
+                    recorded["sale_price"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: a recorded sale price"))
+                        as i32,
+                ),
+                "{name}: {part_name} starts at the pin's sale fields"
+            );
+        }
+
+        let god = input["god"].as_bool().unwrap_or(false);
+        frame.object_sale_info(agent, blocks).unwrap();
+        wait_frames(&frame, 3);
+
+        if !input["attach"].is_null() {
+            // The pin refused the attachment before god; Ferroan has neither
+            // an attachment nor a granted god on this path, so the owner
+            // selling their own transferable object is admitted (docs/found/
+            // Q710.md records the divergence).
+            let root_local = *name_local
+                .get("a-root")
+                .unwrap_or_else(|| panic!("{name}: a-root"));
+            let part = frame.objects.parts_of(root_local).unwrap().0;
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (1, 100),
+                "{name}: ferroan admits the owner's sale"
+            );
+            assert!(
+                frame.objects.changed_ticks_for_test(root_local) > ticks_before[&root_local],
+                "{name}: the stamp"
+            );
+            assert_eq!(
+                feed.drain_properties(10_000).objects.len(),
+                1,
+                "{name}: the reply"
+            );
+            assert!(agent_alert_texts(feed).is_empty(), "{name}: no alert");
+            assert!(
+                stranger_feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: the stranger hears nothing"
+            );
+            assert!(
+                agent_alert_texts(&stranger_feed).is_empty(),
+                "{name}: no alert"
+            );
+            return;
+        }
+        if god {
+            // The pin's god sold the untransferable object (god before the
+            // masks); Ferroan grants no god on this path, so the mask refusal
+            // reproduces instead (docs/found/Q710.md).
+            let root_local = *name_local
+                .get("a-root")
+                .unwrap_or_else(|| panic!("{name}: a-root"));
+            assert_eq!(
+                agent_alert_texts(feed),
+                ["You don't have permission to set object on sale"],
+                "{name}: the refusal without a granted god"
+            );
+            let part = frame.objects.parts_of(root_local).unwrap().0;
+            assert_eq!(
+                (part.sale_type, part.sale_price),
+                (0, 0),
+                "{name}: unchanged"
+            );
+            assert_eq!(
+                frame.objects.changed_ticks_for_test(root_local),
+                ticks_before[&root_local],
+                "{name}: no stamp"
+            );
+            assert!(
+                feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: no reply"
+            );
+            assert!(
+                stranger_feed.drain_properties(10_000).objects.is_empty(),
+                "{name}: the stranger hears nothing"
+            );
+            assert!(
+                agent_alert_texts(&stranger_feed).is_empty(),
+                "{name}: no alert"
+            );
+            return;
+        }
+
+        // The pin's local ids to the fixture uuids, from the recording's own
+        // scene section.
+        let scene_groups = case["scene"]["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: scene groups"));
+        let mut pin_local_of: HashMap<u32, Uuid> = HashMap::new();
+        for group in scene_groups {
+            for member in group["members"].as_array().expect("members") {
+                pin_local_of.insert(
+                    member["local"].as_u64().expect("a local") as u32,
+                    Uuid::parse_str(member["uuid"].as_str().expect("a uuid"))
+                        .expect("a fixture uuid"),
+                );
+            }
+        }
+
+        // The scene: every recorded part's sale fields and every group's
+        // changed flag. The crc, the update word and the flags are the pin's
+        // internal scheduling state; the sale path touches none of them, and
+        // Ferroan schedules offers rather than words (docs/found/Q710.md).
+        for group in scene_groups {
+            let root_uuid =
+                Uuid::parse_str(group["uuid"].as_str().expect("a uuid")).expect("a fixture uuid");
+            let root_local = *build_local_of
+                .get(&root_uuid)
+                .unwrap_or_else(|| panic!("{name}: the group root was not admitted"));
+            let stamped =
+                frame.objects.changed_ticks_for_test(root_local) > ticks_before[&root_local];
+            assert_eq!(
+                stamped,
+                group["changed"].as_bool().expect("a changed flag"),
+                "{name}: group {}",
+                group["name"].as_str().unwrap_or("?")
+            );
+            for member in group["members"].as_array().expect("members") {
+                let member_uuid = Uuid::parse_str(member["uuid"].as_str().expect("a uuid"))
+                    .expect("a fixture uuid");
+                let local = *build_local_of
+                    .get(&member_uuid)
+                    .unwrap_or_else(|| panic!("{name}: a part was not admitted"));
+                let part = frame.objects.parts_of(local).unwrap().0;
+                assert_eq!(
+                    part.sale_type,
+                    member["sale_type"].as_u64().expect("a sale type") as u8,
+                    "{name}: {}",
+                    member["name"].as_str().unwrap_or("?")
+                );
+                assert_eq!(
+                    part.sale_price,
+                    member["sale_price"].as_i64().expect("a sale price") as i32,
+                    "{name}: {}",
+                    member["name"].as_str().unwrap_or("?")
+                );
+            }
+        }
+
+        // The wire: the properties replies in the order the blocks ran, the
+        // updates queue empty on both sides (a sale schedules no full update),
+        // and the alerts. The pin's alert text carries the slash
+        // SendAgentAlertMessage adds; Ferroan's scene passes the bare text and
+        // the circuit adds the slash, so the replay strips it here.
+        for client in case["wire"]["clients"].as_array().expect("wire clients") {
+            let who = client["who"].as_str().expect("who");
+            let target = if who == "owner" {
+                &owner_feed
+            } else {
+                &stranger_feed
+            };
+            let drained = target.drain_properties(10_000);
+            let ferroan_replies: Vec<Uuid> = drained
+                .objects
+                .iter()
+                .map(|block| sale_block(block).object_id)
+                .collect();
+            let expected: Vec<Uuid> = client["props"]
+                .as_array()
+                .expect("props")
+                .iter()
+                .map(|row| {
+                    let local = row["local"].as_u64().expect("a local") as u32;
+                    *pin_local_of
+                        .get(&local)
+                        .unwrap_or_else(|| panic!("{name}: a prop local id the scene never holds"))
+                })
+                .collect();
+            assert_eq!(ferroan_replies, expected, "{name}: the properties replies");
+            assert!(
+                client["updates"].as_array().expect("updates").is_empty(),
+                "{name}: the pin scheduled an update"
+            );
+            let (fulls, kills) = wire_fulls_and_kills(target);
+            assert!(fulls.is_empty(), "{name}: ferroan scheduled {fulls:?}");
+            assert!(kills.is_empty(), "{name}: a kill");
+            let fixture_alerts: Vec<String> = client["packets"]
+                .as_array()
+                .expect("packets")
+                .iter()
+                .map(|packet| {
+                    assert_eq!(
+                        packet["kind"].as_str().expect("a kind"),
+                        "agent_alert",
+                        "{name}: the pin sent another packet"
+                    );
+                    assert!(
+                        !packet["modal"].as_bool().expect("a modal flag"),
+                        "{name}: the alert is modal"
+                    );
+                    assert_eq!(
+                        Uuid::parse_str(packet["agent"].as_str().expect("an agent"))
+                            .expect("an agent uuid"),
+                        agent,
+                        "{name}: the alert went to the caller"
+                    );
+                    let message = packet["message"].as_str().expect("a message");
+                    message.strip_prefix('/').unwrap_or(message).to_owned()
+                })
+                .collect();
+            assert_eq!(
+                agent_alert_texts(target),
+                fixture_alerts,
+                "{name}: the alerts"
+            );
+        }
     }
 
     fn avatar_kills(feed: &ViewerFeed) -> Vec<u32> {
