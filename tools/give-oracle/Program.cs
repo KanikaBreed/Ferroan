@@ -167,6 +167,13 @@ static class Program
         // The folder the copy lands in, the failed store, and the sale fields.
         new("folder-by-root") { NoFolderForType = true },
         new("folder-add-fails") { AddItemFails = true },
+        // The failed store over a no-copy source: the pin discards
+        // `AddInventoryItem`'s answer (Scene.Inventory.cs 1431) and removes the
+        // source anyway (1433-1440), so the sender's item is deleted, the
+        // recipient holds no copy, and the bulk update and the offer still name
+        // an id that was never stored. TB325 records it; this case is the
+        // recording's evidence for it.
+        new("folder-add-fails-no-copy") { AddItemFails = true, ItemCurrent = NoCopy },
         new("given-sale") { SalePrice = 75, SaleType = 2 },
         // The recipient outside the region: the off-region branch.
         new("recipient-absent") { Present = false },

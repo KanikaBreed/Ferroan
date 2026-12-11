@@ -1867,7 +1867,7 @@ mod replay {
                     // The pin stores before any hand-off, so a recording that
                     // shows one of these without an `addItem` ahead of it is not
                     // something the ordering guard can bless; `is_none_or` would
-                    // have. Ten of the 34 cases carry no `addItem` at all: eight
+                    // have. Ten of the 35 cases carry no `addItem` at all: eight
                     // are refusals recording an agent alert, with or without the
                     // reads beside it, and the two whose bucket is shorter than
                     // 17 bytes or empty record nothing at all, 163-164 returning
@@ -1929,11 +1929,12 @@ mod replay {
             };
 
             // The stored copy and the bulk-updated one are the same item.
-            // `folder-add-fails` is the one case that stores twice: the pin's
-            // fallback re-resolves the folder and adds the same object again
-            // (`Scene.Inventory.cs` 625-652), and the oracle records every
-            // `AddItem`. Ferroan resolves the folder once and stores once, so
-            // the last record is the one to compare.
+            // `folder-add-fails` and `folder-add-fails-no-copy` are the cases
+            // that store twice: the pin's fallback re-resolves the folder and
+            // adds the same object again (`Scene.Inventory.cs` 625-652), and
+            // the oracle records every `AddItem`. Ferroan's drive stores twice
+            // on a refusal the same way (`crates/ferroan-region/src/give_drive.rs`'s
+            // `add_inventory_item`), so the last record is the one to compare.
             let stored = if input.add_item_fails {
                 assert_eq!(expected.added.len(), 2, "{name}: the fallback added twice");
                 assert_eq!(

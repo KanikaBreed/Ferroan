@@ -688,10 +688,10 @@ mod tests {
     /// pin discards `AddInventoryItem`'s boolean at 1431 and then runs the
     /// removal at 1433-1440 whatever the store answered, so gating the removal
     /// on a successful store would diverge from it and would keep an item the
-    /// pin destroys. `fixtures/give/cases.json` has no case for the
-    /// combination — its `folder-add-fails` stores a copyable source, so
-    /// `removes_source` is false there and no removal is recorded — which
-    /// leaves this test as the only thing pinning it.
+    /// pin destroys. `fixtures/give/cases.json` now carries the combination as
+    /// `folder-add-fails-no-copy` (TB325), which records the pin deleting the
+    /// source over a store that refused twice; this test drives the same
+    /// combination through the worker's own HTTP path.
     #[tokio::test]
     async fn a_refused_store_still_removes_a_no_copy_source() {
         let give = MockGive::new();
