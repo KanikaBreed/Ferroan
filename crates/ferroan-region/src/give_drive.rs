@@ -349,7 +349,11 @@ mod tests {
     /// The fixture's `NoCopy`: `Mask.Move | Modify | Transfer | Export`, and so
     /// no `Copy`.
     const NO_COPY: u32 = 0x0009_6000;
-    /// The fixture's `ItemNext` default, `Mask.Move | Mask.Copy`.
+    /// The fixture's `ItemNext` default: `Mask.Move | Mask.Transfer`, which is
+    /// what `tools/give-oracle/Program.cs` 81 sets. Not `Mask.Copy` — that is the
+    /// `0x0000_8000` bit `FULL` has over `NO_COPY`, and `NEXT` does not carry it.
+    /// `the_next_permissions_constant_is_the_recording_s_default` below reads both
+    /// members back out of the fixture rather than taking this comment's word.
     const NEXT: u32 = 0x0008_2000;
 
     /// One mock inventory service. Every request body is recorded in order and
@@ -388,6 +392,47 @@ mod tests {
 
     fn lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The three permission constants above are the fixture's own values, and the
+    /// fixture records every `Mask` member the assembly the oracle builds against
+    /// declares — 19 of them, as decimal strings — so each is checked against the
+    /// recording rather than against a literal that could only agree with itself.
+    /// A constant that drifts from what the pin sets fails here, and so does the
+    /// `ItemNext` comment: it names `Mask.Move | Mask.Transfer`, and the last two
+    /// assertions are the difference between that and `Mask.Move | Mask.Copy`.
+    #[test]
+    fn the_next_permissions_constant_is_the_recording_s_default() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+                .expect("the give fixture parses");
+        let masks = fixture["enums"]["permissionMask"]
+            .as_object()
+            .expect("the recording carries the permission mask the oracle builds against");
+        let member = |name: &str| -> u32 {
+            let raw = masks[name]
+                .as_str()
+                .unwrap_or_else(|| panic!("the recording gives {name} as a decimal string"));
+            raw.parse::<u32>()
+                .unwrap_or_else(|_| panic!("the recorded {name} is not a u32: {raw}"))
+        };
+        let (move_, transfer, copy) = (member("Move"), member("Transfer"), member("Copy"));
+        assert_eq!(NEXT, move_ | transfer, "the fixture's `ItemNext` default");
+        assert_eq!(FULL, member("AllEffective"), "the fixture's `FullPerm`");
+        assert_eq!(
+            NO_COPY,
+            move_ | member("Modify") | transfer | member("Export"),
+            "the fixture's `NoCopy`"
+        );
+        // The bit `FULL` has over `NO_COPY` is `Copy`'s, and `NEXT` does not
+        // carry it, which is what makes `Move | Copy` a different value.
+        assert_eq!(FULL & !NO_COPY, copy, "the bit `FULL` has over `NO_COPY`");
+        assert_eq!(NEXT & copy, 0, "`NEXT` carries no `Copy`");
+        assert_ne!(
+            NEXT,
+            move_ | copy,
+            "`Move | Copy` is not what the fixture sets"
+        );
     }
 
     /// `EncodeItem` (`XInventoryInConnector.cs` 736-770), whose dictionary
