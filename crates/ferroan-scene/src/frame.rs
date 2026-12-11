@@ -101,7 +101,7 @@ use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
-use crate::money::MoneyAction;
+use crate::money::{MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -1208,6 +1208,19 @@ enum Inbound {
         request_session: Uuid,
         transaction_id: Uuid,
     },
+    /// `RequestPayPrice` with the packet's `ObjectData.ObjectID` — the part's
+    /// full id, which the viewer writes as the object's own uuid
+    /// (`HandleRequestPayPrice`, `LLClientView.cs` 11437–11441, fires the
+    /// event with that field alone). The packet carries no agent ids and
+    /// sets no `NeedValidateIDs` (libopenmetaverse `_Packets_.cs`
+    /// 28597–28608), so the circuit's id check does not touch it.
+    /// `requestPayPrice` (`SampleMoneyModule.cs` 667–680) answers with the
+    /// root part's pay price, or nothing when the agent is not a live root
+    /// here or the part is absent (Q615).
+    RequestPayPrice {
+        agent: Uuid,
+        object_id: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2073,6 +2086,13 @@ impl TerrainFrame {
             request_session,
             transaction_id,
         })
+    }
+
+    /// `RequestPayPrice`: the frame answers with the root part's pay price,
+    /// or nothing. `agent` is the seated client's agent; `object_id` is the
+    /// packet's `ObjectData.ObjectID`, the part's full id (Q615).
+    pub fn request_pay_price(&self, agent: Uuid, object_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestPayPrice { agent, object_id })
     }
 
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
@@ -3239,6 +3259,34 @@ fn apply(post: Inbound, scene: &mut Scene) {
             }
             MoneyAction::None => {}
         },
+        Inbound::RequestPayPrice { agent, object_id } => {
+            // `LocateSceneClientIn` (615–627): the answer comes from the
+            // scene where the agent is a live root presence — not deleted,
+            // not a child. A departure removes the presence, so membership
+            // is the liveness half; the frame is the agent's scene here,
+            // the circuit's own region, so the search collapses to this.
+            let rooted = presences
+                .get(&agent)
+                .is_some_and(|avatar| !avatar.body.is_child());
+            // `GetSceneObjectPart(objectID)` (Scene.cs 5894) matches the
+            // part by its full id and drops a deleted group (SceneGraph.cs
+            // 1316–1334). `root_of_uuid` resolves the root whichever part
+            // was asked, as `enqueue_family` does for the properties
+            // family, and `parts_of` hides a removed one the same way.
+            if rooted
+                && let Some(root) = scene
+                    .objects
+                    .root_of_uuid(object_id)
+                    .and_then(|root| scene.objects.parts_of(root).map(|(_, root)| root))
+            {
+                match scene.money.request_pay_price(object_id, root.pay_price) {
+                    PayPriceAction::Reply(reply) => {
+                        scene.send(&agent, AvatarPacket::PayPriceReply(reply));
+                    }
+                    PayPriceAction::None => {}
+                }
+            }
+        }
     }
 }
 
@@ -11174,6 +11222,303 @@ mod tests {
         assert_eq!(reply.money_data.money_balance, 0);
     }
 
+    /// A group whose parts each carry a pay price, the first the root
+    /// (`SceneObjectGroup.RootPart`). The uuids are what the viewer writes
+    /// into `RequestPayPrice`'s `ObjectData.ObjectID`.
+    fn priced_group(parts: &[(Uuid, [i32; 5])]) -> crate::ObjectGroup {
+        let mut made = Vec::new();
+        for (index, (uuid, pay_price)) in parts.iter().enumerate() {
+            let mut part = crate::xml::blank_part();
+            part.uuid = *uuid;
+            part.pay_price = *pay_price;
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            part.link_num = index as i32;
+            made.push(part);
+        }
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: made,
+        }
+    }
+
+    /// Q615: the pay price answer rides the frame queue. `requestPayPrice`
+    /// (667–680) answers a `RequestPayPrice` with the root part's pay price:
+    /// the default five −2s, a priced part's values, or a child part's
+    /// linkset root's values with the child's id echoed. Any rooted
+    /// resident's request answers — the handler checks no ownership. A
+    /// missing scene (no presence, a child agent) or a missing part (an
+    /// unknown id, a removed group) sends nothing — and so does the all-zero
+    /// price `SendPayPrice` skips (2341–2346) and a module named elsewhere,
+    /// whose arrival never subscribed the handler (302).
+    #[test]
+    fn pay_price_requests_answer_on_the_viewer_s_feed() {
+        let default_uuid = Uuid::from_u128(0x6150_0001);
+        let priced_uuid = Uuid::from_u128(0x6150_0002);
+        let root_uuid = Uuid::from_u128(0x6150_0003);
+        let child_uuid = Uuid::from_u128(0x6150_0004);
+        let zero_uuid = Uuid::from_u128(0x6150_0005);
+        let mut scene = object_scene(
+            vec![
+                priced_group(&[
+                    (root_uuid, [10, 20, 30, 40, 50]),
+                    (child_uuid, [90, 91, 92, 93, 94]),
+                ]),
+                priced_group(&[(default_uuid, [-2; 5])]),
+                priced_group(&[(priced_uuid, [7, 8, 9, 10, 11])]),
+                priced_group(&[(zero_uuid, [0; 5])]),
+            ],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(6150);
+        let feed = open_stored_viewer(&mut scene, agent);
+        // `CompleteMovement` makes the arrival root (`arrive_at_rest`):
+        // before it the presence is a child, as in C#, and
+        // `LocateSceneClientIn` would find no scene.
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        // Whatever the attach and the arrival queued is not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // The default price answers: the five −2s and the requested id.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the default price answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, default_uuid);
+        assert_eq!(reply.object_data.default_pay_price, -2);
+        assert_eq!(reply_buttons(reply), [-2, -2, -2, -2]);
+
+        // A priced part answers with its own price.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: priced_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "a priced part answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, priced_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 7);
+        assert_eq!(reply_buttons(reply), [8, 9, 10, 11]);
+
+        // A child part answers with the linkset root's price, echoing the
+        // child's id — `task.ParentGroup.RootPart`, not the asked part.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: child_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the child part answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, child_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 10);
+        assert_eq!(reply_buttons(reply), [20, 30, 40, 50]);
+
+        // The linkset root answers with its own price.
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: root_uuid,
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the linkset root answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, root_uuid);
+        assert_eq!(reply.object_data.default_pay_price, 10);
+        assert_eq!(reply_buttons(reply), [20, 30, 40, 50]);
+
+        // The all-zero price sends nothing: `SendPayPrice`'s guard (2341–2346).
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: zero_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an all-zero price sends nothing"
+        );
+
+        // An unknown id sends nothing: the part is missing (674–676).
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: Uuid::from_u128(0x9999),
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a missing part sends nothing"
+        );
+
+        // A child agent is not a live root: `LocateSceneClientIn` (615–627)
+        // finds no scene, and nothing is sent.
+        apply(Inbound::Child { agent, child: true }, &mut scene);
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a child agent sends nothing"
+        );
+        apply(
+            Inbound::Child {
+                agent,
+                child: false,
+            },
+            &mut scene,
+        );
+
+        // An agent with a viewer but no presence has no scene here either.
+        let stranger = Uuid::from_u128(6151);
+        let stranger_feed = open_stored_viewer(&mut scene, stranger);
+        let _ = stranger_feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::RequestPayPrice {
+                agent: stranger,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            stranger_feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an agent without a presence sends nothing"
+        );
+
+        // Another live resident's request answers too: `requestPayPrice`
+        // (667–680) has no ownership or permission check, so any rooted
+        // agent in the scene reads any part's price.
+        let neighbor = Uuid::from_u128(6152);
+        let neighbor_feed = open_stored_viewer(&mut scene, neighbor);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: neighbor,
+                pose: pose_at([130.0, 130.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = neighbor_feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::RequestPayPrice {
+                agent: neighbor,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        let packets = neighbor_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "another resident's request answers");
+        let AvatarPacket::PayPriceReply(reply) = &packets[0] else {
+            panic!("unexpected packet: {:?}", packets[0]);
+        };
+        assert_eq!(reply.object_data.object_id, default_uuid);
+        assert_eq!(reply.object_data.default_pay_price, -2);
+        // The neighbor's arrival broadcast to this viewer is not this test's
+        // subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // A removed group is a missing part: the deleted-group filter
+        // (SceneGraph.cs 1316–1334) drops it.
+        let priced_root = scene.objects.root_of_uuid(priced_uuid).expect("admitted");
+        assert!(scene.objects.remove_group(priced_root));
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: priced_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a removed group sends nothing"
+        );
+
+        // A module named elsewhere registers nothing: its arrival never
+        // subscribed the handler, so nothing is sent whatever the price.
+        let (config_tx, _config_answer) = oneshot::channel();
+        answer(
+            Request::MoneyConfig {
+                config: crate::money::MoneyModuleConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                reply: config_tx,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        );
+        apply(
+            Inbound::RequestPayPrice {
+                agent,
+                object_id: default_uuid,
+            },
+            &mut scene,
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "a disabled module sends nothing"
+        );
+    }
+
+    /// The four button values of a pay price reply, in order.
+    fn reply_buttons(reply: &ferroan_protocol::msgs::PayPriceReply) -> Vec<i32> {
+        reply
+            .button_data
+            .iter()
+            .map(|button| button.pay_button)
+            .collect()
+    }
+
     /// The agent ids of the full updates, appearances, animations, kills and
     /// create-update replies, in the order a feed holds them.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
@@ -11188,15 +11533,16 @@ mod tests {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
                 // The frame thread's clock decides when a minimap list or a
-                // stats report falls. The money answers (Q614) fall on a
-                // viewer's own request, never on an arrival.
+                // stats report falls. The money answers (Q614, Q615) fall on
+                // a viewer's own request, never on an arrival.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
                 | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_)
                 | AvatarPacket::EconomyData(_)
-                | AvatarPacket::MoneyBalanceReply(_) => None,
+                | AvatarPacket::MoneyBalanceReply(_)
+                | AvatarPacket::PayPriceReply(_) => None,
             })
             .collect()
     }

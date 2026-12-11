@@ -101,9 +101,9 @@ use ferroan_protocol::msgs::{
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
     ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -457,6 +457,10 @@ pub enum SceneCall {
         request_session: Uuid,
         transaction_id: Uuid,
     },
+    /// `RequestPayPrice`: the packet's `ObjectData.ObjectID`, the part's
+    /// full id. The frame answers with the root part's pay price, or
+    /// nothing. One post, no answer.
+    RequestPayPrice { object_id: Uuid },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -1308,6 +1312,12 @@ impl State {
                 // `SendMoneyBalance` writes a reliable zero-coded reply
                 // (2320–2338), as the template says.
                 AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendPayPrice` writes the reply on the task category
+                // (2339–2371). The packet class defaults the reliable flag
+                // on and the template leaves it unencoded, so the default
+                // `encode_payload` gives — reliable, plain coding — is the
+                // wire's, as the capture records.
+                AvatarPacket::PayPriceReply(packet) => encode_payload(packet)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2504,6 +2514,20 @@ impl State {
                         request_agent: request.agent_data.agent_id,
                         request_session: request.agent_data.session_id,
                         transaction_id: request.money_data.transaction_id,
+                    },
+                );
+            }
+        } else if packet.id == RequestPayPrice::ID {
+            // `HandleRequestPayPrice` (LLClientView.cs 11437–11441) reads
+            // only `ObjectData.ObjectID` and fires the event with it. The
+            // packet carries no agent ids and sets no `NeedValidateIDs`
+            // (libopenmetaverse `_Packets_.cs` 28597–28608), so
+            // `valid_packet_ids` above does not touch it either.
+            if let Ok(request) = packet.decode::<RequestPayPrice>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestPayPrice {
+                        object_id: request.object_data.object_id,
                     },
                 );
             }
@@ -5197,6 +5221,7 @@ mod tests {
                 | SceneCall::ObjectDelink(_)
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
+                | SceneCall::RequestPayPrice { .. }
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
