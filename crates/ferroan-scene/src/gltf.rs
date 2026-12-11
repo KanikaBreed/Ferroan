@@ -904,4 +904,73 @@ mod tests {
         assert!(rewritten.len() < ferroan_types::MAX_EXTRA_BYTES);
         assert_eq!(material_entries(&rewritten).len(), 255);
     }
+
+    /// The 256th entry — TB324's wrap, pinned. The pin's `SetRenderMaterialFace`
+    /// appends without bound (`new RenderMaterialEntry[len + 1]`,
+    /// GltfMaterialOverride.cs 522) and its writer casts the count to the
+    /// wire's single byte (`(byte)RenderMaterials.entries.Length`,
+    /// PrimitiveBaseShape.cs 1072) while the loop writes every entry (1074),
+    /// so a block at the reader's 255 maximum plus one more entry serializes
+    /// a count of 0 over 256 entries' bytes: a reload reads the block empty
+    /// and every stored material is gone. The maximum is reachable only from
+    /// stored data — the reader validates neither duplicate faces nor faces
+    /// past the side count, while neither side's own writes can build the
+    /// maximum: the guard (`face < nsides`, 462-470) keeps faces within the
+    /// sides, and the side count never passes 9 on any shape (TB317's
+    /// enumeration reaches both ends, −4 and 9), so a part's own writes
+    /// leave at most nine entries. The test drives the reachable shape of
+    /// it through the public guarded path: a stored block of 255 entries
+    /// whose faces miss one writable face, and the write that appends the
+    /// 256th. Ferroan truncates the same way, byte for byte —
+    /// `set_render_material_face` appends without bound and
+    /// `extra_materials` pushes the length `as u8` over every entry — and a
+    /// bound added on either side alone, with its own limit id, would
+    /// diverge from the pin's observable behavior and turn this red instead
+    /// (the fix shape is not the pin's to guess; TB324's row).
+    #[test]
+    fn the_full_block_plus_one_wraps_the_count_as_the_pins_writer_does() {
+        // The reader's maximum, in the shape only stored data carries: 255
+        // entries of faces 1..255 — distinct, five of them within the
+        // blank part's six sides and the rest past them, which the reader
+        // takes as stored — and face 0, the one writable face they miss.
+        let mut blob = vec![1u8];
+        blob.extend([0x80, 0x00]);
+        blob.extend((1u32 + 17 * 255).to_le_bytes());
+        blob.push(255);
+        for face in 1u8..=255 {
+            blob.push(face);
+            blob.resize(blob.len() + 16, 0xab);
+        }
+        let mut part = crate::xml::blank_part();
+        part.shape.extra_params = blob;
+        let material = Uuid::from_u128(0x5050_00a1);
+        // The public guarded path: face 0 is within the six sides, absent
+        // from the stored entries, so the append arm takes it.
+        let changed = set_render_material(&mut part, 0, material);
+        assert!(changed, "the new face's write did not change the part");
+
+        // The wrapped block the pin's writer produces: the count 256 wraps
+        // to, then every entry in stored order — the 255 and the new one.
+        let mut wrapped = vec![1u8];
+        wrapped.extend([0x80, 0x00]);
+        wrapped.extend((1u32 + 17 * 256).to_le_bytes());
+        wrapped.push(0);
+        for face in 1u8..=255 {
+            wrapped.push(face);
+            wrapped.resize(wrapped.len() + 16, 0xab);
+        }
+        wrapped.push(0);
+        wrapped.extend(material.as_bytes());
+        assert_eq!(
+            part.shape.extra_params, wrapped,
+            "the 256th entry did not wrap the count as the pin's writer does"
+        );
+        // The corruption itself: a reload reads the count byte, finds 0, and
+        // every stored material is gone.
+        assert_eq!(
+            material_entries(&part.shape.extra_params).len(),
+            0,
+            "the wrapped block should read back empty"
+        );
+    }
 }
