@@ -248,7 +248,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (#359) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
-| Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
+| Q222 | P2.0e4.7: OAR region, environment and estate settings | DONE (#598) |
 | Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (#445) |
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | DONE (#553) |
@@ -432,7 +432,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q135 | P3.9: Cell candidates |  DONE (#476) |
 | Q191 | P3.71: Hole stays open | DONE (#550) |
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | DONE (#646) |
-| Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
+| Q137 | P3.41b: Resize and reshape a cut prim | DONE (#596) |
 | Q138 | P3.51: Physics shape type | DONE (#661) |
 | Q139 | P3.10a: Sculpt vertices | DONE (#476) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
@@ -513,7 +513,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q251 | P4.14: Write `<Variables>` | READY after Q248, Q249 and Q250 |
 | Q252 | P4.15: Refuse the Phlox protobuf | READY after Q247 |
 | Q253 | P4.16: OSSL gate, no functions | DONE (#530) |
-| Q418 | P4.16a: OSSL and `iw*` routing in the pinned SLua compiler | IN PROGRESS (feat/q418-ossl-routing) |
+| Q418 | P4.16a: OSSL and `iw*` routing in the pinned SLua compiler | DONE (#601) |
 | Q254 | P4.17: Script stats on the wire |  DONE (#489) |
 | Q255 | P4.18: Bounds and native-boundary fuzz | DONE (#544) |
 | Q256 | P4.19: Script oracle | DONE (#507) |
@@ -546,7 +546,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q283 | P4.25b: Write the snapshot wrapper | READY after Q282, Q279 and Q276 |
 | Q284 | P4.25c: Live compare of a YEngine write | READY after Q283 and Q251 |
 | Q285 | P4.26: Portable LLSD state | BLOCKED (the C# LLSD spec is not in Pin8) |
-| Q286 | P4.27a: Save and restore a Luau thread | READY after Q231, Q232 and Q237 |
+| Q286 | P4.27a: Save and restore a Luau thread | DONE (#600) |
 | Q287 | P4.27b: Save and restore the host section | READY after Q286, Q234, Q240, Q241, Q242 and Q246 |
 | Q288 | P4.28a1: Conformance: values and UUID helpers | DONE (#538) |
 | Q289 | P4.28a2: Conformance: integers and base64 | DONE (#547) |
@@ -599,7 +599,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q336 | P4.F1.2: integer conversion and modular power | DONE (#526) |
 | Q337 | P4.F1.3: vector length, distance and angle | DONE (#537) |
 | Q338 | P4.F1.4: rotations, first half | READY after Q232 and Q256 |
-| Q339 | P4.F1.5: rotations, second half, and slerp | READY after Q232, Q253 and Q256 |
+| Q339 | P4.F1.5: rotations, second half, and slerp | DONE (#595) |
 | Q340 | P4.F1.6: random numbers and keys | READY after Q232 and Q256 |
 | Q341 | P4.F1.7: string length, case, and ranges | DONE (#534) |
 | Q342 | P4.F1.8: base64 and URL escape | DONE (#635) |
@@ -777,7 +777,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q569g | P5.80g: the environment live compare | READY after Q569a to Q569f |
 | Q570 | P5.81: Wind module | DONE (#638) |
 | Q571 | P2.13: Attachments module | SPLIT into Q571a to Q571g |
-| Q571a | P2.13a: the presence attachment list and the group fields it writes | READY |
+| Q571a | P2.13a: the presence attachment list and the group fields it writes | DONE (#668) |
 | Q571b | P2.13b: the `[Attachments]` config section, the disable gate and the console commands | READY after Q571a |
 | Q571c | P2.13c: attach (`Client_OnObjectAttach` and `AttachObjectInternal`) | READY after Q571a, Q571b and Q571d |
 | Q571d | P2.13d: detach to ground and to inventory, the appearance write and `tools/attachments-oracle` | READY after Q571a and Q571b |
@@ -787,7 +787,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q572 | P5.82: Avatar health and damage | DONE (#631) |
 | Q573 | P3.86: Inertia overrides | DONE (#626) |
 | Q574 | P3.87: Avatar speed overrides | DONE (#663) |
-| Q575 | P3.88: Float on water | READY after Q114 and Q118 |
+| Q575 | P3.88: Float on water | DONE (#602) |
 | Q600 | P5.48: Linkset write, read, password and the byte account | DONE (#641) |
 | Q601 | P5.49: Linkset find, list, delete and reset | READY after Q322, Q325 and Q600 |
 | Q602 | P5.61: Draw-command parameters | READY after Q333 |
@@ -888,7 +888,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q696 | P5.76b: Remote-admin reset land | READY after Q647 and Q688 |
 | Q697 | P5.77: Remote-admin OAR load and save | READY after Q384, Q678, Q681 and Q688 |
 | Q698 | P5.77b: Remote-admin access list, estate reload and map refresh | READY after Q617, Q618, Q619, Q620, Q675 and Q688 |
-| Q699 | P5.78: Sim stats packet | READY after Q116, Q254 and Q627 |
+| Q699 | P5.78: Sim stats packet | DONE (#671) |
 | Q700 | P5.79: Monitor and managed-stat values | READY after Q12 and Q699 |
 | Q701 | P5.11: Remote parcel request and parcel info | SPLIT into Q701a to Q701c |
 | Q701a | P5.11a: the cap `parcel_id` resolution | DONE (#644) |
