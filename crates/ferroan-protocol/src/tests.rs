@@ -307,10 +307,18 @@ fn field_to_string_takes_the_pins_two_branches() {
     );
     // A field past one row runs to several, separated by the host's newline.
     let dump = field_to_string("é".repeat(20).as_bytes());
-    let rows: Vec<&str> = dump.split(if cfg!(windows) { "\r\n" } else { "\n" }).collect();
+    let rows: Vec<&str> = dump
+        .split(if cfg!(windows) { "\r\n" } else { "\n" })
+        .collect();
     assert_eq!(rows.len(), 3, "twenty two-byte characters are three rows");
-    assert!(rows[0].starts_with("C3 A9 "), "the first row is hex then ASCII");
-    assert!(rows[2].ends_with("........"), "the last row's tail is spaces");
+    assert!(
+        rows[0].starts_with("C3 A9 "),
+        "the first row is hex then ASCII"
+    );
+    assert!(
+        rows[2].ends_with("........"),
+        "the last row's tail is spaces"
+    );
     // The empty field is the one early return, not a dump of nothing.
     assert_eq!(field_to_string(&[]), "");
 }

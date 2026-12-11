@@ -610,9 +610,9 @@ pub fn field_to_string(b: &[u8]) -> String {
     if b.is_empty() {
         return String::new();
     }
-    let printable = b.iter().all(|&c| {
-        (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0D | 0x0A | 0x00)
-    });
+    let printable = b
+        .iter()
+        .all(|&c| (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0D | 0x0A | 0x00));
     if printable {
         // 1700: `Util.UTF8.GetString(bytes, 0, bytes.Length - 1)`, then
         // `CleanString`. Every byte here is ASCII, so the decode is exact and

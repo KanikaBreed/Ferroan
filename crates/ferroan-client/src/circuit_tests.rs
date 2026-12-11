@@ -6638,7 +6638,10 @@ async fn the_offer_name_takes_field_to_string() {
         ),
     ];
     for (name, expected) in cases {
-        calls.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
+        calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         handle_packet(&mut state, &io, &expect, &offer_packet(name)).await;
         let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "{expected:?}: the offer posts");
@@ -6729,7 +6732,10 @@ async fn the_offer_message_takes_the_pins_bytes_to_string() {
         ("é\0".as_bytes(), "é"),
     ];
     for (message, expected) in cases {
-        calls.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
+        calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         handle_packet(&mut state, &io, &expect, &offer_packet(message)).await;
         let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "{expected:?}: the offer posts");
