@@ -3164,7 +3164,9 @@ impl StoredScene {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, taken),
+                Ok(block) => {
+                    block.revise_steps(part, &linkset, root, taken, self.is_attachment(root))
+                }
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -3284,7 +3286,13 @@ impl StoredScene {
         let root = part.local_id;
         let linkset = LinksetUpdateFlags::from_parts(part, children);
         let revised = match views[0].update.as_ref() {
-            Ok(block) => block.revise_steps(part, &linkset, root, removed as u32),
+            Ok(block) => block.revise_steps(
+                part,
+                &linkset,
+                root,
+                removed as u32,
+                self.is_attachment(root),
+            ),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
