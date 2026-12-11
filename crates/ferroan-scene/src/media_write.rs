@@ -412,9 +412,12 @@ fn format_d10(value: i32) -> String {
 /// prefix (616–625). The `Err` is the `UriFormatException` the `catch` turns
 /// into the bad request.
 ///
-/// The pin's `StartsWith` and `Contains` read the current culture; the ASCII
-/// hosts and patterns a media whitelist holds match the same under either,
-/// and docs/found/Q609.md records the difference.
+/// The pin's `StartsWith` (620) carries no `StringComparison` and reads the
+/// current culture; the probes hold it case-sensitive under six cultures and
+/// equal for canonically equivalent text, while `Contains` (610) is ordinal.
+/// The port compares bytes, which matches every probed ASCII pair; the
+/// normalization equivalence, the probes and what they leave out are
+/// docs/found/Q609.md.
 pub(crate) fn check_url_against_whitelist(
     url: &str,
     whitelist: Option<&[String]>,
