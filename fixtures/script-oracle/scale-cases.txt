@@ -1,0 +1,8 @@
+get_initial	V(llGetScale())
+set_roundtrip	SC(<2.5,-3.25,0.75>)
+set_identity	SC(<1.0,1.0,1.0>)
+set_below_floor	SC(<0.001,0.0,-1.0>)
+set_above_ceiling	SC(<100.0,64.0,255.9>)
+set_at_bounds	SC(<0.01,64.0,1.0>)
+set_nan	SC(<llSqrt(-1.0),1.0,2.0>)
+set_inf	SC(<llPow(0.0,-1.0),1.0,2.0>)
