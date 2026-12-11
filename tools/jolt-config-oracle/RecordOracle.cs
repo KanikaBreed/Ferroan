@@ -62,6 +62,24 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes float-on-water.txt: the real compiled
+// SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
+// run and a called run that must be bit-identical, submerged and not
+// submerged at their own SetWaterLevel, and the probes that pin the no-op
+// setter (FloatOnWaterOracle.cs).
+// It also writes avatar-stand.txt, avatar-walk.txt and
+// avatar-stand-up-inside.txt (Q394): the harness scenarios of those names at
+// physics rate 0, the character's per-heartbeat state, the query marker's
+// synced pose and the terrain the avatar stands on. The stand-up-inside
+// avatar arrives mid-run and its recording carries the heartbeats before it.
+// It also writes avatar-pushes.txt (Q394): not a scenario — the pinned
+// backend driven directly, recording what `ApplyPushes` (4031-4062) returns
+// and writes for vectors chosen so the quadratic's root, the cap, the flying
+// branch, the slow-only clamp and the allowance refill are each observable,
+// under three caps (5, 0 and NaN).
+// It also writes inertia.txt: a stored PhysicsActor inertia override beside a
+// control body, with the mass, free flight, one rotational impulse and the
+// actor's base GetInertiaData that must not change with it (InertiaOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -222,6 +240,19 @@ static partial class RecordOracle
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("float-on-water").Append('\n');
+        manifest.Append("ray-budgets").Append('\n');
+        manifest.Append("avatar-stand").Append('\n');
+        manifest.Append("avatar-walk").Append('\n');
+        manifest.Append("avatar-stand-up-inside").Append('\n');
+        manifest.Append("avatar-pushes").Append('\n');
+        manifest.Append("avatar-run").Append('\n');
+        manifest.Append("avatar-buoyancy-1").Append('\n');
+        manifest.Append("avatar-buoyancy-half").Append('\n');
+        manifest.Append("avatar-fly-buoyancy").Append('\n');
+        manifest.Append("avatar-fly-buoyancy-0").Append('\n');
+        manifest.Append("sit-ray").Append('\n');
+        manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -333,6 +364,45 @@ static partial class RecordOracle
         string hullFallback = HullFallbackText();
         RejectMachinePaths(hullFallback, reference);
         File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string floatOnWater = FloatOnWaterText();
+        RejectMachinePaths(floatOnWater, reference);
+        File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
+        string rayBudgets = RayBudgetsText();
+        RejectMachinePaths(rayBudgets, reference);
+        File.WriteAllText(Path.Combine(directory, "ray-budgets.txt"), rayBudgets);
+        string avatarStand = AvatarStandText();
+        RejectMachinePaths(avatarStand, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand.txt"), avatarStand);
+        string avatarWalk = AvatarWalkText();
+        RejectMachinePaths(avatarWalk, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-walk.txt"), avatarWalk);
+        string avatarStandUpInside = AvatarStandUpInsideText();
+        RejectMachinePaths(avatarStandUpInside, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand-up-inside.txt"), avatarStandUpInside);
+        string avatarPushes = AvatarPushesText();
+        RejectMachinePaths(avatarPushes, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-pushes.txt"), avatarPushes);
+        string avatarRun = AvatarRunText();
+        RejectMachinePaths(avatarRun, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-run.txt"), avatarRun);
+        string avatarBuoyancyOne = AvatarBuoyancyText("avatar-buoyancy-1");
+        RejectMachinePaths(avatarBuoyancyOne, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-1.txt"), avatarBuoyancyOne);
+        string avatarBuoyancyHalf = AvatarBuoyancyText("avatar-buoyancy-half");
+        RejectMachinePaths(avatarBuoyancyHalf, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-buoyancy-half.txt"), avatarBuoyancyHalf);
+        string avatarFlyBuoyancy = AvatarFlyBuoyancyText();
+        RejectMachinePaths(avatarFlyBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy.txt"), avatarFlyBuoyancy);
+        string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
+        RejectMachinePaths(avatarFlyNoBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
+        string sitRay = SitRayText();
+        RejectMachinePaths(sitRay, reference);
+        File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
+        string inertia = InertiaText();
+        RejectMachinePaths(inertia, reference);
+        File.WriteAllText(Path.Combine(directory, "inertia.txt"), inertia);
         string fastBody = FastBodyText();
         RejectMachinePaths(fastBody, reference);
         File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);

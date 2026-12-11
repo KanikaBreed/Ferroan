@@ -62,9 +62,12 @@
 //! SQLite and MySQL `Delete` answer true whether or not a row went.
 //!
 //! Ferroan stops a read at [`MAX_ROWS`] rows or [`MAX_ROW_BYTES`] of column
-//! text and refuses past it, because the reply copies every row it read. C#'s
-//! plugins return every row the query finds. The realm is used as C# uses it:
-//! unquoted in the table position, and checked as an identifier by
+//! text and refuses past it, because the reply copies every row it read. The
+//! measurement runs in SQL: every cell of a row whose own measured total
+//! passes the bound is projected as NULL, so an oversized cell reaches
+//! neither the driver nor a Rust `String`, as the inventory and avatar stores
+//! do. C#'s plugins return every row the query finds. The realm is used as C#
+//! uses it: unquoted in the table position, and checked as an identifier by
 //! [`FriendsStore::new`].
 
 use std::collections::BTreeMap;
@@ -85,6 +88,67 @@ pub const MAX_ROWS: usize = 4096;
 /// about 2,950 rows of the widest row; 4,096 rows of uuid-width text, near
 /// 100 bytes a row, are 400 KB, so the row count bound normally trips first.
 pub const MAX_ROW_BYTES: usize = 1024 * 1024;
+
+/// The measured total of one row, projected under this name beside the
+/// columns, as the inventory store's `TEXT_BYTES` is.
+const TEXT_BYTES: &str = "ferroan_text_bytes";
+
+/// The bytes of one column as the backend measures them, without copying the
+/// cell: SQLite has no declared width for a column, so a stored cell can be
+/// far wider than the pin's `char(36)`/`varchar(255)`, and the measurement is
+/// what keeps an oversized cell out of the driver.
+fn cell_bytes(backend: Backend, column: &str) -> String {
+    match backend {
+        Backend::Sqlite => format!("length(CAST({column} AS BLOB))"),
+        Backend::Mysql | Backend::Postgres => format!("octet_length({column})"),
+    }
+}
+
+/// The measured total of one joined row: the five text sources the read
+/// keeps. `TheirFlags` is measured through `b.Flags`, the column it is built
+/// from; the two-character `-1` a missing reverse row answers is not stored
+/// text and the running total below counts the materialized text anyway.
+fn measured_total(backend: Backend, columns: [&str; 5]) -> String {
+    columns
+        .iter()
+        .map(|column| format!("coalesce({}, 0)", cell_bytes(backend, column)))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// The five columns of the read, each wrapped in a `CASE WHEN` that answers
+/// NULL once the row's own measured total passes the bound, and the total
+/// itself as the one column `read_rows` checks before it decodes any of the
+/// row. A `select a.*` would make the driver copy every cell value before
+/// that check runs, copying the oversized cell the bound exists to keep out;
+/// the wrapped projection answers NULL for it instead. The rows and the
+/// values of a kept row are the ones the pin reads. Unquoted: the statement
+/// SQLite and MySQL share.
+fn projection(total: &str) -> String {
+    format!(
+        "case when ({total}) <= {MAX_ROW_BYTES} then a.PrincipalID end as PrincipalID, \
+         case when ({total}) <= {MAX_ROW_BYTES} then a.Friend end as Friend, \
+         case when ({total}) <= {MAX_ROW_BYTES} then a.Flags end as Flags, \
+         case when ({total}) <= {MAX_ROW_BYTES} then a.Offered end as Offered, \
+         case when ({total}) <= {MAX_ROW_BYTES} \
+         then case when b.Flags is null then -1 else b.Flags end end as TheirFlags, \
+         ({total}) as {TEXT_BYTES}"
+    )
+}
+
+/// The same projection with PostgreSQL's quoted identifiers, and the
+/// `'-1'` text the pin's PostgreSQL join answers for a missing reverse row.
+fn projection_postgres(total: &str) -> String {
+    format!(
+        r#"case when ({total}) <= {MAX_ROW_BYTES} then a."PrincipalID" end as "PrincipalID",
+           case when ({total}) <= {MAX_ROW_BYTES} then a."Friend" end as "Friend",
+           case when ({total}) <= {MAX_ROW_BYTES} then a."Flags" end as "Flags",
+           case when ({total}) <= {MAX_ROW_BYTES} then a."Offered" end as "Offered",
+           case when ({total}) <= {MAX_ROW_BYTES}
+                then case when b."Flags" is null then '-1' else b."Flags" end end as "TheirFlags",
+           ({total}) as {TEXT_BYTES}"#
+    )
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -136,6 +200,30 @@ macro_rules! read_rows {
                     Kind::Hard,
                     MAX_ROWS as u64,
                     (MAX_ROWS + 1) as u64,
+                    "friends",
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by the database: the projection
+            // has already answered NULL for every cell of a row past the
+            // bound, so the driver copied none of it and refusing here loses
+            // nothing the read keeps. The running total below counts the
+            // materialized text of the rows that pass, exactly as it did
+            // before the measurement was added. The measured total is an
+            // integer the three pools spell at two widths — SQLite and a
+            // MySQL `bigint` decode it as `i64`, a PostgreSQL `integer` and a
+            // MySQL `int` as `i32`, exactly as the `cell!` reads below — so
+            // try the wider decode first and fall back to the narrower.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .or_else(|_| row.try_get::<i32, _>(TEXT_BYTES).map(i64::from))
+                .map_err(StoreError::Db)?;
+            if declared > MAX_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::FRIENDS_ROW_BYTES,
+                    Kind::Hard,
+                    MAX_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
                     "friends",
                 );
                 return Err(StoreError::Limit);
@@ -221,14 +309,14 @@ impl FriendsStore {
                 let Some(pool) = self.pool.sqlite() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = select_exact(&self.realm);
+                let sql = select_exact(&self.realm, Backend::Sqlite);
                 read_rows!(pool, sql, principal)
             }
             Backend::Mysql => {
                 let Some(pool) = self.pool.mysql() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = select_exact(&self.realm);
+                let sql = select_exact(&self.realm, Backend::Mysql);
                 read_rows!(pool, sql, principal)
             }
             Backend::Postgres => {
@@ -265,7 +353,7 @@ impl FriendsStore {
                 let Some(pool) = self.pool.mysql() else {
                     return Err(StoreError::Db(sqlx::Error::PoolClosed));
                 };
-                let sql = select_prefix(&self.realm);
+                let sql = select_prefix(&self.realm, Backend::Mysql);
                 read_rows!(pool, sql, like_prefix_pattern(principal))
             }
         }
@@ -403,30 +491,51 @@ impl FriendsStore {
     }
 }
 
-fn select_exact(realm: &str) -> String {
+/// The five text sources of one joined row, as SQLite and MySQL spell them.
+const JOINED_COLUMNS: [&str; 5] = [
+    "a.PrincipalID",
+    "a.Friend",
+    "a.Flags",
+    "a.Offered",
+    "b.Flags",
+];
+
+fn select_exact(realm: &str, backend: Backend) -> String {
+    let total = measured_total(backend, JOINED_COLUMNS);
     format!(
-        "select a.*,case when b.Flags is null then -1 else b.Flags end as TheirFlags \
-         from {realm} as a left join {realm} as b \
+        "select {} from {realm} as a left join {realm} as b \
          on a.PrincipalID = b.Friend and a.Friend = b.PrincipalID \
-         where a.PrincipalID = ?"
+         where a.PrincipalID = ?",
+        projection(&total)
     )
 }
 
-fn select_prefix(realm: &str) -> String {
+fn select_prefix(realm: &str, backend: Backend) -> String {
+    let total = measured_total(backend, JOINED_COLUMNS);
     format!(
-        "select a.*,case when b.Flags is null then -1 else b.Flags end as TheirFlags \
-         from {realm} as a left join {realm} as b \
+        "select {} from {realm} as a left join {realm} as b \
          on a.PrincipalID = b.Friend and a.Friend = b.PrincipalID \
-         where a.PrincipalID LIKE ? ESCAPE '!'"
+         where a.PrincipalID LIKE ? ESCAPE '!'",
+        projection(&total)
     )
 }
 
 fn select_postgres(realm: &str) -> String {
+    let total = measured_total(
+        Backend::Postgres,
+        [
+            r#"a."PrincipalID""#,
+            r#"a."Friend""#,
+            r#"a."Flags""#,
+            r#"a."Offered""#,
+            r#"b."Flags""#,
+        ],
+    );
     format!(
-        "select a.*,case when b.\"Flags\" is null then '-1' else b.\"Flags\" end as \"TheirFlags\" \
-         from {realm} as a left join {realm} as b \
-         on a.\"PrincipalID\" = b.\"Friend\" and a.\"Friend\" = b.\"PrincipalID\" \
-         where a.\"PrincipalID\" = $1"
+        r#"select {} from {realm} as a left join {realm} as b
+           on a."PrincipalID" = b."Friend" and a."Friend" = b."PrincipalID"
+           where a."PrincipalID" = $1"#,
+        projection_postgres(&total)
     )
 }
 
@@ -440,4 +549,219 @@ fn delete_sql(realm: &str) -> String {
 
 fn delete_postgres_sql(realm: &str) -> String {
     format!("delete from {realm} where \"PrincipalID\" = $1 and \"Friend\" = $2")
+}
+
+#[cfg(test)]
+mod tests {
+    //! The measurement SQL the friends read builds for each dialect, without
+    //! a live server — the friends sibling of the mute-list module's pins,
+    //! which `docs/found/Q579.md` records the fifth review pass asked for.
+    //! The friends PostgreSQL arm keeps the bare `octet_length(column)`:
+    //! every column of the pin's `Friends` table is `varchar`/`char` from
+    //! VERSION 3 on (the review verified the path live, and the replays
+    //! verify it again whenever `FERROAN_FRIENDS_ADO_POSTGRES` is set), so
+    //! PostgreSQL resolves `octet_length` over text and the missing
+    //! integer arm that broke the mute list has no column here to break.
+    //! A regression in any dialect's measurement, column list, bound or
+    //! join fails here; the pin-migrated replays stay
+    //! `mysql_friends_http_matches_the_pin` and
+    //! `postgres_friends_http_matches_the_pin`.
+
+    use super::*;
+
+    /// One column measured each way, exactly as the three dialects spell it.
+    /// SQLite has no declared width to measure, so it measures the stored
+    /// cell as a BLOB; MySQL and PostgreSQL share the bare form.
+    #[test]
+    fn each_backend_measures_a_column_its_own_way() {
+        assert_eq!(
+            cell_bytes(Backend::Sqlite, "a.Flags"),
+            "length(CAST(a.Flags AS BLOB))"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Mysql, "a.Flags"),
+            "octet_length(a.Flags)"
+        );
+        assert_eq!(
+            cell_bytes(Backend::Postgres, r#"b."Flags""#),
+            r#"octet_length(b."Flags")"#
+        );
+    }
+
+    /// The whole total per dialect: the five joined text sources in the
+    /// read's order, each measured its own way, unquoted for SQLite and
+    /// MySQL and quoted for PostgreSQL exactly as `select_postgres` spells
+    /// them.
+    #[test]
+    fn the_total_sums_the_five_joined_columns_per_dialect() {
+        let sqlite = [
+            "coalesce(length(CAST(a.PrincipalID AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Friend AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Flags AS BLOB)), 0)",
+            "coalesce(length(CAST(a.Offered AS BLOB)), 0)",
+            "coalesce(length(CAST(b.Flags AS BLOB)), 0)",
+        ]
+        .join(" + ");
+        assert_eq!(measured_total(Backend::Sqlite, JOINED_COLUMNS), sqlite);
+        let mysql = [
+            "coalesce(octet_length(a.PrincipalID), 0)",
+            "coalesce(octet_length(a.Friend), 0)",
+            "coalesce(octet_length(a.Flags), 0)",
+            "coalesce(octet_length(a.Offered), 0)",
+            "coalesce(octet_length(b.Flags), 0)",
+        ]
+        .join(" + ");
+        assert_eq!(measured_total(Backend::Mysql, JOINED_COLUMNS), mysql);
+        let postgres = [
+            r#"coalesce(octet_length(a."PrincipalID"), 0)"#,
+            r#"coalesce(octet_length(a."Friend"), 0)"#,
+            r#"coalesce(octet_length(a."Flags"), 0)"#,
+            r#"coalesce(octet_length(a."Offered"), 0)"#,
+            r#"coalesce(octet_length(b."Flags"), 0)"#,
+        ]
+        .join(" + ");
+        assert_eq!(
+            measured_total(
+                Backend::Postgres,
+                [
+                    r#"a."PrincipalID""#,
+                    r#"a."Friend""#,
+                    r#"a."Flags""#,
+                    r#"a."Offered""#,
+                    r#"b."Flags""#,
+                ]
+            ),
+            postgres
+        );
+    }
+
+    /// The shared projection wraps every column in the bound, builds
+    /// `TheirFlags` from `b.Flags` with the missing-reverse-row `-1`, and
+    /// answers the measured total once more under its own name — the
+    /// statement SQLite and MySQL share.
+    #[test]
+    fn the_projection_wraps_every_column_and_answers_the_total() {
+        let total = measured_total(Backend::Mysql, JOINED_COLUMNS);
+        let projected = projection(&total);
+        for (column, alias) in [
+            ("a.PrincipalID", "PrincipalID"),
+            ("a.Friend", "Friend"),
+            ("a.Flags", "Flags"),
+            ("a.Offered", "Offered"),
+        ] {
+            assert!(
+                projected.contains(&format!(
+                    "case when ({total}) <= {MAX_ROW_BYTES} then {column} end as {alias}"
+                )),
+                "the projection lost the bound for {column}: {projected}"
+            );
+        }
+        assert!(
+            projected.contains(&format!(
+                "case when ({total}) <= {MAX_ROW_BYTES} \
+                 then case when b.Flags is null then -1 else b.Flags end end as TheirFlags"
+            )),
+            "the projection lost the TheirFlags arm: {projected}"
+        );
+        assert!(
+            projected.ends_with(&format!("({total}) as {TEXT_BYTES}")),
+            "the projection lost the measured total: {projected}"
+        );
+    }
+
+    /// The PostgreSQL projection quotes every identifier and answers the
+    /// `'-1'` text the pin's PostgreSQL join answers for a missing reverse
+    /// row.
+    #[test]
+    fn the_postgres_projection_quotes_and_answers_text_minus_one() {
+        let total = measured_total(
+            Backend::Postgres,
+            [
+                r#"a."PrincipalID""#,
+                r#"a."Friend""#,
+                r#"a."Flags""#,
+                r#"a."Offered""#,
+                r#"b."Flags""#,
+            ],
+        );
+        let projected = projection_postgres(&total);
+        for (column, alias) in [
+            (r#"a."PrincipalID""#, r#""PrincipalID""#),
+            (r#"a."Friend""#, r#""Friend""#),
+            (r#"a."Flags""#, r#""Flags""#),
+            (r#"a."Offered""#, r#""Offered""#),
+        ] {
+            assert!(
+                projected.contains(&format!(
+                    r#"case when ({total}) <= {MAX_ROW_BYTES} then {column} end as {alias}"#
+                )),
+                "the PostgreSQL projection lost the bound for {column}: {projected}"
+            );
+        }
+        assert!(
+            projected.contains(
+                r#"then case when b."Flags" is null then '-1' else b."Flags" end end as "TheirFlags""#
+            ),
+            "the PostgreSQL projection lost the '-1' TheirFlags arm: {projected}"
+        );
+        assert!(
+            projected.ends_with(&format!("({total}) as {TEXT_BYTES}")),
+            "the PostgreSQL projection lost the measured total: {projected}"
+        );
+    }
+
+    /// The three selects join the realm to itself the way the pin's read
+    /// does, filter on the principal (`?` for SQLite and MySQL, `$1` and
+    /// the quoted identifier for PostgreSQL, `LIKE … ESCAPE '!'` for the
+    /// prefix read), and embed the measurement their backend builds.
+    #[test]
+    fn the_selects_join_and_filter_as_the_pin_reads() {
+        let exact = select_exact("Friends", Backend::Mysql);
+        assert!(
+            exact.contains(
+                "from Friends as a left join Friends as b \
+                            on a.PrincipalID = b.Friend and a.Friend = b.PrincipalID \
+                            where a.PrincipalID = ?"
+            ),
+            "the exact select lost the join or the filter: {exact}"
+        );
+        assert!(
+            exact.contains(&measured_total(Backend::Mysql, JOINED_COLUMNS)),
+            "the exact select does not measure the MySQL total: {exact}"
+        );
+        let prefix = select_prefix("Friends", Backend::Sqlite);
+        assert!(
+            prefix.contains("where a.PrincipalID LIKE ? ESCAPE '!'"),
+            "the prefix select lost its escape filter: {prefix}"
+        );
+        assert!(
+            prefix.contains(&measured_total(Backend::Sqlite, JOINED_COLUMNS)),
+            "the prefix select does not measure the SQLite total: {prefix}"
+        );
+        let postgres = select_postgres("Friends");
+        for fragment in [
+            "from Friends as a left join Friends as b",
+            r#"on a."PrincipalID" = b."Friend" and a."Friend" = b."PrincipalID""#,
+            r#"where a."PrincipalID" = $1"#,
+        ] {
+            assert!(
+                postgres.contains(fragment),
+                "the PostgreSQL select lost {fragment}: {postgres}"
+            );
+        }
+        let total = measured_total(
+            Backend::Postgres,
+            [
+                r#"a."PrincipalID""#,
+                r#"a."Friend""#,
+                r#"a."Flags""#,
+                r#"a."Offered""#,
+                r#"b."Flags""#,
+            ],
+        );
+        assert!(
+            postgres.contains(&total),
+            "the PostgreSQL select does not measure the quoted total: {postgres}"
+        );
+    }
 }
