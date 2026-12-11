@@ -594,7 +594,9 @@ struct RuntimeObjects {
     /// the pin's `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs`
     /// 33); the refusal, its `docs/LIMITS.md` row and its diag const belong to
     /// P2.13c, the first part that can hit the bound, so this map names the id
-    /// and grows only through `set_attachment`.
+    /// and grows only through `set_attachment`. It is retired with its owner:
+    /// `remove_group` drops a leaving group's entry beside the rest of its
+    /// runtime state, so no entry outlives the root it marks (Q571a).
     attachments: HashMap<u32, u8>,
 }
 
@@ -3017,6 +3019,15 @@ impl StoredScene {
     /// A runtime linkset root or a rezzed prim leaves the runtime set instead;
     /// its admitted-origin members are hidden with it, so the startup entries
     /// do not resurface (Q71).
+    ///
+    /// Every per-root runtime map is retired here, the attachment registry
+    /// included (Q571a). A group that leaves the region must not leave its
+    /// `IsAttachment` mark behind: local ids come from one region-wide
+    /// allocator (`frame.rs` `LocalIds`), so an entry outliving its group would
+    /// mark the next group handed that id as an attachment. The middle branch —
+    /// a root in neither `runtime.parts` nor `by_local_id` — needs no entry of
+    /// its own: the writer's gate is [`Self::parts_of`], which resolves neither,
+    /// so no mark can exist for an id that reaches it.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
         {
@@ -3052,6 +3063,7 @@ impl StoredScene {
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.link_of.remove(id);
+                    runtime.attachments.remove(id);
                     overrides.forget(*id);
                 }
                 runtime.link_order.remove(&root_local_id);
@@ -3108,6 +3120,7 @@ impl StoredScene {
         let mut runtime = self.runtime();
         for id in ids {
             runtime.posed.remove(&id);
+            runtime.attachments.remove(&id);
         }
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
@@ -3411,11 +3424,17 @@ impl StoredScene {
     /// the pose lands with P2.13c.
     ///
     /// `Scene::add_attachment` is the one caller, and the bound is one id,
-    /// `region.attachments` (38 per presence); P2.13c adds the refusal. Nothing
-    /// prunes the registry when a root is deleted or its wearer logs out: no
-    /// production path seats a group until P2.13c, so the entry cannot outlive a
-    /// presence yet, and the two paths that will need it are P2.13c's detach and
-    /// P2.13f's logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
+    /// `region.attachments` (38 per presence); P2.13c adds the refusal. A
+    /// deleted group's entry is retired with it: [`Self::remove_group`] drops
+    /// every per-root runtime map, this one included (Q571a). The wearer-logout
+    /// half is not here and cannot be: the pin lifts the list only inside
+    /// `DeRezAttachments` (`AttachmentsModule.cs` 546, whose
+    /// `sp.ClearAttachments()` is at 572) and `DeleteAttachmentsFromScene`
+    /// (576, at 591), and each deletes the groups in the same call, so lifting
+    /// the marks alone would leave attachment groups in the region that no
+    /// longer reports itself as one. Those two are wired at `Scene.cs` 4083 and
+    /// `ScenePresence.cs` 7590 and 7626, which are P2.13c's detach and P2.13f's
+    /// logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
     /// [`Self::clear_attachment`]. (Q571a)
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_attachment(&self, root: u32, point: u8) {
@@ -4281,6 +4300,39 @@ mod flag_tests {
         assert!(!scene.is_attachment(root_id));
         assert!(scene.viewer_cachable(root_id, later));
         assert!(!scene.describe(root_id).expect("facts").attachment);
+    }
+
+    /// A group that leaves the region leaves no mark behind. `remove_group` is
+    /// the one root-removal path — `delete_at_edge` (3680) and the transit
+    /// delete both reach it — and it retires every other per-root runtime map
+    /// there, so the attachment registry is retired with them. This is the
+    /// admitted branch: the root is in `by_local_id` and not in `runtime.parts`,
+    /// which is the shape `set_attachment` takes for an admitted root, the one
+    /// whose fact a presence query cannot answer. The local ids come from one
+    /// region-wide allocator (`frame.rs` `LocalIds`), so an entry left behind
+    /// would mark whatever group is later handed that id as an attachment
+    /// (Q571a).
+    #[test]
+    fn a_removed_admitted_group_leaves_no_attachment_mark() {
+        let (scene, root_id, child_id) = owned_linkset();
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert!(scene.is_attachment(child_id), "a member reads its root");
+
+        assert!(scene.remove_group(root_id));
+
+        assert!(
+            !scene.is_attachment(root_id),
+            "the mark is retired with the group, not left for the next id"
+        );
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root, and the root holds nothing"
+        );
+        assert!(
+            !scene.attachment_check_full(root_id),
+            "neither half of the check survives the group"
+        );
     }
 
     /// The change path reads the registry: `apply_change` takes `IsAttachment`
@@ -6259,6 +6311,40 @@ mod link_runtime_tests {
         // The untouched admitted solo stays.
         assert!(scene.view(solo_id).is_some());
         assert_eq!(scene.live_prim_count(), 1);
+    }
+
+    /// The runtime branch retires the mark too, and with it the point byte the
+    /// setter wrote into the root's `Shape.State` (Q571a). A seated runtime root
+    /// that leaves the region must not leave an `IsAttachment` entry behind for
+    /// the next group handed that local id: the ids come from one region-wide
+    /// allocator (`frame.rs` `LocalIds`), and the readers — `is_attachment`,
+    /// `attachment_check_full`, `describe` and the terse block's byte 4 — all
+    /// read that one map.
+    #[test]
+    fn removing_a_seated_runtime_root_leaves_no_attachment_mark() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert!(scene.is_attachment(child_id), "a member reads its root");
+
+        assert!(scene.remove_group(root_id));
+
+        assert!(
+            !scene.is_attachment(root_id),
+            "the runtime branch retires the mark with the part"
+        );
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root, and the root holds nothing"
+        );
+        assert!(
+            !scene.is_attachment(solo_id),
+            "the untouched solo never held a mark"
+        );
     }
 
     #[test]
