@@ -351,7 +351,7 @@ fn every_recorded_bitmap_is_the_one_the_pin_drew() {
             compared += 1;
         }
     }
-    // Eleven of the eighty recorded bitmaps fall under the oracle's
+    // Eleven of the eighty-one recorded bitmaps fall under the oracle's
     // 4096-pixel limit and carry their rows; the rest are compared by digest.
     assert!(
         compared >= 11,
