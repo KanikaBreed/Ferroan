@@ -1072,9 +1072,10 @@ pub(crate) fn clamp(value: f32, min: f32, max: f32) -> f32 {
 ///   the same weights, and the answer scales with the operands.
 /// * there is a **third arm**, and only a NaN dot reaches it.
 ///
-/// The outermost test is the pin's `num + 1f > 0.05f`, written below so a NaN
-/// dot takes the `else`. After the sign flip the dot is never below zero, so
-/// every finite dot satisfies it and the arm is reachable only from a NaN
+/// The outermost test is the pin's `num + 1f > 0.05f`, written below as the
+/// positive test with the two arms the other way round, so a NaN dot falls to
+/// the arm rather than the blend. After the sign flip the dot is never below
+/// zero, so every finite dot satisfies it and the arm is reachable only from a
 /// component in either frame, which LLSD binary or XML carries and
 /// `SkyData.FromOSD` stores. That arm never reads `to`: it answers `first`
 /// scaled by `sin(pi * (0.5 - t))` and `sin(pi * t)` about Z and W, all in
@@ -1097,40 +1098,45 @@ pub(crate) fn slerp(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
         first = [-first[0], -first[1], -first[2], -first[3]];
         dot = -dot;
     }
-    // `!(dot + 1.0 > 0.05)` and not `dot + 1.0 <= 0.05`: a NaN dot fails both
-    // comparisons, and only the negation sends it here the way the pin does.
-    if !(dot + 1.0 > 0.05) {
+    // The pin's test is `!(num + 1f > 0.05f)`. Written as the positive test with
+    // the two arms the other way round, which is the same function and not the
+    // same expression: a NaN dot fails `>` and falls to the arm exactly as the
+    // pin's negation sends it there, while `dot + 1.0 <= 0.05` would send it to
+    // the blend, because every comparison with a NaN is false.
+    if dot + 1.0 > 0.05 {
+        let (w1, w2);
+        if dot > LERP_DOT_MIN {
+            w1 = 1.0 - t;
+            w2 = t;
+        } else {
+            // `sin` is f32 because `MathF.Sin` is: measured equal to Rust's
+            // `f32::sin` on 160,015 arguments and unequal to the f64 route's on
+            // 1,883. `acos` stays in f64, where both routes measured equal to
+            // `MathF.Acos` on 200,000 inputs.
+            let theta = (f64::from(dot)).acos() as f32;
+            let sine = theta.sin();
+            let reciprocal = 1.0 / sine;
+            w1 = ((1.0 - t) * theta).sin() * reciprocal;
+            w2 = (t * theta).sin() * reciprocal;
+        }
+        [
+            w1 * first[0] + w2 * to[0],
+            w1 * first[1] + w2 * to[1],
+            w1 * first[2] + w2 * to[2],
+            w1 * first[3] + w2 * to[3],
+        ]
+    } else {
+        // The pin's third arm, and it never reads `to`.
         let pi = std::f32::consts::PI;
         let scale = (pi * (0.5 - t)).sin();
         let inverse_scale = (pi * t).sin();
-        return [
+        [
             first[0] * scale - first[1] * inverse_scale,
             first[1] * scale + first[0] * inverse_scale,
             first[2] * scale - first[3] * inverse_scale,
             first[3] * scale + first[2] * inverse_scale,
-        ];
+        ]
     }
-    let (w1, w2);
-    if dot > LERP_DOT_MIN {
-        w1 = 1.0 - t;
-        w2 = t;
-    } else {
-        // `sin` is f32 because `MathF.Sin` is: measured equal to Rust's
-        // `f32::sin` on 160,015 arguments and unequal to the f64 route's on
-        // 1,883. `acos` stays in f64, where both routes measured equal to
-        // `MathF.Acos` on 200,000 inputs.
-        let theta = (f64::from(dot)).acos() as f32;
-        let sine = theta.sin();
-        let reciprocal = 1.0 / sine;
-        w1 = ((1.0 - t) * theta).sin() * reciprocal;
-        w2 = (t * theta).sin() * reciprocal;
-    }
-    [
-        w1 * first[0] + w2 * to[0],
-        w1 * first[1] + w2 * to[1],
-        w1 * first[2] + w2 * to[2],
-        w1 * first[3] + w2 * to[3],
-    ]
 }
 
 /// What [`ViewerEnvironment::find_skies`] answers: the day fraction the pin's
@@ -2130,7 +2136,8 @@ mod tests {
         // A finite dot never reaches the arm, which is the one arm that ignores
         // `to`: with the same `from` and `t`, two different finite `to` must
         // answer differently or the arm ran when it should not have.
-        let near = [0.0f32, 0.0, 0.707_106_8, 0.707_106_8];
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let near = [0.0f32, 0.0, half, half];
         let far = [0.0f32, 0.0, 1.0, 0.0];
         assert_ne!(
             slerp(from, near, 0.25),
