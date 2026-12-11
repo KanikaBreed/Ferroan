@@ -368,6 +368,22 @@ mod tests {
         Config::parse(text).unwrap()
     }
 
+    /// The smallest server config `RegionConfig::from_configs` accepts: the
+    /// five sections the seed reads, plus the caller's `[MediaOnAPrim]` value.
+    /// Both arms of
+    /// `the_region_config_refuses_a_non_boolean_enabled_value` build theirs
+    /// from here, so the only difference between the refusal and its control
+    /// is the value and not the fixture around it.
+    fn server_config(enabled: &str) -> Config {
+        parsed(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n[MediaOnAPrim]\nEnabled = {enabled}\n"
+        ))
+    }
+
     fn cases() -> Value {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -465,13 +481,7 @@ mod tests {
                        Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
                        ExternalHostName=127.0.0.1\n";
         for text in ["yes", "1", ""] {
-            let server = parsed(&format!(
-                "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
-                 [Map]\nGenerateMaptiles=false\n[MediaOnAPrim]\nEnabled = {text}\n"
-            ));
+            let server = server_config(text);
             match crate::config::RegionConfig::from_configs(&server, &parsed(regions)) {
                 Err(RegionConfigError::Value { section, key, .. }) => {
                     assert_eq!(section, SECTION, "{text:?}");
@@ -481,13 +491,7 @@ mod tests {
                 Ok(_) => panic!("{text:?} built a region the pin never starts"),
             }
         }
-        let server = parsed(&format!(
-            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
-             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
-             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
-             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
-             [Map]\nGenerateMaptiles=false\n[MediaOnAPrim]\nEnabled = true\n"
-        ));
+        let server = server_config("true");
         let config = crate::config::RegionConfig::from_configs(&server, &parsed(regions))
             .expect("a boolean value builds the region");
         assert!(config.cap_grants.contains(MEDIA_CAP));
