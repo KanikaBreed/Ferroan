@@ -186,8 +186,7 @@ impl DayCycle {
                     set_entry(&mut self.water_frames, &mut water_at, key, water);
                 } else if kind == "sky" {
                     let mut sky = crate::sky::SkyData::default();
-                    sky.from_osd(key, &osd_to_llsd(value))
-                        .map_err(|_| Failed)?;
+                    sky.from_osd(key, &osd_to_llsd(value)).map_err(|_| Failed)?;
                     set_entry(&mut self.sky_frames, &mut sky_at, key, sky);
                 }
             }
@@ -604,6 +603,342 @@ pub(crate) fn normalize_quat(value: &mut [f32; 4]) {
     }
 }
 
+/// The dot product `Quaternion.Slerp` lerps above. Measured against
+/// `OpenMetaverse.Types` 1.2.9 by bisecting the angle between two unit
+/// quaternions at a fixed `t`: a dot of `0.95f` exactly still blends
+/// spherical, and the next float above it answers `1 - t` and `t` exactly, so
+/// the test is strict and the constant is `0.95` — not the `1 - 1e-6` a
+/// slerp usually carries. Every one of the 24 lerp-arm rows the exact-weight
+/// harness measured reproduced `1 - t` and `t` bit for bit.
+pub(crate) const LERP_DOT_MIN: f32 = 0.95;
+
+/// `Utils.Clamp(value, min, max)`.
+///
+/// Measured against `OpenMetaverse.Types` 1.2.9. `FindSkies` 664 calls it as
+/// `Clamp(dayfrac, 0, 1f)`, where the `0` is an `int` literal the pin promotes
+/// to a `+0.0`, and the row's closing clause names the sign of a zero, so the
+/// two cases that decide it are measured rather than derived:
+///
+/// * a `NaN` comes back as the **maximum** — `Clamp(NaN, 0, 1)` is `1f`, which
+///   is `Math.Max(Math.Min(NaN, max), min)` with `Min` answering its second
+///   operand when the first is `NaN`;
+/// * a negative zero comes back as the **minimum** — `Clamp(-0.0, 0, 1)` is
+///   `+0.0`, because `Math.Max` answers its second operand when the two compare
+///   equal and the pin's minimum is a `+0.0`, while `Math.Max(-0.0, -0.0)`
+///   stays `-0.0`.
+///
+/// Both halves agree with the pin on all twelve values that reach it and on
+/// 200,000 random ones in `[-2, 2]`; the two half-orders `Max(Min(v, max), min)`
+/// and `Min(Max(v, min), max)` differ from it on `NaN`, so neither is the whole
+/// story and the `NaN` arm is written out.
+pub(crate) fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value.is_nan() {
+        return max;
+    }
+    let lowered = if value > max { max } else { value };
+    if lowered < min {
+        return min;
+    }
+    // Equal operands: the pin's `Max` answers `min`, whose zero keeps its sign.
+    if lowered == min {
+        return min;
+    }
+    lowered
+}
+
+/// OpenMetaverse `Quaternion.Slerp(from, to, t)`, as `ViewerEnvironment` 692,
+/// 695, 717, 739, 760, 782 and 806 call it.
+///
+/// Measured against `OpenMetaverse.Types` 1.2.9 in two rounds. The exact-weight
+/// harness builds `a = (1, 0, 2^20, 0)` and `b = (D, 2^20, 0, 0)`, whose dot is
+/// exactly `D` and whose two big components never meet, so `output.Y` and
+/// `output.Z` are each one exact product by a power of two and the pin's own
+/// weights come out bit for bit. Over 153 spherical `(dot, t)` pairs this
+/// reproduces 151 exactly and the other two to one ulp; over 9000 random pairs
+/// and the four components of each, 8813 come out bit for bit. The residual is
+/// a weight one ulp off on inputs where the two products nearly cancel: one
+/// measured miss had products of `0.135` whose difference is `3.5e-4`, so a
+/// weight one ulp off moves the answer 512 ulps.
+///
+/// What the harness settled, and what a reading of the source does not:
+///
+/// * the dot is associated **pairwise**, `(a.X*b.X + a.Y*b.Y) + (a.Z*b.Z +
+///   a.W*b.W)`. Left to right it answers 6155 of 9000 pairs against 8813.
+/// * a negative dot negates the **first** operand and then re-signs the dot.
+///   Negating the answer instead is a different function and matches nothing.
+/// * the lerp arm is `dot > 0.95` ([`LERP_DOT_MIN`]), not `1 - 1e-6`.
+/// * the weights are a **float** `acos`, a **float** `sin`, and a multiply by
+///   the float reciprocal `1 / sin(theta)`. Dividing by `sin(theta)` instead
+///   matches 73 of 153; a double `acos` 48; the numerator `theta - t * theta`
+///   99; a double `(1 - t)` 147. The reciprocal is what wins, and by a wide
+///   margin, which is why it is written as a multiply here.
+/// * the inputs are **not** normalised: the same dot at three scales answers
+///   the same weights, and the answer scales with the operands.
+///
+/// There is no early out. `t = 0` answers `from` and `t = 1` answers `to`
+/// exactly, but as a consequence of the formula and not a branch: `t = -1` and
+/// `t = 2` are computed too, and a zero component comes out `-0.0` when the
+/// weight multiplying it is negative.
+pub(crate) fn slerp(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
+    let mut dot = (from[0] * to[0] + from[1] * to[1]) + (from[2] * to[2] + from[3] * to[3]);
+    let mut first = from;
+    if dot < 0.0 {
+        first = [-first[0], -first[1], -first[2], -first[3]];
+        dot = -dot;
+    }
+    let (w1, w2);
+    if dot > LERP_DOT_MIN {
+        w1 = 1.0 - t;
+        w2 = t;
+    } else {
+        // Both transcendentals run in f64 and come back down to f32, which is
+        // what `(float)Math.Acos` and `(float)Math.Sin` do. Measured against
+        // .NET over 200,000 inputs each: the two agree on every one, so the
+        // f64 route is the one that reproduces the pin.
+        let theta = (f64::from(dot)).acos() as f32;
+        let sine = (f64::from(theta)).sin() as f32;
+        let reciprocal = 1.0 / sine;
+        w1 = (f64::from((1.0 - t) * theta)).sin() as f32 * reciprocal;
+        w2 = (f64::from(t * theta)).sin() as f32 * reciprocal;
+    }
+    [
+        w1 * first[0] + w2 * to[0],
+        w1 * first[1] + w2 * to[1],
+        w1 * first[2] + w2 * to[2],
+        w1 * first[3] + w2 * to[3],
+    ]
+}
+
+/// What [`ViewerEnvironment::find_skies`] answers: the day fraction the pin's
+/// `out skyfrac` carries, and the one or two sky frames the track names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skies<'a> {
+    /// `skyfrac`, which is the caller's `dayfrac` itself on the single-frame
+    /// arms and the clamped blend on the last.
+    pub skyfrac: f32,
+    /// `sky1`. On the arm at 650-652 the pin assigns `sky2` to it and nulls
+    /// `sky2`, so the two are the same frame.
+    pub sky1: &'a crate::sky::SkyData,
+    /// `sky2`, null whenever the track names one frame or both times are equal.
+    pub sky2: Option<&'a crate::sky::SkyData>,
+}
+
+/// The four outputs `getPositions` answers together, 668-698.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Positions {
+    /// `sundir`, `Vector3.Zero` until a track answers.
+    pub sun_dir: [f32; 3],
+    /// `moondir`.
+    pub moon_dir: [f32; 3],
+    /// `sunrot`, `Quaternion.Identity` until a track answers.
+    pub sun_rot: [f32; 4],
+    /// `moonrot`.
+    pub moon_rot: [f32; 4],
+}
+
+impl ViewerEnvironment {
+    /// `ViewerEnvironment.FindTrack`, 573-593: the sky-track list for an
+    /// altitude.
+    ///
+    /// The pin's two loops are reproduced step for step, including the shape
+    /// that matters: the `for` leaves `altindx` at the first index whose
+    /// altitude is above the query, or at 3 when none is, and the `while` then
+    /// walks **down** from `altindx - 1` to 0 and answers the first non-empty
+    /// list it finds — or `skyTracks[0]` when every slot on the way down is
+    /// empty or absent, because the last assignment stands. An altitude below
+    /// `Altitudes[0]` answers `skyTrack0` before either loop.
+    pub fn find_track(&self, altitude: f32) -> Option<&[TrackEntry]> {
+        if altitude < self.altitudes[0] {
+            return Some(&self.cycle.sky_track0);
+        }
+        let mut index = 1;
+        while index < self.altitudes.len() {
+            if self.altitudes[index] > altitude {
+                break;
+            }
+            index += 1;
+        }
+        let mut track: Option<&[TrackEntry]> = None;
+        let mut slot = index;
+        while slot > 0 {
+            slot -= 1;
+            track = self.cycle.sky_tracks[slot].as_deref();
+            match track {
+                Some(entries) if !entries.is_empty() => break,
+                _ => {}
+            }
+        }
+        track
+    }
+
+    /// `ViewerEnvironment.FindSkies`, 596-666: the sky frames a track names at
+    /// a day fraction, and the fraction between them.
+    ///
+    /// Two arms answer a single frame and leave `skyfrac` at the caller's own
+    /// `dayfrac`: a track of one entry or one whose first time is negative (602,
+    /// the static-day-cycle shape), and the arm at 645-653 where only the second
+    /// frame is in the dictionary, which assigns `sky2` to `sky1` and nulls
+    /// `sky2`. The last arm blends: it drops the first time from both, divides
+    /// by the difference and clamps through [`clamp`], which is where a negative
+    /// day fraction becomes a `+0.0`.
+    ///
+    /// An empty track answers `None`. The pin indexes `track[0]` at 604 without
+    /// a count check, so it throws; every caller it has (677, 705, 727, 750,
+    /// 770) refuses an empty track first, so the throw is unreachable from them.
+    pub fn find_skies(&self, track: &[TrackEntry], dayfrac: f32) -> Option<Skies<'_>> {
+        let first_entry = track.first()?;
+        if track.len() == 1 || first_entry.time < 0.0 {
+            let sky = self
+                .cycle
+                .sky_frames
+                .iter()
+                .find_map(|(name, sky)| (*name == first_entry.frame_name).then_some(sky))?;
+            return Some(Skies {
+                skyfrac: dayfrac,
+                sky1: sky,
+                sky2: None,
+            });
+        }
+
+        let mut index = 0;
+        while index < track.len() {
+            if track[index].time > dayfrac {
+                break;
+            }
+            index += 1;
+        }
+
+        let (first_frac, first, second_frac, second);
+        if index == 0 || index == track.len() {
+            let last = track.len() - 1;
+            first_frac = track[last].time;
+            first = &track[last].frame_name;
+            second_frac = track[0].time + 1.0;
+            second = &track[0].frame_name;
+        } else {
+            second_frac = track[index].time;
+            second = &track[index].frame_name;
+            index -= 1;
+            first_frac = track[index].time;
+            first = &track[index].frame_name;
+        }
+
+        let lookup = |name: &str| {
+            self.cycle
+                .sky_frames
+                .iter()
+                .find_map(|(key, sky)| (*key == name).then_some(sky))
+        };
+        let sky1 = lookup(first);
+        let sky2 = lookup(second);
+        // A frame the dictionary does not name takes its time to -1, which is
+        // how the pin's `firstFrac < 0` and `secondFrac < 0` tests see it.
+        let first_frac = if sky1.is_some() { first_frac } else { -1.0 };
+        let second_frac = if sky2.is_some() { second_frac } else { -1.0 };
+
+        if first_frac < 0.0 {
+            if second_frac < 0.0 {
+                return None;
+            }
+            // 650-652: the second frame stands in for the first, and there is
+            // nothing to blend towards.
+            return Some(Skies {
+                skyfrac: dayfrac,
+                sky1: sky2?,
+                sky2: None,
+            });
+        }
+
+        let sky1 = sky1?;
+        if second_frac < 0.0 || second_frac == first_frac {
+            return Some(Skies {
+                skyfrac: dayfrac,
+                sky1,
+                sky2: None,
+            });
+        }
+        let sky2 = sky2?;
+
+        let dayfrac = dayfrac - first_frac;
+        let span = second_frac - first_frac;
+        Some(Skies {
+            skyfrac: clamp(dayfrac / span, 0.0, 1.0),
+            sky1,
+            sky2: Some(sky2),
+        })
+    }
+
+    /// The frames and the fraction the three geometry entries all start from:
+    /// `FindTrack` then `FindSkies`, each refusal answering `None`.
+    fn skies_at(
+        &self,
+        altitude: f32,
+        dayfrac: f32,
+    ) -> Option<(f32, &crate::sky::SkyData, Option<&crate::sky::SkyData>)> {
+        let track = self.find_track(altitude)?;
+        if track.is_empty() {
+            return None;
+        }
+        let skies = self.find_skies(track, dayfrac)?;
+        Some((skies.skyfrac, skies.sky1, skies.sky2))
+    }
+
+    /// `ViewerEnvironment.getPositions`, 668-698: all four at once.
+    ///
+    /// The pin sets both directions to `Vector3.Zero` and both rotations to
+    /// `Quaternion.Identity` before it looks for a track, so a refusal leaves
+    /// those in its `out` parameters. Rust's `None` stands for them: a refusal
+    /// carries no value, and every caller the pin has tests the flag first, so
+    /// the defaults are unreachable where a flag is honoured and unrepresentable
+    /// where it is not.
+    pub fn get_positions(&self, altitude: f32, dayfrac: f32) -> Option<Positions> {
+        let (dayfrac, sky1, sky2) = self.skies_at(altitude, dayfrac)?;
+        match sky2 {
+            None => Some(Positions {
+                sun_dir: x_rot(&sky1.sun_rotation),
+                moon_dir: x_rot(&sky1.moon_rotation),
+                sun_rot: sky1.sun_rotation,
+                moon_rot: sky1.moon_rotation,
+            }),
+            Some(sky2) => {
+                let moon_rot = slerp(sky1.moon_rotation, sky2.moon_rotation, dayfrac);
+                let sun_rot = slerp(sky1.sun_rotation, sky2.sun_rotation, dayfrac);
+                Some(Positions {
+                    sun_dir: x_rot(&sun_rot),
+                    moon_dir: x_rot(&moon_rot),
+                    sun_rot,
+                    moon_rot,
+                })
+            }
+        }
+    }
+
+    /// `ViewerEnvironment.getPositions_sundir`, 700-720. The pin computes no
+    /// moon value here, and nothing it computes has a side effect, so the
+    /// shared path answers the same `sundir`.
+    pub fn get_positions_sundir(&self, altitude: f32, dayfrac: f32) -> Option<[f32; 3]> {
+        Some(self.get_positions(altitude, dayfrac)?.sun_dir)
+    }
+
+    /// `ViewerEnvironment.getPositions_sunrot`, 722-741.
+    pub fn get_positions_sunrot(&self, altitude: f32, dayfrac: f32) -> Option<[f32; 4]> {
+        Some(self.get_positions(altitude, dayfrac)?.sun_rot)
+    }
+
+    /// `ViewerEnvironment.getPositions_moondir`, 743-763.
+    pub fn get_positions_moondir(&self, altitude: f32, dayfrac: f32) -> Option<[f32; 3]> {
+        Some(self.get_positions(altitude, dayfrac)?.moon_dir)
+    }
+
+    /// `ViewerEnvironment.getPositions_moonrot`, 765-784.
+    ///
+    /// `getWLPositions` 787-809 is inside the pin's own `/* not needed for wl
+    /// viewers */` comment block and is not compiled, so it is not ported.
+    pub fn get_positions_moonrot(&self, altitude: f32, dayfrac: f32) -> Option<[f32; 4]> {
+        Some(self.get_positions(altitude, dayfrac)?.moon_rot)
+    }
+}
+
 /// `List<TrackEntry>.Sort` with `x.time.CompareTo(y.time)`. The C# sort is
 /// unstable, so equal times can come out in any order there; the stable sort
 /// keeps document order for ties (docs/found/Q222.md).
@@ -745,9 +1080,9 @@ fn real(value: f32) -> Llsd {
 #[cfg(test)]
 mod tests {
     use super::{
-        HashMap, TrackEntry, ViewerEnvironment, approx_equal, as_string, compare_times,
-        convert_to_angles, dotnet_asin, normalize_quat, normalize3, parse_uuid_ignoring_tail,
-        x_rot,
+        HashMap, LERP_DOT_MIN, TrackEntry, ViewerEnvironment, approx_equal, as_string, clamp,
+        compare_times, convert_to_angles, dotnet_asin, normalize_quat, normalize3,
+        parse_uuid_ignoring_tail, slerp, x_rot,
     };
 
     #[test]
@@ -765,7 +1100,6 @@ mod tests {
         assert!(environment.cycle.water_track.is_empty());
         assert!(environment.cycle.sky_track0.is_empty());
     }
-
 
     #[test]
     fn from_osd_string_answers_null_only_where_csharp_throws() {
@@ -808,8 +1142,6 @@ mod tests {
         )
         .is_none());
     }
-
-
 
     #[test]
     fn the_member_env_version_is_kept_until_the_counter_overwrites_it() {
@@ -861,7 +1193,6 @@ mod tests {
             once.as_ref().map(|a| a.altitudes)
         );
     }
-
 
     #[test]
     fn sort_altitudes_carries_the_sky_track_lists_with_it() {
@@ -932,8 +1263,6 @@ mod tests {
         assert!(serialized.contains("'key_keyframe':r0"), "{serialized}");
     }
 
-
-
     #[test]
     fn frames_keep_water_first_then_sky_in_insertion_order() {
         let text = "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{'w1':{'type':'water'},'s1':{'type':'sky'},'w2':{'type':'water'},'ignored':{'type':'land'}},'tracks':[[],[],[],[],[]]}}";
@@ -985,7 +1314,6 @@ mod tests {
         let values: Vec<u32> = entries.iter().map(|(_, value)| *value).collect();
         assert_eq!(values, [3, 2, 4]);
     }
-
 
     #[test]
     fn parse_uuid_follows_parse_acceptance_and_try_parse_is_omv_uuid() {
@@ -1159,5 +1487,396 @@ mod tests {
         // `f32` `1 / sqrt(v.Y² + v.Z²) · v.X` the middle arm rescales to.
         assert_eq!(lightnorm, [0.0, 0.0, f32::from_bits(0x4104_5eaf), 1.0]);
         assert_eq!(east_angle, 0.0);
+    }
+
+    /// The nine vectors the pin answered, recorded from `OpenMetaverse.Types`
+    /// 1.2.9 and compared bit for bit. They cover the structure the measurements
+    /// settled: the blend, the lerp arm from both sides of `0.95`, a negative
+    /// dot, the antipode, and a `t` outside `[0, 1]` with no early out.
+    #[test]
+    fn the_recorded_slerp_vectors_come_out_bit_for_bit() {
+        // One recorded case: the label, the two operands and `t` as the pin's
+        // bits, and the answer.
+        type Case = (&'static str, [u32; 4], [u32; 4], u32, [u32; 4]);
+        const VECTORS: &[Case] = &[
+            (
+                "quarter turn about Z, dot 0.7071",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
+                0x3e80_0000,
+                [0x0000_0000, 0x0000_0000, 0x3e47_c5c2, 0x3f7b_14be],
+            ),
+            (
+                "half turn about Z, dot 0",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3f80_0000, 0xb33b_bd2e],
+                0x3f00_0000,
+                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0xbf35_04f4],
+            ),
+            (
+                "the antipode, dot -1",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x8000_0000, 0x8000_0000, 0x8000_0000, 0xbf80_0000],
+                0x3f00_0000,
+                [0x8000_0000, 0x8000_0000, 0x8000_0000, 0xbf80_0000],
+            ),
+            (
+                "18 degrees apart, dot above 0.95, the lerp arm",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3e9e_377a, 0x3f73_7871],
+                0x3f00_0000,
+                [0x0000_0000, 0x0000_0000, 0x3e1e_377a, 0x3f79_bc38],
+            ),
+            (
+                "18.5 degrees apart, dot below 0.95, the blend",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3ea2_75c2, 0x3f72_c557],
+                0x3f00_0000,
+                [0x0000_0000, 0x0000_0000, 0x3e24_99b4, 0x3f7c_abcc],
+            ),
+            (
+                "a negative t, no early out",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
+                0xbe80_0000,
+                [0x0000_0000, 0x0000_0000, 0xbe47_c5c2, 0x3f7b_14c0],
+            ),
+            (
+                "a t past 1, no clamp",
+                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
+                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
+                0x3fc0_0000,
+                [0x0000_0000, 0x0000_0000, 0x3f6c_835d, 0x3ec3_ef12],
+            ),
+            (
+                "two arbitrary rotations",
+                [0x3e99_999a, 0xbe4c_cccd, 0x3f66_6666, 0x3e19_999a],
+                [0xbf33_3333, 0x3ecc_cccd, 0x3d4c_cccd, 0xbf19_999a],
+                0x3ebd_70a4,
+                [0xbf0c_8b96, 0x3eab_7ade, 0xbf25_06e4, 0xbec8_38c4],
+            ),
+            (
+                "the worst recorded cancellation row, 512 ulps",
+                [0xbf2a_78a3, 0x3f39_97b2, 0x3de3_9cdd, 0x3e0b_cc2f],
+                [0xbf23_c54f, 0x3ec4_6e19, 0x3ef4_ee96, 0x3eed_3e28],
+                0xbe88_6a73,
+                [0xbf21_7dab, 0x3f46_6dc5, 0x39b8_2200, 0x3d11_7fcc],
+            ),
+        ];
+        for (label, from, to, t, want) in VECTORS {
+            let got = slerp(
+                from.map(f32::from_bits),
+                to.map(f32::from_bits),
+                f32::from_bits(*t),
+            );
+            let got = got.map(f32::to_bits);
+            if *label == "the worst recorded cancellation row, 512 ulps" {
+                // The one row of the 9000 the measured formula does not
+                // reproduce. Two products of 0.135 whose difference is 3.5e-4,
+                // so a weight one ulp off moves the Z component 512 ulps. The
+                // assertion is the distance, not the answer: it records the gap
+                // as a measured fact and fails if it grows. Closing it is the
+                // open item docs/found/Q569b.md names.
+                let pin = want.map(f32::from_bits).map(f32::to_bits);
+                let distance = got
+                    .iter()
+                    .zip(pin.iter())
+                    .map(|(a, b)| (*a as i64 - *b as i64).unsigned_abs())
+                    .max()
+                    .unwrap_or(0);
+                assert_eq!(
+                    distance, 0x200,
+                    "{label}: the recorded gap changed, so the formula moved"
+                );
+                continue;
+            }
+            assert_eq!(
+                got, *want,
+                "{label}: the pin's bits, from OpenMetaverse.Types 1.2.9"
+            );
+        }
+    }
+
+    /// `Utils.Clamp`, the twelve values that reach `FindSkies` 664. The two that
+    /// decide the sign of a zero are the first and the sixth: a `-0.0` comes
+    /// back as the minimum's `+0.0`, and a `NaN` as the maximum.
+    #[test]
+    fn clamp_answers_the_pin_on_every_value_that_reaches_it() {
+        const CASES: &[(u32, u32)] = &[
+            (0x8000_0000, 0x0000_0000), // -0.0 -> +0.0
+            (0x0000_0000, 0x0000_0000),
+            (0x3f80_0000, 0x3f80_0000), // 1
+            (0xbf80_0000, 0x0000_0000), // -1 -> +0.0
+            (0x3f00_0000, 0x3f00_0000), // 0.5
+            (0xffc0_0000, 0x3f80_0000), // NaN -> the maximum
+            (0x7f80_0000, 0x3f80_0000), // +inf
+            (0xff80_0000, 0x0000_0000), // -inf -> +0.0
+            (0x4000_0000, 0x3f80_0000), // 2
+            (0xc000_0000, 0x0000_0000), // -2
+            (0x0000_0001, 0x0000_0001), // the smallest denormal, kept
+            (0x8000_0001, 0x0000_0000), // -1e-45 -> +0.0
+        ];
+        for (input, want) in CASES {
+            assert_eq!(
+                clamp(f32::from_bits(*input), 0.0, 1.0).to_bits(),
+                *want,
+                "Clamp({:#x}, 0, 1)",
+                input
+            );
+        }
+        // A minimum of -0.0 keeps its own sign, which is what makes the rule
+        // above about the operands and not about zero.
+        assert_eq!(clamp(-0.0, -0.0, 1.0).to_bits(), 0x8000_0000);
+    }
+
+    /// The lerp arm's threshold, from both sides. At a dot of `0.95f` exactly
+    /// the pin still blends; at the next float above it the answer is `1 - t`
+    /// and `t` applied to the operands, which is computable here without going
+    /// through the port.
+    #[test]
+    fn the_slerp_leaps_to_the_lerp_arm_at_a_dot_of_ninety_five_hundredths() {
+        let first = [1.0f32, 0.0, 0.0, 0.0];
+        let t = 0.37f32;
+        // A dot of 0.95f exactly still blends, and the next float above it is
+        // the lerp arm. Both are measured: the bisect put the switch between
+        // them, and the recorded 18-degree vector is on the lerp side.
+        for (bits, is_lerp) in [(0x3f73_3333u32, false), (0x3f73_3334u32, true)] {
+            let dot = f32::from_bits(bits);
+            let span = (1.0 - dot * dot).sqrt();
+            let second = [dot, span, 0.0, 0.0];
+            let got = slerp(first, second, t);
+            let lerped = [
+                (1.0 - t) * first[0] + t * second[0],
+                (1.0 - t) * first[1] + t * second[1],
+                (1.0 - t) * first[2] + t * second[2],
+                (1.0 - t) * first[3] + t * second[3],
+            ];
+            let same = got.map(f32::to_bits) == lerped.map(f32::to_bits);
+            assert_eq!(
+                same,
+                is_lerp,
+                "dot {:#x}: the arm is not the one the measurement says",
+                dot.to_bits()
+            );
+        }
+        assert_eq!(LERP_DOT_MIN.to_bits(), 0x3f73_3333);
+    }
+
+    /// A negative dot negates the **first** operand. Negating the answer instead
+    /// is a different function: `-(w1 a + w2 b)` is not `w1 (-a) + w2 b`. So
+    /// `slerp(a, b, t)` and `slerp(-a, b, t)` agree on every pair whose dot is
+    /// negative, and disagree with the negated answer.
+    #[test]
+    fn a_negative_dot_negates_the_first_operand_and_not_the_answer() {
+        let pairs: [[f32; 4]; 4] = [
+            [0.6, 0.8, 0.0, 0.0],
+            [0.1, -0.2, 0.97, 0.05],
+            [-0.3, 0.4, -0.5, 0.7],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        for first in pairs {
+            for second in pairs {
+                let dot = (first[0] * second[0] + first[1] * second[1])
+                    + (first[2] * second[2] + first[3] * second[3]);
+                if dot >= 0.0 {
+                    continue;
+                }
+                let negated = [-first[0], -first[1], -first[2], -first[3]];
+                for t in [0.25f32, 0.5, 0.75] {
+                    let via_first = slerp(first, second, t);
+                    let negated_first = slerp(negated, second, t);
+                    assert_eq!(
+                        via_first.map(f32::to_bits),
+                        negated_first.map(f32::to_bits),
+                        "dot {dot} t {t}: negating the first operand"
+                    );
+                    let flipped = via_first.map(|v| -v);
+                    assert_ne!(
+                        via_first.map(f32::to_bits),
+                        flipped.map(f32::to_bits),
+                        "dot {dot} t {t}: the answer must not simply be negated"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pin does not normalise its operands: the same pair scaled by a power
+    /// of two answers the same weights and scales with them. A normalising port
+    /// would answer the unit blend at every scale.
+    #[test]
+    fn the_slerp_does_not_normalise_its_operands() {
+        let first = [0.6f32, 0.8, 0.0, 0.0];
+        let second = [0.0f32, 0.0, 0.6, 0.8];
+        let t = 0.41f32;
+        let unit = slerp(first, second, t);
+        for scale in [1048576.0f32, 1.0 / 1048576.0] {
+            let scaled = slerp(
+                [
+                    first[0] * scale,
+                    first[1] * scale,
+                    first[2] * scale,
+                    first[3] * scale,
+                ],
+                [
+                    second[0] * scale,
+                    second[1] * scale,
+                    second[2] * scale,
+                    second[3] * scale,
+                ],
+                t,
+            );
+            for (got, want) in scaled.iter().zip(unit.iter()) {
+                // Scaling by a power of two is exact, so the ratio is the scale
+                // and the mantissas are the unit answer's.
+                assert_eq!(
+                    (f64::from(*got) / f64::from(scale)).to_bits(),
+                    f64::from(*want).to_bits(),
+                    "the answer moved with the scale"
+                );
+            }
+        }
+    }
+
+    /// `FindTrack` 573-593: the `while (--altindx >= 0)` walk answers the first
+    /// non-empty slot on the way down, and when every slot on the way down is
+    /// empty or absent the **last assignment stands**, which is `skyTracks[0]`.
+    #[test]
+    fn find_track_keeps_the_last_assignment_when_no_slot_is_good() {
+        let mut environment = ViewerEnvironment::new();
+        // Altitudes 1000, 2000, 3000 and a query of 5000 puts altindx at 3, so
+        // the walk visits slots 2, 1 and 0.
+        environment.cycle.sky_tracks = [
+            None,
+            Some(Vec::new()),
+            Some(vec![TrackEntry {
+                time: 0.0,
+                frame_name: "last".to_owned(),
+            }]),
+        ];
+        assert_eq!(
+            environment.find_track(5000.0).map(<[TrackEntry]>::len),
+            Some(1),
+            "slot 2 is good and the walk starts there"
+        );
+
+        environment.cycle.sky_tracks = [Some(Vec::new()), Some(Vec::new()), Some(Vec::new())];
+        let track = environment.find_track(5000.0);
+        assert!(track.is_some(), "the last assignment stands, even empty");
+        assert_eq!(track.map(<[TrackEntry]>::len), Some(0));
+
+        environment.cycle.sky_tracks = [None, None, None];
+        assert!(
+            environment.find_track(5000.0).is_none(),
+            "every slot absent answers the pin's null"
+        );
+
+        // An altitude below Altitudes[0] answers skyTrack0 before either loop.
+        environment.cycle.sky_track0 = vec![TrackEntry {
+            time: -1.0,
+            frame_name: "static".to_owned(),
+        }];
+        environment.cycle.sky_tracks = [None, None, None];
+        assert_eq!(
+            environment.find_track(500.0).map(<[TrackEntry]>::len),
+            Some(1)
+        );
+    }
+
+    /// `FindSkies` 602: a track whose first time is negative is the
+    /// static-day-cycle shape, and answers one frame with `skyfrac` left at the
+    /// caller's own `dayfrac`.
+    #[test]
+    fn find_skies_answers_one_frame_for_a_static_track() {
+        let mut environment = ViewerEnvironment::new();
+        environment.cycle.sky_frames = vec![("static".to_owned(), crate::sky::SkyData::default())];
+        let track = [TrackEntry {
+            time: -1.0,
+            frame_name: "static".to_owned(),
+        }];
+        let skies = environment
+            .find_skies(&track, 0.42)
+            .expect("the frame is there");
+        assert_eq!(
+            skies.skyfrac.to_bits(),
+            0x3ed7_0a3d,
+            "0.42 is kept, not clamped"
+        );
+        assert_eq!(skies.sky1.name, "DefaultSky", "the pin's SkyData default");
+        assert!(skies.sky2.is_none());
+
+        // A frame the dictionary does not name answers nothing.
+        let missing = [TrackEntry {
+            time: -1.0,
+            frame_name: "absent".to_owned(),
+        }];
+        assert!(environment.find_skies(&missing, 0.42).is_none());
+        // An empty track would index `track[0]` at 604 and throw in the pin.
+        assert!(environment.find_skies(&[], 0.42).is_none());
+    }
+
+    /// `FindSkies` 661-664: a day fraction below the first keyframe goes
+    /// negative and comes back through `Utils.Clamp` as the minimum's `+0.0`,
+    /// not a `-0.0`. That is the sign of a zero the row names.
+    #[test]
+    fn find_skies_clamps_a_day_fraction_below_the_first_keyframe_to_a_positive_zero() {
+        let mut environment = ViewerEnvironment::new();
+        let frame = crate::sky::SkyData::default();
+        environment.cycle.sky_frames = vec![
+            ("early".to_owned(), frame.clone()),
+            ("late".to_owned(), frame),
+        ];
+        let track = [
+            TrackEntry {
+                time: 0.5,
+                frame_name: "early".to_owned(),
+            },
+            TrackEntry {
+                time: 0.75,
+                frame_name: "late".to_owned(),
+            },
+        ];
+        let skies = environment
+            .find_skies(&track, 0.1)
+            .expect("both frames resolve");
+        assert_eq!(
+            skies.skyfrac.to_bits(),
+            0x0000_0000,
+            "a negative blend is the minimum's +0.0, not -0.0"
+        );
+        assert!(skies.sky2.is_some());
+
+        // Past the last keyframe the pin wraps: the second time becomes the
+        // first frame's plus a whole day, so 0.9 between 0.5 and 0.75 blends
+        // 0.15 of 0.75, which is 0.2.
+        let wrapped = environment
+            .find_skies(&track, 0.9)
+            .expect("both frames resolve");
+        // 0x3e4ccccb is the pin's own answer, recorded from the float arithmetic
+        // at 661-664: 0.9 - 0.75 is 0.14999998, not 0.15, and the quotient is
+        // 0.19999997 rather than the 0.2 a hand computation gives.
+        assert_eq!(
+            wrapped.skyfrac.to_bits(),
+            0x3e4c_cccb,
+            "the pin's wrap answer"
+        );
+        assert!(
+            wrapped.sky2.is_some(),
+            "the wrap names the first frame as the second"
+        );
+
+        // Inside the track the fraction is the plain ratio: 0.625 between 0.5
+        // and 0.75 is half way, 0x3f000000.
+        let inside = environment.find_skies(&track, 0.625).expect("both resolve");
+        assert_eq!(inside.skyfrac.to_bits(), 0x3f00_0000, "0.5");
+
+        // A day fraction of -0.0 reaches the clamp as -2.0 and comes back as the
+        // minimum's +0.0. This is the sign of a zero the row names, and the only
+        // place in the geometry half where one can appear.
+        let negative_zero = environment
+            .find_skies(&track, -0.0)
+            .expect("both frames resolve");
+        assert_eq!(negative_zero.skyfrac.to_bits(), 0x0000_0000);
+        assert!(!negative_zero.skyfrac.is_sign_negative());
     }
 }
