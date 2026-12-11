@@ -383,7 +383,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q391 | P3.3e: Native scene, hull and mesh cooks | DONE (#532) |
 | Q392 | P3.3f: Native scene, contacts | DONE (#539) |
 | Q393 | P3.3g: Native scene, forces and step listeners | READY after Q389 |
-| Q394 | P3.3h: Native scene, character | READY after Q389 |
+| Q394 | P3.3h: Native scene, character | DONE (#612) |
 | Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` |  DONE (#390) |
 | Q105 | P3.1: Bind `oxijolt-sys` | DONE (#323) |
 | Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (#326) |
@@ -441,7 +441,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q142 | P3.12: Linkset of uncut boxes | DONE (#560) |
 | Q143 | P3.12b: Cells in a compound | DONE (#573) |
 | Q144 | P3.18b: Linkset struck child | READY after Q186 and Q142 |
-| Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 and Q394 |
+| Q145 | P3.13b: Walk and run | DONE (#625) |
 | Q146 | P3.13c: Fly | READY after Q145 |
 | Q147 | P3.14a: Fall, land, jump | READY after Q145 and Q114 |
 | Q148 | P3.14b: Stairs, slope and a loose object | READY after Q147 and Q113 |
