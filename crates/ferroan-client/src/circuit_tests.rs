@@ -6534,6 +6534,97 @@ async fn the_offer_name_takes_field_to_string() {
     }
 }
 
+/// The offer's message is the second of the two inbound text reads
+/// `HandlerImprovedInstantMessage` makes (`LLClientView.cs` 9132-9133): the
+/// name through `Util.FieldToString`, which `the_offer_name_takes_field_to_string`
+/// above and the recording's `fieldToString` block pin, and the message through
+/// `Utils.BytesToString`. Every expected value in this table was read off
+/// `OpenMetaverse.Utils.BytesToString(byte[])` — `OpenMetaverse.Types.dll`, the
+/// assembly 9133 reads through — by running the pin over the input, so the
+/// expectation is the C#'s and not `message_str`'s own answer. The two-trailing-
+/// NUL case is what separates the pin dropping exactly one trailing NUL from
+/// dropping all of them, and the `0xFF` case separates its lossy decode from one
+/// that rejects or truncates invalid UTF-8. A durable recording of this block in
+/// `tools/give-oracle`, compared the way `fieldToString` is, is the follow-up
+/// `docs/found/Q625.md` names; until then this test is the circuit's wiring to
+/// `message_str` and the only thing that runs the decode against the pin.
+#[tokio::test]
+async fn the_offer_message_takes_the_pins_bytes_to_string() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::OfferPacket>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryOffer(offer) = call {
+                calls.push(offer);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let recipient = Uuid::from_u128(0x625_0002);
+    let mut bucket = vec![0u8; 17];
+    bucket[0] = 6; // AssetType.Object
+    bucket[1..].copy_from_slice(Uuid::from_u128(0x625_0040).as_bytes());
+    // Each packet carries its own sequence: a reliable packet whose sequence
+    // the circuit has already noted is dropped as a resend (circuit.rs 2149).
+    let mut sequence = 1;
+    let mut offer_packet = |message: &[u8]| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = recipient;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.dialog = 4;
+        packet.message_block.from_agent_name = b"Giver\0".to_vec();
+        packet.message_block.message = message.to_vec();
+        packet.message_block.binary_bucket = bucket.clone();
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
+    };
+
+    // (input bytes, the string Utils.BytesToString returns for them).
+    let cases: &[(&[u8], &str)] = &[
+        // No trailing NUL: the field is the text.
+        (b"plain", "plain"),
+        // Empty, and a lone NUL: that one NUL is the terminator, so both decode
+        // to the empty string.
+        (b"", ""),
+        (b"\0", ""),
+        // An embedded NUL is kept, and with no trailing one nothing is dropped.
+        (b"ab\0cd", "ab\0cd"),
+        // The fixture's own message: embedded NUL kept, one trailing NUL dropped.
+        (b"here\0you go\0", "here\0you go"),
+        // TWO trailing NULs: the pin drops exactly one and the other stays, so a
+        // port that stripped every trailing NUL answers "here\0you go" and fails.
+        (b"here\0you go\0\0", "here\0you go\0"),
+        (b"trailing\0", "trailing"),
+        // A leading NUL is just an embedded one: kept, the trailing one dropped.
+        (b"\0lead\0", "\0lead"),
+        // 0xFF is not valid UTF-8: the decode is lossy and replaces it with
+        // U+FFFD rather than rejecting or truncating the field.
+        (b"a\xFFb\0", "a\u{FFFD}b"),
+        // A multi-byte character survives the UTF-8 decode and the trailing NUL
+        // still drops.
+        ("é\0".as_bytes(), "é"),
+    ];
+    for (message, expected) in cases {
+        calls.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
+        handle_packet(&mut state, &io, &expect, &offer_packet(message)).await;
+        let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "{expected:?}: the offer posts");
+        assert_eq!(
+            calls[0].message, *expected,
+            "{message:?}: the message BytesToString returns"
+        );
+    }
+}
+
 /// The captured server datagram of an `ImprovedInstantMessage` the pin sent
 /// (`fixtures/trailing/`, redacted, 191 bytes). Its ten-byte header is the one
 /// `LLClientView.SendInstantMessage` copies: reliable, zero-code skipped, and
