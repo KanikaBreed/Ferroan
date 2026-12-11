@@ -1,0 +1,38 @@
+<State Engine="XEngine" UUID="00000000-0000-0000-0000-000000002607" Asset="00000000-0000-0000-0000-000000002608">
+<ScriptState>
+<State>default</State>
+<Running>true</Running>
+<Variables></Variables>
+<Plugins>
+<plugin type="System.String">listener</plugin>
+<plugin type="System.Int32">14</plugin>
+<plugin type="System.Boolean">true</plugin>
+<plugin type="System.Int32">3</plugin>
+<plugin type="System.Int32">5</plugin>
+<plugin type="System.String">alpha</plugin>
+<plugin type="OpenMetaverse.UUID">00000000-0000-0000-0000-000000000000</plugin>
+<plugin type="System.String">one</plugin>
+<plugin type="System.Int32">0</plugin>
+<plugin type="System.Boolean">false</plugin>
+<plugin type="System.Int32">42</plugin>
+<plugin type="System.Int32">6</plugin>
+<plugin type="System.String">bob</plugin>
+<plugin type="OpenMetaverse.UUID">00000000-0000-0000-0000-000000000001</plugin>
+<plugin type="System.String">two</plugin>
+<plugin type="System.Int32">0</plugin>
+<plugin type="System.String">timer</plugin>
+<plugin type="System.Int32">2</plugin>
+<plugin type="System.Int64">18000000000</plugin>
+<plugin type="System.Int64">36000000000</plugin>
+<plugin type="System.String">sensor</plugin>
+<plugin type="System.Int32">6</plugin>
+<plugin type="System.Double">3600</plugin>
+<plugin type="System.String">gamma</plugin>
+<plugin type="OpenMetaverse.UUID">00000000-0000-0000-0000-000000000002</plugin>
+<plugin type="System.Int32">1</plugin>
+<plugin type="System.Single">20</plugin>
+<plugin type="System.Single">3.1415927</plugin>
+</Plugins>
+<MinEventDelay>0.75</MinEventDelay>
+</ScriptState>
+</State>
