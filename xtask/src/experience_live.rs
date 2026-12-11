@@ -137,7 +137,7 @@ fn run_inner() -> Result<String, String> {
 
 /// The Robust ini: the shipped grid ini's commented line, uncommented, over
 /// a MySQL `Experience` store. `[ExperienceService]` overrides
-/// `[DatabaseService]` when both exist (`ExperienceServiceBase.cs` 19–45);
+/// `[DatabaseService]` when both exist (`ExperienceServiceBase.cs` 18–45);
 /// no `[DatabaseService]` is present, so the section alone names the store.
 #[cfg(any(target_os = "linux", test))]
 fn robust_ini(port: u16, mysql_port: u16, database: &str) -> Result<String, String> {
