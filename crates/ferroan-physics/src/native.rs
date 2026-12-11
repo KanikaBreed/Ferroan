@@ -387,6 +387,54 @@ fn create_system() -> Result<*mut JPH_PhysicsSystem, NativeError> {
 /// A body id joltc did not assign.
 pub(crate) const INVALID_BODY: u32 = u32::MAX;
 
+/// The floats one [`BoxBody`] create descriptor must carry usable, which
+/// `FlagWorld::add_box` checks before the native call: the three position
+/// components and the three half-extent components. `physics.body-finite`
+/// reports this as its configured value and the count that failed as its
+/// observed value.
+const BOX_DESCRIPTOR_FLOATS: u64 = 6;
+
+/// How many floats of one prim input fail the pin's rule for it:
+/// `NonFiniteGuard.Ok`, every component a finite number, or
+/// `NonFiniteGuard.OkSize` — finite and strictly positive on every axis — when
+/// `positive` selects the size rule (`NonFiniteGuard.cs` 44-53). The callers
+/// are the prim paths that refuse a value before they store it, cook it or
+/// hand it to Jolt, and each of them reports the refusal with
+/// [`report_prim_finite`].
+pub(crate) fn unusable_floats(values: &[f32], positive: bool) -> usize {
+    values
+        .iter()
+        .filter(|value| !value.is_finite() || (positive && **value <= 0.0))
+        .count()
+}
+
+/// Reports one refusal of that rule as `physics.prim-finite`
+/// ([`ferroan_diag::PHYSICS_PRIM_FINITE`]): `measured` is the number of floats
+/// the refused input carried, `failed` the number that broke the rule, and
+/// `route` names the path the value arrived on. Pin9 logs the same refusal
+/// through `NonFiniteGuard.Rejected`, a rate-limited line naming the actor and
+/// the property (`NonFiniteGuard.cs` 68-72, applied at `JoltPrim.cs` 1051,
+/// 1071, 1146, 1297, 1387, 1397, 1441 and 1599); this is Ferroan's readout of
+/// it. The value is still refused and still leaves whatever the scene or the
+/// step owner held, so a report never changes an outcome.
+pub(crate) fn report_prim_finite(measured: u64, failed: u64, route: &'static str) {
+    ferroan_diag::refuse(
+        ferroan_diag::PHYSICS_PRIM_FINITE,
+        ferroan_diag::Kind::Hard,
+        measured,
+        failed,
+        route,
+    );
+}
+
+/// The `route` a [`report_prim_finite`] report names, one per path a prim
+/// input arrives on: the region scene's own creates and re-cooks, a script
+/// value through a setter, and a body edit through the step owner. The route
+/// is what tells the two readouts of one value apart in a log line.
+pub(crate) const ROUTE_SCENE: &str = "physics.scene";
+pub(crate) const ROUTE_SCRIPT: &str = "physics.script";
+pub(crate) const ROUTE_BODY_EDIT: &str = "physics.body-edit";
+
 /// Object layers in `PhysicsLayer` order (`IPhysicsBackend.cs`). Ten members at Pin9.
 const REGION_LAYERS: u32 = 10;
 /// `BroadPhase.Count`.
@@ -2734,10 +2782,22 @@ impl RegionScene {
     /// gives nothing usable (`JoltScene.cs` 1262–1275).
     fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
         let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
-        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !prim.position.iter().all(|v| v.is_finite())
-            || !rotation.iter().all(|v| v.is_finite())
-        {
+        // `NonFiniteGuard` on the placed prim's own floats: the size by
+        // `OkSize`, finite and strictly positive (`JoltPrim.cs` 1146), the
+        // position and the rotation by `Ok` (1051 and 1071). The report is
+        // here and not at the callers, because both skip the prim without
+        // reading the error — `sync_prims` tests `place_prim(prim).is_ok()`
+        // and `recook_prims` does the same in its rebuild branch — while Pin9
+        // logs every refusal through `NonFiniteGuard.Rejected`.
+        let failed = unusable_floats(&size, true)
+            + unusable_floats(&prim.position, false)
+            + unusable_floats(&rotation, false);
+        if failed > 0 {
+            report_prim_finite(
+                (size.len() + prim.position.len() + rotation.len()) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         self.admit_body()?;
@@ -3062,10 +3122,20 @@ impl RegionScene {
     /// hold, and `Err` is a refusal.
     fn recook_prim(&mut self, prim: &ScenePrim, dirty: &mut Vec<u32>) -> Result<bool, NativeError> {
         let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
-        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !prim.position.iter().all(|v| v.is_finite())
-            || !rotation.iter().all(|v| v.is_finite())
-        {
+        // The same `NonFiniteGuard` rule as [`Self::place_prim`], on the
+        // `JoltPrim.Size` and `Shape` setter's own floats (`JoltPrim.cs`
+        // 1141-1168). [`Self::recook_prims`] notes this refusal in the call
+        // trace and leaves it out of the applied count; the report is what
+        // gives it a readout, as `NonFiniteGuard.Rejected` gives Pin9's.
+        let failed = unusable_floats(&size, true)
+            + unusable_floats(&prim.position, false)
+            + unusable_floats(&rotation, false);
+        if failed > 0 {
+            report_prim_finite(
+                (size.len() + prim.position.len() + rotation.len()) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         // The half extents the pin's `Size` setter leaves on `_size` before
@@ -3284,6 +3354,9 @@ impl RegionScene {
                 "Friction refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Friction`'s guard (`JoltPrim.cs` 1387) on one float,
+            // reported as `physics.prim-finite` the way Pin9 logs it.
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         self.set_contact_material(local, friction, stored.restitution)
@@ -3302,6 +3375,9 @@ impl RegionScene {
                 "Restitution refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Restitution`'s guard (`JoltPrim.cs` 1397), reported as
+            // the other four script-value setters are.
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         self.set_contact_material(local, stored.friction, restitution)
@@ -3380,6 +3456,8 @@ impl RegionScene {
                 "Density refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.Density`'s guard (`JoltPrim.cs` 1297).
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         if stored.sim_density == clamped {
@@ -3491,6 +3569,8 @@ impl RegionScene {
                 "GravModifier refused user={local:X} value={:08X}",
                 value.to_bits()
             ));
+            // `JoltPrim.GravModifier`'s guard (`JoltPrim.cs` 1441).
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
             return PrimSet::Rejected;
         };
         if stored.gravity_modifier == clamped {
@@ -4095,7 +4175,12 @@ impl RegionScene {
     /// child has no body: its cache takes the value and a `delink` overwrites
     /// it (2011). False for a local the scene does not hold.
     pub(crate) fn set_prim_angular(&mut self, local: u32, angular: [f32; 3]) -> bool {
-        if !angular.iter().all(|value| value.is_finite()) {
+        // `JoltPrim.RotationalVelocity`'s guard (`JoltPrim.cs` 1599): the spin
+        // is not a number, so the part keeps its last one. The note is the call
+        // trace; the report is the readout, as the other four setters' are.
+        let failed = unusable_floats(&angular, false);
+        if failed > 0 {
+            report_prim_finite(angular.len() as u64, failed as u64, ROUTE_SCRIPT);
             self.note(format!("SetAngularVelocity refused local={local:X}"));
             return false;
         }
@@ -4175,10 +4260,22 @@ impl RegionScene {
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
         self.admit_body()?;
-        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
-            || !position.iter().all(|v| v.is_finite())
-            || !gravity_factor.is_finite()
-        {
+        // The box's own floats, on the pin's rule: the half extents by
+        // `OkSize` and the position by `Ok` (`JoltPrim.cs` 1146 and 1051),
+        // and the gravity factor by the `GravModifier` setter's `Ok` (1441).
+        // The gravity factor is the one field this rule covers that a create
+        // descriptor does not carry, so `physics.body-finite` cannot report
+        // it and this site reports it.
+        let failed = unusable_floats(&half, true)
+            + unusable_floats(&position, false)
+            + usize::from(!gravity_factor.is_finite());
+        if failed > 0 {
+            // The six box floats plus the gravity factor.
+            report_prim_finite(
+                (half.len() + position.len() + 1) as u64,
+                failed as u64,
+                ROUTE_SCENE,
+            );
             return Err(NativeError::Bounds);
         }
         let half_v = JPH_Vec3 {
@@ -4792,6 +4889,55 @@ impl RegionScene {
             };
             Some(shape_density_of(shape))
         }
+    }
+
+    /// The push path of `JoltPrim.AddAngularForce` on a held dynamic part
+    /// (`JoltPrim.cs` 2199–2209): a push hands the torque over as it comes,
+    /// with no division by the step time, and `ApplyTorque`
+    /// (`JoltPhysicsBackend.cs` 2811–2820) gives it to Jolt, which
+    /// accumulates it and consumes it at the next step. The actor's guard
+    /// refuses a part with no body, a non-physical part, a selected part and
+    /// a non-finite force silently; here a part with no body and a non-finite
+    /// torque are errors, and the selection check has no surface here.
+    ///
+    /// # Errors
+    /// [`NativeError::Body`] for a local the scene does not hold or a part
+    /// with no dynamic body — `weld` is what a dynamic part's actor carries,
+    /// so a static or kinematic part has none, and `ApplyTorque` acts only on
+    /// a dynamic body. [`NativeError::Bounds`] for a non-finite torque.
+    #[cfg(test)]
+    pub(crate) fn add_torque(&mut self, local: u32, torque: [f32; 3]) -> Result<(), NativeError> {
+        let held = self.prims.get(&local).ok_or(NativeError::Body)?;
+        if held.weld.is_none() {
+            return Err(NativeError::Body);
+        }
+        if !torque.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let id = held.id;
+        let mut applied = JPH_Vec3 {
+            x: torque[0],
+            y: torque[1],
+            z: torque[2],
+        };
+        self.note(format!(
+            "AddTorque body={id:08X} torque={}",
+            fmt3([applied.x, applied.y, applied.z])
+        ));
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `id` is the dynamic body `CreateAndAddBody` returned for
+        // a shape this entry still holds; the entry owns it until
+        // `remove_prim` or `Drop` destroys it, and neither runs while this
+        // call holds the lock.
+        // Lifetime: `applied` is a local that Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`
+        // or destroy runs during the call.
+        // Bounds: one body id from this system and one finite vector.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_AddTorque(self.bodies, id, &mut applied);
+        }
+        Ok(())
     }
 
     /// The two live counts `Run.Capacity` reports
@@ -7754,6 +7900,44 @@ impl FlagWorld {
 
     /// Adds one box, asleep. `INVALID_BODY` means the table did not take it.
     pub(crate) fn add_box(&mut self, body: &BoxBody) -> u32 {
+        // The create descriptor's usable floats, refused before any native
+        // call. Pin9's `CreateBody` refuses the whole create on a descriptor
+        // it cannot use: a position, orientation, linear velocity or angular
+        // velocity that is not finite throws before any creation settings are
+        // built (`JoltPhysicsBackend.cs` 2065-2070, its `IsFinite` at 2033).
+        // Of those four this guard takes the position, the one nothing else
+        // on this path checked; the orientation already falls back to identity
+        // in `native_rotation` and the two velocities are tested inside the
+        // native create, so neither needs it here. The half extents carry the
+        // size rule Pin9 applies at the `JoltPrim.Size` setter
+        // (`NonFiniteGuard.OkSize`, `NonFiniteGuard.cs` 52-53), which this
+        // crate's other box creates enforce before they reach here —
+        // `add_wood_box` and `place_prim` each refuse an extent that is not
+        // finite and strictly positive. This is the one boundary every box
+        // create in the step owner's world passes through, so a caller that
+        // skipped its own check is refused here instead of cooking a
+        // degenerate shape or seating a body at a position Jolt would carry
+        // as NaN. `physics.body-finite`.
+        let rejected = body
+            .position
+            .iter()
+            .filter(|value| !value.is_finite())
+            .count()
+            + body
+                .half
+                .iter()
+                .filter(|value| !value.is_finite() || **value <= 0.0)
+                .count();
+        if rejected > 0 {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_BODY_FINITE,
+                ferroan_diag::Kind::Hard,
+                BOX_DESCRIPTOR_FLOATS,
+                rejected as u64,
+                "physics.create-body",
+            );
+            return INVALID_BODY;
+        }
         // SAFETY:
         // Ownership: the shape and the creation settings are destroyed before
         // this returns. The body id, when valid, is owned by the system until
@@ -7763,7 +7947,11 @@ impl FlagWorld {
         // Threading: the caller is the physics thread, the same thread that
         // opened this world.
         // Bounds: `layer` is a `PhysicsLayer` value the caller already chose,
-        // in `0..10`. The convex radius is finite and at least 0.
+        // in `0..10`. The position is finite and each half extent is finite
+        // and strictly positive, so `JPH_BoxShape_Create` gets a real box and
+        // the convex radius derived from it is finite and at least 0. The
+        // damping, linear and angular velocities the native create also reads
+        // are checked inside it.
         unsafe { add_box(self.bodies, body) }
     }
 
@@ -12921,6 +13109,343 @@ mod tests {
         assert!((solid - 41.0).abs() < 0.05, "solid box rests at {solid}");
         let through = settle(true);
         assert!(through < 39.0, "the detector stopped the box at {through}");
+    }
+
+    /// The inertia recording of P3.86 (Q573): two one-metre boxes at the same
+    /// height, 40 m apart in X. The harness stored a `SetInertiaData` override
+    /// on one of them — 500 kg, an offset centre, a tensor and an aux rotation
+    /// that match no field of either body — and the Jolt module overrides
+    /// neither inertia virtual, so the recording requires that nothing moved:
+    /// the same creation mass on both bodies at every beat, the same free
+    /// flight, the same spin from the one rotational impulse applied to both at
+    /// beat 1, and the same actor base `GetInertiaData` at beats 0 and 9. This
+    /// replay runs both boxes through the same scene and compares the
+    /// recording's bits (D150 on linux-x64), the section 3 free-flight
+    /// envelope against the analytic flight, and the two bodies against each
+    /// other.
+    #[test]
+    fn the_inertia_override_never_reaches_the_body() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/inertia.txt");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "scenario"), "inertia");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "samples"), "11");
+        assert_eq!(fixture_word(recording, "beats"), "0 1 2 9");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        let collision_steps: u32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("the collision steps");
+        assert_eq!(collision_steps, 6);
+        // The rate-0 channel's scene defaults, as the falling recording
+        // carries them.
+        assert_eq!(fixture_word(recording, "linear_damping"), "3CA3D70A");
+        assert_eq!(fixture_word(recording, "heartbeat"), "3DBA2E8C");
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("a hex float");
+        struct Recorded {
+            name: &'static str,
+            beat: u32,
+            local: u32,
+            mass: u32,
+            pos: [u32; 3],
+            vel: [u32; 3],
+            avel: [u32; 3],
+        }
+        // state <name> beat <n> local <id> mass <hex> pos <3> vel <3> avel <3>
+        let states: Vec<Recorded> = recording
+            .lines()
+            .filter(|line| line.starts_with("state "))
+            .map(|line| {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(w.len(), 20, "{line}");
+                Recorded {
+                    name: w[1],
+                    beat: w[3].parse().expect("a beat"),
+                    local: w[5].parse().expect("a local"),
+                    mass: hex(w[7]),
+                    pos: [hex(w[9]), hex(w[10]), hex(w[11])],
+                    vel: [hex(w[13]), hex(w[14]), hex(w[15])],
+                    avel: [hex(w[17]), hex(w[18]), hex(w[19])],
+                }
+            })
+            .collect();
+        assert_eq!(states.len(), 8, "two bodies on four beats");
+        struct RecordedGet {
+            name: &'static str,
+            beat: u32,
+            mass: u32,
+            com: [u32; 3],
+            inertia: [u32; 3],
+            aux: [u32; 4],
+        }
+        // inertia-get <name> beat <n> mass <hex> com <3> inertia <3> aux <4>
+        let gets: Vec<RecordedGet> = recording
+            .lines()
+            .filter(|line| line.starts_with("inertia-get "))
+            .map(|line| {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(w.len(), 19, "{line}");
+                RecordedGet {
+                    name: w[1],
+                    beat: w[3].parse().expect("a beat"),
+                    mass: hex(w[5]),
+                    com: [hex(w[7]), hex(w[8]), hex(w[9])],
+                    inertia: [hex(w[11]), hex(w[12]), hex(w[13])],
+                    aux: [hex(w[15]), hex(w[16]), hex(w[17]), hex(w[18])],
+                }
+            })
+            .collect();
+        assert_eq!(gets.len(), 4, "the actor's base get at beats 0 and 9");
+
+        let created_mass = hex_f32(fixture_word(recording, "created_mass"));
+        assert!(created_mass > 0.0, "the created mass is positive");
+        let override_line = recording
+            .lines()
+            .find(|line| line.starts_with("override mass "))
+            .expect("the override line");
+        let override_mass = hex_f32(override_line.split_whitespace().nth(2).expect("a mass"));
+        // The override matches no field of the body, so an applied override
+        // would move the mass word of the body that received it.
+        assert_ne!(override_mass.to_bits(), created_mass.to_bits());
+        let torque_line = recording
+            .lines()
+            .find(|line| line.starts_with("torque beat 1 vec "))
+            .expect("the torque line");
+        let torque_words: Vec<&str> = torque_line.split_whitespace().skip(4).collect();
+        assert_eq!(torque_words.len(), 3);
+        let torque: [f32; 3] = [
+            hex_f32(torque_words[0]),
+            hex_f32(torque_words[1]),
+            hex_f32(torque_words[2]),
+        ];
+        let gravity_words: Vec<&str> = fixture_word(recording, "gravity")
+            .split_whitespace()
+            .collect();
+        assert_eq!(gravity_words.len(), 3);
+        let gravity: [f32; 3] = [
+            hex_f32(gravity_words[0]),
+            hex_f32(gravity_words[1]),
+            hex_f32(gravity_words[2]),
+        ];
+        // The envelope helper weighs `gravity_z` alone, so the flight is only
+        // the analytic one when X and Y gravity are zero.
+        assert_eq!(gravity[0], 0.0);
+        assert_eq!(gravity[1], 0.0);
+        let damping = hex_f32(fixture_word(recording, "linear_damping"));
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+
+        fn box_prim(local: u32, position: [f32; 3]) -> ScenePrim {
+            ScenePrim {
+                local,
+                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            }
+        }
+
+        let (setup, snaps) = run_scene(move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    box_prim(5121, [40.0, 40.0, 30.5]),
+                    box_prim(5122, [80.0, 40.0, 30.5]),
+                ],
+            );
+            assert_eq!(placed, 2, "both boxes were placed");
+            // The Setup snapshot, before the first step: the bodies still hold
+            // the poses and velocities they were created with.
+            let setup = (
+                scene.prim_state(5121).expect("the override actor"),
+                scene.prim_state(5122).expect("the control actor"),
+            );
+            let mut snaps = Vec::new();
+            for beat in 0..11u32 {
+                if beat == 1 {
+                    // The one rotational impulse on both bodies, before this
+                    // frame's step: the push path of `AddAngularForce`,
+                    // applied as it comes.
+                    scene.add_torque(5121, torque).expect("the override torque");
+                    scene.add_torque(5122, torque).expect("the control torque");
+                }
+                if beat == 1 || beat == 2 || beat == 9 {
+                    snaps.push((
+                        beat,
+                        scene.prim_state(5121).expect("the override actor"),
+                        scene.prim_state(5122).expect("the control actor"),
+                    ));
+                }
+                scene
+                    .advance(1, heartbeat, collision_steps as i32)
+                    .expect("the step");
+            }
+            Ok((setup, snaps))
+        });
+
+        // The recorded states in file order: beat 0, 1, 2 and 9, the override
+        // body first on each beat. The snapshot inside `Input(k)` reads before
+        // frame `k` steps, so beat `k` carries `k` steps of flight.
+        let mut replayed: Vec<(u32, &str, u32, ScenePrimState)> = vec![
+            (0, "override", 5121, setup.0),
+            (0, "control", 5122, setup.1),
+        ];
+        for (beat, over, control) in &snaps {
+            replayed.push((*beat, "override", 5121, *over));
+            replayed.push((*beat, "control", 5122, *control));
+        }
+        assert_eq!(replayed.len(), states.len());
+        for (rec, (beat, name, local, state)) in states.iter().zip(&replayed) {
+            assert_eq!(rec.beat, *beat);
+            assert_eq!(rec.name, *name);
+            assert_eq!(rec.local, *local);
+            // The mass never moves: the same creation bits on both bodies at
+            // every beat, and the recorded mass is the creation mass.
+            assert_eq!(rec.mass, created_mass.to_bits(), "{name} beat {beat}");
+            assert_eq!(state.mass.to_bits(), rec.mass, "{name} beat {beat}");
+            assert_eq!(
+                [
+                    state.position[0].to_bits(),
+                    state.position[1].to_bits(),
+                    state.position[2].to_bits()
+                ],
+                rec.pos,
+                "{name} beat {beat} position"
+            );
+            assert_eq!(
+                [
+                    state.velocity[0].to_bits(),
+                    state.velocity[1].to_bits(),
+                    state.velocity[2].to_bits()
+                ],
+                rec.vel,
+                "{name} beat {beat} velocity"
+            );
+            assert_eq!(
+                [
+                    state.angular[0].to_bits(),
+                    state.angular[1].to_bits(),
+                    state.angular[2].to_bits()
+                ],
+                rec.avel,
+                "{name} beat {beat} angular velocity"
+            );
+            // Section 3's envelope: the free flight is the analytic one.
+            let start = [if *local == 5121 { 40.0 } else { 80.0 }, 40.0, 30.5];
+            let sample = crate::falling::FallingSample {
+                factor: 1.0,
+                heartbeats: rec.beat,
+                start,
+                position: state.position,
+                velocity: state.velocity,
+                gravity_z: gravity[2],
+                damping,
+                heartbeat,
+                collision_steps,
+            };
+            assert!(
+                crate::falling::falling_sample_matches(&sample),
+                "{name} beat {beat} left the free-flight envelope"
+            );
+        }
+
+        // The spin the impulse produced: nothing before the impulse was
+        // consumed, and a turn about Y after it.
+        for (beat, name, _, state) in &replayed {
+            let spin = state.angular;
+            if *beat <= 1 {
+                assert_eq!(spin, [0.0; 3], "{name} beat {beat} turned early");
+            } else {
+                assert!(
+                    spin[1].abs() > 0.001,
+                    "{name} beat {beat} did not turn after the impulse"
+                );
+            }
+        }
+
+        // The two bodies answered the impulse the same way: on every beat the
+        // velocities and spins match bit for bit, the heights match, and the X
+        // positions differ by the 40 m of separation.
+        for pair in replayed.as_chunks::<2>().0 {
+            let (over, control) = (&pair[0], &pair[1]);
+            assert_eq!(over.1, "override");
+            assert_eq!(control.1, "control");
+            assert_eq!(over.0, control.0);
+            assert_eq!(
+                over.3.position[1].to_bits(),
+                control.3.position[1].to_bits(),
+                "beat {}",
+                over.0
+            );
+            assert_eq!(
+                over.3.position[2].to_bits(),
+                control.3.position[2].to_bits(),
+                "beat {}",
+                over.0
+            );
+            for axis in 0..3 {
+                assert_eq!(
+                    over.3.velocity[axis].to_bits(),
+                    control.3.velocity[axis].to_bits(),
+                    "beat {} velocity axis {axis}",
+                    over.0
+                );
+                assert_eq!(
+                    over.3.angular[axis].to_bits(),
+                    control.3.angular[axis].to_bits(),
+                    "beat {} spin axis {axis}",
+                    over.0
+                );
+            }
+            // The override sits at X 40 and the control at X 80: the distance
+            // is 40 whichever way the subtraction runs.
+            let dx = (over.3.position[0] - control.3.position[0]).abs();
+            assert!(
+                (dx - 40.0).abs() <= 0.0001,
+                "the two bodies are {dx} m apart in X"
+            );
+        }
+
+        // The actor's base get on both bodies at beats 0 and 9: the mass, the
+        // centre of mass minus the position (zero for a box), and the zero
+        // inertia and zero aux the recording carries. The stored override
+        // appears in none of them.
+        let get_indices = [0usize, 1, 6, 7];
+        for (rec, index) in gets.iter().zip(get_indices) {
+            let (beat, name, _, state) = replayed[index];
+            assert_eq!(rec.beat, beat);
+            assert_eq!(rec.name, name);
+            assert_eq!(rec.mass, created_mass.to_bits(), "{name} beat {beat}");
+            assert_eq!(state.mass.to_bits(), rec.mass, "{name} beat {beat}");
+            let com = [
+                state.center_of_mass[0] - state.position[0],
+                state.center_of_mass[1] - state.position[1],
+                state.center_of_mass[2] - state.position[2],
+            ];
+            assert_eq!(
+                [com[0].to_bits(), com[1].to_bits(), com[2].to_bits()],
+                rec.com,
+                "{name} beat {beat} centre of mass"
+            );
+            assert_eq!(rec.inertia, [0; 3], "the base get inertia");
+            assert_eq!(rec.aux, [0; 4], "the base get aux rotation");
+        }
     }
 
     /// `HandleTable` (`JoltPhysicsBackend.cs` 5404–5451): a new slot starts
