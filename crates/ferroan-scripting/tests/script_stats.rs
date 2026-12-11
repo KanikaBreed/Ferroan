@@ -236,21 +236,14 @@ fn script_stats_match_dotnet_digest_and_literals() {
         assert_eq!(stat_value(&message, 27).to_bits(), 20.0_f32.to_bits());
         // The unacked-byte stat, `StatsID.UnAckedBytes` 24 at slot 15. The
         // reporter's array holds bytes and only the sender divides, so the
-        // recorded kilobyte figure is checked against the array's own value and
-        // the datagram against that figure. Both recorded figures come from the
-        // pinned reporter and `SendSimStats`, and the datagram hex is compared
-        // above, so a sender that skipped the division, divided another slot, or
-        // divided by 1000 fails here rather than in prose.
+        // datagram's stat 24 is compared with the kilobyte figure the pinned
+        // `SendSimStats` recorded for that slot. The expectation is the
+        // recording's, and the value is the one Ferroan's encoder produced, so a
+        // sender that skipped the division, divided another slot, or divided by
+        // 1000 fails here rather than in prose. Recomputing the divisor in the
+        // test instead would prove nothing: it reads the byte count placed above
+        // and never reaches `sim_stats_message`.
         let unacked_kb = row["unacked_kb"].as_str().unwrap();
-        assert_eq!(
-            unacked_kb,
-            format!(
-                "{:08x}",
-                (region.viewer_stats[VIEWER_SLOT_UNACKED_BYTES] / 1024.0).to_bits()
-            ),
-            "{} unacked kilobytes",
-            case["name"].as_str().unwrap()
-        );
         assert_eq!(
             stat_value(&message, 24).to_bits(),
             u32::from_str_radix(unacked_kb, 16).unwrap(),
