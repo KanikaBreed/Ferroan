@@ -9,7 +9,7 @@
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
 //! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-three the tool records. So neither a digest lost from those twenty-three
+//! twenty-four the tool records. So neither a digest lost from those twenty-four
 //! nor a
 //! digest never written at all passes unseen, and no row has to keep a list
 //! here. `verify` adds the other half, failing on any file in the directory no
@@ -52,18 +52,17 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty-three sets the oracle records. The digests split at eleven
+    // The twenty-four sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
-    // Q260's `sensors` and Q418's `ossl` and Q343's `hash` in the merges after,
-    // and the P4.19n `service` lane and Q353's `ossl-aes` bring the tree to
-    // twenty-three. The count is the directory's own and not a remembered one,
-    // and a floor only catches a lost digest when it equals the tree's count, so
-    // it rises from the twenty-one this test carried to the twenty-three the
-    // merged tree holds. A set is only ever added, so fewer means a digest went
-    // missing.
-    assert!(sets >= 23, "found {sets} recording sets");
+    // Q260's `sensors`, Q418's `ossl`, Q343's `hash` and Q270's `service` in
+    // the merges after, and Q353's `ossl-aes` and Q265's `variables` with this
+    // merge bring the tree to twenty-four. The count is the directory's own and
+    // not a remembered one, and a floor only catches a lost digest when it
+    // equals the tree's count, so it rises to the twenty-four the merged tree
+    // holds. A set is only ever added, so fewer means a digest went missing.
+    assert!(sets >= 24, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"

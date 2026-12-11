@@ -509,6 +509,55 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Records or checks the pinned C#'s active-membership answers for the three
+/// seed agents (Q745): the `GroupsService` answers each one Local and over the
+/// real `GETMEMBERSHIP` wire, with a recording handler capturing the request
+/// bytes, the reply bytes and the parsed answer. The store starts from the
+/// committed schema-only SQLite database, seeded on a scratch copy from
+/// `fixtures/group-memberships/seed.sql`. No live grid, no MySQL, no
+/// PostgreSQL. The Rust readers in `ferroan-region` compare against the
+/// recording instead of hand-written expectations.
+pub fn groups_membership(writing: bool) -> ExitCode {
+    let (dll, pin) = match build_plugin_oracle(&GROUPS_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let root = crate::repo_root();
+    let action = if writing { "generate" } else { "verify" };
+    let store = root.join(".scratch/groups-membership/os_groups_Store.db");
+    let source = root.join("fixtures/db/sqlite/os_groups_Store.db");
+    let seed = root.join("fixtures/group-memberships/seed.sql");
+    let fixture = root.join("fixtures/group-memberships/active-membership.json");
+    if let Some(parent) = store.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("groups: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = fs::copy(&source, &store) {
+        eprintln!(
+            "groups: could not copy {} to {}: {error}",
+            source.display(),
+            store.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let ado = format!("Data Source={};Version=3", store.display());
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .env("FERROAN_GROUPS_ADO", &ado)
+        .env("FERROAN_GROUPS_MEMBERSHIP_SEED", &seed)
+        .args(["membership", action, &pin])
+        .arg(&fixture)
+        .status();
+    if matches!(status, Ok(status) if status.success()) {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("groups: membership oracle failed: {status:?}");
+        ExitCode::FAILURE
+    }
+}
+
 /// Rust writes `os_groups_*` rows and the pinned PostgreSQL plugin reads
 /// them, then the reverse, over the eight tables of `os_groups_Store` v6 on
 /// PostgreSQL. The plugin migrates `os_groups_Store` on its first call, so an
