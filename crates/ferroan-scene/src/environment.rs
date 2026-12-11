@@ -825,6 +825,22 @@ mod tests {
             1.0,
             "the pin answers 1 for i4294967297 and so does this path"
         );
+
+        // The premise the notation half rests on, asserted directly rather than
+        // inferred from the answers above. `Llsd::Integer` is `i32`, so
+        // `osd_from_llsd` can only produce `Osd::Int`; widening it there would
+        // leave every `as_f32` answer in this test unchanged and still be wrong,
+        // because the fold would then carry a notation integer across as a
+        // `Llsd::Real`. A mutation run found exactly that: the widening passed
+        // all three assertions above. `Osd` derives neither `PartialEq` nor
+        // `Debug`, so the variant is matched rather than compared.
+        assert!(
+            matches!(
+                super::osd_from_llsd(&Llsd::Integer(i32::MAX)),
+                super::Osd::Int(number) if number == i32::MAX
+            ),
+            "an Llsd::Integer folds to Osd::Int of the same value, never to Osd::Long"
+        );
     }
 
     #[test]

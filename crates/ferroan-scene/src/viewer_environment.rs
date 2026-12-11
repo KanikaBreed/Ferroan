@@ -697,10 +697,20 @@ pub(crate) const NORMALISE_MIN_SQ: f32 = 1e-6;
 ///
 /// 1,048,576 is above every byte-capped input the cell can receive, so no
 /// archive the pin accepts is refused here either. The largest is
-/// `region.environment-bytes` at 16,777,215, and the smallest element a
-/// notation document can carry inside it is `'a':{'type':'x'}` at 18 bytes with
-/// its separator, which is 932,067 of them; a keyframe is `'a':{'key_keyframe':r0}`
-/// at 30, which is 559,240. The other caps are smaller: `oar.settings-bytes` is
+/// `region.environment-bytes` at 16,777,215. The smallest element a notation
+/// document can carry in the `frames` map is `'a':{'type':'x'}`, 16 bytes, and
+/// the map's own separator makes it 17, so at most 986,895 of them fit; the
+/// smallest element the pin stores is `'a':{'type':'sky'}` at 18 bytes, 19 with
+/// the separator, or 883,011. In a track list the smallest element the port
+/// counts is `{'key_keyframe':r0}`, 19 bytes, 20 with the array's separator, so
+/// at most 838,860 fit; the smallest the pin stores needs both keys
+/// (`{'key_keyframe':r0,'key_name':''}`) at 33 bytes, 34 with the separator, or
+/// 493,447. A list element carries no key, so the keyed form `'a':{...}` is not
+/// one and the pin refuses it for want of `key_name`. These are the figures the
+/// two `docs/LIMITS.md` rows state, and an earlier draft of this comment stated
+/// different ones: 18 bytes and 932,067 for the frame entry, and 30 bytes and
+/// 559,240 for a form that is not a track-list element at all. The other caps
+/// are smaller: `oar.settings-bytes` is
 /// 4 MiB, and `region.cap-body-bytes` is 8 MiB for the path a `Llsd` arrives on
 /// directly. `llsd.parsed-bytes` at 128 MiB is above this one, but no capped
 /// path feeds it a cell. What the bound does reach is a value with no byte count
@@ -1927,20 +1937,31 @@ mod tests {
             if *label == "the worst recorded cancellation row, 512 ulps" {
                 // The one row of the 9000 the measured formula does not
                 // reproduce, so the assertion cannot be the pin's bits and
-                // claiming otherwise would be false. What it can be is every
-                // component of the port's own answer, recorded beside the pin's
-                // and pinned here: a `slerp` that moved any one component away
-                // from either array fails, where the distance-only assertion
-                // this replaced passed on any implementation whose largest
-                // component gap stayed at 512. The two products are 0.135 whose
-                // difference is 3.5e-4, which is why one ulp of weight opens a
-                // gap this wide; closing it needs the harness that produced the
-                // 9000 pairs committed under `tools/`, which
-                // `docs/found/Q569b.md` names as the open item.
+                // claiming otherwise would be false.
+                //
+                // What stands here is a snapshot of a known gap and not a
+                // proof that the port matches the pin: `PORT` is the port's own
+                // output, recorded, so this fails on any `slerp` that moves one
+                // component — including one that moved closer to the pin — and
+                // closing the gap means editing `PORT`, the row's `want` and
+                // `PIN_ULPS` together. It is stronger than the assertion it
+                // replaced, which checked only that the largest component gap
+                // was 512 and so passed on any implementation keeping that one
+                // number while moving every other component, and weaker than
+                // the other eight rows, which compare the pin's bits.
+                //
+                // The two products are 0.135 whose difference is 3.5e-4, which
+                // is why one ulp of weight opens a gap this wide. Closing it
+                // needs the harness that produced the 9000 pairs committed
+                // under `tools/`, which `docs/found/Q569b.md` names as the open
+                // item.
                 const PORT: [u32; 4] = [0xbf21_7dac, 0x3f46_6dc5, 0x39b8_2400, 0x3d11_7fd0];
                 // The same four components against the pin's recorded answer,
-                // as ulp distances. Recomputed from `want` rather than typed,
-                // so the row cannot drift from its own operands.
+                // as ulp distances. These four are recorded constants and are
+                // not computed from anything: they sit beside `PORT` and the
+                // row's `want`, so editing either array without the other
+                // fails here, and the loop below derives each component's
+                // distance from `want` rather than from `PORT`.
                 const PIN_ULPS: [u64; 4] = [1, 0, 512, 4];
                 assert_eq!(got, PORT, "{label}: the port's recorded answer moved");
                 for (index, ((mine, theirs), ulps)) in
