@@ -78,6 +78,18 @@ pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
 pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
 pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
+pub const IAR_MEMBERS: &str = "iar.members";
+pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
+pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
+pub const IAR_LOAD_FOLDERS: &str = "iar.load-folders";
+pub const IAR_LOAD_ITEMS: &str = "iar.load-items";
+pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
+/// One `archive.xml` control file of an IAR load.
+pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
+/// One `inventory/` member of an IAR load.
+pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// The deferred-link buffer one IAR load retains.
+pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
