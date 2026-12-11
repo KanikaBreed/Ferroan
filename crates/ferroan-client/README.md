@@ -46,7 +46,7 @@ A 386 `AgentDataUpdateRequest` whose packet ids match the circuit — the templa
 
 ## Money
 
-`EconomyDataRequest` and `MoneyBalanceRequest` are posted to the frame. A `MoneyBalanceRequest` passes the circuit's id check first: the pin's packet sets `NeedValidateIDs`, so `LLUDPServer` drops one whose agent or session disagrees with the circuit's before the event fires, and the module's own mismatch alert is unreachable from the wire — the frame keeps the branch as the module's behaviour. The economy data, the balance reply and the alert leave on the task outbox through the viewer feed. The circuit test compares each against the datagram the [money oracle](../../tools/money-oracle/README.md) captured (`fixtures/money/`), byte for byte.
+`EconomyDataRequest`, `MoneyBalanceRequest` and `RequestPayPrice` are posted to the frame. A `MoneyBalanceRequest` passes the circuit's id check first: the pin's packet sets `NeedValidateIDs`, so `LLUDPServer` drops one whose agent or session disagrees with the circuit's before the event fires, and the module's own mismatch alert is unreachable from the wire — the frame keeps the branch as the module's behaviour. A `RequestPayPrice` (Q615) carries no agent ids and validates none, so the id check does not touch it; the circuit posts its `ObjectData.ObjectID` — the part's full uuid — and the frame answers with the root part's pay price. The economy data, the balance reply, the alert and the pay price reply leave on the task outbox through the viewer feed; the pay price reply is reliable and not zero-coded, as the pin's packet class defaults say. The circuit test compares each against the datagram the [money oracle](../../tools/money-oracle/README.md) captured (`fixtures/money/`), byte for byte.
 
 ## Inventory offers
 
