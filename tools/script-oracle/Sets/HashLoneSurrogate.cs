@@ -12,7 +12,7 @@
 // UTF-16 units, so (0, 0) answers the one char 0xD83D and (1, 1) the one char
 // 0xDE00), and every case runs that half through one of the family's entries.
 // The pin's bodies encode to UTF-8 before digesting (`Encoding.UTF8.GetBytes`
-// at 15924, 15933, 15938, 15955, 15988, 15997-16000, 12438), which leaves a
+// at 15927, 15934, 15940, 15946, 15993-15994, 12439, 21562), which leaves a
 // lone half as U+FFFD's three bytes EF BF BD; `llHash` walks the one char
 // unit (21408-21419); and the unsupported-algorithm shout carries the pin's
 // own encoding of the name (ShoutError 658-662 through CapUtf8Bytes

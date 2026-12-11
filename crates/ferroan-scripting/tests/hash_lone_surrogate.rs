@@ -10,8 +10,8 @@
 //! input is a lone unpaired UTF-16 half the pin's own `llGetSubString` slices
 //! out of the emoji literal (`LSLSystemAPI.cs` 15588-15601 over UTF-16 units),
 //! so the expected bytes are the pin's: its bodies UTF-8-encode the .NET
-//! string before digesting (15924, 15933, 15938, 15955, 15988, 15997-16000,
-//! 12438), which leaves a lone half as U+FFFD's `EF BF BD`; `llHash` walks the
+//! string before digesting (15927, 15934, 15940, 15946, 15993-15994, 12439,
+//! 21562), which leaves a lone half as U+FFFD's `EF BF BD`; `llHash` walks the
 //! one char unit (21408-21419); and the shout carries the pin's own encoding
 //! of the name (ShoutError 658-662 through CapUtf8Bytes 1573-1582). The two
 //! pair controls agree on both sides before and after the fix, which is what
