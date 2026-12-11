@@ -201,7 +201,11 @@ pub(crate) fn get_local_time() -> i32 {
     let now = Utc::now();
     // The pin casts the Unix seconds to int first and adds the offset as ints;
     // two's-complement wrapping in both orders lands on the same value, and
-    // `wrapping_add` says so instead of leaning on a release-mode wrap.
+    // `wrapping_add` says so instead of leaning on a release-mode wrap. The
+    // pin wraps too, not throws: C# checks overflow only under an explicit
+    // `checked`, and the pin compiles unchecked (no CheckForOverflowUnderflow
+    // in its build props or csproj, no `checked` block at LSLSystemAPI.cs
+    // 1949) — probed at the 2038 window, docs/found/Q567.md.
     let unix = now.timestamp() as i32;
     unix.wrapping_add(zone_offset_i32(now.naive_utc()))
 }
