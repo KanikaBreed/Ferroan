@@ -1148,12 +1148,18 @@ fn the_windowed_arrays_compare_exactly_where_the_two_orders_agree() {
     let name = text(case, "name");
     let steps = case["steps"].as_array().unwrap();
     let log = case["log"].as_array().unwrap();
-    assert_eq!(steps.len(), log.len(), "case {name}: the steps and the log disagree");
+    assert_eq!(
+        steps.len(),
+        log.len(),
+        "case {name}: the steps and the log disagree"
+    );
 
     // The premise: the pin's own list of those five keys is already ordinal, so
     // one order serves both sides and a window means the same keys to both.
     for (step, recorded) in steps.iter().zip(log) {
-        if text(step, "op") != "sub-list" || signed(step, "count") != 0 || signed(step, "start") != 0
+        if text(step, "op") != "sub-list"
+            || signed(step, "count") != 0
+            || signed(step, "start") != 0
         {
             continue;
         }
@@ -1171,7 +1177,10 @@ fn the_windowed_arrays_compare_exactly_where_the_two_orders_agree() {
             "case {name}: the pin's order of these keys is not ordinal, so a window \
              would not compare exactly"
         );
-        assert!(sorted.len() >= 5, "case {name}: the list is too short to window");
+        assert!(
+            sorted.len() >= 5,
+            "case {name}: the list is too short to window"
+        );
     }
 
     let mut store = LinksetStore::new();
@@ -1179,7 +1188,8 @@ fn the_windowed_arrays_compare_exactly_where_the_two_orders_agree() {
     for (step, recorded) in steps.iter().zip(log) {
         let replayed = replay(&mut store, step);
         assert_eq!(
-            replayed, *recorded,
+            replayed,
+            *recorded,
             "case {name}: step {} does not match the recording exactly",
             text(step, "op")
         );
@@ -1228,8 +1238,12 @@ fn a_negative_start_keeps_every_key_and_does_not_throw() {
             "sub_list({start}, 2)"
         );
         assert_eq!(
-            store.find_keys("eta", start, 0).expect("a negative start answers"),
-            store.find_keys("eta", 0, 0).expect("a negative start answers"),
+            store
+                .find_keys("eta", start, 0)
+                .expect("a negative start answers"),
+            store
+                .find_keys("eta", 0, 0)
+                .expect("a negative start answers"),
             "find_keys(\"eta\", {start}, 0)"
         );
     }
@@ -1302,15 +1316,24 @@ fn the_arrays_this_store_answers_are_in_its_own_key_order() {
         .collect();
     let mut pinned_keys = pinned.clone();
     pinned_keys.sort();
-    assert_eq!(pinned_keys, ordinal, "the two cases hold the same eight keys");
-    assert_ne!(pinned, ordinal, "the pin's order is this store's, so nothing diverges");
+    assert_eq!(
+        pinned_keys, ordinal,
+        "the two cases hold the same eight keys"
+    );
+    assert_ne!(
+        pinned, ordinal,
+        "the pin's order is this store's, so nothing diverges"
+    );
     assert_eq!(store.sub_list(0, 0), ordinal);
     assert_eq!(store.sub_list(0, -1), ordinal);
     assert_eq!(
         store.find_keys(".", 0, 0).expect("every key matches"),
         ordinal
     );
-    assert_eq!(store.find_keys("^a", 0, 0).expect("anchored"), ["a-b", "a_b"]);
+    assert_eq!(
+        store.find_keys("^a", 0, 0).expect("anchored"),
+        ["a-b", "a_b"]
+    );
     let deleted = store
         .multi_delete(".", "")
         .expect("an unprotected store deletes")
@@ -1339,9 +1362,17 @@ fn the_delete_answers_the_pins_three_codes_in_its_own_order() {
     let charged = store.bytes_used();
     // A blank key is refused before the store is looked at, and costs nothing.
     for key in ["", " ", "\t\n", " ", " 　"] {
-        assert_eq!(store.delete_key(key, ""), delete::NO_KEY, "delete of {key:?}");
+        assert_eq!(
+            store.delete_key(key, ""),
+            delete::NO_KEY,
+            "delete of {key:?}"
+        );
     }
-    assert_eq!(store.bytes_used(), charged, "a refused delete moved the account");
+    assert_eq!(
+        store.bytes_used(),
+        charged,
+        "a refused delete moved the account"
+    );
     assert_eq!(store.delete_key("epsilon", ""), delete::NO_KEY);
     // The password is tested after the lookup, so a wrong pass answers 1 and the
     // key stays.
@@ -1349,7 +1380,10 @@ fn the_delete_answers_the_pins_three_codes_in_its_own_order() {
     assert_eq!(store.delete_key("beta", "wrong"), delete::PROTECTED);
     assert_eq!(store.bytes_used(), charged);
     assert_eq!(store.get("beta"), Some(("2", "pw")));
-    assert_eq!(charged, 48, "alpha 6, beta 37 with the password floor, gamma 5");
+    assert_eq!(
+        charged, 48,
+        "alpha 6, beta 37 with the password floor, gamma 5"
+    );
     assert_eq!(store.delete_key("beta", "pw"), delete::REMOVED);
     // `beta` leaves the account whole: 4 bytes of key, 1 of value and the
     // 32-byte floor on its two-byte password.
@@ -1378,7 +1412,11 @@ fn a_clear_puts_the_account_back_to_a_whole_store() {
         let key = format!("k{index}");
         assert_eq!(
             store.add_or_update_key(&key, &"x".repeat(1_000), ""),
-            if index < 131 { code::OK } else { code::NO_MEMORY }
+            if index < 131 {
+                code::OK
+            } else {
+                code::NO_MEMORY
+            }
         );
     }
     assert!(store.over_limit());
@@ -1441,7 +1479,11 @@ fn a_multi_delete_counts_what_it_deleted_and_what_it_refused() {
         matches!(error, MatchError::Invalid { .. }),
         "{error:?} is not the pin's parse error"
     );
-    assert_eq!(full.keys().collect::<Vec<_>>(), ["key1"], "a throw deleted nothing");
+    assert_eq!(
+        full.keys().collect::<Vec<_>>(),
+        ["key1"],
+        "a throw deleted nothing"
+    );
     assert_eq!(full.bytes_used(), charged, "a throw moved the account");
 
     // An empty store answers before it builds a Regex at 280, so the same
@@ -1457,7 +1499,9 @@ fn a_multi_delete_counts_what_it_deleted_and_what_it_refused() {
 
     // A pattern that matches nothing deletes nothing and counts nothing.
     assert_eq!(
-        store.multi_delete("zz", "").expect("a pattern that matches nothing"),
+        store
+            .multi_delete("zz", "")
+            .expect("a pattern that matches nothing"),
         MultiDelete::default()
     );
 }
@@ -1480,7 +1524,10 @@ fn a_refused_pattern_throws_where_the_pin_builds_its_regex() {
         matches!(&error, MatchError::Invalid { message } if message == "Invalid pattern '(bad' at offset 4. Not enough )'s."),
         "{error:?}"
     );
-    assert_eq!(empty.count_matches("(bad").expect("254 answers before 257"), 0);
+    assert_eq!(
+        empty.count_matches("(bad").expect("254 answers before 257"),
+        0
+    );
     assert_eq!(
         empty
             .multi_delete("(bad", "")
@@ -1493,7 +1540,11 @@ fn a_refused_pattern_throws_where_the_pin_builds_its_regex() {
     assert!(store.find_keys("[", 0, 0).is_err());
     assert!(store.count_matches("[[").is_err());
     assert!(store.multi_delete("[[", "").is_err());
-    assert_eq!(store.keys().collect::<Vec<_>>().len(), 5, "a throw deleted nothing");
+    assert_eq!(
+        store.keys().collect::<Vec<_>>().len(),
+        5,
+        "a throw deleted nothing"
+    );
 }
 
 /// The bound section 5 item 15 adds: a pattern the pin matches unbounded stops

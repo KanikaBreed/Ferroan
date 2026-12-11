@@ -209,7 +209,15 @@ pub fn is_match_bounded(
         });
     }
     let mut clock = SharedDeadline::start(Some(bound.duration()), bound);
-    Ok(next_span(&prepared.parsed, &units, prepared.slots, start, start, &mut clock)?.is_some())
+    Ok(next_span(
+        &prepared.parsed,
+        &units,
+        prepared.slots,
+        start,
+        start,
+        &mut clock,
+    )?
+    .is_some())
 }
 
 /// A pattern [`prepare_match`] accepted: the parse tree and the slot count.

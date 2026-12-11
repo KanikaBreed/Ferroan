@@ -309,7 +309,7 @@ impl LinksetStore {
 
     /// `Clear` (42–50): every key goes, and the account is put back to a fresh
     /// store. The pin assigns `BytesUsed` and `BytesFree` here rather than
-    /// running [`LinksetStore::accounting_delta`], which is why a store that
+    /// running the accounting delta, which is why a store that
     /// carries `BytesUsed` past [`LINKSETDATA_MAX`] comes back to exactly the
     /// whole account: the recording's `clear-a-full-store` case fills a store to
     /// 131414 used with 0 free and clears it to 0 and 131072.
@@ -399,7 +399,11 @@ impl LinksetStore {
         }
         // The pin replaces a `count` below 1 with `all_keys.Count` at 210–211,
         // which is never below the match count, so every match is taken.
-        let take = if count < 1 { key_count(all.len()) } else { count };
+        let take = if count < 1 {
+            key_count(all.len())
+        } else {
+            count
+        };
         Ok(skip_take(matched.into_iter(), start, take))
     }
 
