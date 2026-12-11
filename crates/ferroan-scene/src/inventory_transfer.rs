@@ -475,8 +475,20 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
 /// `item.CreatorIdAsUuid` (`InventoryItemBase.cs` 95-104): `UUID.TryParse` of
 /// the creator id text, which leaves the zero uuid when the text does not
 /// parse. The inventory client keeps the same text the service stored.
+///
+/// `viewer_environment::parse_uuid` is that `TryParse`, and it is used rather
+/// than `Uuid::parse_str` because the two do not accept the same strings. The
+/// pinned `OpenMetaverse.Types` was probed over 22 candidate texts: it takes
+/// the hyphenated and the 32-digit form, in either case, with spaces trimmed
+/// from either end, and refuses braces, a `urn:uuid:` prefix, a tab, a
+/// 33- or 35-character run and a non-hex digit — `UUID.Zero` for each.
+/// `Uuid::parse_str` alone takes the braced and `urn:uuid:`-wrapped hyphenated
+/// form — the one place the two part, the compact forms being refused by both —
+/// and the creator id is text the service supplies (`crates/ferroan-region/src/inventory.rs`
+/// 423 reads the `CreatorId` field), so the difference is reachable and lands
+/// in the element's `CreatorID` field and in the CRC over it.
 fn creator_uuid(creator_id: &str) -> Uuid {
-    Uuid::parse_str(creator_id).unwrap_or_default()
+    crate::viewer_environment::parse_uuid(creator_id).unwrap_or_default()
 }
 
 /// `LLSDxmlEncode2.AddElem(string, UUID, osUTF8)`: a nil id writes an empty
@@ -1004,6 +1016,110 @@ mod tests {
         // 1372: the bit is named beside the literal, so a change to
         // `ITEM_FLAG_SLAM_PERM` fails here and not only in the element.
         assert_ne!(copy.flags & crate::take::ITEM_FLAG_SLAM_PERM, 0);
+    }
+
+    /// `creator_uuid` takes `UUID.TryParse`'s acceptance and nothing wider,
+    /// measured against the pinned `OpenMetaverse.Types` over 22 candidate
+    /// texts rather than read off the diff: the hyphenated and the 32-digit
+    /// form in either case, with spaces trimmed from either end, and braces, a
+    /// `urn:uuid:` prefix, a tab, a 33-character tail, a 35-character run and
+    /// a non-hex digit all `UUID.Zero`. The last three assertions are what make
+    /// the first block non-vacuous — `Uuid::parse_str` gives a real id for the
+    /// braced and `urn:uuid:`-wrapped hyphenated form and refuses the same two
+    /// wrapped in the compact form, so the expression this replaced fails here
+    /// on exactly those two and not on all four.
+    #[test]
+    fn creator_uuid_takes_try_parse_and_nothing_wider() {
+        let dashed = "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef";
+        let compact = "3c59f7fe9dc847f98aafa9dd1fbc3bef";
+        let expected = Uuid::parse_str(dashed).expect("the dashed form is a uuid");
+        for accepted in [
+            dashed.to_owned(),
+            compact.to_owned(),
+            dashed.to_uppercase(),
+            format!(" {dashed} "),
+            format!("  {dashed}"),
+            format!("{compact} "),
+            format!(" {compact}"),
+        ] {
+            assert_eq!(creator_uuid(&accepted), expected, "accepted: {accepted}");
+        }
+        for refused in [
+            format!("{{{dashed}}}"),
+            format!("urn:uuid:{dashed}"),
+            format!("{{{compact}}}"),
+            format!("urn:uuid:{compact}"),
+            format!("\t{dashed}"),
+            format!("{dashed}\t"),
+            format!("{compact}1"),
+            dashed[..35].to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(creator_uuid(&refused), Uuid::nil(), "refused: {refused}");
+        }
+        // The divergence, measured on both sides: `parse_str` takes the braced
+        // and `urn:uuid:`-wrapped **hyphenated** form, which is where the two
+        // implementations part. It refuses the same two wrapped in the compact
+        // form, as `ParseGroupCount`, so on those four the old expression and
+        // the pin meet and only the first two are a divergence.
+        assert_eq!(
+            Uuid::parse_str(&format!("{{{dashed}}}")).ok(),
+            Some(expected)
+        );
+        assert_eq!(
+            Uuid::parse_str(&format!("urn:uuid:{dashed}")).ok(),
+            Some(expected)
+        );
+        assert_eq!(Uuid::parse_str(&format!("{{{compact}}}")).ok(), None);
+        assert_eq!(Uuid::parse_str(&format!("urn:uuid:{compact}")).ok(), None);
+    }
+
+    /// The same acceptance seen end to end, through `bulk_update_element` and
+    /// not through the helper alone: a copy whose creator id text the pin
+    /// refuses writes `CreatorID` as the empty `<uuid />` and a CRC over the
+    /// zero creator, and the same copy with the hyphenated text writes the id
+    /// in full and a different CRC, the creator being one of the ids
+    /// `inventory_crc` folds into its sum.
+    #[test]
+    fn the_element_writes_the_creator_id_the_pin_would_parse() {
+        let dashed = "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef";
+        fn crc_field(element: &str) -> &str {
+            let head = "<key>CRC</key><binary>";
+            let start = element.find(head).expect("the element carries a CRC");
+            element[start + head.len()..]
+                .split('<')
+                .next()
+                .expect("the CRC has bytes")
+        }
+        let build = |creator_id: &str| {
+            let mut copy = copy_item(&source(), &input()).expect("a copyable item is given");
+            copy.creator_id = creator_id.to_owned();
+            (
+                bulk_update_element(Uuid::from_u128(7), Uuid::from_u128(8), &copy),
+                copy,
+            )
+        };
+        let (refused, refused_copy) = build(&format!("{{{dashed}}}"));
+        assert!(
+            refused.contains("<key>CreatorID</key><uuid />"),
+            "a braced creator id is UUID.Zero to the pin, and the element says so: {refused}"
+        );
+        let (taken, taken_copy) = build(dashed);
+        assert!(
+            taken.contains(&format!("<key>CreatorID</key><uuid>{dashed}</uuid>")),
+            "the hyphenated form is written in full: {taken}"
+        );
+        assert_eq!(
+            refused_copy.id, taken_copy.id,
+            "only the creator id text differs"
+        );
+        assert_eq!(refused_copy.asset_id, taken_copy.asset_id);
+        assert_ne!(refused_copy.creator_id, taken_copy.creator_id);
+        assert_ne!(
+            crc_field(&refused),
+            crc_field(&taken),
+            "the CRC folds the creator id, so the two elements differ"
+        );
     }
 }
 /// The replay of `fixtures/give/cases.json`, written by `tools/give-oracle`
