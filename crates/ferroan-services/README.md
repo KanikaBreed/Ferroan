@@ -30,7 +30,7 @@ XML bytes are `ServerUtils.SerializeResult`: UTF-8 BOM, LF, two-space indentatio
 
 ### Services
 
-The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
+The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, the grid service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
 
 Asset, account, authentication and grid user each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL, and `POST /griduser` serves it.
 
@@ -38,7 +38,7 @@ A people-search query is one split pass and one UTF-16 count per word: linear in
 
 A deterministic bounded fuzz (`tests/grid_estates_fuzz.rs`, Q578) drives the regions Null provider, the estate and Experience connectors over Robust and the two form constructors over seeded and edge-case inputs: every store and router operation runs under a wall-clock bound, and every answer is checked against the published `regions.fields`, `regions.row-bytes`, `regions.results`, `estate.list-rows`, `estate.text-bytes` and `http.query-bytes` figures. The pin's Experience store is MySQL only, so the fuzz's pool refuses every store call and `experience.list-rows` stays with the gated MySQL replay. It found no panic, hang or growth past a bound ([found record](../../docs/found/Q578.md)).
 
-Grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
+The grid name lookups, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration and id lookups, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -98,6 +98,39 @@ reserved keys from the caller's field map. Five bounds report through
 `regions.row-bytes`, the last of the four on a row read back as well as on one
 stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
 [Pin10 recording](../../fixtures/grid/null.json)
+
+### Grid service
+
+The grid service serves `POST /grid` over the regions store above:
+registration, deregistration and the three id lookups. `register` and
+`deregister` answer the indented `Result` document through `Util.DocToBytes`,
+and the `get_*` methods answer the compact `BuildXmlResponse` document, all
+200 `application/xml`. The dictionary constructor keeps the pin's failure
+shapes: the `sizeY` else-branch that forces `RegionSizeX` to 256 and stores
+`RegionSizeY` zero (TB303), the `serverPort` null reference in
+`ToKeyValuePairs`, and the conversion refusals that answer `Error
+communicating with grid service`. The `uuid` and `owner_uuid` keys read through
+the OpenMetaverse `UUID(string)` constructor, which builds the body and reads
+nothing past it, where `UUID.TryParse` — the rule the two texture keys use, and
+the one the scope and region-id parsers in the handler use — refuses a tab, a
+NUL or a word after the body; a tailed id therefore registers and stores the
+body alone. The registration refusals keep the pin's
+order and words: the zero UUID, the Y bound, the overlap box, the reservation
+and authentication rules, and the duplicate name. A `X-SecondLife-Shard`
+header is an empty 403 unless `AllowllHTTPRequestIn` is true, as
+`ServiceAuth.Create` makes it everywhere. A body over the cap is 413 and
+reports `http.query-bytes`. The opener wires the Null and MySQL
+providers only: the crate's PostgreSQL regions store is not wired into
+the grid opener, so a `[GridService]` or `[DatabaseService]` naming it
+refuses the start, where the pin's `GridServiceBase` loads any
+`IRegionData` plugin and serves it. An `AuthType` other than `None` or
+`TrustedGridAuthentication` refuses the open, read over `[Network]` then
+this section with the latter overwriting as the pin's
+`Util.GetConfigVarFromSections` does; an empty value does not refuse, because
+the pin's `ServiceAuth.cs` 51-63 switch has no default arm and installs no
+authenticator for `""` as it does for `None`, while an empty boolean value
+does refuse, the pin's `GetBoolean` throwing on it. The name lookups, the region lists, the flags, the
+extra features and the console commands are later parts of P1.6.
 
 ### Authorization and authentication
 

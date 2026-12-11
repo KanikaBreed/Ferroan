@@ -1,0 +1,199 @@
+.scratch/fuzz-accepted.log	37	seed read of 34000 entries took 256.665298ms
+.scratch/fuzz-accepted2.log	20	seed read of 34000 entries took 297.595562ms
+.scratch/fuzz-after.log	20	seed read of 34000 entries took 282.164647ms
+.scratch/fuzz-fix12.log	27	seed read of 34000 entries took 264.623101ms
+.scratch/fuzz-fix12b.log	26	seed read of 34000 entries took 211.063683ms
+.scratch/fuzz-fix13.log	26	seed read of 34000 entries took 267.716551ms
+.scratch/fuzz-fix14.log	20	seed read of 34000 entries took 284.628125ms
+.scratch/fuzz-fix56.log	43	seed read of 34000 entries took 280.295751ms
+.scratch/fuzz-fix56b.log	20	seed read of 34000 entries took 227.84053ms
+.scratch/fuzz-htmlfix.log	37	seed read of 34000 entries took 230.643602ms
+.scratch/fuzz-htmlfix2.log	20	seed read of 34000 entries took 210.635919ms
+.scratch/k32-debug.log	20	the child_seeds read of 34000 entries took 60.546196ms, the fastest of 3, an eighth of them 1.833265ms
+.scratch/k32-debug.log	21	the agent_position_seeds read of 34000 entries took 59.519183ms, the fastest of 3, an eighth of them 1.822835ms
+.scratch/k32-final-debug.log	20	the child_seeds read of 34000 entries took 58.345591ms, the fastest of 3, and 1062 of them 1.807321ms
+.scratch/k32-final-debug.log	21	the agent_position_seeds read of 34000 entries took 59.275722ms, the fastest of 3, and 1062 of them 1.847428ms
+.scratch/k32-final-walks.log	13	  | the child_seeds read of 34000 entries took 57.793698ms, the fastest of 3, and 1062 of them 1.749632ms
+.scratch/k32-final-walks.log	14	  | the agent_position_seeds read of 34000 entries took 1.793191141s, the fastest of 3, and 1062 of them 2.81439ms
+.scratch/k32-final-walks.log	5	  | the child_seeds read of 34000 entries took 1.783008554s, the fastest of 3, and 1062 of them 2.527453ms
+.scratch/k32-overflow.log	240	the child_seeds read of 34000 entries took 5.244493ms, the fastest of 3, and 1062 of them 158.892µs
+.scratch/k32-overflow.log	241	the agent_position_seeds read of 34000 entries took 5.540607ms, the fastest of 3, and 1062 of them 175.063µs
+.scratch/k32-release.log	241	the child_seeds read of 34000 entries took 5.275407ms, the fastest of 3, an eighth of them 160.806µs
+.scratch/k32-release.log	242	the agent_position_seeds read of 34000 entries took 5.335461ms, the fastest of 3, an eighth of them 166.487µs
+.scratch/k32-relwalks.log	13	  | the child_seeds read of 34000 entries took 7.028743ms, the fastest of 3, and 1062 of them 188.94µs
+.scratch/k32-relwalks.log	14	  | the agent_position_seeds read of 34000 entries took 371.889207ms, the fastest of 3, and 1062 of them 467.24µs
+.scratch/k32-relwalks.log	5	  | the child_seeds read of 34000 entries took 275.380725ms, the fastest of 3, and 1062 of them 292.016µs
+.scratch/k32-walks.log	12	  | the child_seeds read of 34000 entries took 62.400832ms, the fastest of 3, an eighth of them 1.868332ms
+.scratch/k32-walks.log	13	  | the agent_position_seeds read of 34000 entries took 1.756273853s, the fastest of 3, an eighth of them 2.832495ms
+.scratch/k32-walks.log	5	  | the child_seeds read of 34000 entries took 1.783372902s, the fastest of 3, an eighth of them 2.579042ms
+.scratch/k32-walks.log	6	  | the agent_position_seeds read of 34000 entries took 59.531741ms, the fastest of 3, an eighth of them 1.803118ms
+.scratch/leg-fuzz.log	19	seed read of 34000 entries took 209.986197ms
+.scratch/leg-fuzz2.log	18	seed read of 34000 entries took 209.925271ms
+.scratch/leg-fuzz_rel.log	20	seed read of 34000 entries took 40.79284ms
+.scratch/leg-overflow_seed.log	241	the child_seeds read of 34000 entries took 8.737404ms, the fastest of 3, an eighth of them 650.66µs
+.scratch/leg-overflow_seed.log	242	the agent_position_seeds read of 34000 entries took 9.824976ms, the fastest of 3, an eighth of them 898.492µs
+.scratch/leg-release_seed.log	239	the child_seeds read of 34000 entries took 8.791166ms, the fastest of 3, an eighth of them 633.197µs
+.scratch/leg-release_seed.log	240	the agent_position_seeds read of 34000 entries took 7.978958ms, the fastest of 3, an eighth of them 937.076µs
+.scratch/leg-seed_dbg.log	6	the seed read of 34000 entries took 58.14289ms, the fastest of 3, an eighth of them 7.101507ms
+.scratch/leg-seed_ovf.log	19	the child_seeds read of 34000 entries took 8.380229ms, the fastest of 3, an eighth of them 639.736µs
+.scratch/leg-seed_ovf.log	20	the agent_position_seeds read of 34000 entries took 8.077638ms, the fastest of 3, an eighth of them 911.627µs
+.scratch/leg-seed_rel.log	20	the child_seeds read of 34000 entries took 8.907653ms, the fastest of 3, an eighth of them 638.916µs
+.scratch/leg-seed_rel.log	21	the agent_position_seeds read of 34000 entries took 8.251124ms, the fastest of 3, an eighth of them 822.588µs
+.scratch/leg-seedtime.log	18	the child_seeds read of 34000 entries took 59.569102ms, the fastest of 3, an eighth of them 7.311678ms
+.scratch/leg-seedtime.log	19	the agent_position_seeds read of 34000 entries took 61.06172ms, the fastest of 3, an eighth of them 7.507653ms
+.scratch/libpar1.log	323	the seed read of 34000 entries took 98.748251ms
+.scratch/libpar2.log	325	the seed read of 34000 entries took 67.711776ms
+.scratch/libpar3.log	322	the seed read of 34000 entries took 64.0178ms
+.scratch/mut-a.log	6	the seed read of 34000 entries took 2.296103071s, an eighth of them 30.297624ms
+.scratch/mut-a2.log	6	the seed read of 34000 entries took 1.834517387s, the fastest of 3, an eighth of them 33.271913ms
+.scratch/mut-a3-driver.log	24	6:the child_seeds read of 34000 entries took 1.83171909s, the fastest of 3, an eighth of them 30.207051ms
+.scratch/mut-a3-final.log	6	the child_seeds read of 34000 entries took 1.83171909s, the fastest of 3, an eighth of them 30.207051ms
+.scratch/mut-final-driver.log	10	  | the agent_position_seeds read of 34000 entries took 2.030781067s, the fastest of 3, an eighth of them 31.199137ms
+.scratch/mut-final-driver.log	26	  | seed read of 34000 entries took 207.258464ms
+.scratch/mut-final-driver.log	9	  | the child_seeds read of 34000 entries took 58.568397ms, the fastest of 3, an eighth of them 7.08271ms
+.scratch/mut-final/mut-A3-5d1c06af4aedab15b1c60298b349fea9c39eb853.log	19	the child_seeds read of 34000 entries took 2.417279669s, the fastest of 3, and 1062 of them 2.611032ms
+.scratch/mut-final/mut-A3-at409ea100e8.log	7	the child_seeds read of 34000 entries took 1.767628366s, the fastest of 3, an eighth of them 30.06541ms
+.scratch/mut-final/mut-A3-final.log	6	the child_seeds read of 34000 entries took 1.783008554s, the fastest of 3, and 1062 of them 2.527453ms
+.scratch/mut-final/mut-A3rel.log	6	the child_seeds read of 34000 entries took 275.380725ms, the fastest of 3, and 1062 of them 292.016µs
+.scratch/mut-final/mut-H-5d1c06af4aedab15b1c60298b349fea9c39eb853.log	6	the child_seeds read of 34000 entries took 60.646303ms, the fastest of 3, and 1062 of them 1.910676ms
+.scratch/mut-final/mut-H-5d1c06af4aedab15b1c60298b349fea9c39eb853.log	7	the agent_position_seeds read of 34000 entries took 2.445554481s, the fastest of 3, and 1062 of them 2.970338ms
+.scratch/mut-final/mut-H-at409ea100e8.log	6	the child_seeds read of 34000 entries took 56.142508ms, the fastest of 3, an eighth of them 6.954346ms
+.scratch/mut-final/mut-H-at409ea100e8.log	7	the agent_position_seeds read of 34000 entries took 1.969716854s, the fastest of 3, an eighth of them 30.949686ms
+.scratch/mut-final/mut-H-final.log	6	the child_seeds read of 34000 entries took 57.793698ms, the fastest of 3, and 1062 of them 1.749632ms
+.scratch/mut-final/mut-H-final.log	7	the agent_position_seeds read of 34000 entries took 1.793191141s, the fastest of 3, and 1062 of them 2.81439ms
+.scratch/mut-final/mut-H.log	6	the child_seeds read of 34000 entries took 58.568397ms, the fastest of 3, an eighth of them 7.08271ms
+.scratch/mut-final/mut-H.log	7	the agent_position_seeds read of 34000 entries took 2.030781067s, the fastest of 3, an eighth of them 31.199137ms
+.scratch/mut-final/mut-Hrel.log	6	the child_seeds read of 34000 entries took 7.028743ms, the fastest of 3, and 1062 of them 188.94µs
+.scratch/mut-final/mut-Hrel.log	7	the agent_position_seeds read of 34000 entries took 371.889207ms, the fastest of 3, and 1062 of them 467.24µs
+.scratch/mut-final/mut-I-at409ea100e8.log	24	seed read of 34000 entries took 204.634079ms
+.scratch/mut-final/mut-I-final.log	6	seed read of 34000 entries took 204.393028ms
+.scratch/mut-final/mut-I.log	6	seed read of 34000 entries took 207.258464ms
+.scratch/mut-final4.log	13	  | the child_seeds read of 34000 entries took 58.408209ms, the fastest of 3, an eighth of them 7.210166ms
+.scratch/mut-final4.log	14	  | the agent_position_seeds read of 34000 entries took 1.818466636s, the fastest of 3, an eighth of them 31.087349ms
+.scratch/mut-final4.log	5	  | the child_seeds read of 34000 entries took 2.55537823s, the fastest of 3, an eighth of them 29.930363ms
+.scratch/mut-seedwalk-driver.log	13	  | the child_seeds read of 34000 entries took 56.142508ms, the fastest of 3, an eighth of them 6.954346ms
+.scratch/mut-seedwalk-driver.log	14	  | the agent_position_seeds read of 34000 entries took 1.969716854s, the fastest of 3, an eighth of them 30.949686ms
+.scratch/mut-seedwalk-driver.log	5	  | the child_seeds read of 34000 entries took 1.767628366s, the fastest of 3, an eighth of them 30.06541ms
+.scratch/mut-seedwalk3.log	14	  | the child_seeds read of 34000 entries took 60.646303ms, the fastest of 3, and 1062 of them 1.910676ms
+.scratch/mut-seedwalk3.log	15	  | the agent_position_seeds read of 34000 entries took 2.445554481s, the fastest of 3, and 1062 of them 2.970338ms
+.scratch/mut-seedwalk3.log	6	  | the child_seeds read of 34000 entries took 2.417279669s, the fastest of 3, and 1062 of them 2.611032ms
+.scratch/pf-fuzz.log	19	seed read of 34000 entries took 212.194666ms
+.scratch/pf-mimefix.log	20	seed read of 34000 entries took 215.0516ms
+.scratch/pf-ovfseed.log	241	the child_seeds read of 34000 entries took 5.385835ms, the fastest of 3, and 1062 of them 154.344µs
+.scratch/pf-ovfseed.log	242	the agent_position_seeds read of 34000 entries took 8.992409ms, the fastest of 3, and 1062 of them 182.097µs
+.scratch/pf-relseed.log	240	the child_seeds read of 34000 entries took 5.172778ms, the fastest of 3, and 1062 of them 154.504µs
+.scratch/pf-relseed.log	241	the agent_position_seeds read of 34000 entries took 5.418787ms, the fastest of 3, and 1062 of them 168.571µs
+.scratch/pf-seedtime.log	19	the child_seeds read of 34000 entries took 60.22726ms, the fastest of 3, and 1062 of them 1.790222ms
+.scratch/pf-seedtime.log	20	the agent_position_seeds read of 34000 entries took 57.407847ms, the fastest of 3, and 1062 of them 1.730758ms
+.scratch/r7/baseline-load65.log	22	the child_seeds read of 34000 entries took 58.946387ms, the fastest of 3, and 1062 of them 1.833848ms
+.scratch/r7/baseline-load65.log	23	the agent_position_seeds read of 34000 entries took 59.18379ms, the fastest of 3, and 1062 of them 1.854948ms
+.scratch/r7/c11-counters.log	7	test the_create_body_at_the_post_ceiling_is_answered ... seed read of 34000 entries took 329.215842ms
+.scratch/r7/c11-seed-debug.log	5	the child_seeds read of 34000 entries took 60.628787ms, the fastest of 3, and 1062 of them 1.945393ms
+.scratch/r7/c11-seed-debug.log	6	the agent_position_seeds read of 34000 entries took 59.291619ms, the fastest of 3, and 1062 of them 1.839972ms
+.scratch/r7/c11-seed-ovf.log	5	the child_seeds read of 34000 entries took 5.356569ms, the fastest of 3, and 1062 of them 171.315µs
+.scratch/r7/c11-seed-ovf.log	6	the agent_position_seeds read of 34000 entries took 5.739876ms, the fastest of 3, and 1062 of them 184.06µs
+.scratch/r7/c11-seed-release.log	5	the child_seeds read of 34000 entries took 9.79794ms, the fastest of 3, and 1062 of them 181.785µs
+.scratch/r7/c11-seed-release.log	6	the agent_position_seeds read of 34000 entries took 9.330062ms, the fastest of 3, and 1062 of them 259.042µs
+.scratch/r7/c12-counters.log	6	test the_create_body_at_the_post_ceiling_is_answered ... seed read of 34000 entries took 210.665238ms
+.scratch/r7/c12-seed-debug.log	5	the child_seeds read of 34000 entries took 64.362646ms, the fastest of 3, and 1062 of them 1.92708ms
+.scratch/r7/c12-seed-debug.log	6	the agent_position_seeds read of 34000 entries took 62.775384ms, the fastest of 3, and 1062 of them 1.891632ms
+.scratch/r7/c12-seed-ovf.log	5	the child_seeds read of 34000 entries took 9.828244ms, the fastest of 3, and 1062 of them 190.573µs
+.scratch/r7/c12-seed-ovf.log	6	the agent_position_seeds read of 34000 entries took 5.234317ms, the fastest of 3, and 1062 of them 168.551µs
+.scratch/r7/c12-seed-release.log	5	the child_seeds read of 34000 entries took 10.536012ms, the fastest of 3, and 1062 of them 175.544µs
+.scratch/r7/c12-seed-release.log	6	the agent_position_seeds read of 34000 entries took 5.619019ms, the fastest of 3, and 1062 of them 174.472µs
+.scratch/r7/c3-seed-debug.log	5	the child_seeds read of 34000 entries took 61.106272ms, the fastest of 3, and 1062 of them 1.965959ms
+.scratch/r7/c3-seed-debug.log	6	the agent_position_seeds read of 34000 entries took 59.858568ms, the fastest of 3, and 1062 of them 1.838296ms
+.scratch/r7/c3-seed-overflow.log	5	the child_seeds read of 34000 entries took 48.132494ms, the fastest of 3, and 1062 of them 1.457302ms
+.scratch/r7/c3-seed-overflow.log	6	the agent_position_seeds read of 34000 entries took 74.455044ms, the fastest of 3, and 1062 of them 2.262213ms
+.scratch/r7/c3-seed-release.log	5	the child_seeds read of 34000 entries took 5.787528ms, the fastest of 3, and 1062 of them 173.891µs
+.scratch/r7/c3-seed-release.log	6	the agent_position_seeds read of 34000 entries took 6.145039ms, the fastest of 3, and 1062 of them 171.116µs
+.scratch/r7/c5-seed-debug.log	5	the child_seeds read of 34000 entries took 71.15642ms, the fastest of 3, and 1062 of them 1.925678ms
+.scratch/r7/c5-seed-debug.log	6	the agent_position_seeds read of 34000 entries took 61.270229ms, the fastest of 3, and 1062 of them 1.863139ms
+.scratch/r7/c5-seed-overflow.log	5	the child_seeds read of 34000 entries took 47.709559ms, the fastest of 3, and 1062 of them 1.484588ms
+.scratch/r7/c5-seed-overflow.log	6	the agent_position_seeds read of 34000 entries took 48.84984ms, the fastest of 3, and 1062 of them 1.487864ms
+.scratch/r7/c5-seed-release.log	5	the child_seeds read of 34000 entries took 6.647402ms, the fastest of 3, and 1062 of them 196.895µs
+.scratch/r7/c5-seed-release.log	6	the agent_position_seeds read of 34000 entries took 7.82247ms, the fastest of 3, and 1062 of them 241.851µs
+.scratch/r7/c6-ovf-seed.log	5	the child_seeds read of 34000 entries took 9.602811ms, the fastest of 3, and 1062 of them 196.194µs
+.scratch/r7/c6-ovf-seed.log	6	the agent_position_seeds read of 34000 entries took 8.753442ms, the fastest of 3, and 1062 of them 265.756µs
+.scratch/r7/f-mut-bypass.log	33	thread 'simulation::tests::the_seed_duplicate_test_runs_once_per_entrythe child_seeds read of 34000 entries took 57.207042ms, the fastest of 3, and 1062 of them 1.748269ms
+.scratch/r7/f-mut-bypass.log	40	the agent_position_seeds read of 34000 entries took 56.041118ms, the fastest of 3, and 1062 of them 1.715407ms
+.scratch/r7/f-mut-scan.log	409	the child_seeds read of 34000 entries took 1.769483254s, the fastest of 3, and 1062 of them 2.602377ms
+.scratch/r7/mut-apsonly.log	18	the child_seeds read of 34000 entries took 62.077041ms, the fastest of 3, and 1062 of them 1.916345ms
+.scratch/r7/mut-apsonly.log	26	the agent_position_seeds read of 34000 entries took 1.850419725s, the fastest of 3, and 1062 of them 2.882137ms
+.scratch/r7/mut-bypass2.log	36	the child_seeds read of 34000 entries took 59.370461ms, the fastest of 3, and 1062 of them 1.831143ms
+.scratch/r7/mut-bypass2.log	37	the agent_position_seeds read of 34000 entries took 58.304619ms, the fastest of 3, and 1062 of them 1.811495ms
+.scratch/r7/mut-childonly.log	24	the child_seeds read of 34000 entries took 2.299021279s, the fastest of 3, and 1062 of them 2.745567ms
+.scratch/r7/mut-scan-lib.log	387	the child_seeds read of 34000 entries took 2.012110769s, the fastest of 3, and 1062 of them 2.535005ms
+.scratch/r7/mut-walk-lib.log	366	the child_seeds read of 34000 entries took 1.83369651s, the fastest of 3, and 1062 of them 2.596793ms
+.scratch/r7/seam-2.log	10	the agent_position_seeds read of 34000 entries took 73.583302ms, the fastest of 3, and 1062 of them 2.700291ms
+.scratch/r7/seam-2.log	9	the child_seeds read of 34000 entries took 97.339014ms, the fastest of 3, and 1062 of them 2.958193ms
+.scratch/r7/uuid-fix-counters.log	6	test the_create_body_at_the_post_ceiling_is_answered ... seed read of 34000 entries took 210.555852ms
+.scratch/run3.log	27	seed read of 34000 entries took 2.444267605s
+.scratch/run5-fuzz.log	19	seed read of 34000 entries took 224.016483ms
+.scratch/run5.log	19	seed read of 34000 entries took 257.435557ms
+.scratch/seed-after.log	23	the seed read of 34000 entries took 63.975536ms, the fastest of 3, an eighth of them 7.512071ms
+.scratch/seed-final.log	20	the child_seeds read of 34000 entries took 56.613494ms, the fastest of 3, an eighth of them 7.039614ms
+.scratch/seed-final.log	21	the agent_position_seeds read of 34000 entries took 56.182284ms, the fastest of 3, an eighth of them 6.897874ms
+.scratch/seed-fix11.log	43	the child_seeds read of 34000 entries took 58.496816ms, the fastest of 3, an eighth of them 7.230203ms
+.scratch/seed-fix11.log	44	the agent_position_seeds read of 34000 entries took 58.84441ms, the fastest of 3, an eighth of them 7.266482ms
+.scratch/seed-fix11b.log	20	the child_seeds read of 34000 entries took 85.62001ms, the fastest of 3, an eighth of them 10.330287ms
+.scratch/seed-fix11b.log	21	the agent_position_seeds read of 34000 entries took 59.906475ms, the fastest of 3, an eighth of them 7.31217ms
+.scratch/seed-round6fix.log	20	the child_seeds read of 34000 entries took 58.760541ms, the fastest of 3, an eighth of them 7.057119ms
+.scratch/seed-round6fix.log	21	the agent_position_seeds read of 34000 entries took 56.424248ms, the fastest of 3, an eighth of them 6.923023ms
+.scratch/seed-run4-debug.log	19	the child_seeds read of 34000 entries took 61.749533ms, the fastest of 3, and 1062 of them 1.86382ms
+.scratch/seed-run4-debug.log	20	the agent_position_seeds read of 34000 entries took 60.852995ms, the fastest of 3, and 1062 of them 1.845716ms
+.scratch/seed-run4-overflow.log	19	the child_seeds read of 34000 entries took 5.361219ms, the fastest of 3, and 1062 of them 161.559µs
+.scratch/seed-run4-overflow.log	20	the agent_position_seeds read of 34000 entries took 5.52376ms, the fastest of 3, and 1062 of them 179.063µs
+.scratch/seed-run4-release.log	19	the child_seeds read of 34000 entries took 9.597466ms, the fastest of 3, and 1062 of them 161.058µs
+.scratch/seed-run4-release.log	20	the agent_position_seeds read of 34000 entries took 10.012952ms, the fastest of 3, and 1062 of them 185.195µs
+.scratch/seed-run5-debug.log	19	the child_seeds read of 34000 entries took 61.621561ms, the fastest of 3, and 1062 of them 1.859331ms
+.scratch/seed-run5-debug.log	20	the agent_position_seeds read of 34000 entries took 60.358438ms, the fastest of 3, and 1062 of them 1.851306ms
+.scratch/seed-run5-overflow.log	239	the child_seeds read of 34000 entries took 9.729515ms, the fastest of 3, and 1062 of them 172.529µs
+.scratch/seed-run5-overflow.log	240	the agent_position_seeds read of 34000 entries took 9.437518ms, the fastest of 3, and 1062 of them 262.14µs
+.scratch/seed-run5-release.log	28	the child_seeds read of 34000 entries took 8.6566ms, the fastest of 3, and 1062 of them 163.833µs
+.scratch/seed-run5-release.log	29	the agent_position_seeds read of 34000 entries took 8.677701ms, the fastest of 3, and 1062 of them 231.512µs
+.scratch/seedtime.log	19	the seed read of 34000 entries took 63.028011ms
+.scratch/tip-166f717443/fuzz-fix56b.log	20	seed read of 34000 entries took 227.84053ms
+.scratch/tip-31dc251c7a/leg-fuzz.log	17	seed read of 34000 entries took 224.764094ms
+.scratch/tip-31dc251c7a/leg-seed_dbg.log	24	the seed read of 34000 entries took 63.236417ms, an eighth of them 7.533022ms
+.scratch/tip-31dc251c7a/leg-seed_ovf.log	9	the seed read of 34000 entries took 5.562953ms, an eighth of them 649.77µs
+.scratch/tip-31dc251c7a/leg-seed_rel.log	9	the seed read of 34000 entries took 5.249716ms, an eighth of them 636.634µs
+.scratch/tip-31dc251c7a/mut-a.log	6	the seed read of 34000 entries took 2.296103071s, an eighth of them 30.297624ms
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-run5-fuzz.log	19	seed read of 34000 entries took 224.016483ms
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-debug.log	19	the child_seeds read of 34000 entries took 61.621561ms, the fastest of 3, and 1062 of them 1.859331ms
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-debug.log	20	the agent_position_seeds read of 34000 entries took 60.358438ms, the fastest of 3, and 1062 of them 1.851306ms
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-overflow.log	239	the child_seeds read of 34000 entries took 9.729515ms, the fastest of 3, and 1062 of them 172.529µs
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-overflow.log	240	the agent_position_seeds read of 34000 entries took 9.437518ms, the fastest of 3, and 1062 of them 262.14µs
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-release.log	28	the child_seeds read of 34000 entries took 8.6566ms, the fastest of 3, and 1062 of them 163.833µs
+.scratch/tip-44771d99dfa64a667e456b0e2c9e6b4427e79bdc/leg-seed-run5-release.log	29	the agent_position_seeds read of 34000 entries took 8.677701ms, the fastest of 3, and 1062 of them 231.512µs
+.scratch/tip-9e4a1ee69a/fuzz-fix56b.log	20	seed read of 34000 entries took 227.84053ms
+.scratch/tip-b487816b5d/fuzz-after.log	20	seed read of 34000 entries took 282.164647ms
+.scratch/tip-b487816b5d/mut-a2.log	6	the seed read of 34000 entries took 1.834517387s, the fastest of 3, an eighth of them 33.271913ms
+.scratch/tip-b487816b5d/seed-after.log	23	the seed read of 34000 entries took 63.975536ms, the fastest of 3, an eighth of them 7.512071ms
+.scratch/tip-d9d6da2c48/fuzz-after.log	20	seed read of 34000 entries took 282.164647ms
+.scratch/tip-d9d6da2c48/leg-fuzz.log	17	seed read of 34000 entries took 236.081672ms
+.scratch/tip-d9d6da2c48/leg-overflow_seed.log	22	the seed read of 34000 entries took 8.980642ms, an eighth of them 936.537µs
+.scratch/tip-d9d6da2c48/leg-release_seed.log	23	the seed read of 34000 entries took 5.349875ms, an eighth of them 616.255µs
+.scratch/tip-d9d6da2c48/leg-seed_dbg.log	24	the seed read of 34000 entries took 63.236417ms, an eighth of them 7.533022ms
+.scratch/tip-d9d6da2c48/leg-seed_ovf.log	9	the seed read of 34000 entries took 5.562953ms, an eighth of them 649.77µs
+.scratch/tip-d9d6da2c48/leg-seed_rel.log	9	the seed read of 34000 entries took 5.249716ms, an eighth of them 636.634µs
+.scratch/tip-d9d6da2c48/seed-after.log	23	the seed read of 34000 entries took 63.975536ms, the fastest of 3, an eighth of them 7.512071ms
+.scratch/tip-runA/leg-fuzz.log	19	seed read of 34000 entries took 259.217465ms
+.scratch/tip-runA/leg-overflow_seed.log	19	the child_seeds read of 34000 entries took 5.17842ms, the fastest of 3, an eighth of them 637.834µs
+.scratch/tip-runA/leg-overflow_seed.log	20	the agent_position_seeds read of 34000 entries took 5.487719ms, the fastest of 3, an eighth of them 649.868µs
+.scratch/tip-runA/leg-release_seed.log	20	the child_seeds read of 34000 entries took 5.219798ms, the fastest of 3, an eighth of them 606.775µs
+.scratch/tip-runA/leg-release_seed.log	21	the agent_position_seeds read of 34000 entries took 5.218074ms, the fastest of 3, an eighth of them 632.905µs
+.scratch/tip-runA/leg-seedtime.log	19	the child_seeds read of 34000 entries took 58.649311ms, the fastest of 3, an eighth of them 7.32519ms
+.scratch/tip-runA/leg-seedtime.log	20	the agent_position_seeds read of 34000 entries took 59.293948ms, the fastest of 3, an eighth of them 7.265025ms
+.scratch/tip-runC/leg-overflow_seed.log	241	the child_seeds read of 34000 entries took 8.737404ms, the fastest of 3, an eighth of them 650.66µs
+.scratch/tip-runC/leg-overflow_seed.log	242	the agent_position_seeds read of 34000 entries took 9.824976ms, the fastest of 3, an eighth of them 898.492µs
+.scratch/tip-runC/leg-release_seed.log	239	the child_seeds read of 34000 entries took 8.791166ms, the fastest of 3, an eighth of them 633.197µs
+.scratch/tip-runC/leg-release_seed.log	240	the agent_position_seeds read of 34000 entries took 7.978958ms, the fastest of 3, an eighth of them 937.076µs
+.scratch/tip-runE/leg-fuzz.log	19	seed read of 34000 entries took 209.986197ms
+.scratch/tip-runE/leg-fuzz_rel.log	20	seed read of 34000 entries took 40.79284ms
+.scratch/tip-runE/leg-seed_ovf.log	19	the child_seeds read of 34000 entries took 8.380229ms, the fastest of 3, an eighth of them 639.736µs
+.scratch/tip-runE/leg-seed_ovf.log	20	the agent_position_seeds read of 34000 entries took 8.077638ms, the fastest of 3, an eighth of them 911.627µs
+.scratch/tip-runE/leg-seed_rel.log	20	the child_seeds read of 34000 entries took 8.907653ms, the fastest of 3, an eighth of them 638.916µs
+.scratch/tip-runE/leg-seed_rel.log	21	the agent_position_seeds read of 34000 entries took 8.251124ms, the fastest of 3, an eighth of them 822.588µs
+.scratch/tip-runE/leg-seedtime.log	18	the child_seeds read of 34000 entries took 59.569102ms, the fastest of 3, an eighth of them 7.311678ms
+.scratch/tip-runE/leg-seedtime.log	19	the agent_position_seeds read of 34000 entries took 61.06172ms, the fastest of 3, an eighth of them 7.507653ms

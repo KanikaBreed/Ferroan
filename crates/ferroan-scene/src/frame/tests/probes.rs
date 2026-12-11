@@ -58,6 +58,7 @@ fn offered(group: ObjectGroup, flags: u32, cache: bool) -> (TerrainFrame, Uuid, 
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             cache_off(),
         )
         .unwrap()
