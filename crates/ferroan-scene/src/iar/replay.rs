@@ -6,20 +6,23 @@
 //!
 //! Each case carries two parts. Part A runs the whole `load iar` command
 //! through `load_iar_command` and compares the log lines, the option
-//! exception, the loaded event, and the tree the command left behind. Part B
-//! runs the request alone through `load_iar` against the recording stub and
-//! compares the service calls, the notices, and the loaded nodes; the pin
-//! recorded no asset stores, which is Q682's boundary.
+//! exception, the loaded event, and the tree the command left behind; unrecorded
+//! pre-runs listed by the case run first, and only the tree they leave behind
+//! carries into the recorded run. Part B runs the request alone through
+//! `load_iar` against the recording stub and compares the service calls, the
+//! notices, and the loaded nodes; the pin recorded no asset stores, which is
+//! Q682's boundary.
 //!
 //! The fixture rows already carry the oracle's tokens: a seeded id stays
 //! literal and a minted id reads `<uuid:N>` in first-appearance order, so the
-//! run folds its own ids the same way and compares. A `"<now>"` creation date
-//! compares against the test's clock, since the pin recorded its own. A case
-//! marked `prefix` compares with the Rust notices as a prefix of the pin's:
-//! the pull parser's position-dependent tail (a truncated or malformed
-//! document's line and column) is not reproducible from the tree parse, and
-//! the event's exception message follows it; the tree and the succeeded flag
-//! still compare exactly.
+//! run folds its own ids the same way and compares. A link item's asset id is
+//! the remapped target id the load minted, so it folds too. A `"<now>"`
+//! creation date compares against the test's clock, since the pin recorded
+//! its own. A case marked `prefix` compares with the Rust notices as a prefix
+//! of the pin's, both sides minus the failed-summary line: a pull-parser
+//! position (a truncated or malformed document's line and column) is not
+//! reproducible from the tree parse, and the event's exception message follows
+//! it; the tree and the succeeded flag still compare exactly.
 
 use std::collections::HashSet;
 
@@ -156,6 +159,22 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         inventory.seed_folder(folder.clone());
     }
     let mut accounts = TestAccounts::new(seed.users.clone(), seed.passwords.clone());
+    // The unrecorded runs the case lists, in order: the merge-after case
+    // loads plainly first so the recorded merge resolves names against the
+    // folders that run left. Their logs and events drop with the run; only
+    // the tree they leave behind carries into the recorded one.
+    let pre_runs = case["pre_runs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{context}: pre_runs is missing"));
+    for pre in pre_runs {
+        let pre_argv: Vec<&str> = pre
+            .as_array()
+            .unwrap_or_else(|| panic!("{context}: a pre-run is not an argv array"))
+            .iter()
+            .map(|argument| text_field(argument, &context))
+            .collect();
+        load_iar_command(&pre_argv, archive, &mut inventory, &mut accounts);
+    }
     let report = load_iar_command(&argv, archive, &mut inventory, &mut accounts);
     compare_logs(&part_a["logs"], &report.notices, compare, &context);
     let option_exception = part_a
@@ -271,14 +290,29 @@ fn compare_mode(case: &Value, name: &str) -> &'static str {
     }
 }
 
+/// The failed-summary line's fixed prefix. A `prefix` case drops it from both
+/// sides: the line carries the caught exception's message, and a pull-parser
+/// position (a malformed or truncated document's line and column) is not
+/// reproducible from the tree parse. The event compare still pins the
+/// succeeded flag and the exception's presence.
+const FAILED_PREFIX: &str = "[INVENTORY ARCHIVER]: Archive load for";
+
 fn compare_logs(expected: &Value, got: &[Notice], compare: &str, context: &str) {
-    let expected_rows = expected
+    let expected_rows: Vec<Value> = expected
         .as_array()
-        .unwrap_or_else(|| panic!("{context}: logs must be an array"));
+        .unwrap_or_else(|| panic!("{context}: logs must be an array"))
+        .iter()
+        .cloned()
+        .collect();
     let got_rows: Vec<Value> = got
         .iter()
         .map(|notice| json!({"level": notice.level.as_str(), "message": notice.message}))
         .collect();
+    let (expected_rows, got_rows) = if compare == "prefix" {
+        (without_failed(expected_rows), without_failed(got_rows))
+    } else {
+        (expected_rows, got_rows)
+    };
     if compare == "prefix" {
         assert!(
             got_rows.len() <= expected_rows.len(),
@@ -296,6 +330,17 @@ fn compare_logs(expected: &Value, got: &[Notice], compare: &str, context: &str) 
     for (index, (expected_row, got_row)) in expected_rows.iter().zip(&got_rows).enumerate() {
         assert_row_eq(expected_row, got_row, &format!("{context}: log {index}"));
     }
+}
+
+fn without_failed(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .filter(|row| {
+            !row["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(FAILED_PREFIX)
+        })
+        .collect()
 }
 
 fn compare_event(expected: &Value, got: &Option<IarOutcome>, compare: &str, context: &str) {
@@ -430,7 +475,9 @@ fn dump_row_json(row: &DumpRow, tokenizer: &mut Tokenizer) -> Value {
             "name": name,
             "description": description,
             "inv_type": inv_type,
-            "asset_id": asset_id.to_string(),
+            // A link item's asset id is the remapped target id, which the
+            // load minted: it folds like the other mintable fields.
+            "asset_id": tokenizer.fold(*asset_id),
             "asset_type": asset_type,
             "sale_type": sale_type,
             "sale_price": sale_price,
@@ -469,7 +516,9 @@ fn item_json(item: &IarItem, tokenizer: &mut Tokenizer) -> Value {
         "name": item.name,
         "description": item.description,
         "inv_type": item.inv_type,
-        "asset_id": item.asset_id.to_string(),
+        // A link item's asset id is the remapped target id, which the load
+        // minted: it folds like the other mintable fields.
+        "asset_id": tokenizer.fold(item.asset_id),
         "asset_type": item.asset_type,
         "sale_type": item.sale_type,
         "sale_price": item.sale_price,

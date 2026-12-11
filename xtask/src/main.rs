@@ -123,6 +123,12 @@
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
 //!
+//! `iar generate` and `verify` rebuild the IAR load oracle and diff
+//! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
+//! synthetic archives, with the console command and the read request each
+//! observed. The scene is in-process; the command does not start the live
+//! harness.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -326,6 +332,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
+       cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -461,6 +468,8 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
+        ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),

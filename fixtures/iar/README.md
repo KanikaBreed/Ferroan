@@ -1,0 +1,9 @@
+# IAR load fixture
+
+`load.json` is what the pinned `InventoryArchiverModule` wrote, one case per object: the seed (accounts with their raw passwords, folders), the full `load iar` command line, the archive's bytes as base64, the merge flag, the inventory path, the case user's names, any unrecorded `pre_runs` that execute before the recorded command, and the two recorded parts. `digest.txt` is the SHA-256 of the JSON text. `cargo xtask iar verify` rebuilds the oracle and requires the same bytes.
+
+`part_a` is the console command's run against the in-process scene: `logs` (level and message, in order), `option_exception` (null unless the line did not parse), `event` (null unless the load fired one; the succeeded flag, the load count and the exception message) and `tree` (the canonical dump from the case user's root: a folder row, its items in storage order, then each child folder's dump). `part_b` is `InventoryArchiveReadRequest` alone over the same bytes: `calls` (every `AddFolder`/`AddItem` argument in order), `logs`, `loaded` (the returned nodes dictionary) and `stores` — empty in every case, which is Q682's boundary; the replay asserts it.
+
+The ids the load mints are random, so a seeded id stays literal and a minted id reads `<uuid:N>` in first-appearance order on both sides; a link item's asset id is the remapped target id, so it folds too. An item whose creation date came from the clock records `"<now>"`. A case marked `"compare": "prefix"` compares its logs with the failed-summary line dropped from both sides: the pull parser's position-dependent text (a truncated or malformed document's line and column) is not reproducible from a tree parse, and the event still pins the succeeded flag and the exception's presence.
+
+Regenerate with `cargo xtask iar generate`. The scene is in-process and the commands do not start a region.

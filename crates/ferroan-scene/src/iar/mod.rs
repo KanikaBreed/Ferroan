@@ -433,10 +433,10 @@ pub fn load_iar_command(
         command.load_path, command.inv_path, command.first, command.last
     )));
     let Some(user) = get_user_info(&command, accounts, &mut notices) else {
-        notices.push(Notice::error(format!(
-            "[INVENTORY ARCHIVER]: User {0} {1} not found",
-            command.first, command.last
-        )));
+        // The console command calls the path overload of `DearchiveInventory`
+        // (341–388), which has no else branch: a failed `GetUserInfo` leaves no
+        // line of its own. The "User … not found" line belongs to the Stream
+        // overload (293–340) the console never calls.
         return IarReport {
             notices,
             outcome: None,
