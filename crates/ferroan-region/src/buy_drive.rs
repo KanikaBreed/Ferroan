@@ -220,9 +220,11 @@ async fn copy_job(
         creator_id: creator,
         creator_data,
         owner: job.buyer,
+        // The fresh `InventoryItemBase` (200–227 name no group field) leaves
+        // the group pair at nil and false and the sale fields at zero, as the
+        // recording's service rows carry.
         group_id: Uuid::nil(),
         group_owned: false,
-        // The fresh `InventoryItemBase` leaves the sale fields at zero (200).
         sale_price: 0,
         sale_type: 0,
         creation_date: wall_clock(),
@@ -376,9 +378,10 @@ async fn contents_job(
 }
 
 /// `CreateAgentInventoryItemFromTask`'s built item (1970–1983) as the service
-/// row: the new folder, the buyer, the fresh `InventoryItemBase`'s zero sale
-/// fields and the wall-clock creation date the initializer stamps (the C#
-/// item leaves `CreationDate` to its initializer).
+/// row: the new folder, the buyer, the fresh `InventoryItemBase`'s nil group
+/// pair and zero sale fields — the C# initializer names neither — and the
+/// wall-clock creation date the initializer stamps (the C# item leaves
+/// `CreationDate` to its initializer).
 fn moved_item(built: &ferroan_scene::AgentTaskItem, folder: Uuid, owner: Uuid) -> InvItem {
     InvItem {
         id: Uuid::new_v4(),
@@ -547,6 +550,7 @@ mod tests {
     // is the wire the worker itself writes.
 
     use super::*;
+    use ferroan_scene::{inventory_crc_real, null_folder_block, null_item_block};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -613,6 +617,89 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// The wire bytes of a recorded text field: `Util.StringToBytes256`'s
+    /// shape — the text's bytes, one NUL terminator, and nothing at all for
+    /// the empty field.
+    fn wire_text(text: &str) -> Vec<u8> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+
+    /// The form text of a recorded `GroupOwned`: the service's spelling.
+    fn group_owned_text(recorded: &serde_json::Value) -> &'static str {
+        if recorded["group_owned"].as_bool().expect("group owned") {
+            "True"
+        } else {
+            "False"
+        }
+    }
+
+    /// The dedupe's seed: a folder holding one link item and one normal item
+    /// in that stored order, over the mock's `GetItem` refusal. Returns the
+    /// link item's id, the normal item's id and the link's asset id.
+    async fn seed_dedupe_folder(
+        inventory: &InventoryClient,
+        folder_id: Uuid,
+        owner: Uuid,
+    ) -> (Uuid, Uuid, Uuid) {
+        let link_item_id = Uuid::from_u128(0x2001);
+        let normal_item_id = Uuid::from_u128(0x2002);
+        let link_asset = Uuid::from_u128(0xA55);
+        let mut link_item = InvItem {
+            id: link_item_id,
+            asset_id: link_asset,
+            folder: folder_id,
+            name: "link-item".to_owned(),
+            description: String::new(),
+            asset_type: ASSET_TYPE_LINK,
+            inv_type: 6,
+            current_permissions: 0,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            base_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            creator_id: "71110000-0000-4000-8000-0000000000c1".to_owned(),
+            creator_data: String::new(),
+            owner,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_001,
+        };
+        add_inventory_item(inventory, &mut link_item).await;
+        let mut normal_item = InvItem {
+            id: normal_item_id,
+            asset_id: Uuid::from_u128(0xA56),
+            folder: folder_id,
+            name: "normal-item".to_owned(),
+            asset_type: ASSET_TYPE_OBJECT,
+            creation_date: 1_700_000_002,
+            ..link_item
+        };
+        add_inventory_item(inventory, &mut normal_item).await;
+        (link_item_id, normal_item_id, link_asset)
+    }
+
+    /// The `GetItem` answer's row cells: the linked item the mock serves for
+    /// the seed folder's link asset, of the given type.
+    fn linked_cells(
+        linked_item_id: Uuid,
+        link_asset: Uuid,
+        folder_id: Uuid,
+        owner: Uuid,
+        asset_type: i32,
+    ) -> String {
+        format!(
+            "<ID>{linked_item_id}</ID><AssetID>{link_asset}</AssetID><AssetType>{asset_type}</AssetType><Owner>{owner}</Owner><Name>linked-target</Name><Description></Description><CreatorId>71110000-0000-4000-8000-0000000000c1</CreatorId><CreatorData></CreatorData><InvType>6</InvType><Folder>{folder_id}</Folder><BasePermissions>0</BasePermissions><CurrentPermissions>0</CurrentPermissions><NextPermissions>0</NextPermissions><EveryOnePermissions>0</EveryOnePermissions><GroupPermissions>0</GroupPermissions><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><SalePrice>0</SalePrice><SaleType>0</SaleType><Flags>0</Flags><CreationDate>1700000003</CreationDate>"
+        )
+    }
+
     /// A recorded body's fields as a map.
     fn fields_of(body: &str) -> HashMap<String, String> {
         ferroan_http::parse_query_string(body)
@@ -638,6 +725,10 @@ mod tests {
         assets: Mutex<Vec<Vec<u8>>>,
         items: Mutex<Vec<HashMap<String, String>>>,
         folders: Mutex<Vec<HashMap<String, String>>>,
+        /// The dedupe's `GetItem` answers (2382): the row cells an asset id
+        /// maps to, served when the method's `ID` parameter carries that id
+        /// and a refusal for every other.
+        linked: Mutex<HashMap<String, String>>,
     }
 
     impl MockServices {
@@ -748,6 +839,7 @@ mod tests {
             assets: Mutex::new(Vec::new()),
             items: Mutex::new(Vec::new()),
             folders: Mutex::new(Vec::new()),
+            linked: Mutex::new(HashMap::new()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -847,6 +939,29 @@ mod tests {
                                 .unwrap_or_else(|poison| poison.into_inner())
                                 .clone();
                             content_reply(requested, &folders, &items)
+                        }
+                        "GETITEM" => {
+                            // The dedupe's quirk (2382): the caller carries
+                            // the link item's asset id in this method's `ID`
+                            // parameter. Only the seeded row answers it.
+                            let id = fields.get("ID").map(String::as_str).unwrap_or_default();
+                            let linked = services
+                                .linked
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .get(id)
+                                .cloned();
+                            match linked {
+                                // The nested map rides the `type="List"`
+                                // attribute the parser reads (ServerUtils'
+                                // BuildXmlResponse writes it for every nested
+                                // map); without it the document fails and the
+                                // answer reads as a refusal.
+                                Some(cells) => format!(
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT><item type=\"List\">{cells}</item></ServerResponse>"
+                                ),
+                                None => result_reply(false),
+                            }
                         }
                         _ => result_reply(false),
                     };
@@ -1037,6 +1152,19 @@ mod tests {
                     "{name}: the {field}"
                 );
             }
+            // The pin's `new()` initializer (1970–1983) names no group field:
+            // the fresh `InventoryItemBase`'s nil and false, which the
+            // recording's service rows carry.
+            assert_eq!(
+                fields.get("GroupID").map(String::as_str),
+                Some(recorded["group_id"].as_str().expect("a group id")),
+                "{name}: the group id"
+            );
+            assert_eq!(
+                fields.get("GroupOwned").map(String::as_str),
+                Some(group_owned_text(recorded)),
+                "{name}: the group owned"
+            );
             assert_eq!(
                 fields.get("Flags").map(String::as_str),
                 Some(
@@ -1112,6 +1240,432 @@ mod tests {
         let frame = test_frame();
         contents_job(&job, &inventory, &frame, true, false).await;
         assert_eq!(services.methods(), vec!["GETROOTFOLDER"]);
+    }
+
+    /// The worker's read-back half against the recording:
+    /// `SendInventoryUpdate` (Scene.Inventory.cs 2335–2402) fetched over
+    /// HTTP and built by the worker itself — the folder content, the folder's
+    /// version, the descendant count and the row-to-block conversion — with
+    /// the packets it returns compared against the pin's recorded ones. The
+    /// scene's plan test feeds `descendents_packets` the recorded version and
+    /// count as inputs; here the worker computes them from the mock's
+    /// answers, so neither can ride a value the worker did not fetch. The
+    /// stored folder row carries version 5 the packet must not use: the pin
+    /// reads the packet's version from `GetFolder` (2361–2363), never from
+    /// the content row.
+    #[tokio::test]
+    async fn the_read_back_builds_the_recorded_descendents_packets() {
+        let case = case_named("contents-buy-stranger-moves");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let recorded_folder = &case["scene"]["services"]["folders"][0];
+        let moved = case["scene"]["services"]["items"]
+            .as_array()
+            .cloned()
+            .expect("the moved items");
+        let packets = case["wire"]["clients"]
+            .as_array()
+            .expect("the clients")
+            .iter()
+            .find(|client| client["who"].as_str() == Some("stranger"))
+            .expect("the stranger's client")["packets"]
+            .as_array()
+            .cloned()
+            .expect("the packets");
+        assert_eq!(packets.len(), 2);
+
+        // The stand-ins for the move's random ids, the plan test's: the new
+        // folder and one per moved item. The seeded creation dates stand in
+        // for the recording's wall-clock marker, one per item so a reorder
+        // cannot hide behind an equal date.
+        let new_folder_id = Uuid::from_u128(0xF00D);
+        let item_ids: Vec<Uuid> = (0..moved.len())
+            .map(|index| Uuid::from_u128(0x1000 + index as u128))
+            .collect();
+        let dates: Vec<i32> = (0..moved.len())
+            .map(|index| 1_700_000_000 + index as i32)
+            .collect();
+
+        let (base, services) = mock_services(root_folder_id, 1, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        // The move's own writes, as the read-back finds them: the new folder
+        // under the root with a version the packet must not ride, and the
+        // three items in it in the recording's order.
+        let new_folder = InvFolder {
+            id: new_folder_id,
+            parent_id: root_folder_id,
+            name: recorded_folder["name"].as_str().expect("a name").to_owned(),
+            type_code: -1,
+            version: 5,
+            owner: buyer,
+        };
+        inventory
+            .add_folder(&new_folder)
+            .await
+            .expect("the folder add");
+        for (index, recorded) in moved.iter().enumerate() {
+            let mut item = InvItem {
+                id: item_ids[index],
+                asset_id: fx_uuid(&recorded["asset_id"]),
+                folder: new_folder_id,
+                name: recorded["name"].as_str().expect("a name").to_owned(),
+                description: recorded["description"]
+                    .as_str()
+                    .expect("a description")
+                    .to_owned(),
+                asset_type: recorded["asset_type"].as_i64().expect("an asset type") as i32,
+                inv_type: recorded["inv_type"].as_i64().expect("an inv type") as i32,
+                current_permissions: recorded["current"].as_u64().expect("current") as u32,
+                next_permissions: recorded["next"].as_u64().expect("next") as u32,
+                everyone_permissions: recorded["everyone"].as_u64().expect("everyone") as u32,
+                base_permissions: recorded["base"].as_u64().expect("base") as u32,
+                group_permissions: recorded["group"].as_u64().expect("group") as u32,
+                flags: recorded["flags"].as_u64().expect("flags") as u32,
+                creator_id: recorded["creator_id"]
+                    .as_str()
+                    .expect("a creator")
+                    .to_owned(),
+                creator_data: recorded["creator_data"]
+                    .as_str()
+                    .expect("creator data")
+                    .to_owned(),
+                owner: fx_uuid(&recorded["owner"]),
+                group_id: fx_uuid(&recorded["group_id"]),
+                group_owned: recorded["group_owned"].as_bool().expect("group owned"),
+                sale_price: recorded["sale_price"].as_i64().expect("a price") as i32,
+                sale_type: recorded["sale_type"].as_i64().expect("a type") as i32,
+                creation_date: dates[index],
+            };
+            add_inventory_item(&inventory, &mut item).await;
+        }
+        let root_folder = InvFolder {
+            id: root_folder_id,
+            parent_id: Uuid::nil(),
+            name: String::new(),
+            type_code: 0,
+            version: 0,
+            owner: buyer,
+        };
+
+        // The two read-backs the move makes (2279–2283): the root folder with
+        // its folders and without its items, then the new folder with its
+        // items and without its folders.
+        let root = send_inventory_update(&inventory, buyer, &root_folder, true, false).await;
+        let folder = send_inventory_update(&inventory, buyer, &new_folder, false, true).await;
+
+        // The seeds, then each read-back's content fetch and folder fetch in
+        // that order (2359–2363).
+        assert_eq!(
+            services.methods(),
+            vec![
+                "ADDFOLDER",
+                "ADDITEM",
+                "ADDITEM",
+                "ADDITEM",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+                "GETFOLDERCONTENT",
+                "GETFOLDER",
+            ]
+        );
+
+        // The root folder's update: the one child folder and no items, the
+        // count over both (2370), the version the folder read answered — the
+        // recorded packet's own, never the stored row's 5 — and the null item
+        // block the unfetched side carries.
+        assert_eq!(root.len(), 1);
+        let first = &root[0];
+        let recorded_root = &packets[0];
+        assert_eq!(first.agent_data.agent_id, buyer);
+        assert_eq!(first.agent_data.owner_id, buyer);
+        assert_eq!(first.agent_data.folder_id, root_folder_id);
+        assert_eq!(
+            first.agent_data.version,
+            recorded_root["version"].as_i64().expect("a version") as i32
+        );
+        assert_eq!(
+            first.agent_data.descendents,
+            recorded_root["descendents"].as_i64().expect("a count") as i32
+        );
+        assert_eq!(
+            first.folder_data,
+            vec![FolderData {
+                folder_id: new_folder_id,
+                parent_id: root_folder_id,
+                type_: -1,
+                name: wire_text(recorded_folder["name"].as_str().expect("a name")),
+            }]
+        );
+        assert_eq!(first.item_data, vec![null_item_block()]);
+
+        // The new folder's update: the three items in the stored order, the
+        // count over them, and every recorded field the block carries.
+        assert_eq!(folder.len(), 1);
+        let second = &folder[0];
+        let recorded_second = &packets[1];
+        assert_eq!(second.agent_data.agent_id, buyer);
+        assert_eq!(second.agent_data.owner_id, buyer);
+        assert_eq!(second.agent_data.folder_id, new_folder_id);
+        assert_eq!(
+            second.agent_data.version,
+            recorded_second["version"].as_i64().expect("a version") as i32
+        );
+        assert_eq!(
+            second.agent_data.descendents,
+            recorded_second["descendents"].as_i64().expect("a count") as i32
+        );
+        assert_eq!(second.folder_data, vec![null_folder_block()]);
+        let recorded_blocks = recorded_second["item_data"]
+            .as_array()
+            .cloned()
+            .expect("the item blocks");
+        assert_eq!(second.item_data.len(), recorded_blocks.len());
+        for (index, (block, recorded)) in second.item_data.iter().zip(&recorded_blocks).enumerate()
+        {
+            let name = recorded["name"].as_str().expect("a name");
+            assert_eq!(block.item_id, item_ids[index], "{name}: the item id");
+            assert_eq!(block.folder_id, new_folder_id, "{name}: the folder");
+            assert_eq!(
+                block.creator_id,
+                fx_uuid(&recorded["creator"]),
+                "{name}: the creator"
+            );
+            assert_eq!(
+                block.owner_id,
+                fx_uuid(&recorded["owner"]),
+                "{name}: the owner"
+            );
+            assert_eq!(
+                block.group_id,
+                fx_uuid(&recorded["group_id"]),
+                "{name}: the group id"
+            );
+            assert_eq!(
+                block.group_owned,
+                recorded["group_owned"].as_bool().expect("group owned"),
+                "{name}: the group owned"
+            );
+            assert_eq!(
+                block.base_mask,
+                recorded["base_mask"].as_u64().expect("a base mask") as u32,
+                "{name}: the base mask"
+            );
+            assert_eq!(
+                block.owner_mask,
+                recorded["owner_mask"].as_u64().expect("an owner mask") as u32,
+                "{name}: the owner mask"
+            );
+            assert_eq!(
+                block.group_mask,
+                recorded["group_mask"].as_u64().expect("a group mask") as u32,
+                "{name}: the group mask"
+            );
+            assert_eq!(
+                block.everyone_mask,
+                recorded["everyone_mask"]
+                    .as_u64()
+                    .expect("an everyone mask") as u32,
+                "{name}: the everyone mask"
+            );
+            assert_eq!(
+                block.next_owner_mask,
+                recorded["next_owner_mask"].as_u64().expect("a next mask") as u32,
+                "{name}: the next mask"
+            );
+            assert_eq!(
+                block.asset_id,
+                fx_uuid(&recorded["asset_id"]),
+                "{name}: the asset"
+            );
+            assert_eq!(
+                block.type_,
+                recorded["type"].as_i64().expect("a type") as i8,
+                "{name}: the type"
+            );
+            assert_eq!(
+                block.inv_type,
+                recorded["inv_type"].as_i64().expect("an inv type") as i8,
+                "{name}: the inv type"
+            );
+            assert_eq!(
+                block.flags,
+                recorded["flags"].as_u64().expect("flags") as u32,
+                "{name}: the wire flags"
+            );
+            assert_eq!(
+                block.sale_type,
+                recorded["sale_type"].as_u64().expect("a sale type") as u8,
+                "{name}: the sale type"
+            );
+            assert_eq!(
+                block.sale_price,
+                recorded["sale_price"].as_i64().expect("a sale price") as i32,
+                "{name}: the sale price"
+            );
+            assert_eq!(block.name, wire_text(name), "{name}: the name");
+            assert_eq!(
+                block.description,
+                wire_text(recorded["description"].as_str().expect("a description")),
+                "{name}: the description"
+            );
+            // The block carries the row's stored date, and the CRC over the
+            // block's own fields: the pin's formula (the fixture's probes pin
+            // it), the wire-masked flags (2536) and the stand-in ids — every
+            // argument read from the recording and the seeds, not from the
+            // worker's output.
+            assert_eq!(block.creation_date, dates[index], "{name}: the date");
+            assert_eq!(
+                block.crc,
+                inventory_crc_real(
+                    dates[index],
+                    recorded["sale_type"].as_u64().expect("a sale type") as u8,
+                    recorded["inv_type"].as_i64().expect("an inv type") as i8,
+                    recorded["type"].as_i64().expect("a type") as i8,
+                    fx_uuid(&recorded["asset_id"]),
+                    fx_uuid(&recorded["group_id"]),
+                    recorded["sale_price"].as_i64().expect("a sale price") as i32,
+                    fx_uuid(&recorded["owner"]),
+                    fx_uuid(&recorded["creator"]),
+                    item_ids[index],
+                    new_folder_id,
+                    recorded["everyone_mask"]
+                        .as_u64()
+                        .expect("an everyone mask") as u32,
+                    recorded["flags"].as_u64().expect("flags") as u32 & 0x0020_00ff,
+                    recorded["next_owner_mask"].as_u64().expect("a next mask") as u32,
+                    recorded["group_mask"].as_u64().expect("a group mask") as u32,
+                    recorded["owner_mask"].as_u64().expect("an owner mask") as u32,
+                ),
+                "{name}: the crc"
+            );
+        }
+    }
+
+    /// The link dedupe (2372–2392) over a folder whose items hold a link: the
+    /// call carries the link item's asset id — the pin's
+    /// `GetItem(item.Owner, item.AssetID)` quirk (2382), which the mock
+    /// answers only for that id — the linked item leads and every stored item
+    /// follows in its place (2388–2389), and the descendant count still reads
+    /// the content before the dedupe reordered it (2370): two here, three
+    /// blocks there.
+    #[tokio::test]
+    async fn the_dedupe_leads_with_the_linked_item() {
+        let buyer = Uuid::from_u128(0xB1);
+        let folder_id = Uuid::from_u128(0xF00D);
+        let linked_item_id = Uuid::from_u128(0x3001);
+
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let (link_item_id, normal_item_id, link_asset) =
+            seed_dedupe_folder(&inventory, folder_id, buyer).await;
+        services
+            .linked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(
+                link_asset.to_string(),
+                linked_cells(
+                    linked_item_id,
+                    link_asset,
+                    folder_id,
+                    buyer,
+                    ASSET_TYPE_OBJECT,
+                ),
+            );
+        let folder = InvFolder {
+            id: folder_id,
+            parent_id: Uuid::nil(),
+            name: "folder".to_owned(),
+            type_code: -1,
+            version: 1,
+            owner: buyer,
+        };
+
+        let packets = send_inventory_update(&inventory, buyer, &folder, false, true).await;
+        assert_eq!(packets.len(), 1);
+        let packet = &packets[0];
+        assert_eq!(packet.agent_data.agent_id, buyer);
+        assert_eq!(packet.agent_data.owner_id, buyer);
+        assert_eq!(packet.agent_data.folder_id, folder_id);
+        assert_eq!(packet.agent_data.version, 1);
+        // The count over the content before the dedupe (2370): two.
+        assert_eq!(packet.agent_data.descendents, 2);
+        assert_eq!(packet.folder_data, vec![null_folder_block()]);
+        // The linked item leads, then the stored items in their places.
+        assert_eq!(
+            packet
+                .item_data
+                .iter()
+                .map(|block| block.item_id)
+                .collect::<Vec<_>>(),
+            vec![linked_item_id, link_item_id, normal_item_id]
+        );
+        assert_eq!(packet.item_data[0].name, wire_text("linked-target"));
+        // The link keeps its own type in the list.
+        assert_eq!(packet.item_data[1].type_, ASSET_TYPE_LINK as i8);
+        // The quirk (2382): the asset id rides the `ID` parameter and the
+        // link item's owner the `PRINCIPAL` — the mock answered only that id,
+        // so a call carrying the link item's own id would have been refused
+        // and left the stored order.
+        let calls = services.of_method("GETITEM");
+        assert_eq!(calls.len(), 1);
+        let fields = fields_of(&calls[0]);
+        assert_eq!(
+            fields.get("ID").map(String::as_str),
+            Some(link_asset.to_string().as_str())
+        );
+        assert_eq!(
+            fields.get("PRINCIPAL").map(String::as_str),
+            Some(buyer.to_string().as_str())
+        );
+    }
+
+    /// A linked item that answers as a link or a link folder itself stays out
+    /// of the dedupe (2384–2386): the stored order stands and the count is
+    /// still the content's.
+    #[tokio::test]
+    async fn a_linked_type_answer_does_not_reorder_the_dedupe() {
+        for linked_type in [ASSET_TYPE_LINK, ASSET_TYPE_LINK_FOLDER] {
+            let buyer = Uuid::from_u128(0xB1);
+            let folder_id = Uuid::from_u128(0xF00D);
+            let linked_item_id = Uuid::from_u128(0x3001);
+
+            let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false).await;
+            let (inventory, _assets) = mock_clients(&base);
+            let (link_item_id, normal_item_id, link_asset) =
+                seed_dedupe_folder(&inventory, folder_id, buyer).await;
+            services
+                .linked
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(
+                    link_asset.to_string(),
+                    linked_cells(linked_item_id, link_asset, folder_id, buyer, linked_type),
+                );
+            let folder = InvFolder {
+                id: folder_id,
+                parent_id: Uuid::nil(),
+                name: "folder".to_owned(),
+                type_code: -1,
+                version: 1,
+                owner: buyer,
+            };
+
+            let packets = send_inventory_update(&inventory, buyer, &folder, false, true).await;
+            assert_eq!(packets.len(), 1);
+            let packet = &packets[0];
+            assert_eq!(packet.agent_data.descendents, 2);
+            assert_eq!(
+                packet
+                    .item_data
+                    .iter()
+                    .map(|block| block.item_id)
+                    .collect::<Vec<_>>(),
+                vec![link_item_id, normal_item_id],
+                "the linked type {linked_type} stays out"
+            );
+        }
     }
 
     /// The copy branch over the recording's world: the asset the group
@@ -1261,6 +1815,16 @@ mod tests {
                     .to_string()
                     .as_str()
             )
+        );
+        // The pin's fresh item (200–227 name no group field): the recording's
+        // nil group and false.
+        assert_eq!(
+            fields.get("GroupID").map(String::as_str),
+            Some(recorded_item["group_id"].as_str().expect("a group id"))
+        );
+        assert_eq!(
+            fields.get("GroupOwned").map(String::as_str),
+            Some(group_owned_text(recorded_item))
         );
         assert_eq!(
             fields.get("Flags").map(String::as_str),
