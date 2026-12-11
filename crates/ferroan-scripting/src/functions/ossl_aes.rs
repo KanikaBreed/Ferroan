@@ -148,9 +148,14 @@
 //! writes it through a `StreamWriter`, whose .NET 10 default encoding is
 //! UTF-8 without a BOM and whose encoder throws on a lone surrogate
 //! (probed) — [`strict_utf8`] walks that encoder, and its kill text is the
-//! runtime's, double backslash and all. The decrypt answer comes back
-//! through a `StreamReader`, which strips one leading UTF-8 BOM (probed)
-//! and replaces bytes that are not valid UTF-8; the port does both.
+//! runtime's, double backslash and all, carrying the index inside the
+//! writer's 1024-char chunk (probed: the position in the chunk, or -1 for a
+//! high surrogate its chunk's last slot pends over an unpairing next unit).
+//! The decrypt answer comes back through a `StreamReader` (probed), which
+//! detects the byte-order marks by default — UTF-32LE before UTF-16LE, then
+//! UTF-16BE, UTF-32BE and UTF-8, no mark decoding as UTF-8 — and replaces
+//! bytes that are not valid in the encoding it found; [`stream_reader_text`]
+//! walks the same detection and the same replacement.
 //!
 //! The random IV is MD5 of a UUID's bytes: the pin's `UUID.Random()` is
 //! `Guid.NewGuid()` reinterpreted (`UUID.cs` 1080-1084), a version-4 RFC
@@ -425,33 +430,157 @@ fn aes_decrypt_string(
     let decryptor = cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, &iv)
         .map_err(|_| AesFailure::Internal)?;
     match decryptor.decrypt_padded_vec::<Pkcs7>(&buffer) {
-        Ok(plain) => {
-            // The StreamReader (1478): one leading UTF-8 BOM stripped, then
-            // bytes that are not valid UTF-8 replaced. The port uses Rust's
-            // lossy conversion, one U+FFFD per maximal invalid subsequence;
-            // .NET's decoder replaces the same bytes and the two agree on
-            // every recorded plaintext, but the exact count for a broken
-            // sequence beyond the BOM case was not probed (docs/found/Q353.md).
-            // Every recorded plaintext is valid UTF-8, so the replacement
-            // never fires in the recording; a wrong-key or crafted decrypt
-            // that happens to carry valid padding reaches it.
-            let body = if plain.starts_with(&UTF8_BOM) {
-                &plain[UTF8_BOM.len()..]
-            } else {
-                &plain[..]
-            };
-            Ok(String::from_utf8_lossy(body).into_owned().into_bytes())
-        }
+        // The StreamReader (1478): the byte-order marks it detects by default
+        // decide the encoding, and bytes that are not valid in it are replaced
+        // (probed, docs/found/Q353.md). Every recorded plaintext is valid
+        // UTF-8 with no mark but the leading-BOM case, so the detection picks
+        // UTF-8 there and the replacement never fires in the recording; a
+        // wrong-key or crafted decrypt that happens to carry valid padding, or
+        // a payload an outside encryptor wrote under another encoding, reaches
+        // the rest.
+        Ok(plain) => Ok(stream_reader_text(&plain)),
         // PKCS7 padding that is not padding: the message the pin's kill
         // shout carries (probed, and the recording's wrong-key case).
         Err(_) => Err(AesFailure::Kill(KILL_PADDING.to_owned())),
     }
 }
 
+/// The encoding the `StreamReader`'s byte-order-mark detection picks for a
+/// decrypted payload, and the length of the mark it strips.
+enum Detected {
+    /// UTF-8, with or without its mark: the reader's default encoding.
+    Utf8,
+    /// UTF-16, little-endian first.
+    Utf16(bool),
+    /// UTF-32, little-endian first.
+    Utf32(bool),
+}
+
+/// The `StreamReader` the pin's decrypt answers through (`Util.cs` 1478,
+/// `new StreamReader(cryptoStream)` then `ReadToEnd`): it detects the
+/// byte-order marks by default and decodes with the one it finds, replacing
+/// bytes that are not valid in that encoding. The port walks the same
+/// detection (probed, docs/found/Q353.md): the four-byte UTF-32 marks before
+/// the two-byte UTF-16 ones — `FF FE 00 00` is UTF-32LE, not UTF-16LE with a
+/// NUL unit — then UTF-8's mark, and a payload with no mark decodes as UTF-8,
+/// the reader's default. The answer's UTF-8 bytes are what the call returns;
+/// the decoded text is bounded by three times the decrypted bytes (the UTF-8
+/// replacement's worst case), itself at most half the call's input, so the
+/// `script.chunk-bytes` envelope still holds and no new limit row is needed.
+fn stream_reader_text(plain: &[u8]) -> Vec<u8> {
+    let (encoding, mark) = detect_bom(plain);
+    let body = &plain[mark..];
+    match encoding {
+        Detected::Utf8 => String::from_utf8_lossy(body).into_owned().into_bytes(),
+        Detected::Utf16(little) => decode_utf16(body, little),
+        Detected::Utf32(little) => decode_utf32(body, little),
+    }
+}
+
+/// The mark the detection strips and the encoding it picks (probed): the
+/// checks cannot overlap except `FF FE 00 00` against `FF FE`, which the
+/// four-byte UTF-32LE mark wins, as .NET's does.
+fn detect_bom(plain: &[u8]) -> (Detected, usize) {
+    if plain.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        (Detected::Utf32(true), 4)
+    } else if plain.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        (Detected::Utf32(false), 4)
+    } else if plain.starts_with(&[0xFF, 0xFE]) {
+        (Detected::Utf16(true), 2)
+    } else if plain.starts_with(&[0xFE, 0xFF]) {
+        (Detected::Utf16(false), 2)
+    } else if plain.starts_with(&UTF8_BOM) {
+        (Detected::Utf8, UTF8_BOM.len())
+    } else {
+        (Detected::Utf8, 0)
+    }
+}
+
+/// One UTF-16 code unit at `at`, in the encoding's byte order.
+fn read_unit(body: &[u8], at: usize, little: bool) -> u16 {
+    if little {
+        u16::from_le_bytes([body[at], body[at + 1]])
+    } else {
+        u16::from_be_bytes([body[at], body[at + 1]])
+    }
+}
+
+/// The `StreamReader`'s UTF-16 decode (probed): a paired surrogate is its
+/// code point, an unpaired one is one U+FFFD with the unit consumed, and a
+/// dangling final byte is one U+FFFD. The bytes go out through
+/// [`push_utf8_code`], so no `char` conversion can fail on the units.
+fn decode_utf16(body: &[u8], little: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < body.len() {
+        let unit = read_unit(body, i, little);
+        i += 2;
+        if (0xD800..0xDC00).contains(&unit) && i + 1 < body.len() {
+            let next = read_unit(body, i, little);
+            if (0xDC00..0xE000).contains(&next) {
+                i += 2;
+                // A paired surrogate is always 0x10000..=0x10FFFF.
+                let code =
+                    0x10000 + (((unit as u32) - 0xD800) << 10) + ((next as u32) - 0xDC00);
+                push_utf8_code(&mut out, code);
+                continue;
+            }
+        }
+        if (0xD800..0xE000).contains(&unit) {
+            push_utf8_code(&mut out, 0xFFFD);
+            continue;
+        }
+        push_utf8_code(&mut out, unit as u32);
+    }
+    if i < body.len() {
+        push_utf8_code(&mut out, 0xFFFD);
+    }
+    out
+}
+
+/// One UTF-32 code unit at `at`, in the encoding's byte order.
+fn read_unit32(body: &[u8], at: usize, little: bool) -> u32 {
+    if little {
+        u32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]])
+    } else {
+        u32::from_be_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]])
+    }
+}
+
+/// The `StreamReader`'s UTF-32 decode (probed): a code point that is not a
+/// surrogate and not past U+10FFFF is the character (U+FFFE and U+FFFF,
+/// non-characters, pass through), anything else is one U+FFFD for the unit,
+/// and a dangling run of one to three bytes is one U+FFFD.
+fn decode_utf32(body: &[u8], little: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 4 <= body.len() {
+        let value = read_unit32(body, i, little);
+        i += 4;
+        if value > 0x10FFFF || (0xD800..0xE000).contains(&value) {
+            push_utf8_code(&mut out, 0xFFFD);
+        } else {
+            push_utf8_code(&mut out, value);
+        }
+    }
+    if i < body.len() {
+        push_utf8_code(&mut out, 0xFFFD);
+    }
+    out
+}
+
+/// The `StreamWriter`'s char buffer: the pin's `AESEncryptString` writes the
+/// plaintext through one `StreamWriter` over the crypto stream, and the writer
+/// hands its 1024-char buffer to the encoder one chunk at a time (probed), so
+/// the exception's index is the position inside a chunk, not the string's.
+const WRITER_CHAR_BUFFER: usize = 1024;
+
 /// The `StreamWriter`'s strict UTF-8 of the units: a valid pair encodes, a
-/// lone surrogate is the encoder's exception. The error carries the code
-/// unit and its index, which the message names.
-fn strict_utf8(units: &[u16]) -> Result<Vec<u8>, (u16, usize)> {
+/// lone surrogate is the encoder's exception. The error carries the code unit
+/// and the index the exception names — the unit's position inside its writer
+/// chunk, or -1 for a high surrogate a chunk's last slot pends over a next
+/// unit that does not pair with it ([`encoder_error_index`]).
+fn strict_utf8(units: &[u16]) -> Result<Vec<u8>, (u16, i64)> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
     while i < units.len() {
@@ -464,10 +593,10 @@ fn strict_utf8(units: &[u16]) -> Result<Vec<u8>, (u16, usize)> {
                 i += 2;
                 continue;
             }
-            return Err((c, i));
+            return Err((c, encoder_error_index(units, i, true)));
         }
         if (0xDC00..0xE000).contains(&c) {
-            return Err((c, i));
+            return Err((c, encoder_error_index(units, i, false)));
         }
         push_utf8_code(&mut out, c as u32);
         i += 1;
@@ -475,10 +604,27 @@ fn strict_utf8(units: &[u16]) -> Result<Vec<u8>, (u16, usize)> {
     Ok(out)
 }
 
+/// The exception's index for the lone surrogate at the units' absolute index
+/// `i`: its position inside the writer's 1024-char chunk. A high surrogate in
+/// a chunk's last slot that the walk reached without a pairing unit after it
+/// is the exception: the encoder holds that surrogate over the chunk boundary
+/// and, finding the next chunk's first unit unpairable, throws with no index
+/// in that chunk (-1, probed). A low surrogate never pends, and a chunk's last
+/// slot in the final chunk has nothing after it, so both carry their position.
+fn encoder_error_index(units: &[u16], i: usize, high: bool) -> i64 {
+    let position = (i % WRITER_CHAR_BUFFER) as i64;
+    if high && position == (WRITER_CHAR_BUFFER - 1) as i64 && i + 1 < units.len() {
+        -1
+    } else {
+        position
+    }
+}
+
 /// The encoder's kill text, in the .NET 10 wording the probe recorded — the
-/// resource carries two literal backslashes before the `u`, and the code
-/// unit prints as four uppercase hex digits at its UTF-16 index.
-fn surrogate_kill_text(code: u16, index: usize) -> String {
+/// resource carries two literal backslashes before the `u`, the code unit
+/// prints as four uppercase hex digits, and the index is the writer chunk's
+/// position (the probe's pending case prints -1).
+fn surrogate_kill_text(code: u16, index: i64) -> String {
     format!(
         "Unable to translate Unicode character \\\\u{code:04X} at index {index} \
          to specified code page."
@@ -974,6 +1120,109 @@ mod tests {
         assert_eq!(back, b"abc");
     }
 
+    /// The bytes a probe fed .NET 10's `StreamReader` and `StreamWriter`
+    /// (docs/found/Q353.md), from their hex.
+    fn probe_bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("probe hex"))
+            .collect()
+    }
+
+    #[test]
+    fn the_decrypt_detection_matches_the_stream_readers() {
+        // The pin's `new StreamReader(cryptoStream)` detects the marks by
+        // default and decodes with the one it finds (probed on .NET 10 through
+        // that exact path, docs/found/Q353.md). Each case is the probe's own
+        // bytes and its own answer: UTF-32LE before UTF-16LE — `FF FE 00 00`
+        // is the UTF-32LE mark, not UTF-16LE with a NUL unit — then UTF-16BE,
+        // UTF-32BE and UTF-8, and no mark decoding as UTF-8.
+        // UTF-16LE and UTF-16BE.
+        assert_eq!(stream_reader_text(&probe_bytes("FFFE41004200")), b"AB");
+        assert_eq!(stream_reader_text(&probe_bytes("FEFF00410042")), b"AB");
+        // UTF-32LE and UTF-32BE.
+        assert_eq!(stream_reader_text(&probe_bytes("FFFE000041000000")), b"A");
+        assert_eq!(
+            stream_reader_text(&probe_bytes("0000FEFF00000041")),
+            b"A"
+        );
+        // UTF-8 with its mark, without one, and a mark-only payload.
+        assert_eq!(stream_reader_text(&probe_bytes("EFBBBF41")), b"A");
+        assert_eq!(stream_reader_text(b"ABC"), b"ABC");
+        assert!(stream_reader_text(&probe_bytes("FFFE")).is_empty());
+        assert!(stream_reader_text(&probe_bytes("FFFE0000")).is_empty());
+        assert!(stream_reader_text(&probe_bytes("EFBBBF")).is_empty());
+        // A mid-stream mark is a character, not stripped again.
+        assert_eq!(
+            stream_reader_text(&probe_bytes("EFBBBF41EFBBBF42")),
+            "A\u{FEFF}B".as_bytes()
+        );
+        // The decoders' replacement counts: an unpaired UTF-16 surrogate is
+        // one U+FFFD with its unit consumed and the next unit decoded on, a
+        // dangling final byte is one U+FFFD, an invalid UTF-32 code point (a
+        // surrogate or past U+10FFFF) is one U+FFFD for the unit, a dangling
+        // UTF-32 run is one U+FFFD, and a non-character passes through.
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE00D8004100")),
+            "\u{FFFD}\u{4100}\u{FFFD}".as_bytes()
+        );
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE41")),
+            "\u{FFFD}".as_bytes()
+        );
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE000000D80000")),
+            "\u{FFFD}".as_bytes()
+        );
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE000000001100")),
+            "\u{FFFD}".as_bytes()
+        );
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE0000410000")),
+            "\u{FFFD}".as_bytes()
+        );
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE0000FEFF0000")),
+            "\u{FFFE}".as_bytes()
+        );
+        // A valid astral pair in UTF-16LE decodes to its code point.
+        assert_eq!(
+            stream_reader_text(&probe_bytes("FFFE00D800DC4100")),
+            "\u{10000}A".as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_utf16_payload_decrypts_end_to_end() {
+        // The detection is wired into the real decrypt path. This builds a
+        // UTF-16LE payload container the way `aes_encrypt_string` does —
+        // SHA-256 of the secret, MD5 of the IV string, AES-256-CBC with PKCS7,
+        // the uppercase-IV hex the recording pins against the pin's own output
+        // in `the_fixed_iv_text_is_the_pins` — over the probe's bytes, and
+        // feeds it through `ossl_aes_decrypt_from`. The encrypt side cannot
+        // produce such a container (it UTF-8-encodes its plaintext), so the
+        // payload arrives from outside the region, which is the case the
+        // detection exists for.
+        use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+        let secret = b"s";
+        let iv_string = b"iv";
+        let payload = probe_bytes("FFFE41004200"); // UTF-16LE "AB"
+        let iv = md5_bytes(&string_to_bytes_no_term(&units(iv_string)));
+        let key = sha256_bytes(&string_to_bytes_no_term(&units(secret)));
+        let encryptor =
+            cbc::Encryptor::<aes::Aes256>::new_from_slices(&key, &iv).expect("a 32-byte key and IV");
+        let cipher = encryptor.encrypt_padded_vec::<Pkcs7>(&payload);
+        let mut encrypted = Vec::new();
+        push_hex(&mut encrypted, &iv, UPPER_HEX);
+        encrypted.push(b':');
+        push_hex(&mut encrypted, &cipher, LOWER_HEX);
+        assert_eq!(
+            text(ossl_aes_decrypt_from(secret, &encrypted, iv_string)),
+            b"AB"
+        );
+    }
+
     #[test]
     fn the_lone_surrogate_plaintext_kills_with_the_encoder_text() {
         // The probe: "a\ud800b" through the StreamWriter. The message
@@ -1000,6 +1249,85 @@ mod tests {
             AesCall::Kill(message)
                 if message == "Unable to translate Unicode character \\\\uD800 at index 4 to specified code page."
         ));
+    }
+
+    #[test]
+    fn the_encoder_kill_index_is_the_writer_chunks_position() {
+        // The pin writes the plaintext through one `StreamWriter` over the
+        // crypto stream, and the writer hands its 1024-char buffer to the
+        // encoder one chunk at a time (probed on .NET 10 through the verbatim
+        // `AESEncryptString` path, docs/found/Q353.md): the exception names
+        // the position inside the chunk, not the string's. A high surrogate in
+        // a chunk's last slot that the next unit does not pair with is pended
+        // across the boundary and thrown with no index (-1); a lone low
+        // surrogate, and a high surrogate that is the final chunk's last unit,
+        // carry their position. A pair straddling the boundary encodes.
+        fn kill(plain: &[u8]) -> String {
+            match ossl_aes_encrypt(b"s", plain) {
+                AesCall::Kill(message) => message,
+                other => panic!("expected the encoder's kill, got {other:?}"),
+            }
+        }
+        fn index_of(message: &str) -> &str {
+            message
+                .split_once(" at index ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .expect("the message names an index")
+        }
+        fn build(prefix: usize, mid: [u8; 3], suffix: &[u8]) -> Vec<u8> {
+            let mut out = vec![b'a'; prefix];
+            out.extend_from_slice(&mid);
+            out.extend_from_slice(suffix);
+            out
+        }
+
+        // A lone high surrogate at 1500, the last unit: 1500 mod 1024 = 476.
+        assert_eq!(index_of(&kill(&build(1500, lone_sur(0xD800), b""))), "476");
+        // A lone low surrogate at 3000, the last unit: 3000 mod 1024 = 952.
+        assert_eq!(index_of(&kill(&build(3000, lone_sur(0xDC00), b""))), "952");
+        // A high surrogate in a chunk's last slot (1023) with a non-pairing
+        // unit after it: the exception carries no index. The same at 2047.
+        assert_eq!(
+            index_of(&kill(&build(1023, lone_sur(0xD800), b"y"))),
+            "-1"
+        );
+        assert_eq!(
+            index_of(&kill(&build(2047, lone_sur(0xD800), b"y"))),
+            "-1"
+        );
+        // A high surrogate that is the final chunk's last unit carries its
+        // position: 1023 for a 1024-unit string and for a 2048-unit one.
+        assert_eq!(
+            index_of(&kill(&build(1023, lone_sur(0xD800), b""))),
+            "1023"
+        );
+        assert_eq!(
+            index_of(&kill(&build(2047, lone_sur(0xD800), b""))),
+            "1023"
+        );
+        // A lone low surrogate in a chunk's last slot carries its position,
+        // not -1: only a high surrogate pends across the boundary.
+        assert_eq!(
+            index_of(&kill(&build(1023, lone_sur(0xDC00), b"y"))),
+            "1023"
+        );
+        // A high surrogate in a chunk's last slot followed by another high
+        // (not a low): still no index.
+        assert_eq!(
+            index_of(&kill(&build(1023, lone_sur(0xD800), &lone_sur(0xD800)))),
+            "-1"
+        );
+
+        // A pair straddling the boundary encodes: the plaintext answers text,
+        // not the kill, and decrypts back to itself.
+        let mut pair = vec![b'a'; 1023];
+        pair.extend_from_slice("\u{1F600}".as_bytes());
+        pair.extend_from_slice(b"b");
+        let enc = match ossl_aes_encrypt_to(b"s", &pair, b"iv") {
+            AesCall::Text(bytes) => bytes,
+            other => panic!("a straddling pair must encode, got {other:?}"),
+        };
+        assert_eq!(text(ossl_aes_decrypt_from(b"s", &enc, b"iv")), pair);
     }
 
     #[test]
