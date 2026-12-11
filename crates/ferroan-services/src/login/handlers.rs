@@ -368,16 +368,17 @@ fn failed_osd_response() -> Llsd {
 }
 
 /// `Util.GetClientIPFromXFF` (Util.cs 3789–3807): the first
-/// comma-separated part as the address, port 0. A parsable-failure answers
-/// `None` — the pin logs a warning and keeps the connection's own address;
-/// the log text is not wire and is not reproduced.
+/// comma-separated part as the address, port 0, through the runtime's own
+/// `IPAddress.Parse` over the part as written — no trim, so a padded first
+/// part is a parse failure. A parsable-failure answers `None` — the pin
+/// logs a warning and keeps the connection's own address; the log text is
+/// not wire and is not reproduced.
 fn client_ip_from_xff(header: &str) -> Option<IpAddr> {
     if header.is_empty() {
         return None;
     }
     let first = header.split(',').next().unwrap_or(header);
-    let trimmed = first.trim_matches(|c: char| c.is_whitespace());
-    trimmed.parse().ok()
+    first.parse().ok()
 }
 
 /// The `.ToString()` of a member the credential rule already found
@@ -520,6 +521,15 @@ mod tests {
             Some("203.0.113.9".parse().expect("ip"))
         );
         assert_eq!(client_ip_from_xff("::1"), Some("::1".parse().expect("ip")));
+        // The padded forms: `fixtures/login/request-addresses.json` records
+        // the pin's `IPAddress.Parse` refusing every one, so the handler
+        // sees None and the recorded address stays the caller's.
+        assert_eq!(client_ip_from_xff(" "), None);
+        assert_eq!(client_ip_from_xff(" 203.0.113.9"), None);
+        assert_eq!(client_ip_from_xff("203.0.113.9 "), None);
+        assert_eq!(client_ip_from_xff(" 203.0.113.9 "), None);
+        assert_eq!(client_ip_from_xff(" 203.0.113.9, 198.51.100.1"), None);
+        assert_eq!(client_ip_from_xff("\t203.0.113.9"), None);
     }
 
     #[test]

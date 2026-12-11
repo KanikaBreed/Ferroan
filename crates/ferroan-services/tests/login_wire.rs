@@ -1055,6 +1055,30 @@ fn the_llsd_form_matches_the_recording() {
     assert_eq!(recorded["missing_key"]["calls"].as_i64(), Some(1));
     assert_eq!(to_xml(&reply), fixture("reply-llsd.xml"));
 
+    // The present-but-null member drive: the recording's wire form carries
+    // the three credential members as `<undef/>`, which the pin's
+    // `TryGetValue` passes and whose `AsString()` is "", so Login is called
+    // with three empty strings. The expected arguments are the recording's.
+    let undef_xml = recorded["undef_members"]["request_xml"]
+        .as_str()
+        .expect("the recorded wire form");
+    let undef = from_xml(undef_xml.as_bytes()).expect("the undef form decodes");
+    let undef_recorder = Recorder::default();
+    let undef_handlers = LLLoginHandlers::new(&undef_recorder, false);
+    let reply = undef_handlers
+        .handle_llsd_login(&undef, peer())
+        .expect("the reply");
+    let logins = undef_recorder.logins();
+    assert_eq!(logins.len(), 1, "the present-null members still call Login");
+    assert_eq!(
+        request_args(&logins[0]),
+        recorded_args(&recorded["undef_members"]["login_service_args"]),
+        "the recorded present-null arguments"
+    );
+    assert!(recorded["undef_members"]["exception"].is_null());
+    assert_eq!(recorded["undef_members"]["calls"].as_i64(), Some(1));
+    assert_eq!(to_xml(&reply), fixture("reply-llsd.xml"));
+
     // The non-map request: the handler's own answer is the LLSD failure,
     // which the recording notes is the same reply as the missing-`first`
     // case; the router answers 400 before the handler (the next test).

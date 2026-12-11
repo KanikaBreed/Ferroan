@@ -1,7 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "nini": "0.9.2.16",
-  "runtime": "10.0.15",
   "note": "What the pinned Nini Core reader stored and what GetBoolean and GetInt then answered, over the texts open.rs\u0027s reads run through. The raw column is the reader\u0027s own: it trims trailing white at Unicode width and a leading space or tab, and keeps a leading no-break space, VT, FF, the two spaces and every NUL, which is why the trim column and the verdict column differ. GetBoolean strips the NULs and resolves what is left against its alias table, so only the two words in any case reach a Boolean and everything else throws; GetInt runs Int32.Parse over the raw text, so a trailing NUL reads and a leading one, a separator, a hex or a fraction does not, and past the range throws Overflow rather than Format.",
   "booleans": [
     {

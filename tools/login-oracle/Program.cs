@@ -68,6 +68,11 @@ static class Program
         // dispatches, and every ToString() in the recordings follows it.
         Culture.SetCurrentCulture();
 
+        // The runtime version is host-local metadata: the recordings
+        // compare behaviour, not the toolchain, so it is named in the run
+        // log and deliberately not written into a byte-compared fixture.
+        Console.WriteLine("login: oracle runtime " + Environment.Version);
+
         var requestPath = Path.Combine(fixtures, "request.xml");
         if (!File.Exists(requestPath))
         {
@@ -862,7 +867,6 @@ static class Program
                 json.WriteStartObject();
                 json.WriteString("revision", revision);
                 json.WriteString("nini", typeof(IniConfigSource).Assembly.GetName().Version?.ToString() ?? "?");
-                json.WriteString("runtime", Environment.Version.ToString());
                 json.WriteString("note",
                     "What the pinned Nini Core reader stored and what GetBoolean and GetInt then answered, over the texts open.rs's reads run through. The raw column is the reader's own: it trims trailing white at Unicode width and a leading space or tab, and keeps a leading no-break space, VT, FF, the two spaces and every NUL, which is why the trim column and the verdict column differ. GetBoolean strips the NULs and resolves what is left against its alias table, so only the two words in any case reach a Boolean and everything else throws; GetInt runs Int32.Parse over the raw text, so a trailing NUL reads and a leading one, a separator, a hex or a fraction does not, and past the range throws Overflow rather than Format.");
                 json.WriteStartArray("booleans");
@@ -975,6 +979,16 @@ static class Program
             ("empty", "", false),
             ("list", "203.0.113.9, 198.51.100.1", false),
             ("ipv6", "::1", false),
+            // The parse is the runtime's own IPAddress.Parse over the first
+            // part as written, with no trim (Util.cs 3794-3799): every
+            // padded form below is a parse failure, the handler logs the
+            // warning and keeps the connection's own address.
+            ("space", " ", false),
+            ("padded", " 203.0.113.9", false),
+            ("padded-trailing", "203.0.113.9 ", false),
+            ("padded-both", " 203.0.113.9 ", false),
+            ("padded-list", " 203.0.113.9, 198.51.100.1", false),
+            ("tab", "\t203.0.113.9", false),
         };
         using var stream = new MemoryStream();
         using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
@@ -982,7 +996,7 @@ static class Program
             json.WriteStartObject();
             json.WriteString("revision", revision);
             json.WriteString("note",
-                "Util.GetClientIPFromXFF takes the first comma-separated part as the recorded address (port 0); viewerSource is the classified address (LLLoginHandlers.cs 59-71). The caller is " + CallerAddress + ":50000.");
+                "Util.GetClientIPFromXFF takes the first comma-separated part as the recorded address (port 0); viewerSource is the classified address (LLLoginHandlers.cs 59-71). The parse is IPAddress.Parse over the first part as written - no trim - so a padded first part is a parse failure and the recorded address stays the caller's. The caller is " + CallerAddress + ":50000.");
             json.WriteStartArray("cases");
             foreach (var (name, xff, proxy) in cases)
             {
@@ -1118,6 +1132,20 @@ static class Program
         var missingService = new RecordingLoginService();
         var missingKeyJson = RecordMissingKey(missingService, missing, caller);
 
+        // The present-but-null member: <undef/> parses to an OSD of type
+        // Unknown whose AsString() is "", and TryGetValue (198-201) passes a
+        // present member, so the three credential members arrive empty and
+        // Login is still called. The drive goes over the wire form a
+        // viewer's body takes: the map is serialized, parsed back and
+        // handled.
+        var undefMap = new OSDMap();
+        undefMap["first"] = new OSD();
+        undefMap["last"] = new OSD();
+        undefMap["passwd"] = new OSD();
+        var undefRequest = OSDParser.SerializeLLSDXmlBytes(undefMap);
+        var undefService = new RecordingLoginService();
+        var undefMembersJson = RecordUndefMembers(undefService, undefRequest, caller);
+
         // A non-map request: BaseHttpServer answers 400 before the handler;
         // the handler itself would answer FailedOSDResponse.
         string nonMapJson;
@@ -1144,6 +1172,7 @@ static class Program
         json.Append("  \"login_service_args\": ").Append(service.ArgsJson()).Append(",\n");
         json.Append("  \"client_ip\": ").Append(JsonSerializer.Serialize(service.ClientIp)).Append(",\n");
         json.Append("  \"missing_key\": ").Append(missingKeyJson).Append(",\n");
+        json.Append("  \"undef_members\": ").Append(undefMembersJson).Append(",\n");
         json.Append("  \"non_map\": ").Append(nonMapJson).Append("\n");
         json.Append("}");
         return new LlsdFormResult(requestBytes, json.ToString(), replyBytes);
@@ -1167,6 +1196,42 @@ static class Program
                 json.WriteNumber("calls", service.Calls);
                 json.WriteString("note",
                     "The OpenMetaverse OSDMap indexer answers a missing key with an OSD of type Unknown whose AsString() is \"\": the four directly-indexed members arrive empty, Login is called and no fault follows. This contradicts the Q580 row's claim that a missing key throws to the fault; the recording is the truth.");
+                json.WriteStartObject("login_service_args");
+                foreach (var (key, value) in service.SortedArgs())
+                    json.WriteString(key, value);
+                json.WriteEndObject();
+            }
+            catch (Exception e)
+            {
+                json.WriteString("exception", e.GetType().FullName);
+                json.WriteString("message", e.Message);
+                json.WriteString("http", "BaseHttpServer.HandleLLSDLogin (1497-1521) catches it and answers 400 with no body");
+            }
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>
+    /// Drives HandleLLSDLogin with the serialized <undef/> request and
+    /// records the wire form, what the login service received, or the
+    /// exception the handler threw.
+    /// </summary>
+    static string RecordUndefMembers(RecordingLoginService service, byte[] requestXml, IPEndPoint caller)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("request_xml", Encoding.UTF8.GetString(requestXml));
+            try
+            {
+                var request = OSDParser.DeserializeLLSDXml(new MemoryStream(requestXml));
+                new LLLoginHandlers(service, false).HandleLLSDLogin(request, caller);
+                json.WriteNull("exception");
+                json.WriteNumber("calls", service.Calls);
+                json.WriteString("note",
+                    "The three credential members are present as <undef/>, which parses to an OSD of type Unknown whose AsString() is \"\": TryGetValue passes a present member, so Login is called with three empty strings and no fault follows.");
                 json.WriteStartObject("login_service_args");
                 foreach (var (key, value) in service.SortedArgs())
                     json.WriteString(key, value);

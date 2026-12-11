@@ -1,6 +1,6 @@
 {
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
-  "note": "Util.GetClientIPFromXFF takes the first comma-separated part as the recorded address (port 0); viewerSource is the classified address (LLLoginHandlers.cs 59-71). The caller is 192.0.2.10:50000.",
+  "note": "Util.GetClientIPFromXFF takes the first comma-separated part as the recorded address (port 0); viewerSource is the classified address (LLLoginHandlers.cs 59-71). The parse is IPAddress.Parse over the first part as written - no trim - so a padded first part is a parse failure and the recorded address stays the caller\u0027s. The caller is 192.0.2.10:50000.",
   "cases": [
     {
       "case": "no-header",
@@ -56,6 +56,48 @@
       "xff": "::1",
       "proxy": false,
       "client_ip": "[::1]:0",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "space",
+      "xff": " ",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "padded",
+      "xff": " 203.0.113.9",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "padded-trailing",
+      "xff": "203.0.113.9 ",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "padded-both",
+      "xff": " 203.0.113.9 ",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "padded-list",
+      "xff": " 203.0.113.9, 198.51.100.1",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
+      "viewer_source": "192.0.2.10"
+    },
+    {
+      "case": "tab",
+      "xff": "\t203.0.113.9",
+      "proxy": false,
+      "client_ip": "192.0.2.10:50000",
       "viewer_source": "192.0.2.10"
     }
   ]

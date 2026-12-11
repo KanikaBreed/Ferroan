@@ -29,5 +29,22 @@
     "startLocation": "last"
   }
 },
+  "undef_members": {
+  "request_xml": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Efirst\u003C/key\u003E\u003Cundef/\u003E\u003Ckey\u003Elast\u003C/key\u003E\u003Cundef/\u003E\u003Ckey\u003Epasswd\u003C/key\u003E\u003Cundef/\u003E\u003C/map\u003E\u003C/llsd\u003E",
+  "exception": null,
+  "calls": 1,
+  "note": "The three credential members are present as \u003Cundef/\u003E, which parses to an OSD of type Unknown whose AsString() is \u0022\u0022: TryGetValue passes a present member, so Login is called with three empty strings and no fault follows.",
+  "login_service_args": {
+    "channel": "",
+    "clientVersion": "",
+    "firstName": "",
+    "id0": "",
+    "lastName": "",
+    "mac": "",
+    "passwd": "",
+    "scopeID": "00000000-0000-0000-0000-000000000000",
+    "startLocation": ""
+  }
+},
   "non_map": {"handler":"FailedOSDResponse","same_as":"failed-credentials-llsd.llsd","http":"BaseHttpServer.HandleLLSDLogin (1507-1508) returns 400 with no body before the handler for a non-map"}
 }
