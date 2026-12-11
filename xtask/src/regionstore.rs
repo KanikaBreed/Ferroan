@@ -331,6 +331,10 @@ pub fn environment_apply() -> ExitCode {
 /// text and its round trip, the five tracks in `CompareTrackEntries` order,
 /// `FindTrack` and `FindSkies` at four altitudes and four day fractions, and
 /// the sun and moon direction and rotation at each, every float as raw bits.
+/// Three cases share one file: the fixed environment, the missing-frames cell
+/// whose geometry rows carry the `FindSkies` arm the pin's branch structure
+/// took, and the WindLight array; a top-level `slerp` section records nine
+/// vectors OpenMetaverse's `Quaternion.Slerp` answered.
 ///
 /// A second fixture beside `environment-apply.json`, which stays at Pin9: that
 /// file's pin is asserted inside `stored_environment_matches_the_pin9_apply_fixture`

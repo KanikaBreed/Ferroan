@@ -1904,88 +1904,30 @@ mod tests {
         assert_eq!(east_angle, 0.0);
     }
 
-    /// The nine vectors the pin answered, recorded from `OpenMetaverse.Types`
-    /// 1.2.9 and compared bit for bit. They cover the structure the measurements
-    /// settled: the blend, the lerp arm from both sides of `0.95`, a negative
-    /// dot, the antipode, and a `t` outside `[0, 1]` with no early out.
+    /// The nine vectors the pin answered, recorded by the oracle in the
+    /// fixture's `slerp` section from OpenMetaverse's `Quaternion.Slerp` — the
+    /// call `ViewerEnvironment.cs` 692, 695, 717, 739, 760, 782 and 806 make —
+    /// against the OpenMetaverse.Types 1.2.9 the framework references, and
+    /// compared bit for bit. They cover the structure the measurements settled:
+    /// the blend, the lerp arm from both sides of `0.95`, a negative dot, the
+    /// antipode, and a `t` outside `[0, 1]` with no early out. The literals this
+    /// test carried before came from a scratch probe that is not committed —
+    /// the gap `docs/found/Q569b.md` records for the item's scratch harnesses —
+    /// and the fixture's nine `want` rows reproduce them bit for bit, so the
+    /// recording is now re-runnable from the committed oracle.
     #[test]
     fn the_recorded_slerp_vectors_come_out_bit_for_bit() {
-        // One recorded case: the label, the two operands and `t` as the pin's
-        // bits, and the answer.
-        type Case = (&'static str, [u32; 4], [u32; 4], u32, [u32; 4]);
-        const VECTORS: &[Case] = &[
-            (
-                "quarter turn about Z, dot 0.7071",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
-                0x3e80_0000,
-                [0x0000_0000, 0x0000_0000, 0x3e47_c5c2, 0x3f7b_14be],
-            ),
-            (
-                "half turn about Z, dot 0",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3f80_0000, 0xb33b_bd2e],
-                0x3f00_0000,
-                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0xbf35_04f4],
-            ),
-            (
-                "the antipode, dot -1",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x8000_0000, 0x8000_0000, 0x8000_0000, 0xbf80_0000],
-                0x3f00_0000,
-                [0x8000_0000, 0x8000_0000, 0x8000_0000, 0xbf80_0000],
-            ),
-            (
-                "18 degrees apart, dot above 0.95, the lerp arm",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3e9e_377a, 0x3f73_7871],
-                0x3f00_0000,
-                [0x0000_0000, 0x0000_0000, 0x3e1e_377a, 0x3f79_bc38],
-            ),
-            (
-                "18.5 degrees apart, dot below 0.95, the blend",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3ea2_75c2, 0x3f72_c557],
-                0x3f00_0000,
-                [0x0000_0000, 0x0000_0000, 0x3e24_99b4, 0x3f7c_abcc],
-            ),
-            (
-                "a negative t, no early out",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
-                0xbe80_0000,
-                [0x0000_0000, 0x0000_0000, 0xbe47_c5c2, 0x3f7b_14c0],
-            ),
-            (
-                "a t past 1, no clamp",
-                [0x0000_0000, 0x0000_0000, 0x0000_0000, 0x3f80_0000],
-                [0x0000_0000, 0x0000_0000, 0x3f35_04f3, 0x3f35_04f3],
-                0x3fc0_0000,
-                [0x0000_0000, 0x0000_0000, 0x3f6c_835d, 0x3ec3_ef12],
-            ),
-            (
-                "two arbitrary rotations",
-                [0x3e99_999a, 0xbe4c_cccd, 0x3f66_6666, 0x3e19_999a],
-                [0xbf33_3333, 0x3ecc_cccd, 0x3d4c_cccd, 0xbf19_999a],
-                0x3ebd_70a4,
-                [0xbf0c_8b96, 0x3eab_7ade, 0xbf25_06e4, 0xbec8_38c4],
-            ),
-            (
-                "the worst recorded cancellation row, 512 ulps",
-                [0xbf2a_78a3, 0x3f39_97b2, 0x3de3_9cdd, 0x3e0b_cc2f],
-                [0xbf23_c54f, 0x3ec4_6e19, 0x3ef4_ee96, 0x3eed_3e28],
-                0xbe88_6a73,
-                [0xbf21_7dab, 0x3f46_6dc5, 0x39b8_2200, 0x3d11_7fcc],
-            ),
-        ];
-        for (label, from, to, t, want) in VECTORS {
-            let got = slerp(
-                from.map(f32::from_bits),
-                to.map(f32::from_bits),
-                f32::from_bits(*t),
-            );
-            let got = got.map(f32::to_bits);
-            if *label == "the worst recorded cancellation row, 512 ulps" {
+        let dump = cell_fixture();
+        let rows = dump["slerp"].as_array().expect("the slerp rows");
+        assert_eq!(rows.len(), 9, "the nine recorded vectors");
+        for row in rows {
+            let label = recorded_str(&row["label"], "the vector label");
+            let from = recorded_vec4(&row["from"], "from");
+            let to = recorded_vec4(&row["to"], "to");
+            let t = f32::from_bits(recorded(&row["t"], "t"));
+            let want = recorded_vec4(&row["want"], "want").map(f32::to_bits);
+            let got = slerp(from, to, t).map(f32::to_bits);
+            if label == "the worst recorded cancellation row, 512 ulps" {
                 // The one row of the 9000 the measured formula does not
                 // reproduce, so the assertion cannot be the pin's bits and
                 // claiming otherwise would be false.
@@ -2003,12 +1945,12 @@ mod tests {
                 // [bf217dac, 3f466dc5, 39b82400, 3d117fd0].
                 //
                 // The distances are recorded constants and are computed from
-                // nothing: they were measured once, so editing the row's `want`
-                // without editing these fails here. The two products are 0.135
-                // whose difference is 3.5e-4, which is why one ulp of weight
-                // opens a 512-ulp gap in the Z component. Closing it needs the
-                // harness that produced the 9000 pairs committed under `tools/`,
-                // which `docs/found/Q569b.md` names as the open item.
+                // nothing: they were measured once, so editing the fixture's
+                // `want` without editing these fails here. The two products are
+                // 0.135 whose difference is 3.5e-4, which is why one ulp of
+                // weight opens a 512-ulp gap in the Z component. Closing it
+                // needs the 9000-pair harness committed under `tools/`, which
+                // `docs/found/Q569b.md` names as the open item.
                 const PIN_ULPS: [u64; 4] = [1, 0, 512, 4];
                 for (index, ((mine, theirs), ulps)) in
                     got.iter().zip(want.iter()).zip(PIN_ULPS).enumerate()
@@ -2022,8 +1964,8 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                got, *want,
-                "{label}: the pin's bits, from OpenMetaverse.Types 1.2.9"
+                got, want,
+                "{label}: the pin's bits, recorded from OpenMetaverse.Types 1.2.9"
             );
         }
     }
@@ -2330,168 +2272,111 @@ mod tests {
         assert!(!negative_zero.skyfrac.is_sign_negative());
     }
 
-    /// The three blend-path arms the fixture's two cases never reach, and the
-    /// both-absent refusal: a first frame the dictionary does not hold answers
-    /// the second frame standing in, a second the dictionary does not hold
-    /// answers the first alone, and a track spanning exactly one day makes the
-    /// wrap arm's two fracs equal and answers the first frame alone. Every
-    /// one of those arms keeps the caller's raw dayfrac — sign of a zero and
-    /// values outside `[0, 1]` included — where the blend arm's clamp answers
-    /// `+0.0` for `-0.0` and `1.0` for `1.5`, as the test above pins.
+    /// The four blend-path arms the fixture's first two cases never reach, and
+    /// the both-absent refusal, recorded by the oracle's third case: a cell
+    /// whose tracks name frames the dictionary does not hold, and whose slot-2
+    /// track spans exactly one day. The stand-in (a first frame the dictionary
+    /// does not hold, answered by the second frame standing in), the
+    /// second-frame-absent, the repeated-time (the wrap arm of a one-day track,
+    /// where `second_frac` equals `firstFrac`) and the both-absent refusal are
+    /// each recorded at least once; every raw arm keeps the caller's dayfrac —
+    /// sign of a zero and values outside `[0, 1]` included — where the blend
+    /// arm's clamp answers `+0.0` for `-0.0`; and the pin's own answer is the
+    /// expected value in every row.
     ///
-    /// The expected answers are recorded from the pin's own `FindSkies`
-    /// (`ViewerEnvironment.cs` 596–666): a scratch probe built the frames
-    /// dictionary by reflection, called the pin's method on each track and
-    /// logged the rows at `.scratch/tmp/findskies-probe.log`, the same DLL's
-    /// four reproduction rows answering the committed fixture's geometry rows
-    /// for the Dawn/Noon/Dusk track. The probe is not committed — the gap
-    /// `docs/found/Q569b.md` records for the item's other scratch harnesses —
-    /// so these literals are the recording, and the rows the fixture does
-    /// reach stay the oracle's.
+    /// The oracle labels each row with the arm the pin's branch structure took
+    /// (`ViewerEnvironment.cs` 602-666) and cross-checks the label against the
+    /// result it recorded, so a mislabelled row cannot be committed. The
+    /// literals this test carried before came from a scratch probe that is not
+    /// committed — the gap `docs/found/Q569b.md` records for the item's scratch
+    /// harnesses — and the fixture now carries the same arms from the pin. The
+    /// stand-in arm is recorded through the wrap branch; the pin's arm branch
+    /// at 645-652 reads the same `firstFrac`/`secondFrac` whichever selection
+    /// branch produced them, and the else branch's selection is recorded by the
+    /// second-absent rows and the fixed case's blend rows.
     #[test]
     fn find_skies_missing_frame_arms_answer_the_pins_raw_dayfrac() {
-        let mut environment = ViewerEnvironment::new();
-        let frame = |name: &str| crate::sky::SkyData {
-            name: name.to_owned(),
-            ..Default::default()
-        };
-        environment.cycle.sky_frames = vec![
-            ("Alpha".to_owned(), frame("Alpha")),
-            ("Beta".to_owned(), frame("Beta")),
-        ];
-
-        // The stand-in arm, else branch: the middle keyframe names a frame the
-        // dictionary does not hold and the third does. `sky1` takes `sky2` and
-        // `skyfrac` is the caller's raw 0.6 — neither a quotient nor clamped.
-        let track = [
-            TrackEntry {
-                time: 0.25,
-                frame_name: "Alpha".to_owned(),
-            },
-            TrackEntry {
-                time: 0.5,
-                frame_name: "Ghost1".to_owned(),
-            },
-            TrackEntry {
-                time: 0.75,
-                frame_name: "Beta".to_owned(),
-            },
-        ];
-        let skies = environment
-            .find_skies(&track, 0.6)
-            .expect("the second frame stands in");
-        assert_eq!(skies.skyfrac.to_bits(), 0x3f19_999a, "0.6 raw");
-        assert_eq!(skies.sky1.name, "Beta", "the stand-in is the second frame");
-        assert!(skies.sky2.is_none());
-
-        // The second-frame-absent arm: the first frame answers alone and the
-        // dayfrac stays raw.
-        let track = [
-            TrackEntry {
-                time: 0.25,
-                frame_name: "Alpha".to_owned(),
-            },
-            TrackEntry {
-                time: 0.5,
-                frame_name: "Beta".to_owned(),
-            },
-            TrackEntry {
-                time: 0.75,
-                frame_name: "Ghost2".to_owned(),
-            },
-        ];
-        let skies = environment
-            .find_skies(&track, 0.6)
-            .expect("the first frame alone");
-        assert_eq!(skies.skyfrac.to_bits(), 0x3f19_999a, "0.6 raw");
-        assert_eq!(skies.sky1.name, "Beta");
-        assert!(skies.sky2.is_none());
-
-        // Both absent: the pin returns false and the port answers None.
-        let track = [
-            TrackEntry {
-                time: 0.25,
-                frame_name: "G1".to_owned(),
-            },
-            TrackEntry {
-                time: 0.5,
-                frame_name: "G2".to_owned(),
-            },
-            TrackEntry {
-                time: 0.75,
-                frame_name: "G3".to_owned(),
-            },
-        ];
+        let dump = cell_fixture();
+        let case = dump["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|one| one["name"].as_str() == Some("missing-frames"))
+            .expect("the missing-frames case");
+        let environment = fixture_cell(case);
+        let rows = case["geometry"].as_array().expect("the geometry rows");
+        assert!(!rows.is_empty(), "the recording holds rows");
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut signed_zero = 0;
+        for row in rows {
+            let altitude = f32::from_bits(recorded(&row["altitude"], "an altitude"));
+            let dayfrac = f32::from_bits(recorded(&row["dayfrac"], "a day fraction"));
+            let arm = recorded_str(&row["arm"], "the arm label");
+            *seen.entry(arm).or_insert(0) += 1;
+            let track = environment.find_track(altitude);
+            let skies = track.and_then(|entries| environment.find_skies(entries, dayfrac));
+            match recorded_str(&row["find_skies"], "the FindSkies outcome") {
+                "false" => assert!(
+                    skies.is_none(),
+                    "{arm}: the pin refused the row and the port must answer None"
+                ),
+                "true" => {
+                    let skies = skies.unwrap_or_else(|| panic!("{arm}: FindSkies answered"));
+                    assert_eq!(
+                        skies.skyfrac.to_bits(),
+                        recorded(&row["skyfrac"], "skyfrac"),
+                        "{arm} at {altitude}, {dayfrac}: skyfrac"
+                    );
+                    assert_eq!(
+                        skies.sky1.name,
+                        recorded_str(&row["sky1"]["name"], "sky1"),
+                        "{arm}: sky1"
+                    );
+                    match row["sky2"].is_null() {
+                        true => assert!(skies.sky2.is_none(), "{arm}: sky2 is absent"),
+                        false => {
+                            let sky2 = skies
+                                .sky2
+                                .unwrap_or_else(|| panic!("{arm}: sky2 is present"));
+                            assert_eq!(
+                                sky2.name,
+                                recorded_str(&row["sky2"]["name"], "sky2"),
+                                "{arm}: sky2"
+                            );
+                        }
+                    }
+                    if arm == "blend" {
+                        // The clamp arm answers the quotient, not the dayfrac;
+                        // its recorded skyfrac is asserted above like any row's.
+                        continue;
+                    }
+                    // Every raw arm keeps the caller's dayfrac unclamped, and
+                    // `-0.0` keeps its sign: the blend arm answers the
+                    // minimum's `+0.0` where these answer `-0.0`, which is the
+                    // sign of a zero the row names.
+                    assert_eq!(
+                        skies.skyfrac.to_bits(),
+                        dayfrac.to_bits(),
+                        "{arm}: the raw dayfrac, unclamped"
+                    );
+                    if dayfrac.to_bits() == 0x8000_0000 {
+                        signed_zero += 1;
+                        assert!(skies.skyfrac.is_sign_negative(), "{arm}: -0.0");
+                    }
+                }
+                other => panic!("{arm}: unrecorded FindSkies outcome {other}"),
+            }
+        }
+        for arm in ["stand_in", "second_absent", "both_absent", "equal_times"] {
+            assert!(
+                seen.get(arm).copied().unwrap_or(0) > 0,
+                "the recording reaches the {arm} arm"
+            );
+        }
         assert!(
-            environment.find_skies(&track, 0.6).is_none(),
-            "both frames absent"
+            signed_zero >= 2,
+            "the sign of a zero through the raw arms, {signed_zero} rows"
         );
-
-        // The repeated-time arm through the wrap: a track spanning exactly one
-        // day makes `second_frac` (the first keyframe plus a day) equal
-        // `firstFrac` (the last keyframe), and the dayfrac stays raw — inside
-        // or outside `[0, 1]`, because no clamp runs on this arm.
-        let track = [
-            TrackEntry {
-                time: 0.5,
-                frame_name: "Alpha".to_owned(),
-            },
-            TrackEntry {
-                time: 1.5,
-                frame_name: "Beta".to_owned(),
-            },
-        ];
-        let skies = environment
-            .find_skies(&track, 0.4)
-            .expect("the repeated-time arm");
-        assert_eq!(skies.skyfrac.to_bits(), 0x3ecc_cccd, "0.4 raw");
-        assert_eq!(skies.sky1.name, "Beta", "the wrap names the last keyframe");
-        assert!(skies.sky2.is_none());
-        let skies = environment
-            .find_skies(&track, 1.7)
-            .expect("the repeated-time arm past the day");
-        assert_eq!(skies.skyfrac.to_bits(), 0x3fd9_999a, "1.7 unclamped");
-
-        // The sign of a zero through the raw-dayfrac arms: -0.0 stays -0.0 in
-        // the stand-in and second-absent arms, where the blend arm's clamp
-        // answers +0.0 (the test above). The stand-in track's last keyframe is
-        // the missing one, so the wrap arm's `first_frac` goes to -1.
-        let track = [
-            TrackEntry {
-                time: 0.5,
-                frame_name: "Alpha".to_owned(),
-            },
-            TrackEntry {
-                time: 0.75,
-                frame_name: "Ghost".to_owned(),
-            },
-        ];
-        let skies = environment
-            .find_skies(&track, -0.0)
-            .expect("the stand-in arm keeps the dayfrac");
-        assert_eq!(skies.skyfrac.to_bits(), 0x8000_0000, "the raw -0.0");
-        assert!(skies.skyfrac.is_sign_negative());
-        assert_eq!(skies.sky1.name, "Alpha");
-        assert!(skies.sky2.is_none());
-        // The second-absent arm through the wrap: the first keyframe is held
-        // and the second names the missing frame.
-        let track = [
-            TrackEntry {
-                time: 0.5,
-                frame_name: "Ghost".to_owned(),
-            },
-            TrackEntry {
-                time: 0.75,
-                frame_name: "Alpha".to_owned(),
-            },
-        ];
-        let skies = environment
-            .find_skies(&track, -0.0)
-            .expect("the second-absent arm keeps the dayfrac");
-        assert_eq!(skies.skyfrac.to_bits(), 0x8000_0000, "the raw -0.0");
-        assert!(skies.skyfrac.is_sign_negative());
-        assert_eq!(skies.sky1.name, "Alpha");
-        assert!(skies.sky2.is_none());
     }
 
     /// A legacy WindLight array in the shape `ViewerEnvironment.ToWLOSD`
@@ -3294,10 +3179,10 @@ mod tests {
             .unwrap_or_else(|| panic!("{what} is not a string"))
     }
 
-    /// Build the cell the recording describes. The `fixed` case goes through
-    /// `FromOSDString`, which is the shape a stored cell arrives in; the
-    /// `windlight` case goes through `FromWLOSD`, which is the only way a cell
-    /// carries a legacy array's shape.
+    /// Build the cell the recording describes. The `fixed` and `missing-frames`
+    /// cases go through `FromOSDString`, which is the shape a stored cell
+    /// arrives in; the `windlight` case goes through `FromWLOSD`, which is the
+    /// only way a cell carries a legacy array's shape.
     fn fixture_cell(case: &serde_json::Value) -> ViewerEnvironment {
         let name = recorded_str(&case["name"], "the case name");
         let input = recorded_str(&case["input"], "the recorded input");
@@ -3320,8 +3205,8 @@ mod tests {
         let dump = cell_fixture();
         let pin = recorded_str(&dump["pin"], "the fixture pin");
         assert!(pin.starts_with("7dbaf74dd6"), "the fixture is at {pin}");
-        let cases = dump["cases"].as_array().expect("two cases");
-        assert_eq!(cases.len(), 2);
+        let cases = dump["cases"].as_array().expect("three cases");
+        assert_eq!(cases.len(), 3);
 
         for case in cases {
             let name = recorded_str(&case["name"], "the case name");
@@ -3329,13 +3214,14 @@ mod tests {
             let want = recorded_str(&case["text"], "the recorded text");
 
             // The acceptance clause, first half: `ToOSDString` of the cell is
-            // byte-identical to the pin's, for a fixed environment and for a
-            // WindLight array alike.
+            // byte-identical to the pin's, for the fixed environment, the
+            // missing-frames cell and the WindLight array alike.
             let text = environment.to_osd_string();
             assert_eq!(text, want, "{name}: ToOSDString");
 
             // Then `FromOSDString` and `ToOSDString` again. The recording says
-            // the two texts differ for both cases, and the reason is the pin's:
+            // the two texts differ for all three cases, and the reason is the
+            // pin's:
             // `ViewerSky.cs` 335 reads the second element of `absorption_config`
             // into `abscoef_a` again, so a cell carrying sky frames is not a
             // fixed point of its own text form. The test asserts the recorded
@@ -3430,7 +3316,7 @@ mod tests {
     #[test]
     fn find_track_answers_the_track_the_pin_answers() {
         let dump = cell_fixture();
-        for case in dump["cases"].as_array().expect("two cases") {
+        for case in dump["cases"].as_array().expect("three cases") {
             let name = recorded_str(&case["name"], "the case name");
             let environment = fixture_cell(case);
             let want = case["find_track"].as_array().expect("the find_track rows");
@@ -3475,7 +3361,7 @@ mod tests {
         let mut rows = 0;
         let mut refused = 0;
         let mut thrown = 0;
-        for case in dump["cases"].as_array().expect("two cases") {
+        for case in dump["cases"].as_array().expect("three cases") {
             let name = recorded_str(&case["name"], "the case name");
             let environment = fixture_cell(case);
             let want = case["geometry"].as_array().expect("the geometry rows");
@@ -3499,6 +3385,15 @@ mod tests {
                             "{name} at {altitude}, {dayfrac}: the pin threw on a track the port holds"
                         );
                         assert!(skies.is_none(), "{name}: a refused FindSkies answers None");
+                    }
+                    "false" => {
+                        // The both-absent refusal, 644-645: neither frame the
+                        // track names is in the dictionary, and the pin
+                        // answers `false` with `sky1` and `sky2` left null.
+                        assert!(
+                            skies.is_none(),
+                            "{name} at {altitude}, {dayfrac}: the pin refused and the port must answer None"
+                        );
                     }
                     "true" => {
                         let skies = skies.unwrap_or_else(|| {
@@ -3632,9 +3527,9 @@ mod tests {
                 }
             }
         }
-        // The row asks for four day fractions and three altitudes, and the
-        // recording holds every combination of the four it sweeps.
-        assert!(rows >= 24, "only {rows} geometry rows recorded");
+        // Each case sweeps four query altitudes against four day fractions,
+        // and the recording holds every combination of the two.
+        assert!(rows >= 48, "only {rows} geometry rows recorded");
         assert!(refused > 0, "no refused row recorded");
         assert!(thrown > 0, "no FindSkies throw recorded");
     }
@@ -3644,7 +3539,7 @@ mod tests {
         let dump = cell_fixture();
         let case = dump["cases"]
             .as_array()
-            .expect("two cases")
+            .expect("three cases")
             .iter()
             .find(|one| one["name"].as_str() == Some("windlight"))
             .expect("the windlight case");

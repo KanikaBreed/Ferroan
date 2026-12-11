@@ -2574,8 +2574,11 @@ static void EnvironmentApply(string pin)
 // Q569b (P5.80b): the cell's own observations.
 //
 // The stored text and its round trip, the five tracks in the order
-// `CompareTrackEntries` gives, `FindTrack` and `FindSkies` at three altitudes
-// and four day fractions, and the sun and moon direction and rotation at each.
+// `CompareTrackEntries` gives, `FindTrack` and `FindSkies` at four query
+// altitudes and four day fractions, and the sun and moon direction and rotation
+// at each. The third case labels every `FindSkies` row with the arm the pin's
+// branch structure took, cross-checked against the result it recorded, and the
+// fixture carries the nine `Slerp` vectors from the pin's own `Quaternion`.
 // Every float is recorded as its raw bits: `FindSkies` 661-664 is float
 // arithmetic and the row's "sign of a zero" clause turns on its last bit, so a
 // decimal rendering would hide what is being checked.
@@ -2701,7 +2704,322 @@ static OSDMap CellSampleMap()
     return map;
 }
 
-static JsonObject CellObservations(ViewerEnvironment env)
+/// The third case: a cell whose tracks name frames the dictionary does not
+/// hold, and whose slot-2 track spans exactly one day. The swept geometry rows
+/// then reach the four `FindSkies` arms the other two cases never do: the
+/// stand-in (the first frame absent, the second standing in, `ViewerEnvironment.cs`
+/// 645-652), the second-absent, the equal-times (the wrap arm of a track whose
+/// last keyframe is its first plus a day, 655-660) and the both-absent refusal
+/// (643-644). The altitudes are the sorted defaults, so `SortAltitudes` 370-388
+/// swaps no slot lists and the sweep's four query altitudes answer, in order,
+/// `skyTrack0` (500), slot 0 (1500), slot 1 (2500) and slot 2 (5000):
+///
+/// * `skyTrack0` [(0.5, Alpha), (0.75, Ghost)] — every day fraction takes the
+///   wrap arm, whose first (the last keyframe) names the missing frame and
+///   whose second (the first plus a day) is held: stand-in at all four, the
+///   `-0.0` row carrying the sign of a zero through a raw arm.
+/// * slot 0 [(0.5, G1), (0.75, Alpha)] — the mirror: every row second-absent,
+///   `-0.0` included.
+/// * slot 1 [(0.1, G1), (0.2, Alpha), (0.9, Ghost2)] — 0.25 and 0.75 take the
+///   else branch with the second absent; `-0.0` and 1.5 take the wrap with both
+///   absent, the refusal.
+/// * slot 2 [(0.5, Alpha), (0.9, Ghost2), (1.5, Beta)] — spans exactly one
+///   day, so the wrap arm's secondFrac (0.5 + 1) equals its firstFrac (1.5) at
+///   `-0.0`, 0.25 and 1.5: equal-times, the raw dayfrac unclamped; 0.75 takes
+///   the else branch with the second absent.
+///
+/// Alpha and Beta carry the Dawn and Dusk rotations of the sample cell, so the
+/// frames the rows name are the ones the first case already answers. No row of
+/// this case blends: the blend arm stays with the first two cases, whose
+/// recorded rows settle `Slerp`'s exactness pair by pair, and a case about the
+/// missing-frame arms records the arms it is for. The water track is empty:
+/// this case is about the sky arms.
+static OSDMap CellMissingFramesMap()
+{
+    OSDArray sky0 = new();
+    sky0.Add(CellKeyframe(0.5f, "Alpha"));
+    sky0.Add(CellKeyframe(0.75f, "Ghost"));
+
+    OSDArray slot0 = new();
+    slot0.Add(CellKeyframe(0.5f, "G1"));
+    slot0.Add(CellKeyframe(0.75f, "Alpha"));
+
+    OSDArray slot1 = new();
+    slot1.Add(CellKeyframe(0.1f, "G1"));
+    slot1.Add(CellKeyframe(0.2f, "Alpha"));
+    slot1.Add(CellKeyframe(0.9f, "Ghost2"));
+
+    OSDArray slot2 = new();
+    slot2.Add(CellKeyframe(0.5f, "Alpha"));
+    slot2.Add(CellKeyframe(0.9f, "Ghost2"));
+    slot2.Add(CellKeyframe(1.5f, "Beta"));
+
+    OSDArray tracks = new();
+    tracks.Add(new OSDArray());
+    tracks.Add(sky0);
+    tracks.Add(slot0);
+    tracks.Add(slot1);
+    tracks.Add(slot2);
+
+    OSDMap frames = new();
+    frames["Alpha"] = CellSkyFrame(
+        "Alpha",
+        new[] { 0f, -0.3826834f, 0f, 0.9238795f },
+        new[] { 0f, 0.9238795f, 0f, 0.3826834f },
+        0.5f);
+    frames["Beta"] = CellSkyFrame(
+        "Beta",
+        new[] { 0f, 0f, 0.7071068f, 0.7071068f },
+        new[] { 0f, 0.7071068f, 0f, -0.7071068f },
+        2.5f);
+
+    OSDMap dayCycle = new();
+    dayCycle["frames"] = frames;
+    dayCycle["name"] = "cell-missing-frames";
+    dayCycle["tracks"] = tracks;
+    dayCycle["type"] = "daycycle";
+
+    OSDMap map = new();
+    map["day_cycle"] = dayCycle;
+    map["day_length"] = 14400;
+    map["day_offset"] = 57600;
+    map["flags"] = 0;
+    map["env_version"] = 9;
+    map["track_altitudes"] = new OSDArray { 1000f, 2000f, 3000f };
+    return map;
+}
+
+/// The arm `FindSkies` took, derived from the same inputs and the same branch
+/// structure at `ViewerEnvironment.cs` 602-664 the pin runs, and cross-checked
+/// against the call's recorded result by [`CellCrossCheckArm`]: a label that
+/// disagrees with the answer the pin gave throws here, so the fixture cannot
+/// carry a mislabelled row. The labels are recording metadata for the test's
+/// coverage assertions; every expected value in the row is the pin's own answer.
+static (string arm, string first, string second) CellFindSkiesArm(
+    DayCycle cycle,
+    List<DayCycle.TrackEntry> track,
+    float dayfrac,
+    string outcome,
+    SkyData sky1,
+    SkyData sky2)
+{
+    if (track == null || track.Count == 0)
+    {
+        // 602 reads `track.Count` and then `track[0]` with no guard, so a null
+        // track throws NullReferenceException on the property read and an empty
+        // one throws ArgumentOutOfRangeException on the index.
+        if (outcome.StartsWith("threw:"))
+            return ("threw", "", "");
+        throw new InvalidOperationException("a null or empty track recorded no throw");
+    }
+    if (track.Count == 1 || track[0].time < 0)
+    {
+        // 602-608: the static-day-cycle arm, one frame, found or refused.
+        string name = track[0].frameName;
+        bool found = cycle.skyframes.TryGetValue(name, out SkyData hit) && hit != null;
+        string staticArm = found ? "static" : "static_absent";
+        CellCrossCheckArm(staticArm, outcome, sky1, sky2, name, null);
+        return (staticArm, name, "");
+    }
+    int i = 0;
+    while (i < track.Count)
+    {
+        if (track[i].time > dayfrac)
+            break;
+        ++i;
+    }
+    float firstFrac;
+    float secondFrac;
+    string first;
+    string second;
+    int ntracks = track.Count;
+    if (i == 0 || i == ntracks)
+    {
+        --ntracks;
+        firstFrac = track[ntracks].time;
+        first = track[ntracks].frameName;
+        secondFrac = track[0].time + 1f;
+        second = track[0].frameName;
+    }
+    else
+    {
+        secondFrac = track[i].time;
+        second = track[i].frameName;
+        --i;
+        firstFrac = track[i].time;
+        first = track[i].frameName;
+    }
+    // 641-644: a frame the dictionary does not name takes its time to -1.
+    if (!cycle.skyframes.TryGetValue(first, out SkyData f1) || f1 == null)
+        firstFrac = -1;
+    if (!cycle.skyframes.TryGetValue(second, out SkyData f2) || f2 == null)
+        secondFrac = -1;
+    string arm;
+    if (firstFrac < 0)
+        arm = secondFrac < 0 ? "both_absent" : "stand_in";
+    else if (secondFrac < 0)
+        arm = "second_absent";
+    else if (secondFrac == firstFrac)
+        arm = "equal_times";
+    else
+        arm = "blend";
+    CellCrossCheckArm(arm, outcome, sky1, sky2, first, second);
+    return (arm, first, second);
+}
+
+/// The label against the pin's recorded answer: the refusal labels are the two
+/// `return false` sites and the throws, and every other label fixes which frames
+/// the `out` parameters hold — the stand-in's `sky1` is the second frame, the
+/// other raw arms answer the first alone, and only the blend answers two.
+static void CellCrossCheckArm(
+    string arm,
+    string outcome,
+    SkyData sky1,
+    SkyData sky2,
+    string first,
+    string second)
+{
+    if (arm is "both_absent" or "static_absent")
+    {
+        if (outcome != "false")
+            throw new InvalidOperationException($"the {arm} arm recorded {outcome}");
+        return;
+    }
+    if (!outcome.Equals("true"))
+        throw new InvalidOperationException($"the {arm} arm recorded {outcome}");
+    switch (arm)
+    {
+        case "stand_in":
+            if (sky2 != null || sky1 == null || sky1.Name != second)
+                throw new InvalidOperationException(
+                    "stand_in recorded frames that are not the second standing in");
+            break;
+        case "second_absent":
+        case "equal_times":
+            if (sky2 != null || sky1 == null || sky1.Name != first)
+                throw new InvalidOperationException(
+                    $"{arm} recorded frames that are not the first alone");
+            break;
+        case "static":
+            if (sky2 != null || sky1 == null || sky1.Name != first)
+                throw new InvalidOperationException("static recorded frames that are not the one");
+            break;
+        case "blend":
+            if (sky2 == null || sky1 == null || sky1.Name != first || sky2.Name != second)
+                throw new InvalidOperationException(
+                    "blend recorded frames that are not the bracketing pair");
+            break;
+        default:
+            throw new InvalidOperationException($"unknown arm {arm}");
+    }
+}
+
+static float CellFloatBits(uint bits) => BitConverter.Int32BitsToSingle((int)bits);
+
+static Quaternion CellQuatFrom(uint[] bits) => new(
+    CellFloatBits(bits[0]),
+    CellFloatBits(bits[1]),
+    CellFloatBits(bits[2]),
+    CellFloatBits(bits[3]));
+
+/// The nine `Slerp` vectors the Rust test `the_recorded_slerp_vectors_come_out_
+/// bit_for_bit` carried as literals, recorded from the pin's own
+/// `Quaternion.Slerp` — the call `ViewerEnvironment.cs` 692, 695, 717, 739, 760,
+/// 782 and 806 make — against the OpenMetaverse.Types 1.2.9 the framework
+/// references. The operands and `t` are the design's, in the pin's bits; the
+/// answer is the recording, so the test reads its expected values from the
+/// fixture instead of from a scratch probe's log. The ninth is the one row the
+/// measured formula does not reproduce: the fixture records the pin's answer,
+/// and the port's distance from it is the ulp bound the test asserts
+/// (`docs/found/Q569b.md` records the survey and the residual).
+static JsonArray CellSlerpRows()
+{
+    (string Label, uint[] From, uint[] To, uint T)[] vectors =
+    {
+        (
+            "quarter turn about Z, dot 0.7071",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0x3e80_0000u
+        ),
+        (
+            "half turn about Z, dot 0",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f80_0000u, 0xb33b_bd2eu],
+            0x3f00_0000u
+        ),
+        (
+            "the antipode, dot -1",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x8000_0000u, 0x8000_0000u, 0x8000_0000u, 0xbf80_0000u],
+            0x3f00_0000u
+        ),
+        (
+            "18 degrees apart, dot above 0.95, the lerp arm",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3e9e_377au, 0x3f73_7871u],
+            0x3f00_0000u
+        ),
+        (
+            "18.5 degrees apart, dot below 0.95, the blend",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3ea2_75c2u, 0x3f72_c557u],
+            0x3f00_0000u
+        ),
+        (
+            "a negative t, no early out",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0xbe80_0000u
+        ),
+        (
+            "a t past 1, no clamp",
+            [0x0000_0000u, 0x0000_0000u, 0x0000_0000u, 0x3f80_0000u],
+            [0x0000_0000u, 0x0000_0000u, 0x3f35_04f3u, 0x3f35_04f3u],
+            0x3fc0_0000u
+        ),
+        (
+            "two arbitrary rotations",
+            [0x3e99_999au, 0xbe4c_cccdu, 0x3f66_6666u, 0x3e19_999au],
+            [0xbf33_3333u, 0x3ecc_cccdu, 0x3d4c_cccdu, 0xbf19_999au],
+            0x3ebd_70a4u
+        ),
+        (
+            "the worst recorded cancellation row, 512 ulps",
+            [0xbf2a_78a3u, 0x3f39_97b2u, 0x3de3_9cddu, 0x3e0b_cc2fu],
+            [0xbf23_c54fu, 0x3ec4_6e19u, 0x3ef4_ee96u, 0x3eed_3e28u],
+            0xbe88_6a73u
+        ),
+    };
+    JsonArray rows = new();
+    foreach ((string label, uint[] from, uint[] to, uint t) in vectors)
+    {
+        Quaternion answer = Quaternion.Slerp(CellQuatFrom(from), CellQuatFrom(to), CellFloatBits(t));
+        JsonArray fromNode = new();
+        foreach (uint part in from)
+            fromNode.Add(part.ToString("x8"));
+        JsonArray toNode = new();
+        foreach (uint part in to)
+            toNode.Add(part.ToString("x8"));
+        rows.Add(new JsonObject
+        {
+            ["label"] = label,
+            ["from"] = fromNode,
+            ["to"] = toNode,
+            ["t"] = t.ToString("x8"),
+            ["want"] = new JsonArray
+            {
+                CellBits(answer.X),
+                CellBits(answer.Y),
+                CellBits(answer.Z),
+                CellBits(answer.W),
+            },
+        });
+    }
+    return rows;
+}
+
+static JsonObject CellObservations(ViewerEnvironment env, bool labelArms)
 {
     string text = ViewerEnvironment.ToOSDString(env);
     if (string.IsNullOrEmpty(text))
@@ -2840,6 +3158,19 @@ static JsonObject CellObservations(ViewerEnvironment env)
                 one["sky1"] = CellSky(sky1);
                 one["sky2"] = CellSky(sky2);
             }
+            // The third case labels every row with the `FindSkies` arm it
+            // reached, derived from the pin's branch structure and cross-checked
+            // against the result just recorded. The first two cases leave the
+            // field out: their arms are the blend, the static and the throws the
+            // geometry rows already show.
+            if (labelArms)
+            {
+                (string arm, string firstKey, string secondKey) = CellFindSkiesArm(
+                    cellCycle, track, dayfrac, outcome, sky1, sky2);
+                one["arm"] = arm;
+                one["find_skies_first"] = firstKey;
+                one["find_skies_second"] = secondKey;
+            }
             // 668-674 presets the four outs to `Vector3.Zero` and
             // `Quaternion.Identity` and 677-678 refuses before touching them,
             // so a refused row records those defaults rather than nothing.
@@ -2873,15 +3204,19 @@ static JsonObject CellObservations(ViewerEnvironment env)
     return dump;
 }
 
-/// The cell's observations for one fixed environment and for the same cell
-/// through a legacy WindLight array. The array is the pin's own: `ToWLOSD`
-/// 123-129 writes it from the fixed cell and a fresh cell reads it at 111-121,
-/// so the recording carries no hand-built WindLight body.
+/// The cell's observations for one fixed environment, for the same cell
+/// through a legacy WindLight array, and for the third case whose tracks name
+/// frames the dictionary does not hold. The WindLight array is the pin's own:
+/// `ToWLOSD` 123-129 writes it from the fixed cell and a fresh cell reads it at
+/// 111-121, so the recording carries no hand-built WindLight body. The third
+/// case's rows carry the `FindSkies` arm label (see [`CellFindSkiesArm`]), and
+/// the top-level `slerp` section records the nine vectors from the pin's own
+/// `Quaternion.Slerp` (see [`CellSlerpRows`]).
 static void EnvironmentCell(string pin)
 {
     ViewerEnvironment fixedCell = new();
     fixedCell.FromOSD(CellSampleMap());
-    JsonObject sample = CellObservations(fixedCell);
+    JsonObject sample = CellObservations(fixedCell, false);
     sample["name"] = "fixed";
     sample["input"] = OSDParser.SerializeLLSDNotationFull(CellSampleMap());
 
@@ -2892,17 +3227,24 @@ static void EnvironmentCell(string pin)
 
     ViewerEnvironment windlight = new();
     windlight.FromWLOSD(array);
-    JsonObject legacy = CellObservations(windlight);
+    JsonObject legacy = CellObservations(windlight, false);
     legacy["name"] = "windlight";
     legacy["input"] = arrayText;
     // `ToWLOSD` again, so a port that writes the array can be compared against
     // the pin's, and the second write is the one a viewer is sent.
     legacy["wlosd_text"] = OSDParser.SerializeLLSDNotationFull(windlight.ToWLOSD(message, region));
 
+    ViewerEnvironment missing = new();
+    missing.FromOSD(CellMissingFramesMap());
+    JsonObject arms = CellObservations(missing, true);
+    arms["name"] = "missing-frames";
+    arms["input"] = OSDParser.SerializeLLSDNotationFull(CellMissingFramesMap());
+
     JsonObject dump = new()
     {
         ["pin"] = pin,
-        ["cases"] = new JsonArray { sample, legacy },
+        ["cases"] = new JsonArray { sample, legacy, arms },
+        ["slerp"] = CellSlerpRows(),
     };
     Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     Console.Out.Write('\n');
