@@ -15,6 +15,7 @@
 //! inner store sees it, and refuses the item names a case lists.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use uuid::Uuid;
 
@@ -27,6 +28,23 @@ const ROOT_FOLDER_NAME: &str = "My Inventory";
 /// The name the creator round trip supplies when the identification carries
 /// no name part.
 const UNKNOWN_USER: &str = "Unknown User";
+
+/// The limit counters are process-global, and the tests in this module and in
+/// `load` and `ospa` trip the same ids. One guard for all of them, so two
+/// tests that assert a delta on one id cannot run at once. A test that fails
+/// while holding it must not poison the others, so every lock takes the inner
+/// value past a poison.
+pub(super) static LIMIT_TEST: Mutex<()> = Mutex::new(());
+
+/// The `ferroan_limit_hits_total` value `ferroan_diag` reports for one id and
+/// action. An id no test has tripped reads 0.
+pub(super) fn limit_hits(id: &str, action: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
 
 /// One row of the canonical tree dump: a folder, then its items, then its
 /// child folders, recursively.

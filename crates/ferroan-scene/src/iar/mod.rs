@@ -60,7 +60,10 @@
 //! object-asset creator rewrite is Q686. The tar bounds are the `iar.*` rows
 //! of `docs/LIMITS.md`, reported through ferroan-diag; the two placement caps
 //! refuse the load past 65,536 `AddFolder`/`AddItem` attempts and keep the
-//! placements made before the refusal, as a mid-load throw does.
+//! placements made before the refusal, as a mid-load throw does. The creator
+//! resolver's warnings carry text from the archive member, so
+//! `iar.ospa-notice-bytes` bounds what one load keeps of them and drops the
+//! rest without changing the resolution or the placement.
 
 mod console;
 mod items;

@@ -59,7 +59,7 @@ use flate2::read::MultiGzDecoder;
 use uuid::Uuid;
 
 use super::items;
-use super::ospa;
+use super::ospa::{self, OspaNotices};
 use super::path;
 use super::{
     ASSET_TYPE_LINK, ASSETS_PATH, CONTROL_FILE_PATH, FOLDER_TYPE_MY_OUTFITS, FOLDER_TYPE_NONE,
@@ -106,6 +106,10 @@ pub(super) struct State {
     /// The placement caps' counters: `AddFolder` and `AddItem` attempts.
     pub folder_adds: u64,
     pub item_adds: u64,
+    /// The OSPA warnings the walk has retained, against `iar.ospa-notice-bytes`.
+    /// One per load, so the ceiling is on the whole load's retention and not on
+    /// one item's: the placement caps bound the items and not their notices.
+    ospa_notices: OspaNotices,
 }
 
 impl State {
@@ -126,6 +130,7 @@ impl State {
             inventory_nodes_loaded: false,
             folder_adds: 0,
             item_adds: 0,
+            ospa_notices: OspaNotices::default(),
         }
     }
 
@@ -450,7 +455,12 @@ fn load_item(
     item.id = Uuid::new_v4();
     state.item_ids.insert(old_id, item.id);
 
-    let resolved = ospa::resolve_ospa(item.creator_id.as_deref(), accounts, notices)?;
+    let resolved = ospa::resolve_ospa(
+        item.creator_id.as_deref(),
+        accounts,
+        notices,
+        &mut state.ospa_notices,
+    )?;
     if resolved != Uuid::nil() {
         // Don't preserve the OSPA in the creator id; replace it with the UUID.
         item.creator_id = Some(resolved.to_string());
@@ -648,24 +658,18 @@ fn refuse_load(id: &'static str, configured: u64, observed: u64) -> LoadError {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testrig::{RecordingInventory, TestAccounts};
+    use super::super::testrig::limit_hits;
+    use super::super::testrig::{CallRecord, LIMIT_TEST, RecordingInventory, TestAccounts};
     use super::*;
     use flate2::write::GzEncoder;
     use std::io::Write;
-    use std::sync::Mutex;
-
-    /// The limit counters are process-global. The ids these tests trip are
-    /// their own, but the guard keeps them from racing each other on the
-    /// metrics snapshot. A test that fails while holding the guard must not
-    /// poison the others, so the lock takes the inner value past a poison.
-    static LIMIT_TEST: Mutex<()> = Mutex::new(());
 
     fn hits(id: &str) -> u64 {
-        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
-            .unwrap_or(0)
+        limit_hits(id, "refuse")
+    }
+
+    fn drop_hits(id: &str) -> u64 {
+        limit_hits(id, "drop")
     }
 
     fn octal_field(size: i32) -> String {
@@ -842,5 +846,119 @@ mod tests {
         assert!(error.message.contains(IAR_LOAD_ITEMS), "{}", error.message);
         assert_eq!(hits(IAR_LOAD_ITEMS), before + 1);
         assert!(inventory.calls.is_empty(), "the refusal placed an item");
+    }
+
+    /// The OSPA notice ceiling through the walk, on two items: an archive whose
+    /// items each carry a creator string of 4,096 components loads, places both
+    /// and resolves both creators, and the warnings the load retains together
+    /// stay under the ceiling. Neither placement cap can bound this — each item
+    /// is one of the 65,536 they allow and each member one of the 262,144
+    /// `iar.members` allows — so the ceiling is the only thing between such an
+    /// archive and the square of its component count. Two items are what makes
+    /// the ceiling one load's and not one item's: each on its own retains under
+    /// the ceiling, and a budget charged per item would retain both. The
+    /// resolution still reaches the `n` tuple past the components the ceiling
+    /// dropped, which is what keeps the placed creator the pin's.
+    #[test]
+    fn the_ospa_ceiling_keeps_the_load_and_bounds_its_notices() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let found = Uuid::parse_str("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee").unwrap();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(
+            vec![IarUser {
+                id: found,
+                first: "First".to_owned(),
+                last: "Last".to_owned(),
+            }],
+            Vec::new(),
+        );
+        let mut notices = Vec::new();
+        let creator = format!("ospa:{}|n=First Last", "x|".repeat(4_095));
+        let items = [("Thing", 1u32), ("Thing2", 2)];
+        let mut body = control_member();
+        for (name, slot) in items {
+            let xml = format!(
+                concat!(
+                    "<InventoryItem>",
+                    "<ID>33333333-4444-4555-8666-00000000000{slot}</ID>",
+                    "<Name>{name}</Name>",
+                    "<AssetID>44444444-4444-4444-8444-00000000000{slot}</AssetID>",
+                    "<AssetType>1</AssetType><InvType>1</InvType>",
+                    "<CreatorUUID>{creator}</CreatorUUID>",
+                    "</InventoryItem>"
+                ),
+                slot = slot,
+                name = name,
+                creator = creator
+            );
+            let path = format!(
+                "inventory/{name}__33333333-4444-4555-8666-00000000000{slot}.xml",
+                name = name,
+                slot = slot
+            );
+            body.extend(member(&path, xml.as_bytes()));
+        }
+        let before = drop_hits(ferroan_diag::IAR_OSPA_NOTICE_BYTES);
+        let outcome = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut notices,
+        )
+        .expect("the notice ceiling refused the load");
+        assert!(
+            matches!(outcome, ExecuteOutcome::Completed(2)),
+            "{outcome:?}"
+        );
+        // The square the ceiling refuses: every component with no `=` of every
+        // item retains a warning carrying that item's whole string.
+        let meat = creator
+            .strip_prefix("ospa:")
+            .expect("the creator carries the OSPA prefix");
+        let logged = meat.split('|').filter(|tuple| !tuple.contains('=')).count();
+        let unbounded = u64::try_from(logged * creator.len() * items.len()).unwrap_or(u64::MAX);
+        assert!(
+            unbounded > 16 * ospa::MAX_OSPA_NOTICE_BYTES,
+            "the case no longer reaches the square: {unbounded}"
+        );
+        let retained: usize = notices.iter().map(|notice| notice.message.len()).sum();
+        let cap = ospa::MAX_OSPA_NOTICE_BYTES as usize;
+        assert!(
+            retained <= cap,
+            "the load retained {retained} of the {unbounded} bytes two items would carry"
+        );
+        assert!(
+            notices.iter().any(|notice| notice
+                .message
+                .starts_with("[OSP RESOLVER]: Ignoring non-tuple component ")),
+            "the walk logged no OSPA warning at all"
+        );
+        assert_eq!(
+            drop_hits(ferroan_diag::IAR_OSPA_NOTICE_BYTES),
+            before + 1,
+            "the ceiling did not report once"
+        );
+        // Both items are placed, and each creator is the account the `n` tuple
+        // names, past the components the ceiling dropped.
+        let expected = found.to_string();
+        let placed: Vec<&str> = inventory
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                CallRecord::Item(item) => item.creator_id.as_deref(),
+                CallRecord::Folder(_) => None,
+            })
+            .collect();
+        assert_eq!(placed.len(), items.len(), "an item was not placed");
+        for creator in &placed {
+            assert_eq!(
+                *creator, expected,
+                "a placed creator is not the account the `n` tuple names"
+            );
+        }
     }
 }

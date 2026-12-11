@@ -79,6 +79,7 @@ pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
 pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
 pub const IAR_LOAD_FOLDERS: &str = "iar.load-folders";
 pub const IAR_LOAD_ITEMS: &str = "iar.load-items";
+pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
