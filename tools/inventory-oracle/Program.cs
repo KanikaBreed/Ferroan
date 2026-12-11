@@ -32,10 +32,12 @@ const string Operations = "get-folder|get-folders|get-items|store-folder|store-i
 
 // The suite mode: `service generate|verify <pin> <port> <fixture>`, which runs
 // the pinned XInventoryService and XInventoryConnectorPostHandler on a
-// loopback server and records or checks every reply.
+// loopback server and records or checks every reply, or `service probe <pin>
+// <port> <fixture>`, which records nothing and prints what the store and the
+// service answer to reads followed by writes at a growing number of reads.
 if (args.Length == 5
     && args[0] == "service"
-    && args[1] is ("generate" or "verify")
+    && args[1] is ("generate" or "verify" or "probe")
     && ushort.TryParse(args[3], out var servicePort)
     && servicePort != 0)
 {
@@ -52,7 +54,7 @@ if (args.Length == 5
 
 if (args.Length != 1 || !IsOperation(args[0]))
 {
-    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>|service generate|verify <pin> <port> <fixture>");
+    Console.Error.WriteLine($"usage: InventoryOracle <{Operations}>|service generate|verify|probe <pin> <port> <fixture>");
     return 2;
 }
 
