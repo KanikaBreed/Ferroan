@@ -218,6 +218,9 @@ static class NpcOracle
     {
         var text = new StringBuilder();
         text.Append("pin ").Append(revision).Append('\n');
+        // The scenarios initialise the module through Nini like config.txt's,
+        // so the stack line names it too.
+        text.Append("nini 0.9.2.16\n");
         text.Append("openmetaverse 1.2.9\n");
         text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
         text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
