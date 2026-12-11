@@ -360,6 +360,14 @@ pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
+/// The bytes one scene-call list argument carries (Q432c): sixty-four per
+/// element — the wire width of one `FerroanSceneElement` — plus every text
+/// element's bytes, charged before the boundary copies any of it.
+pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
+/// The nesting depth one scene-call list may carry (Q432c).
+pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
+/// The bytes one scene-call key argument may carry (Q432c).
+pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";

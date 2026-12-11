@@ -1920,6 +1920,85 @@ impl StoredScene {
             .map(|prim| prim.part.local_id)
     }
 
+    /// The local id a live part answers to by UUID, `None` when no live part
+    /// carries it. A removed part is hidden, as [`Self::speaker`] reads it,
+    /// and answers `None`: the scene call's part owner resolves through this
+    /// and the null host answers for it (Q432c). A region-start session's
+    /// part is an admitted part, which this index covers; a runtime-only
+    /// part answers through its local id instead.
+    pub(crate) fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        (!self.hidden(local_id)).then_some(local_id)
+    }
+
+    /// The scale the addressed part reports to its own script (Q432c's
+    /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
+    /// `m_host` is the part itself, so a child answers the child's scale).
+    /// A runtime part reports its live scale; a stored part the state the
+    /// edit authority reads and writes (`gather_edit`: the posed overlay
+    /// over the admitted snapshot), so a scale the part's own script wrote
+    /// reads back. A hidden part is absent, as every live-state read is.
+    pub(crate) fn part_scale(&self, local_id: u32) -> Option<[f32; 3]> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.scale);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some(part.shape.scale)
+    }
+
+    /// The root's `PrimFlags.Physics` bit for the addressed part, as
+    /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
+    /// 510-514, cited by `llSetScale`'s physical-prim no-op,
+    /// `LSLSystemAPI.cs` 2043). A runtime member reports its live root and
+    /// a stored child its group's root, resolving exactly as
+    /// [`Self::describe`] does. A hidden part is absent.
+    pub(crate) fn root_uses_physics(&self, local_id: u32) -> Option<bool> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root; a solo runtime prim
+                // is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(root.part.flags & PHYSICS != 0);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        // The group index is admitted and immutable, so this `.get` cannot
+        // miss today; on a corrupt one it answers the missing part as `None`
+        // — the pin's null host — instead of panicking the frame thread, as
+        // `local_id_of_uuid` and `part_scale` beside it do.
+        let group = self.groups.get(entry.group)?;
+        let root = group.parts.first()?;
+        // The admitted root's bit goes stale once a viewer toggles physics on
+        // a stored group: the edit lands in the posed overlay
+        // (`apply_flag_edit`), not the admitted group, while the pin's
+        // `UsesPhysics` reads the live `RootPart.Flags`
+        // (`SceneObjectGroup.cs` 510-514). Resolve the root's local id as
+        // `describe` does and read the view the edit authority writes —
+        // runtime, then posed, then snapshot — as `part_scale` and
+        // `group_parts` beside it do.
+        let view = self.view(root.local_id)?;
+        Some(view.part.flags & PHYSICS != 0)
+    }
+
     /// What `MoapModule.HandleObjectMediaRequest` reads from one part
     /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
     /// list, the `MediaFlags` bit of every face below that count, and the
@@ -5207,6 +5286,49 @@ mod flag_tests {
             phantom,
             extra: None,
         }
+    }
+
+    /// `root_uses_physics` reads the posed overlay, as `llSetScale`'s physical
+    /// no-op needs. The pin gates on `ParentGroup.UsesPhysics`, the live
+    /// `RootPart.Flags` bit (`SceneObjectGroup.cs` 510-514,
+    /// `LSLSystemAPI.cs` 2042). A viewer's physics toggle on a restored group
+    /// lands in the posed overlay (`apply_flag_edit`), not the admitted group,
+    /// so the admitted root's bit is stale: it must not decide the answer.
+    /// Both directions, on a linkset and a single restored part.
+    #[test]
+    fn root_uses_physics_follows_the_posed_overlay() {
+        // A restored linkset admitted non-physical: toggling physics on the
+        // root must read back as physical through the overlay, and a child
+        // resolves to that same posed root.
+        let (scene, root_id, child_id) = owned_linkset();
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+        assert!(
+            !scene
+                .root_uses_physics(child_id)
+                .expect("child resolves to root")
+        );
+        scene.apply_flag_edit(&flags_edit(root_id, true, false));
+        assert!(
+            scene.root_uses_physics(root_id).expect("root"),
+            "physical after the toggle, not the admitted bit"
+        );
+        assert!(
+            scene.root_uses_physics(child_id).expect("child"),
+            "the child follows the posed root"
+        );
+        // ... and back off again.
+        scene.apply_flag_edit(&flags_edit(root_id, false, false));
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+
+        // A restored single part admitted physical: toggling physics off must
+        // read back as non-physical, the other stale direction.
+        let (scene, id) = restored_box(super::PHYSICS);
+        assert!(scene.root_uses_physics(id).expect("root"));
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert!(
+            !scene.root_uses_physics(id).expect("root"),
+            "non-physical after the toggle, not the admitted bit"
+        );
     }
 
     /// `physical_prim = false`, a restored physical phantom box. Clearing
