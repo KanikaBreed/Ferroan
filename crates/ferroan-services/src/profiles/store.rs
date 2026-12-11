@@ -1053,15 +1053,29 @@ fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
 /// there, because a pool that timed out or a table that is missing is a failure
 /// the caller has to see. `GetAvatarProperties` 645-659 is the one read the pin
 /// leaves uncaught around its field reads, and this store reports that one too.
+///
+/// So is a column the SELECT names and the row does not carry. `sqlx` answers
+/// that as `ColumnNotFound`, and this match carried it until the self-review of
+/// 11 December 2026 pointed out that it cannot be a refusal about a value: the
+/// query ran and the row is there, so the only way the two disagree is a
+/// mismatch between a SELECT in this crate and the schema, which is a defect
+/// here and not in the database, and no database an outside writer can produce
+/// makes one. Answering a default model over that is the shape the paragraph
+/// above refuses for a missing table. The pin's own catch would log it and read
+/// on, and this is the divergence `GetAvatarProperties`' already is, recorded
+/// rather than hidden. A stored class the driver will not render is `Decode` or
+/// `ColumnDecode`, and those still end the fill;
+/// `a_value_refusal_ends_the_fill_and_a_schema_mismatch_does_not` asserts the
+/// split from both sides.
 fn ends_the_fill(error: &StoreError) -> bool {
     match error {
         StoreError::Cast(_) | StoreError::Number(_) => true,
-        StoreError::Db(error) => matches!(
-            error,
-            sqlx::Error::Decode(_)
-                | sqlx::Error::ColumnDecode { .. }
-                | sqlx::Error::ColumnNotFound { .. }
-        ),
+        StoreError::Db(error) => {
+            matches!(
+                error,
+                sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. }
+            )
+        }
         _ => false,
     }
 }
@@ -1275,5 +1289,41 @@ impl<T> ListGuard<T> {
 
     fn into_items(self) -> Vec<T> {
         self.items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::convert::Cast;
+    use super::*;
+
+    /// The classification the five single-row reads turn on, asserted directly
+    /// rather than through a database. A refusal about a value ends the fill and
+    /// leaves the model at the caller's values, which is what the pin's own catch
+    /// answers; a query that never ran, a column the SELECT names and the row does
+    /// not carry, and a bound the read passed are all reported instead, because
+    /// answering an empty or default model over them would read a failure as an
+    /// absence.
+    #[test]
+    fn a_value_refusal_ends_the_fill_and_a_schema_mismatch_does_not() {
+        assert!(ends_the_fill(&StoreError::Cast(Cast::InvalidCast)));
+        assert!(ends_the_fill(&StoreError::Number(Convert::Format)));
+        assert!(ends_the_fill(&StoreError::Db(sqlx::Error::Decode(
+            "the column holds a class the driver will not render".into(),
+        ))));
+        assert!(ends_the_fill(&StoreError::Db(sqlx::Error::ColumnDecode {
+            index: "creationdate".to_string(),
+            source: "the text is not a number".into(),
+        })));
+
+        assert!(!ends_the_fill(&StoreError::Db(
+            sqlx::Error::ColumnNotFound("no such column: priceforlisting".to_string(),)
+        )));
+        assert!(!ends_the_fill(&StoreError::Db(sqlx::Error::Io(
+            std::io::Error::other("a pool that timed out",)
+        ))));
+        assert!(!ends_the_fill(&StoreError::Rows));
+        assert!(!ends_the_fill(&StoreError::RowBytes));
+        assert!(!ends_the_fill(&StoreError::Backend));
     }
 }

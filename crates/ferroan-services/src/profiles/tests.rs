@@ -1335,6 +1335,53 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
     Value::Object(out)
 }
 
+/// The two single-row reads over a row that is not there. The fixture carries the
+/// six `UserProfiles` tables and no rows, so neither can exist, and neither
+/// branch is reached by the cross-read: every `get` body it sends names a pick and
+/// two classifieds the write script or [`seed_declared_type_rows`] has already
+/// written, and no other test reads a model back over an empty table. What the pin
+/// answers for these two reads is not measured, so what is pinned here is this
+/// store's, and the gap is named in [docs/found/Q34a.md](../../../docs/found/Q34a.md)
+/// rather than closed.
+#[tokio::test]
+async fn a_pick_and_an_ad_that_are_not_there_answer_the_fresh_models() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-absent");
+    let db = copy_fixture(dir.path(), "absent");
+    let store = open(&db).await;
+    // A UUID no fixture row, seed or write script uses.
+    let absent = uuid("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+
+    // GetPickInfo 348-365: `while (reader.Read())` over no row leaves the model
+    // the caller built, and the read answers it rather than refusing.
+    let pick = store
+        .get_pick_info(absent, absent)
+        .await
+        .expect("a read over a row that is not there is not an error");
+    assert_eq!(
+        pick,
+        UserProfilePick::new(),
+        "the no-row branch answers the fresh model"
+    );
+
+    // GetClassifiedInfo 251-286: the method answers true and leaves the caller's
+    // model at the values it was given, which is the shape the capture shows for
+    // an ad whose price overflows at 271.
+    let given = UserClassifiedAdd {
+        classified_id: absent,
+        ..UserClassifiedAdd::new()
+    };
+    let mut ad = given.clone();
+    let found = store
+        .get_classified_info(&mut ad)
+        .await
+        .expect("GetClassifiedInfo answers true over a row that is not there");
+    assert!(found, "the method always answers true");
+    assert_eq!(ad, given, "and leaves the caller's model untouched");
+
+    store.close().await;
+    dir.assert_removed();
+}
+
 // ------------------------------------------------------------ comparisons
 
 /// The pinned driver's dump of both databases, minus the two wall-clock columns.
