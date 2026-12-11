@@ -219,8 +219,9 @@ async fn write_job(
     region: Uuid,
 ) -> Result<(), String> {
     // The in-place mutation of `Scene.RegionInfo.RegionSettings` (543-563,
-    // 580-627): the frame thread applies the write to the installed model.
-    frame
+    // 580-627): the frame thread applies the write to the installed model and
+    // answers with the post-write model, which the save below persists.
+    let settings = frame
         .write_region_info(write.clone())
         .map_err(|error| error.to_string())?
         .wait()
@@ -228,10 +229,15 @@ async fn write_job(
         .map_err(|error| error.to_string())?;
     if stage == WriteStage::ModelOnly {
         // The throw path stopped before `Save()` (597, 609): no store, no
-        // trigger, no fan-out.
+        // trigger, no fan-out. The model keeps the keys assigned before the
+        // throw, and the next full write's save carries them (docs/found/
+        // Q616.md's half-write entry).
         return Ok(());
     }
-    // `RegionSettings.Save()` (565, 628). A region with no store configured
+    // `RegionSettings.Save()` (565, 628). The pin persists the whole
+    // in-memory object, so the row takes the model's ten fields — not the
+    // job's own: a throwing write left its prefix in the model, and this
+    // save is where the pin would store it. A region with no store configured
     // is the pin's `OnSave?.Invoke` with no subscriber: nothing persists and
     // the write still answers. A store with no row for this region has
     // nothing to modify — the read returned `None`, and a row cannot be
@@ -255,7 +261,7 @@ async fn write_job(
             }
         };
         if let Some(mut row) = row {
-            write.apply_row(&mut row);
+            settings.apply_row(&mut row);
             store_region_settings_on(&store.connection, store.kind, &row)
                 .await
                 .map_err(|error| format!("the settings store write failed: {error}"))?;
@@ -595,6 +601,25 @@ fn osd_f64(value: &Llsd) -> f64 {
     }
 }
 
+/// The white characters .NET's number parsers skip: U+0009 through U+000D
+/// and U+0020, and nothing else. The fixture's `unicode` and `coerce` rows
+/// measure `Double.TryParse` under the coercion's styles refusing a leading
+/// or trailing U+0085, U+00A0, U+2003 or U+3000 that `str::trim` would
+/// take — a cap body's `agent_limit` `"\u{A0}5"` therefore answers 0 and the
+/// clamp takes the capacity itself (docs/found/Q616.md) — while U+000B,
+/// U+000C and U+000D parse. The set is ASCII, so no UTF-8 continuation
+/// byte can match it. `ferroan-client`'s (260) conversion carries the same
+/// helper for the same measurement.
+fn is_dotnet_white(character: char) -> bool {
+    matches!(character, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
+}
+
+/// `String.Trim` under the .NET number parser's white set, where
+/// [`str::trim`] takes every Unicode `White_Space` character.
+fn dotnet_trim(text: &str) -> &str {
+    text.trim_matches(is_dotnet_white)
+}
+
 /// `Double.TryParse` with `NumberStyles.Float | NumberStyles.AllowThousands`
 /// under the en-US culture, as the pin's String coercions measure: the
 /// `coerce int String` and `coerce real String` rows of
@@ -602,7 +627,10 @@ fn osd_f64(value: &Llsd) -> f64 {
 /// links. The pin's coercion runs under the *current* culture; Ferroan
 /// parses en-US always and records the difference in docs/found/Q616.md.
 ///
-/// The grammar the measurement pins: surrounding whitespace trims; one
+/// The grammar the measurement pins: surrounding whitespace trims — the
+/// .NET parser's set above, and no trailing sign, `NumberStyles.Float`
+/// carrying `AllowLeadingSign` but not `AllowTrailingSign` (the fixture's
+/// `coerce int String:5-` and `convert260` rows pin the refusal); one
 /// leading sign; the word `nan` in any case, signed or unsigned, parses to
 /// NaN; the `infinity` words and `inf` do **not** parse under these styles
 /// — the fixture answers 0 for every one of them, although .NET's default
@@ -613,7 +641,7 @@ fn osd_f64(value: &Llsd) -> f64 {
 /// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
 /// least one digit is required.
 fn parse_double_en_us(text: &str) -> Option<f64> {
-    let text = text.trim();
+    let text = dotnet_trim(text);
     let (negative, rest) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
@@ -1166,6 +1194,20 @@ mod tests {
             ("12345678901234567890", i32::MAX),
             ("9223372036854775808", i32::MAX),
             ("1e400", i32::MAX),
+            // The white inside and outside the parser's set and the trailing
+            // sign: U+000B and U+000C parse and floor like any digit run,
+            // the other four and the sign fail it and answer 0, so the cap's
+            // `agent_limit` "\u{A0}5" clamps to the capacity itself (the
+            // fixture's `coerce int String` rows for all nine).
+            ("\u{A0}5", 0),
+            ("5\u{A0}", 0),
+            ("\u{3000}5", 0),
+            ("\u{85}5", 0),
+            ("\u{2003}5", 0),
+            ("\u{b}5", 5),
+            ("\u{c}5", 5),
+            ("5-", 0),
+            ("1.5-", 0),
         ];
         for (text, expected) in cases {
             assert_eq!(
@@ -1219,6 +1261,34 @@ mod tests {
                 Llsd::String(" +1,234.50 ".to_owned()),
                 1234.5,
             ),
+            // The white inside and outside the parser's set and the trailing
+            // sign: U+000B and U+000C parse to 5.0, the other four and the
+            // sign fail and answer 0 (the fixture's `coerce real String`
+            // rows for all nine).
+            (
+                "String:<nbsp>5",
+                Llsd::String("\u{A0}5".to_owned()),
+                0.0,
+            ),
+            (
+                "String:<ideo>5",
+                Llsd::String("\u{3000}5".to_owned()),
+                0.0,
+            ),
+            (
+                "String:<nel>5",
+                Llsd::String("\u{85}5".to_owned()),
+                0.0,
+            ),
+            (
+                "String:<emsp>5",
+                Llsd::String("\u{2003}5".to_owned()),
+                0.0,
+            ),
+            ("String:<vtab>5", Llsd::String("\u{b}5".to_owned()), 5.0),
+            ("String:<ff>5", Llsd::String("\u{c}5".to_owned()), 5.0),
+            ("String:5-", Llsd::String("5-".to_owned()), 0.0),
+            ("String:1.5-", Llsd::String("1.5-".to_owned()), 0.0),
             ("Real:NaN", Llsd::Real(f64::NAN), f64::NAN),
             ("Real:Infinity", Llsd::Real(f64::INFINITY), f64::INFINITY),
             // The default family (425-427): Date, Binary, Map, UUID, Uri and
@@ -1269,9 +1339,15 @@ mod tests {
             ("0.0", 0.0),
             ("2.5", 2.5),
             ("3.5", 3.5),
-            // The trim is Unicode whitespace: a tab and a newline both go.
+            // The trim is the .NET parser's white set, U+0009 through U+000D
+            // and U+0020: a tab, a newline, a vertical tab and a form feed
+            // all go (the fixture's `coerce * String:<vtab>5` and `<ff>5`
+            // rows measure the coercion path's view of the two the table
+            // above does not carry).
             ("\t7", 7.0),
             ("7\n", 7.0),
+            ("\u{b}7", 7.0),
+            ("\u{c}7", 7.0),
         ];
         for (text, expected) in parses {
             assert_eq!(parse_double_en_us(text), Some(expected), "{text:?}");
@@ -1323,6 +1399,23 @@ mod tests {
             // `EX:FormatException` for `１２`.
             "\u{661}\u{662}\u{663}",
             "\u{FF11}\u{FF12}",
+            // The white outside the parser's set: a leading or trailing
+            // U+0085, U+00A0, U+2003 or U+3000 fails every one of the three
+            // parsers — the fixture's `coerce int/real String:<nel>5`,
+            // `<emsp>5`, `<nbsp>5`, `5<nbsp>` and `<ideo>5` rows answer 0,
+            // so the cap's `agent_limit` "\u{A0}5" clamps to the capacity.
+            // `str::trim` would have taken all four.
+            "\u{85}5",
+            "\u{A0}5",
+            "5\u{A0}",
+            "\u{2003}5",
+            "\u{3000}5",
+            // The trailing sign: `NumberStyles.Float` carries no
+            // `AllowTrailingSign`, so the cap's coercion refuses what the
+            // decimal parse takes (the fixture's `coerce * String:5-`).
+            "5-",
+            "1.5-",
+            " 5- ",
         ];
         for text in rejects {
             assert_eq!(parse_double_en_us(text), None, "{text:?}");
@@ -1802,8 +1895,9 @@ mod tests {
     /// 200 comes after the worker has stored, so the readback below sees the
     /// write. The map carries all ten keys of the walk, in the source's
     /// order, and every value is the opposite of the store's materialised
-    /// default — so each of `apply_row`'s ten assignments (region_info.rs)
-    /// is load-bearing here, and the fixture's `cap full` and `handler` rows
+    /// default — so each of the model's ten fields the save carries onto the
+    /// row (`RegionInfoSettings::apply_row`, region_info.rs) is
+    /// load-bearing here, and the fixture's `cap full` and `handler` rows
     /// carry the walk's side of each key. The fixture store carries the
     /// settings writer's own region.
     #[tokio::test]
@@ -1931,6 +2025,79 @@ mod tests {
             queued[0].region_info.max_agents, 77,
             "the write's own value, applied to the model"
         );
+        drop(dir);
+    }
+
+    /// The pin's `Save()` (565, 628) persists the whole in-memory
+    /// `RegionSettings`, so a throwing write's prefix — the keys the model
+    /// holds and the store never saw — is stored by the next successful
+    /// write, and the row a restart reloads agrees with the `RegionInfo`
+    /// packet the throw's write never sent. The sequence is the failing
+    /// case: a cap body whose two-byte binary `agent_limit` throws after
+    /// `block_terraform` (the 500, the model keeps the key, nothing stores),
+    /// then a body that succeeds and names other keys. On the row-per-job
+    /// save the prefix never lands: the row keeps `block_terraform` false
+    /// while the packet the second write fans out says true.
+    #[tokio::test]
+    async fn a_throwing_write_s_prefix_lands_on_the_next_save() {
+        let (dir, connection) = scratch_store("cap-prefix");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let rig = rig(Some(store)).await;
+        // The first body: `block_terraform` assigns, the binary
+        // `agent_limit` throws (`OSDBinary.AsInteger`'s `value[3]` read,
+        // StructuredData.cs 1727-1730) and `allow_damage` behind it is
+        // never reached. The fixture's `cap partial-throw` rows carry the
+        // half-write this models.
+        let first = map_of(&[
+            ("block_terraform", Llsd::Boolean(true)),
+            ("agent_limit", Llsd::Binary(vec![1, 2])),
+            ("allow_damage", Llsd::Boolean(false)),
+        ]);
+        let answer = rig
+            .caps
+            .handle(exchange("POST", to_xml(&Llsd::Map(first))))
+            .await;
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        let source = open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        let SettingsSource::Row(Some(row)) = source else {
+            panic!("the store has a row");
+        };
+        assert!(
+            !row.block_terraform,
+            "the throw path stored nothing — the model's prefix is still in memory"
+        );
+        // The second body: the full tail. `block_fly` assigns, `sim_access`
+        // 13 is the bucket 0 (610-617, the fixture's
+        // `cap bucket-sim_access-13` row), and `block_terraform` — which the
+        // model holds from the first write — is not named.
+        let second = map_of(&[
+            ("block_fly", Llsd::Boolean(true)),
+            ("allow_damage", Llsd::Boolean(false)),
+            ("sim_access", Llsd::Integer(13)),
+        ]);
+        let answer = rig
+            .caps
+            .handle(exchange("POST", to_xml(&Llsd::Map(second))))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let source = open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        let SettingsSource::Row(Some(row)) = source else {
+            panic!("the store has a row");
+        };
+        assert!(
+            row.block_terraform,
+            "the whole-object save carries the throwing write's prefix"
+        );
+        assert!(row.block_fly, "the second write's own key");
+        assert_eq!(row.maturity, 0, "sim_access 13 is the bucket 0");
+        assert!(!row.allow_damage, "the second write's own key");
         drop(dir);
     }
 

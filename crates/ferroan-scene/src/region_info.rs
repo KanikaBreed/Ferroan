@@ -237,6 +237,28 @@ impl RegionInfoSettings {
             terrain_lower_limit: settings.terrain_lower_limit,
         }
     }
+
+    /// The ten fields the two viewer write paths carry, onto the stored row:
+    /// the pin's `RegionSettings.Save()` (`EstateManagementModule.cs` 565,
+    /// 628) persists the whole in-memory object, so the row takes the model's
+    /// values — including the keys an earlier throwing write assigned before
+    /// its exception escaped and this write never named — and not the job's
+    /// own. The model starts from the row at startup
+    /// ([`Self::from_stored`]), so a field no write touched carries the row's
+    /// value back unchanged. The other row columns are not this module's and
+    /// the write paths never move them.
+    pub fn apply_row(&self, row: &mut RegionSettings) {
+        row.block_terraform = self.block_terraform;
+        row.block_fly = self.block_fly;
+        row.allow_damage = self.allow_damage;
+        row.allow_land_resell = self.allow_land_resell;
+        row.restrict_pushing = self.restrict_pushing;
+        row.allow_land_join_divide = self.allow_land_join_divide;
+        row.block_show_in_search = self.block_show_in_search;
+        row.agent_limit = self.agent_limit;
+        row.object_bonus = self.object_bonus;
+        row.maturity = self.maturity;
+    }
 }
 
 /// `EstateSettings` fields the flags word and the packet read, each with the
@@ -612,42 +634,6 @@ impl RegionInfoWrite {
         }
         if let Some(value) = self.maturity {
             settings.maturity = value;
-        }
-    }
-
-    /// The write's fields onto the stored row, the `Save()` of both paths
-    /// (565 and 629). The row carries the same fields under the same names,
-    /// with the C# initializer defaults this module documents.
-    pub fn apply_row(&self, row: &mut RegionSettings) {
-        if let Some(value) = self.block_terraform {
-            row.block_terraform = value;
-        }
-        if let Some(value) = self.block_fly {
-            row.block_fly = value;
-        }
-        if let Some(value) = self.allow_damage {
-            row.allow_damage = value;
-        }
-        if let Some(value) = self.allow_land_resell {
-            row.allow_land_resell = value;
-        }
-        if let Some(value) = self.restrict_pushing {
-            row.restrict_pushing = value;
-        }
-        if let Some(value) = self.allow_land_join_divide {
-            row.allow_land_join_divide = value;
-        }
-        if let Some(value) = self.block_show_in_search {
-            row.block_show_in_search = value;
-        }
-        if let Some(value) = self.agent_limit {
-            row.agent_limit = value;
-        }
-        if let Some(value) = self.object_bonus {
-            row.object_bonus = value;
-        }
-        if let Some(value) = self.maturity {
-            row.maturity = value;
         }
     }
 }
@@ -1566,9 +1552,10 @@ mod tests {
     /// `Some` moves its field, fields the write does not name keep their
     /// values, and a default write moves nothing. Each field assignment in
     /// `apply` is load-bearing: dropping one line fails one assertion here.
-    /// The row half, `apply_row`, is covered end to end where ferroan-region
-    /// stores the write and reads the row back — a row cannot be built in
-    /// memory; every one comes from a store read.
+    /// The row half, [`RegionInfoSettings::apply_row`], is covered end to
+    /// end where ferroan-region stores the post-write model and reads the row
+    /// back — a row cannot be built in memory; every one comes from a store
+    /// read.
     #[test]
     fn a_write_moves_every_some_field_and_leaves_none_alone() {
         let full = RegionInfoWrite {

@@ -1050,10 +1050,14 @@ enum Request {
     /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
     /// the trigger and the fan-out. The frame holds the model, so the write
     /// lands here; the region's worker persists the stored row and runs the
-    /// fan-out after the store answers.
+    /// fan-out after the store answers. The reply carries the post-write
+    /// model: the pin's `Save()` (565, 628) persists the whole in-memory
+    /// `RegionSettings`, so the row takes the model's values — including the
+    /// keys an earlier throwing write left in memory and this write never
+    /// named — and not the job's own.
     WriteRegionInfo {
         write: crate::region_info::RegionInfoWrite,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
     },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
@@ -2669,11 +2673,14 @@ impl TerrainFrame {
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
     /// trigger and the fan-out; this is the in-place mutation, and the caller
     /// runs the store and [`Self::send_region_info_to_all`] after it answers,
-    /// in the pin's order.
+    /// in the pin's order. The answer is the post-write model settings, which
+    /// [`crate::region_info::RegionInfoSettings::apply_row`] carries onto the
+    /// stored row: the pin's `Save()` persists the whole object, so a key an
+    /// earlier throwing write left in memory is stored by this write too.
     pub fn write_region_info(
         &self,
         write: crate::region_info::RegionInfoWrite,
-    ) -> Result<Pending<()>, TerrainError> {
+    ) -> Result<Pending<crate::region_info::RegionInfoSettings>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::WriteRegionInfo { write, reply })?;
         Ok(answer)
@@ -4477,7 +4484,10 @@ fn answer(
         }
         Request::WriteRegionInfo { write, reply } => {
             write.apply(&mut scene.region_info.settings);
-            let _ = reply.send(());
+            // The post-write model, which the worker persists: the pin's
+            // `Save()` writes the whole object, keys an earlier throwing
+            // write left in memory included.
+            let _ = reply.send(scene.region_info.settings.clone());
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
