@@ -130,10 +130,14 @@ fn recorded_color(value: &serde_json::Value, what: &str) -> SkColor {
 #[test]
 fn the_recording_is_this_modules_at_the_pinned_revision() {
     let value = fixture();
+    let cases = value["cases"]
+        .as_array()
+        .expect("the recording holds no cases");
     assert!(
-        value["cases"]
-            .as_array()
-            .is_some_and(|cases| !cases.is_empty())
+        cases.len() >= 70,
+        "the recording holds {} cases, and the port's clamps are only interesting \
+         because there are this many of them",
+        cases.len()
     );
     // The culture `Draw`'s lowercase (304) and `Convert.ToInt32` ran under. The
     // oracle host reports the invariant culture, whose name is the empty string,
@@ -260,7 +264,7 @@ fn every_recorded_parameter_string_walks_what_the_pin_walked() {
         walked += 1;
     }
     assert!(
-        walked > 40,
+        walked > 70,
         "only {walked} cases walked, the recording is short"
     );
     assert_eq!(
@@ -327,7 +331,11 @@ fn every_recorded_bitmap_is_the_one_the_pin_drew() {
             compared += 1;
         }
     }
-    assert!(compared > 0, "no recorded bitmap carried its pixels");
+    assert!(
+        compared >= 10,
+        "only {compared} recorded bitmaps carried their pixels, so the comparison is \
+         over digests alone"
+    );
 }
 
 #[test]
@@ -350,7 +358,7 @@ fn the_integer_reads_match_the_pins_parse_int_param() {
         );
         checked += 1;
     }
-    assert!(checked >= 30, "only {checked} integer reads recorded");
+    assert!(checked >= 45, "only {checked} integer reads recorded");
 }
 
 #[test]
@@ -369,7 +377,7 @@ fn the_colour_reads_match_the_pins_parse_color() {
         );
         checked += 1;
     }
-    assert!(checked >= 40, "only {checked} colour reads recorded");
+    assert!(checked >= 60, "only {checked} colour reads recorded");
 }
 
 #[test]

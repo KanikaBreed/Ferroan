@@ -342,6 +342,18 @@ static class Program
             "7\n", "7\0", "7 \0", "\07", "", " ", "abc", "1.5", "1e3", "0x10", "1,024",
             "1_000", "+", "-", "--1", "2147483647", "2147483648", "-2147483648", "-2147483649",
             "99999999999999999999", "５", "１２", "7.0",
+            // The whitespace `Convert.ToInt32` refuses and `string.Trim`
+            // removes. Every character here is already probed in
+            // `crates/ferroan-services/src/dotnet.rs`'s own test on the .NET 10
+            // the pin ships, so the pin's answer is known before regeneration.
+            "\u0085" + "7", "\u00a0" + "7", "7" + "\u00a0",
+            "\u2007" + "7", "\u2028" + "7", "\u3000" + "7",
+            "\ufeff" + "7", "\u200b" + "7", "\u00a07\u00a0",
+            // A NUL is accepted only at the end and only after whitespace, so
+            // whitespace after a NUL refuses the text. The recorded set had
+            // "7\0" and "7 \0", both ending in a NUL, and so did not pin the
+            // order the two are stripped in.
+            "7\0 ", "7\0\t", "\0 ", "\t\0 7", "\u00a0\0 7",
         ];
         var module = NewModule();
         var list = new List<object>();
@@ -400,6 +412,15 @@ static class Program
             "FFFFFFFFF", "100000000", "-FF", "+FF", "0x10", "", " ", "  red  ", "red", "RED",
             "RebeccaPurple", "Transparent", "NotAColour", "White", "white", "0",
             "ff\0", "00000000ff", "7fffffff", "0000000",
+            // `ParseColor` reads hex at 193 under `NumberStyles.HexNumber`,
+            // whose whitespace is the narrow set, and reads the name at 199 with
+            // `value.Trim()`, whose is the wide one. A value that is whitespace
+            // only outside the six therefore fails the hex read, is trimmed to a
+            // bare `ff` or `red`, misses the dictionary and answers the default.
+            // U+FEFF and U+200B are left out: whether `Char.IsWhiteSpace` counts
+            // them decides the name path and nothing here probes it.
+            "\u00a0" + "ff", "ff" + "\u00a0", "\u2007" + "ff",
+            "\u3000" + "red", "red" + "\u3000",
         ];
         SKColor[] defaults = [SKColors.White, SKColors.Black];
         var list = new List<object>();
@@ -472,6 +493,18 @@ static class Program
             new("width_grouped", "", "width:1,024"),
             // The alpha clamp, including the no-alpha-component form.
             new("alpha_half", "", "alpha:128"),
+            // The rest of the range the clamp lets through, so the clear is
+            // measured over more than three alphas. Each clears at a different
+            // premultiply rounding, and three carry a non-opaque background,
+            // which 439-440 resolves to the background's own alpha.
+            new("alpha_one", "", "alpha:1"),
+            new("alpha_one_translucent_bg", "", "alpha:1,bgcolor:80FF0000"),
+            new("alpha_127", "", "alpha:127"),
+            new("alpha_129", "", "alpha:129"),
+            new("alpha_200", "", "alpha:200"),
+            new("alpha_200_translucent_bg", "", "alpha:200,bgcolor:4000FF80"),
+            new("alpha_254", "", "alpha:254"),
+            new("alpha_254_translucent_bg", "", "alpha:254,bgcolor:FF00FF00"),
             new("alpha_zero", "", "alpha:0"),
             new("alpha_negative", "", "alpha:-5"),
             new("alpha_over", "", "alpha:300"),

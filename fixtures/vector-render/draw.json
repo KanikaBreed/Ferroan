@@ -148,6 +148,62 @@
     {
       "text": "7.0",
       "result": -1
+    },
+    {
+      "text": "\u00857",
+      "result": -1
+    },
+    {
+      "text": "\u00A07",
+      "result": -1
+    },
+    {
+      "text": "7\u00A0",
+      "result": -1
+    },
+    {
+      "text": "\u20077",
+      "result": -1
+    },
+    {
+      "text": "\u20287",
+      "result": -1
+    },
+    {
+      "text": "\u30007",
+      "result": -1
+    },
+    {
+      "text": "\uFEFF7",
+      "result": -1
+    },
+    {
+      "text": "\u200B7",
+      "result": -1
+    },
+    {
+      "text": "\u00A07\u00A0",
+      "result": -1
+    },
+    {
+      "text": "7\u0000 ",
+      "result": -1
+    },
+    {
+      "text": "7\u0000\t",
+      "result": -1
+    },
+    {
+      "text": "\u0000 ",
+      "result": -1
+    },
+    {
+      "text": "\t\u0000 7",
+      "result": -1
+    },
+    {
+      "text": "\u00A0\u0000 7",
+      "result": -1
     }
   ],
   "named_colors": {
@@ -563,6 +619,56 @@
       "value": "0000000",
       "default": "0xFF000000",
       "color": "0x00000000"
+    },
+    {
+      "value": "\u00A0ff",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFFFFFF"
+    },
+    {
+      "value": "\u00A0ff",
+      "default": "0xFF000000",
+      "color": "0xFF000000"
+    },
+    {
+      "value": "ff\u00A0",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFFFFFF"
+    },
+    {
+      "value": "ff\u00A0",
+      "default": "0xFF000000",
+      "color": "0xFF000000"
+    },
+    {
+      "value": "\u2007ff",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFFFFFF"
+    },
+    {
+      "value": "\u2007ff",
+      "default": "0xFF000000",
+      "color": "0xFF000000"
+    },
+    {
+      "value": "\u3000red",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFF0000"
+    },
+    {
+      "value": "\u3000red",
+      "default": "0xFF000000",
+      "color": "0xFFFF0000"
+    },
+    {
+      "value": "red\u3000",
+      "default": "0xFFFFFFFF",
+      "color": "0xFFFF0000"
+    },
+    {
+      "value": "red\u3000",
+      "default": "0xFF000000",
+      "color": "0xFFFF0000"
     }
   ],
   "cases": [
@@ -1230,6 +1336,238 @@
         "row_bytes": 1024,
         "reuseable": true,
         "sha256": "6c9b7fcf875d48a0ef17ac32c5c3793e8dea7fe199e7d3370032a00b21f7c94c",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_one",
+      "data": "",
+      "extra": "alpha:1",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 269
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 1,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "f317dd9d6ba01c465d82e4c4d55d01d270dda69db4a01a64c587a5593ac6084d",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_one_translucent_bg",
+      "data": "",
+      "extra": "alpha:1,bgcolor:80FF0000",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 279
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 1,
+        "bg_color": "0x80FF0000",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "1fd79c7856a9413da980f19555fddff2b3ad14ad7cf84f1e49b2e38929f03c63",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_127",
+      "data": "",
+      "extra": "alpha:127",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 223
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 127,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "bb4692520da5b314f4ad8d6c7bbdef2a73568ad478d7c41c016747bc5e1de5c2",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_129",
+      "data": "",
+      "extra": "alpha:129",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 223
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 129,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "09aadcca8133f51a4fb9ca6ac80e19f1de23226fab9e1ae6333113e394689645",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_200",
+      "data": "",
+      "extra": "alpha:200",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 271
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 200,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "787e373b48c3bb74f754cbc6b5df11db32138283324f9222565884ffbcaadf7c",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_200_translucent_bg",
+      "data": "",
+      "extra": "alpha:200,bgcolor:4000FF80",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 286
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 200,
+        "bg_color": "0x4000FF80",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "b9bda286b50fabdaf4f477d363e98629227709d0d18043566c54abbbb8f4e5a1",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_254",
+      "data": "",
+      "extra": "alpha:254",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 271
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 254,
+        "bg_color": "0xFFFFFFFF",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "5b9f5f4529f5225dea214599fa2ea015e89d7d513f6defe424297400553e48f1",
+        "pixels": null
+      }
+    },
+    {
+      "name": "alpha_254_translucent_bg",
+      "data": "",
+      "extra": "alpha:254,bgcolor:FF00FF00",
+      "pin": {
+        "size": {
+          "width": 256,
+          "height": 256
+        },
+        "reuseable": true,
+        "j2k_bytes": 298
+      },
+      "harness": {
+        "width": 256,
+        "height": 256,
+        "alpha": 254,
+        "bg_color": "0xFF00FF00",
+        "alt_data_delim": ";",
+        "parse_crosscheck": true
+      },
+      "bitmap": {
+        "width": 256,
+        "height": 256,
+        "row_bytes": 1024,
+        "reuseable": true,
+        "sha256": "8bf9c3802e67fb267a66b20859ea8bd6175435e7bf7b3a5537430258b77198db",
         "pixels": null
       }
     },
