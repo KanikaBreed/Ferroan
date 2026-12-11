@@ -1086,6 +1086,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Economy]` money module (Q614): installed before logins, as the
+    // pin's `Initialise` runs before the first client.
+    frame
+        .set_money_config(config.money.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -1503,6 +1511,19 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
+        SceneCall::MoneyBalance {
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        } => queued(frame.money_balance_request(
+            agent,
+            client_session,
+            request_agent,
+            request_session,
+            transaction_id,
+        )),
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -2361,6 +2382,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
                     out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::EconomyData(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EconomyData(packet));
+                }
+                ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
                 }
             }
         }
@@ -7102,5 +7129,217 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), &[agent]);
+    }
+
+    /// Q614 (P5.36a), end to end through the real circuit: an
+    /// `EconomyDataRequest` on an open circuit answers the shipped
+    /// `EconomyData` packet (Low(25), reliable, zero-coded), and a matching
+    /// `MoneyBalanceRequest` answers the zero-balance `MoneyBalanceReply`
+    /// (Low(314), reliable, zero-coded).
+    #[tokio::test]
+    async fn the_money_module_answers_on_an_open_circuit() {
+        use ferroan_protocol::PacketFlags;
+        use ferroan_protocol::msgs::{
+            EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let data = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendEconomyData sets the packet reliable (LLClientView.cs 3062-3088)"
+                    );
+                    return packet.decode::<EconomyData>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the economy packet");
+        assert_eq!(data.info.object_capacity, 15_000);
+        assert_eq!(data.info.object_count, 0);
+        assert_eq!(data.info.price_upload, 0);
+        assert_eq!(data.info.price_group_create, -1);
+        assert_eq!(data.info.price_public_object_decay, 4);
+
+        let transaction = Uuid::from_u128(0xF709);
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = transaction;
+        send(&socket, &request, 4).await;
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == MoneyBalanceReply::ID {
+                    assert_ne!(
+                        packet.flags & PacketFlags::RELIABLE,
+                        0,
+                        "SendMoneyBalance sets the packet reliable (LLClientView.cs 2320-2338)"
+                    );
+                    return packet.decode::<MoneyBalanceReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the balance reply");
+        assert_eq!(reply.money_data.agent_id, expect.agent_id);
+        assert_eq!(reply.money_data.transaction_id, transaction);
+        assert!(reply.money_data.transaction_success);
+        assert_eq!(reply.money_data.money_balance, 0);
+        assert!(reply.money_data.description.is_empty());
+        harness.finish().await.unwrap();
+    }
+
+    /// `LLUDPServer` drops a `MoneyBalanceRequest` whose `AgentData` ids
+    /// disagree with the circuit's before the module sees it (1327-1330,
+    /// `NeedValidateIDs`): the mismatch produces neither the module's alert
+    /// nor a reply, and the matching request sent after it still answers.
+    #[tokio::test]
+    async fn a_mismatched_money_balance_request_never_reaches_the_module() {
+        use ferroan_protocol::msgs::{AlertMessage, MoneyBalanceReply, MoneyBalanceRequest};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let transaction = Uuid::from_u128(0xF70A);
+        let mut mismatched = MoneyBalanceRequest::default();
+        mismatched.agent_data.agent_id = Uuid::from_u128(0xDEAD);
+        mismatched.agent_data.session_id = expect.session_id;
+        mismatched.money_data.transaction_id = transaction;
+        send(&socket, &mismatched, 3).await;
+        let mut matching = MoneyBalanceRequest::default();
+        matching.agent_data.agent_id = expect.agent_id;
+        matching.agent_data.session_id = expect.session_id;
+        matching.money_data.transaction_id = transaction;
+        send(&socket, &matching, 4).await;
+
+        let reply = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            let mut alerts = 0;
+            let mut strangers = 0;
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    alerts += 1;
+                } else if packet.id == MoneyBalanceReply::ID {
+                    let decoded = packet.decode::<MoneyBalanceReply>().unwrap();
+                    if decoded.money_data.transaction_id == transaction {
+                        assert_eq!(alerts, 0, "the dropped request produced no alert");
+                        assert_eq!(strangers, 0, "the dropped request produced no reply");
+                        return decoded;
+                    }
+                    strangers += 1;
+                }
+            }
+        })
+        .await
+        .expect("the matching reply");
+        assert_eq!(reply.money_data.money_balance, 0);
+        harness.finish().await.unwrap();
+    }
+
+    /// A module the `[Economy]` section does not name registers nothing:
+    /// both requests travel the real circuit and answer no economy packet,
+    /// no balance reply and no alert. The ini half is `config.rs`'s; the
+    /// region installs the resolved section at load (`load_terrain`), and
+    /// this test swaps the frame's module for the disabled one the same way
+    /// the load would have.
+    #[tokio::test]
+    async fn a_disabled_money_module_sends_nothing_on_an_open_circuit() {
+        use ferroan_protocol::msgs::{
+            AlertMessage, EconomyData, EconomyDataRequest, MoneyBalanceReply, MoneyBalanceRequest,
+        };
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        frame
+            .set_money_config(ferroan_scene::money::MoneyModuleConfig {
+                enabled: false,
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        send(&socket, &EconomyDataRequest::default(), 3).await;
+        let mut request = MoneyBalanceRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.money_data.transaction_id = Uuid::from_u128(0xF70B);
+        send(&socket, &request, 4).await;
+
+        let mut money = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EconomyData::ID
+                    || packet.id == MoneyBalanceReply::ID
+                    || packet.id == AlertMessage::ID
+                {
+                    money.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            money.is_empty(),
+            "a disabled module answered with {money:?}"
+        );
+        harness.finish().await.unwrap();
     }
 }
