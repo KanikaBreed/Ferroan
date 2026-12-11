@@ -23,11 +23,15 @@ const LSL: &str = include_str!("../../../fixtures/script-oracle/random.lsl");
 const SLUA: &str = include_str!("../../../fixtures/script-oracle/random.slua");
 const THROW_LSL: &str = include_str!("../../../fixtures/script-oracle/random-throw.lsl");
 
-/// The LSL-mode check: this row's two `ll` functions, read back through the
+/// The LSL-mode check: this row's five functions, read back through the
 /// engine's list entry type. The recording's type words come from the same
-/// numbering (1 int, 2 float, 4 key), so "2 4" is what Phlox's llFrand and
-/// llGenerateKey report there.
-const LSL_TYPES: &[u8] = b"default { state_entry() { float f = llFrand(5.0); key k = llGenerateKey(); llSay(0, (string)llGetListEntryType([f], 0) + \" \" + (string)llGetListEntryType([k], 0)); } }";
+/// numbering (1 int, 2 float, 4 key), so "2 4 1 1 2" is what Phlox's llFrand,
+/// llGenerateKey, iwIntRand, iwIntRandRange and iwFrandRange report there.
+/// The three `iw*` names reach the engine through the patched compiler's LSL
+/// routing (D167, the declarations at `slua-patch/ossl-builtins.txt` 73-75),
+/// the path a real LSL script takes, so the case covers that routing's entry
+/// types beside the two `ll` functions'.
+const LSL_TYPES: &[u8] = b"default { state_entry() { float f = llFrand(5.0); key k = llGenerateKey(); integer a = iwIntRand(5); integer b = iwIntRandRange(1, 5); float c = iwFrandRange(0.0, 1.0); llSay(0, (string)llGetListEntryType([f], 0) + \" \" + (string)llGetListEntryType([k], 0) + \" \" + (string)llGetListEntryType([a], 0) + \" \" + (string)llGetListEntryType([b], 0) + \" \" + (string)llGetListEntryType([c], 0)); } }";
 
 /// The recording's throw, in the SLua form, run bare: the script must stop.
 const THROW_BARE: &[u8] =
@@ -139,8 +143,9 @@ fn the_random_verdicts_match_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
-/// The two `ll` functions in LSL mode, the form a real LSL script uses: the
-/// entry types must be the ones the recording's type words are built from.
+/// The five functions in LSL mode, the form a real LSL script uses: the
+/// entry types must be the ones the recording's type words are built from,
+/// the three `iw*` names included through the patched compiler's routing.
 #[test]
 fn the_lsl_mode_random_functions_report_the_recorded_types() {
     let mut worker = ScriptThread::start().unwrap();
@@ -148,7 +153,7 @@ fn the_lsl_mode_random_functions_report_the_recorded_types() {
         .run_script(LSL_TYPES, true)
         .expect("the LSL script ran");
     assert_eq!(said.channel, 0);
-    assert_eq!(String::from_utf8_lossy(&said.message), "2 4");
+    assert_eq!(String::from_utf8_lossy(&said.message), "2 4 1 1 2");
     worker.stop().unwrap();
 }
 

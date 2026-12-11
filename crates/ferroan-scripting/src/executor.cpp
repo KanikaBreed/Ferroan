@@ -53,6 +53,21 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <utility>
 #include <vector>
 
+// The key bytes of ll_generate_key come from the operating system's CSPRNG,
+// not from the script stream below, so each supported platform's own system
+// call is included here, once. build.rs links bcrypt for the two Windows
+// layouts; the other two platforms take it from libc.
+#if defined(_WIN32)
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h> // arc4random_buf
+#elif defined(__linux__)
+#include <sys/random.h>
+#include <cerrno>
+#else
+#error "ferroan-scripting has no operating-system random source for this platform"
+#endif
+
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
 using Luau::Executor::IEnvironment;
@@ -1525,6 +1540,9 @@ void register_iw(lua_State *L) {
 // subtype. On an LSL VM the two pushes are the same call.
 
 // One splitmix64 stream per thread, seeded from std::random_device. The
+// four number functions draw from it; the key does not — ll_generate_key
+// takes its bytes from the operating system's CSPRNG, because a key is a
+// secret and this stream is one state the whole thread shares. The
 // script thread is the caller (D6 keeps the engine on it), and a second
 // script thread draws its own numbers. No call starts a thread, keeps a
 // handle, or reads anything outside this thread.
@@ -1601,16 +1619,65 @@ int ll_frand(lua_State *L) {
     return 1;
 }
 
-// Phlox 16024: UUID.Random().ToString(). Sixteen random bytes in the "d"
-// form, pushed the way the engine pushes every key, the same call SLua's own
-// GenerateKey makes. The string a script sees through tostring or a cast is
-// the lowercase 8-4-4-4-12 hex with dashes, as OpenMetaverse's UUID formats.
-int ll_generate_key(lua_State *L) {
-    uint8_t bytes[16];
-    for (int i = 0; i < 16; i += 4) {
-        uint32_t word = static_cast<uint32_t>(random_u64());
-        std::memcpy(&bytes[i], &word, 4);
+// The 16 bytes of one key, from the operating system's CSPRNG. Phlox's
+// UUID.Random() reinterprets Guid.NewGuid(), a version-4 GUID the OS CSPRNG
+// draws (libopenmetaverse UUID.cs 1080-1084 at the pin), and a script's key
+// is a secret — an HTTP-in token, a handshake nonce — so its bytes must not
+// come from the stream above: that stream is one 64-bit state every script
+// on the thread shares, and enough keys recovered it would predict every
+// later key on the thread, other scripts' included. This call keeps no
+// state, starts no thread and reads nothing outside this thread (D6). It
+// returns false only when the system source fails; there is no weak
+// fallback, because a predictable key is the defect it replaces.
+bool os_random_bytes(uint8_t *bytes, size_t len) {
+#if defined(_WIN32)
+    // bcrypt's system-preferred RNG fills the caller's buffer. The one call
+    // site passes its own 16-byte frame array and the constant 16.
+    return BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__APPLE__)
+    // arc4random_buf cannot fail and never falls back to a weak source.
+    arc4random_buf(bytes, len);
+    return true;
+#else
+    // getrandom(2) blocks until the system CSPRNG is initialised and may
+    // answer short or with EINTR, so the loop runs to the full length.
+    size_t done = 0;
+    while (done < len) {
+        ssize_t got = getrandom(bytes + done, len - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<size_t>(got);
     }
+    return true;
+#endif
+}
+
+// Phlox 16024: UUID.Random().ToString(). The 16 bytes come from the OS
+// CSPRNG above and carry a version-4 GUID's two fixed digits — the 15th
+// character is '4' and the 20th is 8, 9, a or b — so a script that checks a
+// key's version digit gets the pin's answer, outside the 8-4-4-4-12 shape
+// alone. luaSL_pushuuidbytes takes the bytes in string order (the engine
+// formats them byte by byte, llsl.cpp 51-74 of the pinned engine), so byte
+// 6 carries the version nibble and byte 8 the variant nibble. The string a
+// script sees through tostring or a cast is the lowercase 8-4-4-4-12 hex
+// with dashes, as OpenMetaverse's UUID formats. The engine's own GenerateKey
+// builtin is not the model: it fills its bytes from a test PRNG that its own
+// comment marks "not a good CSPRNG" (lll.cpp 987-988), while the pin's model
+// is Guid.NewGuid.
+int ll_generate_key(lua_State *L) {
+    uint8_t bytes[16] = {0};
+    if (!os_random_bytes(bytes, sizeof(bytes))) {
+        // The system random source failed. The script stops the way a bad
+        // argument does; no key is pushed and no weak bytes are invented.
+        luaL_error(L, "llGenerateKey: the operating system random source failed");
+    }
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0fU) | 0x40U);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3fU) | 0x80U);
     luaSL_pushuuidbytes(L, bytes);
     return 1;
 }

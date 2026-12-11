@@ -23,11 +23,18 @@ lines[#lines + 1] = "frandneg " .. typeName(entryType(f2)) .. " " .. (f2 <= 0 an
 local k = ll.GenerateKey()
 local s = tostring(k)
 local hex = "0123456789abcdef-"
+local variant = "89ab"
 local shape = #s == 36
 for i = 1, 36 do
     local c = string.sub(s, i, i)
     if i == 9 or i == 14 or i == 19 or i == 24 then
         if c ~= "-" then shape = false end
+    elseif i == 15 then
+        -- The pin's key is a version-4 GUID: character 15 is 4.
+        if c ~= "4" then shape = false end
+    elseif i == 20 then
+        -- The variant digit is 8, 9, a or b.
+        if string.find(variant, c, 1, true) == nil then shape = false end
     elseif string.find(hex, c, 1, true) == nil then
         shape = false
     end

@@ -873,7 +873,8 @@ fn host_layout(os: &str, target_env: &str) -> Result<Layout, Fail> {
             executor: "Luau.Executor.lib",
             engines: MSVC_ENGINES,
             suffix: "tailslide.lib",
-            system: &[],
+            // BCryptGenRandom, the key's OS CSPRNG (Q340), lives in bcrypt.
+            system: &["bcrypt"],
         }),
         ("windows", _) => Ok(Layout {
             kind: HostKind::WindowsGnu,
@@ -883,7 +884,8 @@ fn host_layout(os: &str, target_env: &str) -> Result<Layout, Fail> {
             executor: "libLuau.Executor.a",
             engines: UNIX_ENGINES,
             suffix: "tailslide.a",
-            system: &["pthread", "dl", "m", "stdc++"],
+            // bcrypt carries BCryptGenRandom here too (mingw-w64 ships it).
+            system: &["pthread", "dl", "m", "stdc++", "bcrypt"],
         }),
         (other, env_name) => Err(Fail(format!(
             "no script-engine link layout for {other}-{env_name}"

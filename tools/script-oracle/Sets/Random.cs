@@ -8,10 +8,14 @@
 // iwIntRandRange(0, 2147483647): the say before it, the shout on
 // DEBUG_CHANNEL, the killed state and the say that never comes are recorded.
 // The random values behind the verdicts are not recorded; the row compares
-// their range, type and equal-bound results, not bits. Two of the sixteen are
-// the clamp's boundary: iwIntRand(2147483647) and iwIntRand(-2147483648), each
-// checked inside the range the pin's own Math.Min leaves, so the endpoint the
-// clamp drops is recorded as dropped (docs/found/Q340.md).
+// their range, type and equal-bound results, not bits. The key's verdict is
+// the one line whose shape is fixed: the pin's key is a version-4 GUID
+// (UUID.Random() reinterprets Guid.NewGuid()), so character 15 is `4` and
+// character 20 is one of `8`, `9`, `a`, `b`, and a key drawn without those
+// two digits fails the verdict. Two of the sixteen are the clamp's boundary:
+// iwIntRand(2147483647) and iwIntRand(-2147483648), each checked inside the
+// range the pin's own Math.Min leaves, so the endpoint the clamp drops is
+// recorded as dropped (docs/found/Q340.md).
 //
 // The recording's lines: `pin` the revision, `engine` the engine name,
 // `script` and `slua` the SHA-256 of the two scripts, one `verdict` line per
@@ -50,7 +54,11 @@ internal static partial class Program
     // zero, the equal-bound forms return the bound, iwIntRandRange with
     // int.MinValue below and int.MaxValue above returns int.MinValue (Random.Next
     // takes equal bounds), and every range check is inclusive, so a float that
-    // rounds up to its upper bound still says "in". The two `iwIntRand`
+    // rounds up to its upper bound still says "in". The key line is
+    // deterministic in its shape as well: `keyShape` checks the version-4
+    // digits the pin's `UUID.Random()` always carries — character 15 is `4`,
+    // character 20 is `8`, `9`, `a` or `b` — so a key drawn without those two
+    // digits fails the verdict on either engine. The two `iwIntRand`
     // boundary cases pin the clamp the pin's own body carries: `Math.Min` over
     // `max + 1` caps the bound at `int.MaxValue` (LSLSystemAPI.cs 18487-18488),
     // so `iwIntRand(2147483647)` answers inside 0..2147483646 and
@@ -79,6 +87,7 @@ internal static partial class Program
         {
             if (llStringLength(s) != 36) return 0;
             list hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"];
+            list variant = ["8", "9", "a", "b"];
             integer i = 0;
             for (; i < 36; i = i + 1)
             {
@@ -86,6 +95,16 @@ internal static partial class Program
                 if (i == 8 || i == 13 || i == 18 || i == 23)
                 {
                     if (c != "-") return 0;
+                }
+                else if (i == 14)
+                {
+                    // The pin's key is a version-4 GUID: character 15 is 4.
+                    if (c != "4") return 0;
+                }
+                else if (i == 19)
+                {
+                    // The variant digit is 8, 9, a or b.
+                    if (llListFindList(variant, [c]) < 0) return 0;
                 }
                 else if (llListFindList(hex, [c]) < 0)
                 {
@@ -182,7 +201,8 @@ internal static partial class Program
     // and refuses to compare or mix them, so each integer result is read through
     // tonumber() before its range check; the type word comes from the raw value.
     // The key is checked as the lowercase 8-4-4-4-12 hex the recording's UUID
-    // form is.
+    // form is, and as the version-4 digits the pin's key carries: character 15
+    // is `4` and character 20 is one of `8`, `9`, `a`, `b`.
     private const string RandomSluaScript =
         """
         local function typeName(t)
@@ -210,11 +230,18 @@ internal static partial class Program
         local k = ll.GenerateKey()
         local s = tostring(k)
         local hex = "0123456789abcdef-"
+        local variant = "89ab"
         local shape = #s == 36
         for i = 1, 36 do
             local c = string.sub(s, i, i)
             if i == 9 or i == 14 or i == 19 or i == 24 then
                 if c ~= "-" then shape = false end
+            elseif i == 15 then
+                -- The pin's key is a version-4 GUID: character 15 is 4.
+                if c ~= "4" then shape = false end
+            elseif i == 20 then
+                -- The variant digit is 8, 9, a or b.
+                if string.find(variant, c, 1, true) == nil then shape = false end
             elseif string.find(hex, c, 1, true) == nil then
                 shape = false
             end

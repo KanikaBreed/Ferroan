@@ -10,6 +10,7 @@ integer keyShape(string s)
 {
     if (llStringLength(s) != 36) return 0;
     list hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"];
+    list variant = ["8", "9", "a", "b"];
     integer i = 0;
     for (; i < 36; i = i + 1)
     {
@@ -17,6 +18,16 @@ integer keyShape(string s)
         if (i == 8 || i == 13 || i == 18 || i == 23)
         {
             if (c != "-") return 0;
+        }
+        else if (i == 14)
+        {
+            // The pin's key is a version-4 GUID: character 15 is 4.
+            if (c != "4") return 0;
+        }
+        else if (i == 19)
+        {
+            // The variant digit is 8, 9, a or b.
+            if (llListFindList(variant, [c]) < 0) return 0;
         }
         else if (llListFindList(hex, [c]) < 0)
         {
