@@ -61,7 +61,7 @@ use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionDat
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
     CoarseLocationUpdate, EconomyData, ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply,
-    ObjectUpdate, avatar_animation, kill_object,
+    ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -122,6 +122,11 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
     /// and reliable (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendPayPrice` (Q615): the money module's pay price reply. The packet
+    /// class defaults the reliable flag on and the template leaves it
+    /// unencoded, so the circuit writes it reliable and not zero-coded
+    /// (`LLClientView.cs` 2339–2371).
+    PayPriceReply(PayPriceReply),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
