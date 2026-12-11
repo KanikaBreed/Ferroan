@@ -2051,6 +2051,17 @@ mod tests {
     /// is a different function: `-(w1 a + w2 b)` is not `w1 (-a) + w2 b`. So
     /// `slerp(a, b, t)` and `slerp(-a, b, t)` agree on every pair whose dot is
     /// negative, and disagree with the negated answer.
+    ///
+    /// This is a property test and not an answer test: both sides are the port's
+    /// own, and what the pair discriminates is the two candidate functions the
+    /// measurement rules between — an implementation that negated the answer
+    /// would answer `+X` where this one answers `-X`, and the first assertion
+    /// fails on it. The property is the pin's, measured against
+    /// OpenMetaverse.Types 1.2.9 rather than assumed, and the answers are pinned
+    /// separately by `the_recorded_slerp_vectors_come_out_bit_for_bit`, whose
+    /// rows compare the pin's recorded bits. Recording the scaled and negated
+    /// answers as fixture rows would anchor this one too, and
+    /// `docs/found/Q569b.md` names that harness as the open item.
     #[test]
     fn a_negative_dot_negates_the_first_operand_and_not_the_answer() {
         let pairs: [[f32; 4]; 4] = [
@@ -2089,6 +2100,12 @@ mod tests {
     /// The pin does not normalise its operands: the same pair scaled by a power
     /// of two answers the same weights and scales with them. A normalising port
     /// would answer the unit blend at every scale.
+    ///
+    /// As with the negation test above, this is a property and not an answer: a
+    /// normalising implementation fails it, because `unit / scale` is not
+    /// `unit`, and the assertion is exact rather than approximate because
+    /// scaling by a power of two is exact. The answers are pinned separately by
+    /// `the_recorded_slerp_vectors_come_out_bit_for_bit`.
     #[test]
     fn the_slerp_does_not_normalise_its_operands() {
         let first = [0.6f32, 0.8, 0.0, 0.0];
