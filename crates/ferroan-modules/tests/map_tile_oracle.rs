@@ -31,10 +31,36 @@ use uuid::Uuid;
 
 use ferroan_modules::{MapColours, Terrain, TileFailure, create_map_tile};
 
-/// The cases `tools/maptile-oracle` records: five shaded and ten textured, at
-/// 16, 32 and 256 per side. A case is only ever added, so a count below this
-/// floor means one went missing from the fixture.
-const MINIMUM_CASES: usize = 15;
+/// The names `tools/maptile-oracle`'s `Cases()` yields, in the order it yields
+/// them: five shaded and ten textured, at 16, 32 and 256 per side.
+///
+/// The digest beside the fixture proves `cases.txt` and `digest.txt` agree with
+/// each other and not that either is the recording this row's evidence is: both
+/// are rewritten together whenever the oracle is run, so a case renamed, or one
+/// swapped for another of the same count, leaves it green and a floor of 15
+/// leaves it green too. These names are the identity of the fifteen bitmaps
+/// `every_recorded_bitmap_matches_the_pin` compares against each case's
+/// `bitmap_digest`, and they are read from the oracle's own `Name =` literals
+/// rather than from the fixture, so the assertion compares the recording against
+/// what the oracle defines and not against itself. A case added to the oracle is
+/// added here with it.
+const CASE_NAMES: [&str; 15] = [
+    "shaded-flat-16",
+    "shaded-ramp-32",
+    "shaded-block-16",
+    "shaded-keys-16",
+    "shaded-ramp-256",
+    "textured-stock-16",
+    "textured-asset-32",
+    "textured-legacy-16",
+    "textured-undecodable-16",
+    "textured-corners-32",
+    "textured-blank-16",
+    "textured-keys-16",
+    "textured-branches-16",
+    "textured-water-16",
+    "textured-ramp-256",
+];
 
 /// The number of fields a case line carries.
 const FIELDS: usize = 26;
@@ -187,16 +213,12 @@ fn cases() -> Vec<Case> {
             pattern: fields[25].to_owned(),
         });
     }
-    assert!(
-        parsed.len() >= MINIMUM_CASES,
-        "found {} cases, below the floor of {MINIMUM_CASES}",
-        parsed.len()
+    let names: Vec<&str> = parsed.iter().map(|case| case.name.as_str()).collect();
+    assert_eq!(
+        names,
+        CASE_NAMES.to_vec(),
+        "the fixture does not record the cases the oracle defines, in the order it defines them"
     );
-    let mut names: Vec<&str> = parsed.iter().map(|case| case.name.as_str()).collect();
-    let before = names.len();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), before, "two cases share a name");
     assert!(parsed.iter().any(|case| !case.textured), "no shaded case");
     assert!(parsed.iter().any(|case| case.textured), "no textured case");
     parsed
