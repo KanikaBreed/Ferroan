@@ -233,8 +233,11 @@ pub struct Motion {
     /// which stays off here. Its writers are the script calls P4.G18.4 (Q533)
     /// owns — `osSetSpeed` sets any value and `osSetOwnerSpeed` caps at 4
     /// (`LSLSystemAPI.cs` 12663–12678) — and the pin's property carries no
-    /// guard of its own: a non-finite modifier reaches the character, whose
-    /// setter refuses it and keeps the last finite intent.
+    /// guard of its own: the pin refuses the non-finite product at the
+    /// assignment, its actor's setter keeping the last finite intent
+    /// (`JoltCharacter.cs` 352–362), and this port refuses it at the same
+    /// store in `add_new_movement`, because no actor object sits on the scene
+    /// path.
     pub speed_modifier: f32,
     pub target_velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
@@ -844,8 +847,17 @@ impl Body {
         {
             direc[2] = 0.0;
         }
-        self.motion.target_velocity = direc;
-        self.physics_velocity = direc;
+        // The pin assigns `TargetVelocity = direc` (4058) and the actor's
+        // setter refuses a non-finite vector and keeps the last finite one
+        // (`JoltCharacter.cs` 352–362), while `UpdateMovementAnimations`
+        // (4059) runs either way. So a non-finite product — a NaN modifier, or
+        // a finite one whose product overflows to an infinity — leaves the
+        // previous target and velocity standing here, and the animator still
+        // runs on the refused set.
+        if finite3(direc) {
+            self.motion.target_velocity = direc;
+            self.physics_velocity = direc;
+        }
         self.animate(now_ms);
     }
 
@@ -1188,6 +1200,51 @@ mod tests {
             // The tick integrates the same product, so the stand-in moves at it.
             assert_eq!(body.physics_velocity, [expected, 0.0, 0.0]);
         }
+    }
+
+    /// Q574, the review's FIX: the pin assigns `TargetVelocity = direc` (4058)
+    /// and the actor's setter refuses a non-finite vector and keeps the last
+    /// finite `_targetVelocity` (`JoltCharacter.cs` 352–362), while
+    /// `UpdateMovementAnimations` (4059) still runs. On the scene path the
+    /// product is formed and stored in `add_new_movement`, so a NaN modifier —
+    /// or a finite one whose product overflows, 1e38 × 4.096 above f32::MAX on
+    /// the run channel — leaves the last finite target standing, and the
+    /// animator runs either way: the refused apply below still takes the
+    /// ground jumper to its PreJump state.
+    #[test]
+    fn a_non_finite_modifier_leaves_the_last_finite_target() {
+        use crate::animation::{MOTION_PREJUMPING, Movement};
+        let mut pose = login_pose();
+        let mut body = Body::new(&pose);
+        // The stand-in snaps to the ground on its first step.
+        frame_at(&mut body, &mut pose, 1_000);
+        assert!(body.colliding);
+        // The run channel: the request is 4.096, so 1e38 overflows the product.
+        body.set_always_run(true);
+        body.motion.speed_modifier = 2.0;
+        body.apply(&update(1_010, 1, CONTROL_AT_POS), &mut pose);
+        let last = body.view().target_velocity;
+        assert_eq!(last, [NORMAL_SPEED * 2.0, 0.0, 0.0]);
+        assert_eq!(body.physics_velocity, last);
+
+        for (index, modifier) in [f32::NAN, 1e38].into_iter().enumerate() {
+            let sequence: u32 = (index + 2) as u32;
+            body.motion.speed_modifier = modifier;
+            body.apply(
+                &update(1_010 + 30 * sequence as u64, sequence, CONTROL_AT_POS),
+                &mut pose,
+            );
+            assert_eq!(body.view().target_velocity, last, "modifier {modifier:?}");
+            assert_eq!(body.physics_velocity, last, "modifier {modifier:?}");
+        }
+
+        // The animator still runs on a refused set: holding up on the ground
+        // takes the PreJump state whether the set was stored or refused.
+        body.motion.speed_modifier = f32::NAN;
+        body.apply(&update(1_100, 4, CONTROL_UP_POS), &mut pose);
+        assert_eq!(movement(&body), Movement::PreJump);
+        assert_eq!(body.animator().state(), MOTION_PREJUMPING);
+        assert_eq!(body.view().target_velocity, last, "the refusal stands");
     }
 
     /// Q574: the join between the two halves of the product. The scene's scaled
