@@ -49,15 +49,21 @@
 // That file is byte-identical at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // (git blob bedc85c3254ec682bd6e33be4df4ac9dd3a53da3 at both revisions), so the
 // row's "compiled Pin9 call" and this Pin10 port read the same bytes.
-// `Clear` 42–50, `Count` 52–58, `DeleteLinksetDataKey` 170–194,
-// `FindLinksetDataKeys` 205–221, `GetLinksetDataSubList` 229–243,
-// `LinksetDataCountMatches` 250–267, `LinksetDataMultiDelete` 270–280 belong to
-// P5.49 (Q601); `MergeLinksetData` 321–355 and the stored column belong to
-// P5.50 (Q667); `SerializeLinksetData` 60–67 and `DeserializeLinksetData`
-// 69–115 are the existing parser's, in `payloads.rs` and `xml.rs`, and the
-// old-format fallback at 84–105 is not ported here. The LLS functions, the
-// `linkset_data` event and the empty-value-is-a-delete rule are
-// `LSL_Api.cs` 21306–21466 and belong to P4.G4.1 and P4.G4.2 (Q440, Q441).
+// `Clear` 42–50, `DeleteLinksetDataKey` 170–194, `FindLinksetDataKeys`
+// 205–221, `GetLinksetDataSubList` 229–243, `LinksetDataCountMatches`
+// 250–267 and `LinksetDataMultiDelete` 270–280 belong to P5.49 (Q601);
+// `MergeLinksetData` 321–355 and the stored column belong to P5.50 (Q667);
+// `SerializeLinksetData` 60–67 and `DeserializeLinksetData` 69–115 are the
+// existing parser's, in `payloads.rs` and `xml.rs`, and the old-format
+// fallback at 84–105 is not ported here.
+//
+// The LLS functions are
+// `Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs` 21306–21553,
+// with the `linkset_data` event and the empty-value-is-a-delete rule, and so
+// is `Count` 52–58, which no method inside this file calls: its callers are
+// `llLinksetDataCountKeys` (21354) and the Phlox shim's
+// `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 17123 and 17248. Those rows
+// are P4.G4.1, P4.G4.2 and P4.G4.3 (Q440, Q441, Q442).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
