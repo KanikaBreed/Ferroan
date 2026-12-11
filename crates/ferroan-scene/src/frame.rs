@@ -5855,7 +5855,7 @@ impl Scene {
     }
 
     /// A copy the service stored, for a recipient the frame can see. The
-    /// presence test is the pin's `recipientAgent != null` (238 and 254).
+    /// presence test is the pin's `recipientAgent != null` (240 and 254).
     fn deliver_given_offer(
         &self,
         job: inventory_transfer::GiveJob,
@@ -17414,7 +17414,7 @@ mod tests {
             "and neither alerts"
         );
 
-        // 238 and 254: a recipient the frame cannot see gets the copy stored
+        // 240 and 254: a recipient the frame cannot see gets the copy stored
         // and neither packet.
         frame.offer_item(sender, offer(absent)).unwrap();
         let job = inbox.try_recv().expect("the offer is queued");
