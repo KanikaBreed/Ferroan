@@ -94,7 +94,7 @@ use base64::engine::general_purpose::STANDARD;
 use ferroan_diag::{Kind, SCRIPT_RSA_KEY_BITS, SCRIPT_RSA_KEY_BYTES, refuse};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
 use rsa::pkcs1v15::Pkcs1v15Sign;
-use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
@@ -615,6 +615,9 @@ pub fn verify_rsa(data: &[u8], signature: &[u8], public_key_pem: &[u8], algorith
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The one encode trait the label test needs, imported here and not at the
+    // module top: the non-test build never calls it.
+    use rsa::pkcs8::EncodePrivateKey;
 
     /// The throwaway 6,144-bit key `a_key_past_the_bit_bound_is_refused_and_reported`
     /// trips, verbatim as .NET 10.0.15 exported it. Generated for this row with
