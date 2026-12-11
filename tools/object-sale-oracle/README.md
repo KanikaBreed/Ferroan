@@ -1,0 +1,14 @@
+# Object sale info oracle
+
+`cargo xtask object-sale generate` writes [fixtures/object-sale](../../fixtures/object-sale/README.md). `cargo xtask object-sale verify` repeats the observations and checks the digest and the pin. The runner builds the pinned `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md). The reference checkout is not modified.
+
+Each case drives one `ObjectSaleInfo` packet through the pin's own path on a real scene with two real client circuits: `LLClientView.HandleObjectSaleInfo` (invoked through reflection, because the registration table runs it through `FireAndForget` and the harness never starts the job engine), the `BuySellModule.ObjectSaleInfo` event it fires, the real `DefaultPermissionsModule.CanSellObject` gate and `SceneObjectPart.SendPropertiesToClient`. The world is the link oracle's pattern: `SceneHelpers.SetupScene`, the groups admitted before the clients, then two `LLClientView` circuits through `TestLLUDPServer`. The `BuySellModule` registers before the circuits so `EventManager.OnNewClient` subscribes its handler, as a region startup does.
+
+Harness choices that keep the recording reproducible:
+
+- `Util.FireAndForgetMethod` is `RegressionTest` for the run, the mode the pin's own scene tests set.
+- The effective-permissions caches (`EffectiveOwnerPerms`, `EffectiveEveryOnePerms`) are warmed once at setup, then the update schedules are cleared, so a case records only what the operation did. The first aggregation of a group would otherwise schedule a full update inside the case.
+- The operation is not pumped: a sale schedules nothing, so the queued entity updates, object-properties replies and `OutPacket` packets recorded after it are exactly what the operation left. `HasGroupChanged` stays as the operation set it.
+- The group powers, the god flag and the attachment flag are inputs the case sets on the client, the presence and the group before the packet runs, because those are the states `CanSellObject` reads.
+
+The recording holds, per case: `before` (every part's crc, update word, flags and sale fields, and every group's changed flag), `scene` (every group after the operation with its changed flag and each part's sale fields, word, flags and crc), `wire` (each client's queued object-properties replies and entity updates in dequeue order with their multiplicity, and the packets the `OutPacket` path recorded — agent alerts with their wire text, modal flag and agent id) and `threw` when the pin throws, which no sale case does.

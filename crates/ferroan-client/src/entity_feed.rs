@@ -122,6 +122,10 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
     /// and reliable (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer. Reliable, and zero-coded
+    /// as the template declares it (`LLClientView.cs` 3439–3445).
+    Health(f32),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

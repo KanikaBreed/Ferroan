@@ -1,0 +1,51 @@
+format 1
+channel harness
+scenario toggle-cells
+baseline det-886e0886-linux-x64
+source_physical JoltPrim.cs 1168-1221
+source_create JoltPrim.cs 531-657
+source_drain JoltPrim.cs 678-727
+source_cook JoltScene.cs 1217-1290 1691-1712
+source_layer JoltPrim.cs 241-245
+source_phantom JoltPrim.cs 2229-2237
+source_detect JoltPrim.cs 2215-2220
+rate_hz 11
+physics_rate_hz 0
+reads 2
+beats 1 5
+terrain 41C80000
+collision_steps 6
+gravity_z C11CE80A
+linear_damping 3CA3D70A
+heartbeat 3DBA2E8C
+
+shape 7511 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 buoyancy 0 convex 0 size 3F800000 3F800000 3F800000 pos 42810000 43208000 42200000 rot 3F000000 3F000000 3F000000 3F000000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000
+phase static-7511 step 0 handle 16777217 is_physical 0 is_phantom 0 is_volume 0 layer Static motion Static active 0 px 42810000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body static-7511 handle 16777217 bx 42810000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7511 phase static hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
+shape 7512 kind hollow-phantom profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 buoyancy 0 convex 0 size 3F800000 3F800000 3F800000 pos 42A10000 43208000 42200000 rot 3F000000 3F000000 3F000000 3F000000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000
+phase static-7512 step 0 handle 16777218 is_physical 0 is_phantom 1 is_volume 0 layer Phantom motion Static active 0 px 42A10000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body static-7512 handle 16777218 bx 42A10000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7512 phase static hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
+shape 7513 kind hollow-volume profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 buoyancy 0 convex 0 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 42200000 rot 3F000000 3F000000 3F000000 3F000000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000
+phase static-7513 step 0 handle 16777219 is_physical 0 is_phantom 1 is_volume 1 layer Sensor motion Static active 0 px 42C10000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body static-7513 handle 16777219 bx 42C10000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7513 phase static hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
+phase dynamic-7511 step 1 handle 33554433 is_physical 1 is_phantom 0 is_volume 0 layer Dynamic motion Dynamic active 0 px 42810000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body dynamic-7511 handle 33554433 bx 42810000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7511 phase dynamic hulls 4 volume 3FE80000F0000330 factor 3F800001 kind hulls(prim x4)
+phase dynamic-7512 step 1 handle 33554434 is_physical 1 is_phantom 1 is_volume 0 layer Phantom motion Dynamic active 0 px 42A10000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body dynamic-7512 handle 33554434 bx 42A10000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7512 phase dynamic hulls 4 volume 3FE80000F0000330 factor 3F800001 kind hulls(prim x4)
+phase dynamic-7513 step 1 handle 33554435 is_physical 1 is_phantom 1 is_volume 1 layer Sensor motion Dynamic active 0 px 42C10000 py 43208000 pz 42200000 vx 00000000 vy 00000000 vz 00000000
+body dynamic-7513 handle 33554435 bx 42C10000 by 43208000 bz 42200000 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7513 phase dynamic hulls 4 volume 3FE80000F0000330 factor 3F800001 kind hulls(prim x4)
+phase static2-7511 step 5 handle 50331649 is_physical 0 is_phantom 0 is_volume 0 layer Static motion Static active 0 px 42810000 py 43208000 pz 421D4E39 vx 00000000 vy 00000000 vz C0635D6E
+body static2-7511 handle 50331649 bx 42810000 by 43208000 bz 421D4E39 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7511 phase static2 hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
+phase static2-7512 step 5 handle 50331650 is_physical 0 is_phantom 1 is_volume 0 layer Phantom motion Static active 0 px 42A10000 py 43208000 pz 421D4E39 vx 00000000 vy 00000000 vz C0635D6E
+body static2-7512 handle 50331650 bx 42A10000 by 43208000 bz 421D4E39 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7512 phase static2 hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
+phase static2-7513 step 5 handle 50331651 is_physical 0 is_phantom 1 is_volume 1 layer Sensor motion Static active 0 px 42C10000 py 43208000 pz 421D4E39 vx 00000000 vy 00000000 vz C0635D6E
+body static2-7513 handle 50331651 bx 42C10000 by 43208000 bz 421D4E39 bvx 00000000 bvy 00000000 bvz 00000000 qx 3F000000 qy 3F000000 qz 3F000000 qw 3F000000 ax 00000000 ay 00000000 az 00000000
+mass 7513 phase static2 hulls 1 volume 0000000000000000 factor 3F800000 kind mesh(mesher)
