@@ -4905,7 +4905,9 @@ impl RegionScene {
         // after the new body holds the new shape (`RecreateBody`'s order). On
         // a refused create the entry leaves `prims` and `destroy_held_shapes`
         // is the one destroy of what it holds. The new shape is owned here
-        // until the entry stores it.
+        // until the entry stores it. `note_sensor_destroyed` takes no
+        // ownership either: it reads the layer off the live body and moves a
+        // counter, and it runs before the destroy that invalidates the id.
         // Lifetime: `bodies` lives until `Drop`. The cook's settings objects
         // are destroyed inside the cook before it returns. `pose` is a local
         // Jolt copies before the create returns.
@@ -4915,7 +4917,8 @@ impl RegionScene {
         // body and the carried motion from the actor's retained fields — a
         // body read or the setter's finite guard — and both are finite. The
         // sizes are the stored part's, validated at placement, and a mesher
-        // cook checks every triangle index.
+        // cook checks every triangle index. `old_id` is the id the entry this
+        // function already read holds, so it is one this system issued.
         let (carried, state) = unsafe {
             // `CookOwnShape` first, while the old body is still in the scene.
             let (shape, mass_volume, hulls, cook_kind) = match kind {
@@ -4989,7 +4992,14 @@ impl RegionScene {
             };
             // `RemoveBody`: the old body and its handle slot leave before the
             // new body is created (`JoltPrim.cs` 1214–1216), and its contact
-            // record with it (`JoltPhysicsBackend.cs` 2241).
+            // record with it (`JoltPhysicsBackend.cs` 2241). The `_sensorBodies`
+            // count moves with the destroy exactly as it does at `rebuild`'s
+            // (`JoltPhysicsBackend.cs` 2245–2246), and the read takes the layer
+            // off the live body, so it runs before the destroy: a toggle whose
+            // create is then refused would otherwise leave the count one body
+            // above what the scene holds, and the entry that leaves `prims` has
+            // no `Drop` left to retire it.
+            self.note_sensor_destroyed(old_id);
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
             self.release_handle(old_id);
             if let Some(law) = self.sink.law() {
@@ -5068,6 +5078,12 @@ impl RegionScene {
                     }
                     self.register_handle(id);
                     self.carry_wants(id);
+                    // The count the new body joins, in the same place
+                    // `rebuild`'s create puts it: a volume detector that
+                    // toggles keeps the sweep's gate open, and a part that is
+                    // not one adds nothing (`JoltPhysicsBackend.cs`
+                    // 2169–2170).
+                    self.note_sensor_created(layer);
                     let factor = mass_factor(shape, mass_volume.unwrap_or(0.0));
                     let mut position = zero_vec();
                     let mut rotation = identity_quat();
@@ -15034,6 +15050,100 @@ mod tests {
                 scene.sensor_body_count(),
                 2,
                 "the removals did not retire both sensor bodies"
+            );
+            Ok(())
+        });
+    }
+
+    /// The toggle destroys one body and creates another, so it is a create and
+    /// a destroy site like `rebuild`'s, and the count must not move across it:
+    /// the part keeps its layer on both sides (C# 2169–2170, 2245–2246). Each
+    /// half is asserted on its own because each half alone is wrong — a create
+    /// with no matching destroy counts a volume detector twice, and a destroy
+    /// with no matching create closes the sweep's gate on a detector the scene
+    /// still holds. The new body's layer, motion and sensor bit prove the
+    /// recreate happened rather than the toggle being refused, and the removal
+    /// retires the count to where the scene started.
+    #[test]
+    fn a_toggle_keeps_the_sensor_count_across_the_body_it_recreates() {
+        let _hold = hold_jolt();
+        run_scene(move |scene| {
+            let detector = |local: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.05, 3.0, 3.0],
+                }),
+                position: [128.0, 128.0, 28.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: true,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "a fresh scene counts no sensor"
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[detector(31)]),
+                1,
+                "the detector was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the placed detector was not counted"
+            );
+            let placed = scene.prims[&31].id;
+            // To physical: a dynamic body on the sensor layer, on a body of its
+            // own, at the count the placement left.
+            let on = scene.set_prim_physical(31, true, None)?;
+            assert!(on.applied, "the toggle to physical was refused");
+            let on_state = on.state.expect("the new body reports");
+            let on_id = scene.prims[&31].id;
+            assert_ne!(on_id, placed, "the body was not recreated");
+            assert_eq!(
+                on_state.layer, LAYER_SENSOR,
+                "the detector left the sensor layer"
+            );
+            assert!(on_state.sensor, "the new body is not a sensor");
+            assert_eq!(on_state.motion, 2, "a physical part is dynamic");
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the toggle to physical moved the count"
+            );
+            // Back to static: the same count again, and a static body.
+            let off = scene.set_prim_physical(31, false, None)?;
+            assert!(off.applied, "the toggle back was refused");
+            let off_state = off.state.expect("the new body reports");
+            assert_eq!(
+                off_state.layer, LAYER_SENSOR,
+                "the detector left the layer on the way back"
+            );
+            // The motion type is the recreate's own signature on this leg: the
+            // body that was dynamic is now static, so the count below is a
+            // second body's and not the first body still standing.
+            assert_eq!(off_state.motion, 0, "static");
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the toggle back moved the count"
+            );
+            // The removal retires the one body the scene holds.
+            assert!(
+                scene.remove_prim(31, &mut Vec::new()),
+                "the detector was not removed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "the removal did not retire the count"
             );
             Ok(())
         });
