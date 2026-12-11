@@ -5,8 +5,10 @@
 //!
 //! `cargo xtask profiles cross sqlite` builds `tools/profiles-oracle` and runs
 //! this test with `FERROAN_PROFILES_ORACLE` and `FERROAN_PROFILES_CROSS=1`.
-//! Without them the test says so and passes, as the other stores' cross-reads
-//! do.
+//! Without the gate the test says so and passes, as the other stores'
+//! cross-reads do; with it, an oracle path that is unset, empty or not a file
+//! fails the test rather than skipping, because the task that set the gate built
+//! the oracle first and reads a zero exit as the cross-read having run.
 //!
 //! Every value compared here was recorded by the C# side. The pinned
 //! `SQLiteUserProfilesData` plugin writes and reads, and `System.Data.SQLite` —
@@ -165,14 +167,27 @@ impl Script {
 
 #[tokio::test]
 async fn profiles_sqlite_cross_read() {
-    let Ok(oracle) = std::env::var("FERROAN_PROFILES_ORACLE") else {
-        eprintln!("FERROAN_PROFILES_ORACLE is unset; the profiles cross-read was not run");
-        return;
-    };
-    if oracle.is_empty() || std::env::var("FERROAN_PROFILES_CROSS").ok().as_deref() != Some("1") {
+    // Two ways to reach this test and they are not the same. With the gate unset —
+    // a plain `cargo test`, CI, and every leg of `cargo xtask check` — the pinned
+    // plugin has not been built, so the read is not run and says so on stderr, as
+    // the other stores' cross-reads do. With the gate set, `cargo xtask profiles
+    // cross sqlite` asked for it and has already built the oracle before it ran
+    // cargo, so a missing, empty or non-file path is a mis-set variable and not a
+    // reason to skip: the task maps a zero exit to success and would report a
+    // cross-read that read nothing.
+    let oracle = std::env::var("FERROAN_PROFILES_ORACLE").unwrap_or_default();
+    if std::env::var("FERROAN_PROFILES_CROSS").ok().as_deref() != Some("1") {
         eprintln!("FERROAN_PROFILES_CROSS is unset; the profiles cross-read was not run");
         return;
     }
+    assert!(
+        !oracle.is_empty(),
+        "FERROAN_PROFILES_CROSS=1 but FERROAN_PROFILES_ORACLE is unset or empty"
+    );
+    assert!(
+        Path::new(&oracle).is_file(),
+        "FERROAN_PROFILES_CROSS=1 but the oracle at {oracle} is not a file"
+    );
 
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-cross");
 
@@ -1792,8 +1807,13 @@ async fn a_blob_in_a_text_column_reads_as_the_pins_lossy_text() {
 /// `SQLiteUserProfilesData` by the independent review of this row's commits of
 /// 10 December 2026,** not read out of either source. They are re-derivable on
 /// this host, and [`profiles_sqlite_cross_read`] now does it: its
-/// declared-type phase seeds these same five rows into one file and compares
-/// the pinned plugin's answers with this store's. The review's reason for
+/// declared-type phase seeds these same five cases into one file and compares
+/// the pinned plugin's answers with this store's. Two of them land on different
+/// columns there. The ad whose `snapshotuuid` is a BLOB ends its fill at 264, two
+/// statements before `creationdate` at 266, so a mutation of that column's cast
+/// is invisible on it; the cross-read therefore carries the text case on the
+/// second ad's `creationdate` and the 33-bit case on that same row's
+/// `expirationdate`, and both ads hold `'abc'` in `creationdate`. The review's reason for
 /// putting them outside the cross-read was that the read-only Pin10 checkout is
 /// a shallow clone the oracle cannot build from; the checkout is a depth-1
 /// clone (`.git/shallow` present, `git rev-list --count HEAD` answers 1,
@@ -2098,10 +2118,20 @@ async fn seed_declared_type_rows(path: &Path) {
         ),
     )
     .await;
-    // GetClassifiedInfo 263-276: `creationdate` is an `int` column holding the
-    // text 'abc' on one ad and 4294967301 on the other. The first one's
-    // `snapshotuuid` is also a BLOB, which is the column GetUserImageAssets
-    // 907-969 reads, so one row covers two of the three reads.
+    // GetClassifiedInfo 263-276: `creationdate` is an `int` column and both ads
+    // hold the text 'abc' in it. The first one's `snapshotuuid` is also a BLOB,
+    // which is the column GetUserImageAssets 907-969 reads, so one row covers two
+    // of the three reads. That BLOB is also what ends the first row's fill, at
+    // 264, two statements before `creationdate` at 266, so the second row is the
+    // one whose 266 and 267 are reached at all; it therefore carries the other
+    // two `int` cases there as well. `creationdate = 'abc'` is the row that tells
+    // a store which stopped casting apart from the pin, because without the cast
+    // sqlx refuses the text, the decode error ends the fill and `Name` and `Price`
+    // stay at the caller's defaults while the pin's `Int32` is 0 and it reads on.
+    // `expirationdate = 4294967301` is the case past 32 bits, which keeps its low
+    // 32 on both sides. SQLite's integer affinity stores the second one as an
+    // integer and keeps the first as text, which is why the text has to be a
+    // value no numeric conversion would accept.
     seed_sql(
         path,
         &format!(
@@ -2119,7 +2149,7 @@ async fn seed_declared_type_rows(path: &Path) {
             "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
              expirationdate, category, name, description, parceluuid, parentestate, \
              snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
-             priceforlisting) VALUES ('{BLOB_ASSET_AD}', '{BLOB_CREATOR}', 4294967301, 0, \
+             priceforlisting) VALUES ('{BLOB_ASSET_AD}', '{BLOB_CREATOR}', 'abc', 4294967301, \
              '0', 'name4', '', '{BLOB_PARCEL}', 0, '{BLOB_SNAPSHOT}', '', '<0,0,0>', '', \
              0, 5)"
         ),
