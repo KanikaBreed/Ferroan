@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <RootNamespace>Ferroan.LinksetDataOracle</RootNamespace>
+    <AssemblyName>LinksetDataOracle</AssemblyName>
+    <Description>LinksetData write, read, password and byte account from the pinned OpenSim.Region.Framework.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property. The xtask runner does not pass
+         the operator's root: it checks the pins out under
+         <repo>/.scratch/oracle-sources (xtask/src/oracle_reference.rs) and
+         passes that prepared clone as -p:FerroanRef, so an equality guard of
+         the kind tools/object-say-oracle carries would refuse the very build
+         the runner sets up. The root is carried into the assembly as metadata
+         and Program.cs binds it, the pin docs/REFERENCES.md records and that
+         checkout's own HEAD, and fails when they disagree. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="Set FerroanRef (or FERROAN_REF) to an absolute path naming the reference checkouts root." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Scenes/LinksetData.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LinksetData.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/LoggerProvider.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LoggerProvider.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/DeferredLogger.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing DeferredLogger.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The pinned store itself, compiled as single files: LinksetData.cs is
+         the one this oracle records, and the two framework files are only its
+         static logger's dependencies (LinksetData.cs 13 asks
+         LoggerProvider.CreateLogger for it). No pin project is built, so the
+         reference checkout's depth does not matter and Nerdbank.GitVersioning
+         never runs. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Scenes/LinksetData.cs" Link="Pin/LinksetData.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/LoggerProvider.cs" Link="Pin/LoggerProvider.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/DeferredLogger.cs" Link="Pin/DeferredLogger.cs" />
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+  </ItemGroup>
+</Project>
