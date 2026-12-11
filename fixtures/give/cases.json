@@ -307,6 +307,54 @@
       ]
     }
   },
+  "fieldToString": {
+    "fields": [
+      {
+        "text": "Fixture Sender\u0000",
+        "output": "Fixture Sender"
+      },
+      {
+        "text": "Zo\u00EB Resident\u0000",
+        "output": "5A 6F C3 AB 20 52 65 73 69 64 65 6E 74 00       Zo.. Resident."
+      },
+      {
+        "text": "Giver\nX\u0000",
+        "output": "Giver"
+      },
+      {
+        "text": "Giver",
+        "output": "Give"
+      },
+      {
+        "text": "",
+        "output": ""
+      },
+      {
+        "text": "\u0000",
+        "output": ""
+      },
+      {
+        "text": "ab\u0000cd\u0000",
+        "output": "ab"
+      },
+      {
+        "text": "a\rb",
+        "output": "a"
+      },
+      {
+        "text": "tab\there",
+        "output": "tab\ther"
+      },
+      {
+        "text": "a~b\u00E9",
+        "output": "61 7E 62 C3 A9                                  a.b.."
+      },
+      {
+        "text": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+        "output": "C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 ................\nC3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 C3 A9 ................\nC3 A9 C3 A9 C3 A9 C3 A9                         ........"
+      }
+    ]
+  },
   "cases": [
     {
       "input": {

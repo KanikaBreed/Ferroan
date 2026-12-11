@@ -2384,8 +2384,13 @@ impl State {
                     expect.agent_id,
                     SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
                         recipient: block.to_agent_id,
-                        // `Util.FieldToString` for the name (9132).
-                        from_name: ferroan_protocol::field_str(&block.from_agent_name),
+                        // `Util.FieldToString` for the name (9132): the last
+                        // byte goes, then the cut at the first NUL, CR or LF,
+                        // and a field with any byte outside printable ASCII,
+                        // tab, CR, LF or NUL becomes a hex dump of the whole
+                        // field (`Util.cs` 1680-1740). The recipient's packet
+                        // carries what that returns, written back at 1206.
+                        from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
                         // `Utils.BytesToString` for the message, which keeps an
                         // embedded NUL and drops one trailing one.
                         message: message_str(&block.message),
@@ -3393,7 +3398,10 @@ fn wire(payload: &Payload, sequence: u32, reliable: bool, resent: bool) -> Vec<u
 /// `Utils.BytesToString` (`LLClientView.cs` 9133 reads the message through
 /// it): the UTF-8 text with one trailing NUL dropped and an embedded one kept.
 /// This is not [`ferroan_protocol::field_str`], which stops at the first NUL
-/// and is what the fixed fields use.
+/// and is what the fixed fields use, and not
+/// [`ferroan_protocol::field_to_string`], which is what 9132 reads the name
+/// through and the two text reads of this packet are the two the review of
+/// Q625 named.
 fn message_str(bytes: &[u8]) -> String {
     let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
     String::from_utf8_lossy(bytes).into_owned()

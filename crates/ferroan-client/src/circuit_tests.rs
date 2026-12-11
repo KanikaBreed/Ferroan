@@ -6380,9 +6380,12 @@ async fn the_rez_object_packet_posts_the_inventory_rez() {
 /// subscribed; `InventoryTransferModule.OnNewClient` subscribes one (125–129),
 /// and only the `InventoryOffered` dialog has a Ferroan path — the module's
 /// other dialogs fall through its `switch` and post nothing. The two text
-/// fields are read differently (9132–9133): the name with `Util.FieldToString`,
-/// which stops at the first NUL, and the message with `Utils.BytesToString`,
-/// which keeps an embedded one and drops one trailing one.
+/// fields are read differently (9132–9133): the name with `Util.FieldToString`
+/// — the last byte goes, then the cut at the first NUL, CR or LF, and a field
+/// with any byte outside printable ASCII, tab, CR, LF or NUL becomes a hex
+/// dump of the whole field (`Util.cs` 1680-1740) — and the message with
+/// `Utils.BytesToString`, which keeps an embedded one and drops one trailing
+/// one.
 #[tokio::test]
 async fn an_inventory_offer_packet_posts_the_scene_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -6441,7 +6444,7 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
     assert_eq!(calls[0].recipient, recipient);
     assert_eq!(
         calls[0].from_name, "Giver",
-        "FieldToString stops at the first NUL"
+        "FieldToString drops the last byte, then cuts at the first NUL"
     );
     assert_eq!(
         calls[0].message, "here\0you go",
@@ -6450,6 +6453,85 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
     assert_eq!(calls[0].position, [120.0, 130.0, 25.0]);
     assert!(!calls[0].from_group);
     assert_eq!(calls[0].bucket, bucket, "the bucket passes through whole");
+}
+
+/// The name read the way `Util.FieldToString` reads it, through the real path:
+/// a packet through `handle_packet` to the posted `OfferPacket`. The three
+/// inputs the review of Q625 named — a non-ASCII name, an embedded LF, an
+/// unterminated name — plus the printable branch's other edges. The pin's own
+/// output for these is recorded in `fixtures/give/cases.json`'s `fieldToString`
+/// block and compared by
+/// `the_recorded_field_to_string_is_the_pinned_decoder` in
+/// `crates/ferroan-scene/src/inventory_transfer.rs`; this test is the circuit's
+/// wiring to that function, and `an_inventory_offer_packet_posts_the_scene_call`
+/// above is the dialog gate.
+#[tokio::test]
+async fn the_offer_name_takes_field_to_string() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::OfferPacket>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryOffer(offer) = call {
+                calls.push(offer);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let recipient = Uuid::from_u128(0x625_0002);
+    let mut bucket = vec![0u8; 17];
+    bucket[0] = 6; // AssetType.Object
+    bucket[1..].copy_from_slice(Uuid::from_u128(0x625_0040).as_bytes());
+    // Each packet carries its own sequence: a reliable packet whose sequence
+    // the circuit has already noted is dropped as a resend (circuit.rs 2149).
+    let mut sequence = 1;
+    let mut offer_packet = |name: &[u8]| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = recipient;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.dialog = 4;
+        packet.message_block.from_agent_name = name.to_vec();
+        packet.message_block.message = b"here\0you go\0".to_vec();
+        packet.message_block.binary_bucket = bucket.clone();
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
+    };
+
+    // (input bytes, the string FieldToString returns for them).
+    let cases: &[(&[u8], &str)] = &[
+        // The printable branch: the last byte goes whatever it is.
+        (b"Fixture Sender\0", "Fixture Sender"),
+        (b"Giver", "Give"),
+        // The cut at the first NUL, CR or LF.
+        (b"Giver\nX\0", "Giver"),
+        (b"a\rb", "a"),
+        (b"ab\0cd\0", "ab"),
+        (b"\0", ""),
+        (b"", ""),
+        // The hex-dump branch: a non-ASCII name dumps the whole field.
+        (
+            "Zoë Resident\0".as_bytes(),
+            "5A 6F C3 AB 20 52 65 73 69 64 65 6E 74 00       Zo.. Resident.",
+        ),
+    ];
+    for (name, expected) in cases {
+        calls.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
+        handle_packet(&mut state, &io, &expect, &offer_packet(name)).await;
+        let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "{expected:?}: the offer posts");
+        assert_eq!(
+            calls[0].from_name, *expected,
+            "{name:?}: the name FieldToString returns"
+        );
+    }
 }
 
 /// The captured server datagram of an `ImprovedInstantMessage` the pin sent

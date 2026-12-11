@@ -226,6 +226,7 @@ static class Program
                     uuid = UuidBytes(),
                     crc = Crc(),
                     text = TextFieldCuts(),
+                    fieldToString = FieldToStringCuts(),
                     cases = rows,
                 },
                 options)
@@ -958,6 +959,64 @@ static class Program
                     };
                 }).ToArray(),
             },
+        };
+    }
+
+    /// <summary>
+    /// What the pin's own <c>Util.FieldToString</c> returns for the byte arrays
+    /// a viewer's <c>FromAgentName</c> field can carry (Q625): the printable
+    /// branch decodes all but the last byte and cuts at the first NUL, CR or LF
+    /// (<c>CleanString</c>, <c>Util.cs</c> 2323-2331), and any other byte —
+    /// every non-ASCII UTF-8 name among them — makes the whole field a hex dump
+    /// (<c>Util.cs</c> 1680-1740), rows of sixteen separated by the host's
+    /// newline. <c>LLClientView.cs</c> 9132 reads the give packet's name through
+    /// it and 1206 writes the result back, so the recipient's packet carries
+    /// what this records. The one-argument overload (1659-1661) passes an empty
+    /// field name, so no line carries a prefix.
+    ///
+    /// <c>crates/ferroan-protocol/src/lib.rs</c>'s <c>field_to_string</c> is the
+    /// port, and
+    /// <c>the_recorded_field_to_string_is_the_pinned_decoder</c> in
+    /// <c>crates/ferroan-scene/src/inventory_transfer.rs</c> compares it against
+    /// this block rather than against literals written beside the function. The
+    /// dump's row separator is <c>Environment.NewLine</c> in the pin and the
+    /// host's in the port, so the comparison folds CRLF to LF on both sides:
+    /// this recording is the Linux pin's.
+    /// </summary>
+    static object FieldToStringCuts()
+    {
+        string[] inputs =
+        [
+            // The pair the fixture's own cases record, so the recording covers
+            // the values this row actually sends.
+            "Fixture Sender\0",
+            // The three inputs the review of Q625 named: a non-ASCII name, an
+            // embedded LF, and an unterminated name whose last byte goes.
+            "Zoë Resident\0",
+            "Giver\nX\0",
+            "Giver",
+            // The printable branch's other edges: empty, a lone NUL, an
+            // embedded NUL that is not the end, a CR cut, and a tab kept.
+            "",
+            "\0",
+            "ab\0cd\0",
+            "a\rb",
+            "tab\there",
+            // The dump's ASCII column stops below `~`, which the printability
+            // test keeps: 0x7E renders as a dot inside the dump.
+            "a~bé",
+            // A field past one row runs to several, which is what pins the
+            // separator.
+            new string('é', 20),
+        ];
+
+        return new
+        {
+            fields = inputs.Select(text => (object)new
+            {
+                text,
+                output = Util.FieldToString(Encoding.UTF8.GetBytes(text)),
+            }).ToArray(),
         };
     }
 }

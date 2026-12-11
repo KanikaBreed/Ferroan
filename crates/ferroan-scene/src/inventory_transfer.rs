@@ -1177,10 +1177,12 @@ mod replay {
     }
 
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Fixture {
         enums: Enums,
         crc: FixtureCrc,
         text: TextCuts,
+        field_to_string: FieldToStringCuts,
         cases: Vec<Case>,
     }
 
@@ -1224,6 +1226,23 @@ mod replay {
         text: String,
         length: usize,
         sha256: String,
+    }
+
+    /// What the pin's own `Util.FieldToString` returns for the byte arrays a
+    /// viewer's `FromAgentName` field can carry. `ferroan_protocol`'s
+    /// `field_to_string` is the port and the recorded outputs are what it has
+    /// to reproduce, so the decode is pinned by the pinned decoder and not by
+    /// a literal written beside the function.
+    #[derive(Deserialize)]
+    struct FieldToStringCuts {
+        fields: Vec<FieldToStringCut>,
+    }
+
+    /// One recorded input and the string the pinned decoder returned for it.
+    #[derive(Deserialize)]
+    struct FieldToStringCut {
+        text: String,
+        output: String,
     }
 
     /// One enum's declaration, as `Enum.GetUnderlyingType` and the assembly that
@@ -1764,6 +1783,39 @@ mod replay {
                 upper_hex(digest.as_slice()),
                 field.sha256.to_uppercase(),
                 "{shown:?}: the bytes the pinned encoder wrote"
+            );
+        }
+    }
+
+    /// The incoming name decode, against the pinned `Util.FieldToString`'s own
+    /// output rather than against literals written beside the function.
+    ///
+    /// The recording is `tools/give-oracle`'s `fieldToString` block: it calls
+    /// the pin's `Util.FieldToString` over the byte arrays a viewer's
+    /// `FromAgentName` field can carry — the three inputs the review of Q625
+    /// named, the printable branch's other edges, and a field long enough to
+    /// make the hex dump run to several rows. `ferroan_protocol`'s
+    /// `field_to_string` is the port and the recorded outputs are what it has
+    /// to reproduce.
+    ///
+    /// The dump's row separator is `Environment.NewLine` in the pin and the
+    /// host's in the port, so both sides are compared with CRLF folded to LF:
+    /// the recording is the Linux pin's and the port follows its own host the
+    /// same way the pin does.
+    #[test]
+    fn the_recorded_field_to_string_is_the_pinned_decoder() {
+        let fixture = fixture();
+        assert!(
+            !fixture.field_to_string.fields.is_empty(),
+            "the recording carries no field-to-string inputs"
+        );
+        for field in &fixture.field_to_string.fields {
+            let shown = field.text.replace('\0', "\\0");
+            let folded = |text: &str| text.replace("\r\n", "\n");
+            assert_eq!(
+                folded(&ferroan_protocol::field_to_string(field.text.as_bytes())),
+                folded(&field.output),
+                "{shown:?}: the string the pinned decoder returned"
             );
         }
     }

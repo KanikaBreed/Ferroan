@@ -273,6 +273,48 @@ fn string_fields() {
     assert_eq!(field_str(b"\xff"), "\u{fffd}");
 }
 
+/// `Util.FieldToString`'s two branches (`Util.cs` 1680-1740) and its
+/// `CleanString` cut (2323-2331), over the inputs the review of Q625 named and
+/// the branches' own edges. The fixture-driven comparison against the pin's own
+/// output is `the_recorded_field_to_string_is_the_pinned_decoder` in
+/// `crates/ferroan-scene/src/inventory_transfer.rs`; these literals pin the
+/// port's shape where the port is.
+#[test]
+fn field_to_string_takes_the_pins_two_branches() {
+    // The printable branch: the last byte goes whatever it is, then the cut at
+    // the first NUL, CR or LF.
+    assert_eq!(field_to_string(b""), "");
+    assert_eq!(field_to_string(b"\0"), "");
+    assert_eq!(field_to_string(b"Fixture Sender\0"), "Fixture Sender");
+    assert_eq!(field_to_string(b"Giver"), "Give");
+    assert_eq!(field_to_string(b"Giver\nX\0"), "Giver");
+    assert_eq!(field_to_string(b"a\rb"), "a");
+    assert_eq!(field_to_string(b"ab\0cd\0"), "ab");
+    // A tab is kept, and the unterminated field still loses its last byte.
+    assert_eq!(field_to_string(b"tab\there"), "tab\ther");
+    // The hex-dump branch: any byte outside the printable set dumps the whole
+    // field, terminator included, in rows of sixteen. Each row's hex column is
+    // sixteen pairs of three characters, a missing tail three spaces each.
+    assert_eq!(
+        field_to_string("Zoë Resident\0".as_bytes()),
+        "5A 6F C3 AB 20 52 65 73 69 64 65 6E 74 00       Zo.. Resident."
+    );
+    // The dump's ASCII column stops below `~`, which the printability test
+    // keeps: 0x7E renders as a dot inside the dump.
+    assert_eq!(
+        field_to_string(b"a~b\xe9"),
+        "61 7E 62 E9                                     a.b."
+    );
+    // A field past one row runs to several, separated by the host's newline.
+    let dump = field_to_string("é".repeat(20).as_bytes());
+    let rows: Vec<&str> = dump.split(if cfg!(windows) { "\r\n" } else { "\n" }).collect();
+    assert_eq!(rows.len(), 3, "twenty two-byte characters are three rows");
+    assert!(rows[0].starts_with("C3 A9 "), "the first row is hex then ASCII");
+    assert!(rows[2].ends_with("........"), "the last row's tail is spaces");
+    // The empty field is the one early return, not a dump of nothing.
+    assert_eq!(field_to_string(&[]), "");
+}
+
 #[test]
 fn unknown_message_numbers_are_malformed() {
     let unknown = MsgId::Low(60000);
