@@ -28,7 +28,7 @@ The JPEG 2000 decode is `pnj2k` ([D159](../../docs/DECISIONS.md)) where the pin 
 
 `noise` is `TerrainUtil.InterpolatedNoise`, the large-scale noise the textured renderer adds to a cell's height. The pin's integer arithmetic is unchecked, so every product and sum that can pass `i32`'s range is written with Rust's `wrapping_` form: the same bits, and no panic under `-C overflow-checks=on`. `PerlinNoise2D` is not ported; no map tile caller uses it.
 
-`colour::Hsv` is the pin's `HSV` struct, including `toColor`'s six hue arms and its `(int)` casts, which saturate to `i32::MIN` past the range and answer 0 for a NaN, as the pin's do. `f32_to_i32` is that cast.
+`colour::Hsv` is the pin's `HSV` struct, including `toColor`'s six hue arms and its `(int)` casts. From .NET 9 on x64 those casts **saturate in both directions** — `i32::MAX` above the range, `i32::MIN` below it, 0 for a NaN and `±i32::MAX` for the infinities — which is Rust's own `as i32`, so `f32_to_i32` is that cast and nothing else. `toColor` never reaches the saturation, its four components being clamped to 0..255 before they are scaled; the shaded renderer's shadow term does, and there only the negative half is the pin's `OverflowException`, because `Math.Abs(int.MaxValue) + 1` wraps and `Math.Abs(int.MinValue)` throws.
 
 ## Fixtures and checks
 

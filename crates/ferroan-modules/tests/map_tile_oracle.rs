@@ -37,14 +37,14 @@ use ferroan_modules::{MapColours, Terrain, TileFailure, create_map_tile};
 /// The digest beside the fixture proves `cases.txt` and `digest.txt` agree with
 /// each other and not that either is the recording this row's evidence is: both
 /// are rewritten together whenever the oracle is run, so a case renamed, or one
-/// swapped for another of the same count, leaves it green and a floor of 18
-/// leaves it green too. These names are the identity of the eighteen bitmaps
+/// swapped for another of the same count, leaves it green and a floor of 19
+/// leaves it green too. These names are the identity of the nineteen bitmaps
 /// `every_recorded_bitmap_matches_the_pin` compares against each case's
 /// `bitmap_digest`, and they are read from the oracle's own `Name =` literals
 /// rather than from the fixture, so the assertion compares the recording against
 /// what the oracle defines and not against itself. A case added to the oracle is
 /// added here with it.
-const CASE_NAMES: [&str; 18] = [
+const CASE_NAMES: [&str; 19] = [
     "shaded-flat-16",
     "shaded-ramp-32",
     "shaded-block-16",
@@ -63,6 +63,7 @@ const CASE_NAMES: [&str; 18] = [
     "textured-highlight-16",
     "textured-inverted-16",
     "shaded-overflow-16",
+    "shaded-positive-overflow-16",
 ];
 
 /// The number of fields a case line carries.
@@ -275,10 +276,12 @@ fn hex_decode(text: &str) -> Vec<u8> {
 /// The heightmap the oracle's `HeightAt` builds, Y outer and X inner, which is
 /// the order `Terrain::cells` keeps.
 ///
-/// `flat:<value>`, `ramp:<base>:<dx>:<dy>` and
-/// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`. The sum is computed in `double`
-/// and cast to `float` once, as the oracle's does, and the block's four bounds
-/// are `int`s compared against `int` cell indices.
+/// `flat:<value>`, `ramp:<base>:<dx>:<dy>`,
+/// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>` and
+/// `cells:<v0>:<v1>:...`, the last naming every cell in this function's own
+/// order. The sum is computed in `double` and cast to `float` once, as the
+/// oracle's does, and the block's four bounds are `int`s compared against `int`
+/// cell indices.
 fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
     let fields: Vec<&str> = pattern.split(':').collect();
     let value = |slot: usize| -> f64 {
@@ -306,6 +309,16 @@ fn heightmap(pattern: &str, width: i32, height: i32) -> Vec<f32> {
                     } else {
                         value(1)
                     }
+                }
+                Some("cells") => {
+                    // The list names every cell of the map in this loop's own
+                    // order, `y` outer and `x` inner, which is the order
+                    // `Terrain::cells` keeps and the order the oracle digests. A
+                    // transposed reading therefore changes the heightmap digest
+                    // instead of passing.
+                    let index = usize::try_from(1 + y * width + x)
+                        .unwrap_or_else(|error| panic!("pattern {pattern:?} cell index: {error}"));
+                    value(index)
                 }
                 other => panic!("pattern {pattern:?} names {other:?}"),
             };

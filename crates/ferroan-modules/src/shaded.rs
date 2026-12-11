@@ -52,15 +52,21 @@
 //! * `ShadowDebugContinue` (88) is a local of one `TerrainToBitmap` call, true
 //!   until the `catch (OverflowException)` at 178 runs, and the port carries it
 //!   as `shadow_debug_continue` because that catch **can** run. The conversion
-//!   at 164 is unchecked and saturates, but `Math.Abs(int.MinValue)` throws in
-//!   every compilation setting: it is an explicit guard in the base class
-//!   library and not a checked arithmetic operation, so the project's lack of
-//!   `CheckForOverflowUnderflow` does not prevent it. `shadow_term` answers
-//!   `None` for exactly that case, the term stays at the 0 the pin initialised
-//!   it to at 157, and the flag then gates the darken arm at 209 for the rest
-//!   of the tile. Both `catch (ArgumentException)` arms (228 and 258) are
-//!   unreachable, because SkiaSharp refuses only an index outside the bitmap and
-//!   every index here comes from the heightmap's own dimensions.
+//!   at 164 is unchecked and saturates in both directions from .NET 9 on x64,
+//!   and only its negative half reaches the catch: a magnitude past `2^31` gives
+//!   `int.MinValue`, and `Math.Abs(int.MinValue)` throws in every compilation
+//!   setting because it is an explicit guard in the base class library and not a
+//!   checked arithmetic operation, so the project's lack of
+//!   `CheckForOverflowUnderflow` does not prevent it. The same magnitude in the
+//!   positive direction gives `int.MaxValue`, whose `Math.Abs` is itself and
+//!   whose `+ 1` wraps to `int.MinValue` under the project's unchecked
+//!   arithmetic and does **not** throw, so a tile whose first overflowing cell
+//!   is a tall one goes on darkening after it. `shadow_term` answers `None` for
+//!   the negative case alone, the term stays at the 0 the pin initialised it to
+//!   at 157, and the flag then gates the darken arm at 209 for the rest of the
+//!   tile. Both `catch (ArgumentException)` arms (228 and 258) are unreachable,
+//!   because SkiaSharp refuses only an index outside the bitmap and every index
+//!   here comes from the heightmap's own dimensions.
 //!
 //! The integer arithmetic below uses Rust's `wrapping_` forms, so the bits match
 //! the pin's unchecked arithmetic and `-C overflow-checks=on` cannot turn a wrap
@@ -226,22 +232,36 @@ fn finite(value: f32) -> f32 {
 /// `Math.Abs((int)(value * 4.5f)) + 1` (164, 171), or `None` for the
 /// `OverflowException` the pin's `catch` at 178 takes.
 ///
-/// The conversion is unchecked in both directions, so it saturates instead of
-/// throwing: `f32_to_i32` answers `i32::MIN` for a magnitude past `i32`'s
-/// range either way, the x64 hardware's integer indefinite value. `Math.Abs` is
-/// then handed `int.MinValue`, which has no representable negative and which the
-/// base class library guards explicitly rather than leaving to
-/// `CheckForOverflowUnderflow` — so the project's setting does not prevent the
-/// throw. A height difference of about 477,218,589 metres in either direction
-/// reaches it, `2^31 / 4.5`.
+/// The conversion saturates in both directions from .NET 9 on x64, so only the
+/// negative one throws. A height difference past about 477,218,589 metres,
+/// `2^31 / 4.5`, saturates `(int)` to `int.MinValue`, and `Math.Abs(int.MinValue)`
+/// has no representable negative and the base class library guards it explicitly
+/// rather than leaving it to `CheckForOverflowUnderflow` — so the project's
+/// setting does not prevent the throw. The same difference in the positive
+/// direction saturates to `int.MaxValue`, whose `Math.Abs` is itself and whose
+/// `+ 1` wraps to `int.MinValue` in the project's unchecked arithmetic and does
+/// not throw, so a tile whose first overflowing cell is a tall one goes on
+/// darkening after it. That is the half an earlier revision of `f32_to_i32` got
+/// wrong, and `a_positive_overflow_first_keeps_darkening_the_tile` below and the
+/// `shaded-positive-overflow-16` oracle case both record it.
 ///
-/// The pin's other two terms cannot throw, so `None` is the whole catch. The
-/// fraction term at 168 is `(hfdiff % 1f) * 5f - 1`, inside −6..4; the highlight
-/// term at 171 scales `hfdiff` by 0.18 before the same 4.5, so it saturates only
-/// where 164 already has and never runs.
+/// `i32::MIN` is therefore the negative-saturation answer alone: a positive
+/// magnitude past `2^31` answers `i32::MAX` and cannot reach the arm below. That
+/// is what makes `None` the whole catch.
+///
+/// The pin's other two terms cannot throw either. The fraction term at 168 is
+/// `(hfdiff % 1f) * 5f - 1`, inside −6..4. The highlight term at 171 scales
+/// `hfdiff` by 0.18 before the same 4.5, so it saturates only past about 2.65e9,
+/// where 164 saturated long before, and it is inside the same `try`: a negative
+/// `hfdiff` that threw at 164 never reaches it, and a positive one that
+/// saturated at 164 leaves it saturating too, which wraps and does not throw.
 fn shadow_term(value: f32) -> Option<i32> {
     match f32_to_i32(value * 4.5f32) {
+        // The pin's throw, `Math.Abs(int.MinValue)`, and reachable only from a
+        // negative magnitude: a positive one saturates to `i32::MAX`.
         i32::MIN => None,
+        // `Math.Abs(int.MaxValue) + 1` wraps to `int.MinValue` and does not
+        // throw, so the positive saturation is an ordinary term here.
         scaled => Some(scaled.wrapping_abs().wrapping_add(1)),
     }
 }
@@ -437,6 +457,45 @@ mod tests {
         .unwrap();
         assert_eq!(map.get_pixel(1, 3), Some(Rgba::rgb(20, 100, 20)));
         assert_eq!(map.get_pixel(1, 2), Some(Rgba::rgb(20, 100, 20)));
+    }
+
+    /// The positive half of the same saturation, which an earlier revision of
+    /// `colour::f32_to_i32` answered `i32::MIN` for and so sent this cell's term
+    /// down the pin's `OverflowException` branch. .NET 10.0.15 x64 Release
+    /// measures `(int)(6e8f * 4.5f)` at `2147483647`, so `Math.Abs` of it is
+    /// itself and the `+ 1` at 164 wraps to `int.MinValue` without throwing: the
+    /// catch at 178 does not run, `ShadowDebugContinue` stays true, and the
+    /// darkening one cell later in the same call happens.
+    ///
+    /// The terrain is the one the review measured and transcribed into a .NET 10
+    /// program: 4 by 4 at 20, water at 5, a 6e8 metre cell at (0, 1) and a 30
+    /// metre cell at (3, 2). The tall cell is the tile's only overflow, in either
+    /// direction: a negative one would need a cell whose north-east neighbour is
+    /// it, and that neighbour is one column to the left, so it would have to sit
+    /// at x = −1. The positive one is therefore the first, and the existing
+    /// `shaded-overflow-16` fixture case cannot tell the two models apart
+    /// because its block puts a negative overflow at x = 2 before any positive
+    /// one.
+    ///
+    /// (2, 1) at 20 against (3, 2) at 30 is then a difference of −10 and a
+    /// darkening by 46 of the pixel (1, 3), which the cell (1, 0) painted
+    /// (20, 100, 20): (0, 54, 0). Under the wrong model the flag is already false
+    /// and that pixel keeps the colour it had. The second assertion is the
+    /// neighbour's own column, which the pin's `x - 1 > 0` leaves alone.
+    ///
+    /// This test is 4 by 4 because `Terrain` is Ferroan's own buffer and nothing
+    /// bounds it. The oracle case of the same shape is 16 by 16, because the
+    /// pin's `TerrainChannel` is not: its taint array is `SizeX / 16 * SizeY / 16`
+    /// bits (`TerrainData.cs` 459–460 and 478, `Constants.TerrainPatchSize` 16),
+    /// so a 4 by 4 channel leaves that array empty and the pin's own
+    /// `TerrainData.set_Item` throws `IndexOutOfRangeException` from
+    /// `TerrainTaintsArray.Set` before a single pixel is drawn. The same two
+    /// cells and the same darkening, at (1, 15) instead of (1, 3).
+    #[test]
+    fn a_positive_overflow_first_keeps_darkening_the_tile() {
+        let map = render(&terrain_of(&[(0, 1, 6.0e8), (3, 2, 30.0)], 5.0), WATER).unwrap();
+        assert_eq!(map.get_pixel(1, 3), Some(Rgba::rgb(0, 54, 0)));
+        assert_eq!(map.get_pixel(0, 3), Some(Rgba::rgb(20, 100, 20)));
     }
 
     #[test]

@@ -483,6 +483,47 @@ static class Oracle
             Pattern = "block:20:600000000:3:9:3:9",
             Water = 10,
         };
+        yield return new MapTileCase
+        {
+            // The positive half of the same saturation, which the case above
+            // cannot reach: its block puts a *negative* overflow at x = 2, before
+            // any positive one, so `ShadowDebugContinue` is already false when
+            // the east edge saturates and the two models answer the same tile.
+            //
+            // Here the only overflowing cell is the tall one at (0, 1), and it
+            // overflows positively. A negative one would need a cell whose
+            // north-east neighbour is it, and that neighbour is one column to the
+            // left, so the cell would have to sit at x = -1. .NET 10.0.15 x64
+            // Release measures `(int)(6e8f * 4.5f)` at 2147483647, so
+            // `Math.Abs` of it is itself and the `+ 1` at 164 wraps to
+            // `int.MinValue` and does not throw: the catch at 178 never runs.
+            // The terrain is 20 at every cell, water at 5, 6e8 metres at
+            // (x = 0, y = 1) and 30 metres at (x = 3, y = 2), which is the shape
+            // the review measured and transcribed into a .NET 10 program. (2, 1)
+            // at 20 against (3, 2) at 30 is then a difference of -10, a term of
+            // 46, and a darkening of the pixel (1, 15) that the cell (1, 0)
+            // painted (20, 100, 20): (0, 54, 0). A port that answered
+            // `int.MinValue` for the positive saturation has the flag false by
+            // then, skips that darkening and leaves (20, 100, 20), so the two
+            // models answer different bitmaps and this case tells them apart.
+            //
+            // The explicit cell list is the fourth pattern kind because no
+            // existing one can put a tall cell in column 0 next to a small step:
+            // `block` gives one raised rectangle over a flat base, so every
+            // non-zero difference is +raised or -raised and the two edges
+            // saturate together, and `ramp` gives one constant difference, which
+            // is either past 2^31 / 4.5 at every cell or nowhere near it. The
+            // map is the smallest the pin's `TerrainChannel` accepts: its taint
+            // array is `SizeX / 16 * SizeY / 16` bits (`TerrainData.cs` 459-460
+            // and 478, `Constants.TerrainPatchSize` 16), so a smaller map leaves
+            // it empty and `TerrainData.set_Item` throws
+            // `IndexOutOfRangeException` from `TerrainTaintsArray.Set`.
+            Name = "shaded-positive-overflow-16",
+            Width = 16,
+            Height = 16,
+            Pattern = "cells:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:600000000:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:30:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20:20",
+            Water = 5,
+        };
     }
 
     public static void SetHeightmap(Scene scene, MapTileCase tile)
@@ -491,21 +532,26 @@ static class Oracle
         string[] pattern = tile.Pattern.Split(':');
         for (int x = 0; x < tile.Width; x++)
             for (int y = 0; y < tile.Height; y++)
-                channel[x, y] = HeightAt(pattern, x, y);
+                channel[x, y] = HeightAt(pattern, tile.Width, x, y);
         scene.Heightmap = channel;
     }
 
     /// One pattern's height at a cell, as a `float`, computed in `double` and
-    /// cast once. `crates/ferroan-modules` computes the same three patterns the
+    /// cast once. `crates/ferroan-modules` computes the same four patterns the
     /// same way and records the digest of its own buffer, so the two agree or
     /// the fixture says so.
-    public static float HeightAt(string[] pattern, int x, int y)
+    public static float HeightAt(string[] pattern, int width, int x, int y)
     {
         // The block's four bounds are read as two `x` fields and then two `y`
         // fields — `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>` — because that is
         // the order the fields arrive in. `crates/ferroan-modules/tests/map_tile_oracle.rs`
-        // rebuilds the same three patterns and its heightmap digest is checked
+        // rebuilds the same four patterns and its heightmap digest is checked
         // against this side's, so the two readings have to agree.
+        //
+        // `cells:<v0>:<v1>:...` names every cell of the map in the order
+        // `Terrain::cells` keeps them, `y * width + x`, so the list is read the
+        // same way on both sides and a transposed reading changes the heightmap
+        // digest rather than passing.
         double value = pattern[0] switch
         {
             "flat" => Parse(pattern[1]),
@@ -515,6 +561,7 @@ static class Oracle
                           && y >= ToInt(pattern[5]) && y <= ToInt(pattern[6])
                           ? Parse(pattern[2])
                           : 0),
+            "cells" => Parse(pattern[1 + y * width + x]),
             _ => throw new InvalidOperationException($"unknown pattern {pattern[0]}"),
         };
         return (float)value;

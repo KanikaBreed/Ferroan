@@ -285,28 +285,27 @@ impl Hsv {
     }
 }
 
-/// C#'s unchecked `float` to `int` conversion: NaN is 0, the value truncates
-/// toward zero, and a magnitude past `i32`'s range is the x64 hardware's
-/// `0x80000000`. Rust's own `as` saturates to `i32::MAX` on the positive side
-/// instead, so the two differ there.
+/// C#'s unchecked `float` to `int` conversion, which **saturates in both
+/// directions** from .NET 9 on x64: NaN is 0, the value truncates toward zero,
+/// and a magnitude past `i32`'s range answers `i32::MAX` or `i32::MIN`. Rust's
+/// own `as i32` is that same rule, so the conversion is the cast and nothing
+/// else. An earlier revision of this file answered `i32::MIN` for a positive
+/// magnitude too, modelling the pre-.NET 9 x64 "integer indefinite value"; that
+/// is not what the pinned runtime does and it changed a rendered tile.
 ///
-/// `toColor` never reaches that difference: its four components are clamped to
-/// 0..255 before they are scaled, so the largest value is 255. `shaded::shadow_term`
-/// does. A height difference of about 477,218,589 metres in either direction
-/// gives `i32::MIN` here and `Math.Abs(int.MinValue)` throws in the pin, which
-/// is why that function answers `Option` and carries the pin's `catch`.
+/// Both halves were measured on .NET 10.0.15 x64, Release, and on the workspace
+/// toolchain: `(int)(1e9f * 4.5f)` is `2147483647` and `(int)(-1e9f * 4.5f)` is
+/// `-2147483648`; NaN is `0`, `+infinity` is `2147483647` and `-infinity` is
+/// `-2147483648` on both sides. `docs/found/Q672.md` carries the two probes.
+///
+/// `toColor` never reaches the saturation: its four components are clamped to
+/// 0..255 before they are scaled, so the largest value is 255.
+/// `shaded::shadow_term` does, and there the two directions differ: a negative
+/// magnitude past `2^31` gives `int.MinValue`, whose `Math.Abs` throws, and a
+/// positive one gives `int.MaxValue`, whose `Math.Abs` is itself and whose `+ 1`
+/// wraps in the project's unchecked arithmetic.
 pub(crate) fn f32_to_i32(value: f32) -> i32 {
-    if value.is_nan() {
-        0
-    } else if value >= 2147483648.0 {
-        // The x64 hardware's integer indefinite value, `0x80000000`. Rust's
-        // `as` saturates to `i32::MAX` here, which is the one difference.
-        i32::MIN
-    } else {
-        // Truncation toward zero. Below `i32::MIN` Rust saturates to
-        // `i32::MIN`, which is what the hardware gives too.
-        value as i32
-    }
+    value as i32
 }
 
 /// `toColor`'s eight clamp lines: `if (pi < 0) pi = 0;` and its seven siblings,
@@ -623,17 +622,30 @@ mod tests {
         assert!((hsv.to_rgba().blue as i32 - 10).unsigned_abs() <= 1);
     }
 
+    /// The cast is the whole conversion, in both directions. The four saturation
+    /// rows are the ones .NET 10.0.15 x64 Release was measured on, together with
+    /// the two infinities and NaN, and Rust's `as i32` answers each the same.
+    ///
+    /// The positive rows are the ones an earlier revision had backwards: it
+    /// answered `i32::MIN` for a magnitude past `2^31` on both sides, the
+    /// pre-.NET 9 hardware value, and `shaded::shadow_term` then took its
+    /// `OverflowException` branch where the pin does not.
     #[test]
-    fn the_conversion_helpers_match_the_pin_on_its_reachable_range() {
+    fn the_conversion_matches_the_pinned_saturating_cast_in_both_directions() {
         assert_eq!(f32_to_i32(f32::NAN), 0);
         assert_eq!(f32_to_i32(-1.9), -1);
         assert_eq!(f32_to_i32(1.9), 1);
-        assert_eq!(f32_to_i32(2147483648.0f32), i32::MIN);
+        assert_eq!(f32_to_i32(1e9f32 * 4.5f32), i32::MAX);
+        assert_eq!(f32_to_i32(-1e9f32 * 4.5f32), i32::MIN);
+        assert_eq!(f32_to_i32(2147483648.0f32), i32::MAX);
         assert_eq!(f32_to_i32(-2147483649.0f32), i32::MIN);
+        assert_eq!(f32_to_i32(f32::INFINITY), i32::MAX);
+        assert_eq!(f32_to_i32(f32::NEG_INFINITY), i32::MIN);
         // 2147483647 is not an f32: the spacing below 2^31 is 128, so the
         // literal rounds to 2^31 and both C# and this helper answer
-        // 0x80000000. The largest f32 below 2^31 is 2147483520, which converts.
-        assert_eq!(f32_to_i32(2147483647.0f32), i32::MIN);
+        // int.MaxValue. The largest f32 below 2^31 is 2147483520, which
+        // converts and stays itself.
+        assert_eq!(f32_to_i32(2147483647.0f32), i32::MAX);
         assert_eq!(f32_to_i32(2147483520.0f32), 2147483520);
     }
 }
