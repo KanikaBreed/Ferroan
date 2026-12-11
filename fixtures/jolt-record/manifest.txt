@@ -59,3 +59,4 @@ terrain-lift
 sit-ray
 inertia
 fast-body
+shape-type
