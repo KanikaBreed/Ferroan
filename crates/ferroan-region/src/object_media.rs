@@ -753,6 +753,84 @@ mod tests {
         );
     }
 
+    /// Why `MIN_FACE_BYTES` is a lower bound on every face map the reply writes
+    /// and not only on the one it is measured from.
+    ///
+    /// The recorded `default-entry` face carries no text: its two strings and its
+    /// one array are each at the shortest form the encoder writes, and the row's
+    /// own input had all three absent. An absent URL becomes `unwrap_or_default()`
+    /// — an empty string, never an undef — and a null whitelist becomes an empty
+    /// array, so no face can take a shorter form, and a face holding values is
+    /// longer than this one by exactly the text `face_list_floor` adds on top of
+    /// the constant. Were the encoder to write a shorter form for an absent
+    /// field, the floor would exceed the body and refuse a reply the cap would
+    /// have accepted, so these counts are what stand between the constant and
+    /// that. The encoded face at the end is Ferroan's own bytes for the same
+    /// entry, so the minimum is not only what the pin recorded.
+    #[test]
+    fn the_measured_face_map_is_the_smallest_one_written() {
+        let row = cases()["gets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["label"].as_str().unwrap() == "default-entry")
+            .expect("the recording has a default-entry row")
+            .clone();
+        let body = row["body"].as_str().expect("the row answers 200");
+        let list = body
+            .split("<key>object_media_data</key><array>")
+            .nth(1)
+            .and_then(|rest| rest.split("</array><key>object_media_version</key>").next())
+            .expect("the reply has a face list");
+        // One map and nothing else, so the recorded length is the map's.
+        assert!(
+            list.starts_with("<map>") && list.ends_with("</map>"),
+            "{list}"
+        );
+        assert_eq!(list.matches("<map>").count(), 1, "one face map");
+        // Fifteen keys, every one at its shortest: seven booleans and five
+        // integers at zero, two empty strings and one empty array.
+        assert_eq!(
+            list.matches("<string>").count(),
+            2,
+            "current_url and home_url are the only strings"
+        );
+        assert_eq!(
+            list.matches("<string></string>").count(),
+            2,
+            "and both are empty"
+        );
+        assert_eq!(list.matches("<array>").count(), 1, "the whitelist");
+        assert_eq!(
+            list.matches("<array></array>").count(),
+            1,
+            "and it is empty"
+        );
+        assert_eq!(list.matches("<boolean>0</boolean>").count(), 7);
+        assert_eq!(list.matches("<integer>0</integer>").count(), 5);
+        // The input the pin held had all three absent, so the minimum is attested
+        // by a real entry and not by a face built to be small.
+        let entry = &row["input_entries"]
+            .as_array()
+            .expect("the row carries one entry")[0];
+        for key in ["current_url", "home_url", "whitelist"] {
+            assert!(entry[key].is_null(), "{key} is {entry}");
+        }
+        // Ferroan's encoder writes those same bytes for that same entry.
+        let facts = facts_from(&row);
+        let face = facts
+            .entries
+            .as_ref()
+            .and_then(|entries| entries.first())
+            .expect("the row carries one face");
+        let encoded = to_xml_spaced(&Llsd::Map(media_face_osd(face)));
+        let encoded = std::str::from_utf8(&encoded).expect("the encoder writes UTF-8");
+        assert!(
+            encoded.contains(list),
+            "Ferroan wrote {encoded:?} where the pin wrote {list}"
+        );
+    }
+
     /// The read-side pre-filter and this module's reply cap are one bound held
     /// in two crates: `StoredScene::media_facts` refuses a stored list whose
     /// count cannot fit the reply before it copies the part, charging each
