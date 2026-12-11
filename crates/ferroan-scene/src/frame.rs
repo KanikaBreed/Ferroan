@@ -1022,6 +1022,14 @@ enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18. Installed from the loaded region and estate
+    /// settings before logins, beside the parcel region values. `None` reads
+    /// the stored word back.
+    StatsRegionFlags {
+        flags: Option<u32>,
+        reply: oneshot::Sender<u32>,
+    },
     /// The resolved `[Economy]` section, installed before logins (Q614).
     MoneyConfig {
         config: crate::money::MoneyModuleConfig,
@@ -1569,6 +1577,12 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18 (`SimStatsReporter.cs` 260–266, 408;
+    /// `LLClientView.cs` 6134–6137). Installed from the loaded region and
+    /// estate settings before logins; the parcel element keeps
+    /// [`parcel_region`](Self::parcel_region)'s D108 word.
+    stats_region_flags: u32,
     /// The region's money module (`SampleMoneyModule`), installed from the
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
@@ -2110,6 +2124,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -2527,6 +2542,19 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ParcelRegion { region, reply })?;
+        Ok(answer)
+    }
+
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18 (`SimStatsReporter.cs` 260–266, 408). The region
+    /// installs it beside [`set_parcel_region`](Self::set_parcel_region) after
+    /// settings and the estate are loaded, before logins; `None` reads the
+    /// stored word back, as [`allow_damage`](Self::allow_damage) does. The
+    /// default until then is 0, as the pin's report sends while its estate
+    /// module is missing or throws.
+    pub fn stats_region_flags(&self, flags: Option<u32>) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StatsRegionFlags { flags, reply })?;
         Ok(answer)
     }
 
@@ -4404,6 +4432,12 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::StatsRegionFlags { flags, reply } => {
+            if let Some(value) = flags {
+                scene.stats_region_flags = value;
+            }
+            let _ = reply.send(scene.stats_region_flags);
         }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
@@ -6290,7 +6324,9 @@ impl Scene {
         LiveScene {
             region_x: self.script_clock.location[0],
             region_y: self.script_clock.location[1],
-            region_flags: self.parcel_region.region_flags,
+            // `estateModule.GetRegionFlags()`, not the parcel element's D108
+            // word (`SimStatsReporter.cs` 260–266, 408).
+            region_flags: self.stats_region_flags,
             // `(uint)m_objectCapacity`.
             object_capacity: self.parcel_region.object_capacity as u32,
             root_agents,
@@ -9871,6 +9907,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -16049,6 +16086,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -16900,6 +16938,25 @@ mod tests {
         let mut scene = bare_scene();
         scene.parcels = Some(Arc::clone(parcels));
         scene
+    }
+
+    /// The `SimStats` report reads the installed estate word, not the parcel
+    /// element's D108 word. The pin sends `estateModule.GetRegionFlags()`
+    /// (`SimStatsReporter.cs` 260–266, 408) where `SendLandProperties` reads
+    /// the handshake-derived word (D108), and the two differ on a default
+    /// region: 0x14000006 against 0x14108026.
+    #[test]
+    fn the_stats_report_reads_the_installed_estate_word() {
+        let mut scene = bare_scene();
+        scene.stats_region_flags = 0x1400_0006;
+        scene.parcel_region =
+            crate::parcels::ParcelRegion::from_handshake(0x1410_8026, 1.0, 15_000, false, false);
+        let live = scene.live_stats();
+        assert_eq!(live.region_flags, 0x1400_0006);
+        // The parcel element keeps its own word, and the capacity is still
+        // read from the parcel region.
+        assert_eq!(scene.parcel_region.region_flags, 0x1410_8026);
+        assert_eq!(live.object_capacity, 15_000);
     }
 
     fn record_parcels(scene: &mut Scene) -> Arc<std::sync::Mutex<Vec<Vec<u8>>>> {
