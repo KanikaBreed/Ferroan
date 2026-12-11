@@ -6080,9 +6080,11 @@ impl Scene {
         // random v4 UUID and redraws the one value the mask can still return —
         // `int.MaxValue` itself — so the range is the pin's, exactly as
         // `Random.Next` rejection-samples its own non-power-of-two range. The
-        // redraw escapes with probability 1 − 2⁻³¹ per draw, so the loop is
-        // bounded in expectation at one iteration; nothing on the wire reads
-        // the value.
+        // redraw is bounded at eight attempts: a source that kept returning
+        // the forbidden value would otherwise spin the frame thread forever,
+        // and after the attempts the draw is moved one below it rather than
+        // left at a value the pin never returns. Nothing on the wire reads the
+        // value, so the last attempt's bias is unobservable.
         let born_ms = i64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -6090,12 +6092,14 @@ impl Scene {
                 .as_millis(),
         )
         .unwrap_or(i64::MAX);
-        let circuit_code = loop {
-            let draw = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
-            if draw < 0x7fff_ffff {
-                break draw;
+        let mut circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+        for _ in 0..8 {
+            if circuit_code < 0x7fff_ffff {
+                break;
             }
-        };
+            circuit_code = (Uuid::new_v4().as_u128() & 0x7fff_ffff) as u32;
+        }
+        circuit_code = circuit_code.min(0x7fff_ffff - 1);
         // `CompleteMovement`'s landing-point rule (`ScenePresence.cs`
         // 2371–2373): the (128, 128, 22.5) sentinel becomes the region's
         // default landing point, and the check carries no `IsNPC` gate. The
@@ -13577,15 +13581,24 @@ mod tests {
             .animator()
             .animations()
             .arrays();
+        // The expectation is the test's own input, not a read-back of the code
+        // under test: the seeded animation must be in the set, so a set that
+        // never took the seed fails here instead of the pack-below comparison
+        // passing against whatever the animator happens to hold.
         assert!(
-            !current.is_empty(),
-            "the seeded animation is in the NPC's set, so the payload below \
-             is not the animator's default"
+            current.iter().any(|anim| anim.animation == dance),
+            "the seeded animation is in the NPC's set"
         );
         assert_eq!(
             packs,
             vec![current],
             "the pack carries the NPC's current animation set"
+        );
+        assert!(
+            packs
+                .first()
+                .is_some_and(|set| set.iter().any(|anim| anim.animation == dance)),
+            "the pack carries the seeded animation"
         );
         let seat = scene.presences.get(&npc).unwrap().npc.as_ref().unwrap();
         assert_eq!(seat.look.first_name, "Looks");
