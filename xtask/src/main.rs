@@ -143,8 +143,8 @@
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `profiles cross sqlite` runs the profiles store against the pinned SQLite
-//! plugin, reading both directions over the six `UserProfiles` tables. None
-//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
 //!
