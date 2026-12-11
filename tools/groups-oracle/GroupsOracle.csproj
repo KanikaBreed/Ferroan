@@ -19,6 +19,9 @@
     <Error
       Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.PGSQL/OpenSim.Data.PGSQL.csproj"
       Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.PGSQL/OpenSim.Data.PGSQL.csproj')" />
+    <Error
+      Text="Set FerroanRef or FERROAN_REF to the reference checkout. Missing $(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.Groups/OpenSim.Addons.Groups.csproj"
+      Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.Groups/OpenSim.Addons.Groups.csproj')" />
   </Target>
 
   <ItemGroup>
@@ -29,6 +32,9 @@
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Data.PGSQL/OpenSim.Data.PGSQL.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Addons/OpenSim.Addons.Groups/OpenSim.Addons.Groups.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
   </ItemGroup>
