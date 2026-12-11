@@ -1362,12 +1362,26 @@ mod replay {
         assert_eq!(
             upper_hex(&fixture.crc.value.to_be_bytes()),
             fixture.crc.bytes,
-            "the encoder's own bytes for it"
+            "the encoder's own bytes for the create-update sum"
         );
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         assert_eq!(
             STANDARD.encode(fixture.crc.value.to_be_bytes()),
             fixture.crc.base64
+        );
+        // The bulk sum read whole and not only as a number: `bytes` is what
+        // the encoder writes and `base64` is what the element's `CRC` field
+        // carries, so both are the two forms `assert_element` below compares
+        // against and neither is decoration.
+        assert_eq!(
+            upper_hex(&fixture.crc.bulk.value.to_be_bytes()),
+            fixture.crc.bulk.bytes,
+            "the encoder's own bytes for the bulk-update sum"
+        );
+        assert_eq!(
+            STANDARD.encode(fixture.crc.bulk.value.to_be_bytes()),
+            fixture.crc.bulk.base64,
+            "the base64 the element's CRC field carries"
         );
     }
 
