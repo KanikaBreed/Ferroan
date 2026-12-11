@@ -316,12 +316,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
     let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
+    // LandManagementModule.EventManagerOnRegisterCaps registers
+    // RemoteParcelRequest on every agent. It reads the region's parcel map off
+    // the frame, so it holds the same frame the simulation does.
+    let parcel_caps = Arc::new(ferroan_region::parcel_id::ParcelIdCaps::new(
+        terrain.clone(),
+        config.handle(),
+        config.id,
+    ));
+    let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            bakes.service(),
-            fetch.service(),
+            parcel_caps.service(),
+            inventory_caps,
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
