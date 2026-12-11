@@ -67,3 +67,5 @@ tools/nini-oracle/bin/
 tools/nini-oracle/obj/
 tools/money-oracle/bin/
 tools/money-oracle/obj/
+tools/parcel-id-oracle/bin/
+tools/parcel-id-oracle/obj/
