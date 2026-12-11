@@ -14597,6 +14597,10 @@ mod tests {
             let (feed, _open) = open_viewer(&mut scene, viewer, true);
             let standin = Uuid::from_u128(72015);
             seat_viewer_root(&mut scene, standin, [128.0, 128.0, 25.0]);
+            // The arrival's announcement belongs to the seating, not to the
+            // refusal: drain the feed so the count below measures only what
+            // the refused call itself queued.
+            let _ = feed.take_avatar_packets(usize::MAX);
             let changed = set_npc_appearance(&mut scene, standin, &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
             assert_eq!(
@@ -14632,6 +14636,9 @@ mod tests {
                 no_physics(),
             ));
             stored.blocking_wait().unwrap();
+            // The seat's packets are the seating's, not the refusal's: drain
+            // so the count below measures only the refused call's.
+            let _ = feed.take_avatar_packets(usize::MAX);
             let changed = set_npc_appearance(&mut scene, child, &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
             assert_eq!(
@@ -14645,6 +14652,9 @@ mod tests {
             let mut scene = bare_scene();
             let viewer = Uuid::from_u128(72018);
             let (feed, _open) = open_viewer(&mut scene, viewer, true);
+            // Drained like the two seated refusals, so the count below is the
+            // refused call's and nothing else's.
+            let _ = feed.take_avatar_packets(usize::MAX);
             let changed =
                 set_npc_appearance(&mut scene, Uuid::from_u128(72019), &small_appearance());
             assert_eq!(flag(s, "changed"), changed, "{s}: changed");
