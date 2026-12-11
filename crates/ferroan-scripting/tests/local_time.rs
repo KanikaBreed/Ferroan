@@ -158,17 +158,29 @@ impl DeathParts {
 
     fn finish(self, what: &str) -> DeathRun {
         DeathRun {
-            script: self.script.expect(&format!("the recording holds no {what} script hash")),
-            asset: self.asset.expect(&format!("the recording holds no {what} asset")),
-            item: self.item.expect(&format!("the recording holds no {what} item")),
-            shout: unhex(&self.shout.expect(&format!("the recording holds no {what} shout"))),
-            state: self.state.expect(&format!("the recording holds no {what} state")),
+            script: self
+                .script
+                .unwrap_or_else(|| panic!("the recording holds no {what} script hash")),
+            asset: self
+                .asset
+                .unwrap_or_else(|| panic!("the recording holds no {what} asset")),
+            item: self
+                .item
+                .unwrap_or_else(|| panic!("the recording holds no {what} item")),
+            shout: unhex(
+                &self
+                    .shout
+                    .unwrap_or_else(|| panic!("the recording holds no {what} shout")),
+            ),
+            state: self
+                .state
+                .unwrap_or_else(|| panic!("the recording holds no {what} state")),
             status: self
                 .status
-                .expect(&format!("the recording holds no {what} status")),
+                .unwrap_or_else(|| panic!("the recording holds no {what} status")),
             on_run_queue: self
                 .on_run_queue
-                .expect(&format!("the recording holds no {what} on-run-queue")),
+                .unwrap_or_else(|| panic!("the recording holds no {what} on-run-queue")),
         }
     }
 }
@@ -403,7 +415,10 @@ fn replay_death(what: &str, rec: &DeathRun, source: &str) {
         Uuid::parse_str(&rec.item).is_ok(),
         "the {what} recording's item is not a UUID"
     );
-    assert_eq!(rec.state, "Killed", "the {what} recording's state is not Killed");
+    assert_eq!(
+        rec.state, "Killed",
+        "the {what} recording's state is not Killed"
+    );
     assert!(
         rec.status.contains("RunState=Killed") && rec.status.contains("GeneralEnable=False"),
         "the {what} recording's status is not a stop: {}",
