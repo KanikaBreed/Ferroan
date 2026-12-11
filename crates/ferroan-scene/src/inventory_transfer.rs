@@ -731,11 +731,21 @@ const NAME_MAX: usize = 255;
 /// The same for the message, at 1024 (1211).
 const MESSAGE_MAX: usize = 1024;
 
-/// `Util.osUTF8Getbytes(text, dst, max, true)` (`Util.cs` 2991-3069): the text
-/// cut to `max - 1` bytes of UTF-8, a character that does not fit ending the
-/// cut, and one NUL appended to a non-empty field whose last written byte is
-/// not already a NUL. The length the packet carries counts that NUL, and an
-/// empty text writes nothing at all.
+/// `Util.osUTF8Getbytes(text, dst, max, true)`: the text cut to `max - 1` bytes
+/// of UTF-8, a character that does not fit ending the cut, and one NUL appended
+/// to a non-empty field whose last written byte is not already a NUL. The
+/// length the packet carries counts that NUL, and an empty text writes nothing
+/// at all.
+///
+/// The two call sites are `LLClientView.cs` 1206 (name, 255) and 1211
+/// (message, 1024). Both take the position overload (`Util.cs` 2974), which
+/// returns 0 for an empty source and otherwise reaches the `char*` body at
+/// 2991-3070 through the plain overload at 2958; `dstlen = maxdstlen - 1` at
+/// 2993 is the `max - 1` above and 3063-3067 the terminator rule.
+/// `fixtures/give/cases.json`'s `text` block records what that body returns for
+/// eleven inputs at both destinations, and
+/// `replay::the_recorded_text_cuts_are_the_pinned_encoders` compares this
+/// function against it byte for byte.
 ///
 /// A NUL inside the text is not the end of it: the encoder copies a `\0`
 /// character as the byte it is, and only skips the extra terminator when the
@@ -881,21 +891,40 @@ mod tests {
         assert!(copy_item(&item, &input).is_ok());
     }
 
+    /// The rules [`text_field`] implements, written in literals of its own.
+    ///
+    /// The pinned encoder's bytes for the same eleven inputs are in
+    /// `the_recorded_text_cuts_are_the_pinned_encoders`, which compares against
+    /// the oracle's `text` block; this is the unit-level statement of the rules
+    /// and reads nothing from the constants it exercises, so a wrong
+    /// destination fails here as well as there.
     #[test]
     fn the_text_field_cuts_at_the_destination_and_terminates() {
+        // 255 and 1024 are the destinations `LLClientView.cs` 1206 and 1211
+        // pass, written as literals so the assertion does not read the constant
+        // it is checking.
         assert!(text_field("", NAME_MAX, IM_VIEWER_NAME_BYTES).is_empty());
         assert_eq!(text_field("abc", NAME_MAX, IM_VIEWER_NAME_BYTES), b"abc\0");
         let long = "a".repeat(300);
         let field = text_field(&long, NAME_MAX, IM_VIEWER_NAME_BYTES);
-        assert_eq!(field.len(), NAME_MAX);
-        assert_eq!(field[NAME_MAX - 1], 0);
+        assert_eq!(field.len(), 255);
+        assert_eq!(field[254], 0);
         // A character that does not fit ends the cut, so a two-byte character
         // leaves the field one byte short of the maximum before the NUL.
         let wide = "é".repeat(200);
         let field = text_field(&wide, NAME_MAX, IM_VIEWER_NAME_BYTES);
-        assert_eq!(field.len(), NAME_MAX);
+        assert_eq!(field.len(), 255);
         assert_eq!(&field[..254], "é".repeat(127).as_bytes());
         assert_eq!(field[254], 0);
+        // The message's destination, where 300 bytes are not a cut at all.
+        assert_eq!(
+            text_field(&long, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES).len(),
+            301
+        );
+        let over = "a".repeat(1025);
+        let field = text_field(&over, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES);
+        assert_eq!(field.len(), 1024);
+        assert_eq!(field[1023], 0);
         // A NUL inside the text is a byte, not the end of it, and a field whose
         // last byte is already one takes no second.
         assert_eq!(
@@ -980,7 +1009,50 @@ mod replay {
     struct Fixture {
         enums: Enums,
         crc: FixtureCrc,
+        text: TextCuts,
         cases: Vec<Case>,
+    }
+
+    /// The two text fields the rewritten message carries, cut by the pin's own
+    /// `Util.osUTF8Getbytes` at the parameters `LLClientView.cs` 1206 and 1211
+    /// pass. [`text_field`] is the port and the recorded fields are what it has
+    /// to reproduce, so the cut is pinned by the pinned encoder and not by a
+    /// literal written beside the function.
+    #[derive(Deserialize)]
+    struct TextCuts {
+        name: NameCuts,
+        message: MessageCuts,
+    }
+
+    #[derive(Deserialize)]
+    struct NameCuts {
+        max: usize,
+        fields: Vec<NameCut>,
+    }
+
+    /// One recorded name field. The bytes are recorded whole: at most 255 of
+    /// them, and a mismatch here says which byte moved.
+    #[derive(Deserialize)]
+    struct NameCut {
+        text: String,
+        length: usize,
+        hex: String,
+    }
+
+    #[derive(Deserialize)]
+    struct MessageCuts {
+        max: usize,
+        fields: Vec<MessageCut>,
+    }
+
+    /// One recorded message field, as a digest beside its length. At most 1,024
+    /// bytes and a run of one or two values in every recorded case, so the
+    /// digest carries the bytes and the length carries the cut.
+    #[derive(Deserialize)]
+    struct MessageCut {
+        text: String,
+        length: usize,
+        sha256: String,
     }
 
     /// The enums the pin's own assembly declares, recorded beside the cases.
@@ -1255,6 +1327,72 @@ mod replay {
             crate::take::ITEM_FLAG_SLAM_PERM,
             "the bit `copy_item` sets is the one the pin names"
         );
+    }
+
+    /// The cut [`text_field`] makes, against the pinned encoder's own output
+    /// rather than against literals written beside the function.
+    ///
+    /// The recording is `tools/give-oracle`'s `text` block: it calls the pin's
+    /// `Util.osUTF8Getbytes` at the two destinations `LLClientView.cs` 1206 and
+    /// 1211 pass, over eleven inputs — the pair the cases above actually send,
+    /// an empty text, a lone NUL, an embedded NUL that is not the end, a field
+    /// whose last byte is already one, and the four truncations and character
+    /// boundaries the two destinations make interesting. Both call sites take
+    /// the position overload (`Util.cs` 2974), which the plain overload at 2958
+    /// reaches with `pos` 0, and the position shifts where in the destination
+    /// buffer the field lands and not what it holds.
+    #[test]
+    fn the_recorded_text_cuts_are_the_pinned_encoders() {
+        use sha2::{Digest, Sha256};
+
+        let text = fixture().text;
+        // The two destinations are the call sites' own, so a change to either
+        // constant fails here and not only in the bytes below.
+        assert_eq!(
+            text.name.max, NAME_MAX,
+            "LLClientView.cs 1206's destination"
+        );
+        assert_eq!(
+            text.message.max, MESSAGE_MAX,
+            "LLClientView.cs 1211's destination"
+        );
+        assert_eq!(text.name.fields.len(), 11, "every recorded name field");
+        assert_eq!(
+            text.message.fields.len(),
+            text.name.fields.len(),
+            "both destinations are recorded over the same inputs"
+        );
+
+        for field in &text.name.fields {
+            let shown = field.text.replace('\0', "\\0");
+            let cut = text_field(&field.text, NAME_MAX, IM_VIEWER_NAME_BYTES);
+            assert_eq!(
+                cut.len(),
+                field.length,
+                "{shown:?}: the length the pinned encoder returned"
+            );
+            assert_eq!(
+                upper_hex(&cut),
+                field.hex.to_uppercase(),
+                "{shown:?}: the bytes the pinned encoder wrote"
+            );
+        }
+
+        for field in &text.message.fields {
+            let shown = field.text.replace('\0', "\\0");
+            let cut = text_field(&field.text, MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES);
+            assert_eq!(
+                cut.len(),
+                field.length,
+                "{shown:?}: the length the pinned encoder returned"
+            );
+            let digest = Sha256::digest(cut.as_slice());
+            assert_eq!(
+                upper_hex(digest.as_slice()),
+                field.sha256.to_uppercase(),
+                "{shown:?}: the bytes the pinned encoder wrote"
+            );
+        }
     }
 
     #[test]

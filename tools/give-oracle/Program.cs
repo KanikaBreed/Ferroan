@@ -198,6 +198,7 @@ static class Program
                     enums = Enums(),
                     uuid = UuidBytes(),
                     crc = Crc(),
+                    text = TextFieldCuts(),
                     cases = rows,
                 },
                 options)
@@ -715,6 +716,98 @@ static class Program
             parseRoundTrip = round == FixedId,
             zeroWrite = Convert.ToHexString(zero),
             zeroParse = new UUID(zero, 1).ToString(),
+        };
+    }
+
+    /// <summary><c>LLClientView.cs</c> 1206's destination for the sender name.</summary>
+    const int NameMax = 255;
+
+    /// <summary><c>LLClientView.cs</c> 1211's destination for the message.</summary>
+    const int MessageMax = 1024;
+
+    /// <summary>
+    /// The two text fields the rewritten message carries, cut by the pin's own
+    /// <c>Util.osUTF8Getbytes</c> at the parameters <c>LLClientView.cs</c> 1206
+    /// and 1211 pass. Both call sites take the position overload (<c>Util.cs</c>
+    /// 2974), which the plain overload at 2958 reaches with <c>pos</c> 0, and
+    /// the position shifts where in the destination buffer the field lands and
+    /// not what it holds, so the bytes recorded here are the ones the packet
+    /// carries after the two length prefixes at 1207 and 1219-1220.
+    ///
+    /// <c>crates/ferroan-scene/src/inventory_transfer.rs</c>'s <c>text_field</c>
+    /// is the port, and its test compares against this block rather than
+    /// against literals written beside the function. The name field is at most
+    /// 255 bytes and is recorded whole; the message field is at most 1,024 and
+    /// in every recorded case is a run of one or two bytes, so it is recorded
+    /// as a digest beside its length, which is what carries the cut.
+    /// </summary>
+    static object TextFieldCuts()
+    {
+        string[] inputs =
+        [
+            // The pair the fixture's own cases record, so the recording covers
+            // the values this row actually sends.
+            "Fixture Sender",
+            "here you go",
+            // Empty, a lone NUL, an embedded NUL that is not the end of the
+            // text, and a field whose last byte is already one.
+            "",
+            "\0",
+            "ab\0cd",
+            "ab\0",
+            // Past the name field's destination and inside the message field's.
+            new string('a', 300),
+            // The name field's character boundary: 253 ASCII bytes leave one of
+            // the 254 the cut allows, so the two-byte character does not fit
+            // and ends it.
+            new string('a', 253) + "é",
+            // A wide character cut mid-field, where the boundary lands on an
+            // odd byte count.
+            new string('é', 200),
+            // Past the message field's destination, and the same boundary one
+            // level up.
+            new string('a', 1025),
+            new string('a', 1023) + "é",
+        ];
+
+        static (int Length, byte[] Bytes) Cut(string text, int max)
+        {
+            var buffer = new byte[max];
+            int length = Util.osUTF8Getbytes(text, buffer, max, true);
+            if (length < 0 || length > max)
+            {
+                throw new InvalidOperationException(
+                    $"osUTF8Getbytes returned {length} for a destination of {max}");
+            }
+            return (length, buffer.AsSpan(0, length).ToArray());
+        }
+
+        return new
+        {
+            name = new
+            {
+                max = NameMax,
+                fields = inputs.Select(text =>
+                {
+                    var (length, bytes) = Cut(text, NameMax);
+                    return (object)new { text, length, hex = Convert.ToHexString(bytes) };
+                }).ToArray(),
+            },
+            message = new
+            {
+                max = MessageMax,
+                fields = inputs.Select(text =>
+                {
+                    var (length, bytes) = Cut(text, MessageMax);
+                    return (object)new
+                    {
+                        text,
+                        length,
+                        sha256 = Convert.ToHexString(
+                            System.Security.Cryptography.SHA256.HashData(bytes)),
+                    };
+                }).ToArray(),
+            },
         };
     }
 }
