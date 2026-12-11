@@ -393,6 +393,7 @@ async fn priority_follows_the_stored_roots_physics_actor() {
             PhysicsScaleLimits::default(),
             collidable,
             true,
+            String::new(),
             super::super::default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -471,6 +472,7 @@ async fn a_stored_zero_scale_is_sent_as_pin8_bytes() {
             physics,
             rows[0].collidable,
             true,
+            String::new(),
             super::super::default_jolt_config().unwrap(),
         )
         .unwrap();

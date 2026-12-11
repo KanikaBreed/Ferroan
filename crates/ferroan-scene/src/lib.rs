@@ -98,13 +98,17 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+pub mod health;
 mod height;
 mod initial;
 pub mod inventory_rez;
+pub mod land_id;
 mod link;
+pub mod linkset_store;
 mod merge;
 pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -141,6 +145,8 @@ mod walk;
 #[cfg(test)]
 mod walk_capture;
 mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -176,6 +182,7 @@ pub use frame::{
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
+pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
