@@ -137,6 +137,27 @@ pub enum FrameError {
         maximum: u64,
         observed: u64,
     },
+    /// A water track whose first entry names a frame the dictionary does not
+    /// hold. `ViewerDaycycle.cs` 129-137 assigns slot 3 of the legacy WindLight
+    /// array on only two branches — an empty water track writes an empty map,
+    /// and a non-empty one whose first entry the dictionary holds writes that
+    /// frame — and `ViewerEnvironment.cs` 124 builds the array as
+    /// `new() { null, null, null, null }`, so the third case leaves a C# `null`
+    /// in the slot.
+    ///
+    /// Measured against OpenMetaverse 1.2.9 rather than read: every serializer
+    /// raises `NullReferenceException` on such an array.
+    /// `SerializeLLSDNotation`, `SerializeLLSDNotationFull`,
+    /// `SerializeLLSDXmlToBytes`, `SerializeLLSDXmlString`, `SerializeJsonString`
+    /// and `SerializeLLSDBinary` were each called on it and each threw; the same
+    /// array with an empty map in slot 3 serializes to
+    /// `[{},[[r0,'WLWater']],{},{}]`. `ToCapWLBytes` 505 wraps
+    /// `SerializeLLSDXmlToBytes` in no `catch`, so the throw reaches
+    /// `EnvironmentModule.cs` 703. The port refuses at the same point rather
+    /// than answer a value that serializes to `undefined` where the pin sends
+    /// nothing.
+    #[error("the water track names a frame the cell holds no water frame for")]
+    MissingWaterFrame,
 }
 
 /// `SkyData.AbsCoefData`, `ViewerSky.cs` 35-73.

@@ -412,7 +412,7 @@ impl DayCycle {
     /// closest value [`Llsd`] has; what a C# null element serializes to is not
     /// measured, and the Pin10 fixture's cell does not reach it — its water
     /// track names the frame the dictionary holds, so slot 3 is written.
-    fn write_wlosd(&self, array: &mut [Llsd; 4]) {
+    fn write_wlosd(&self, array: &mut [Llsd; 4]) -> Result<(), FrameError> {
         let mut track = Vec::with_capacity(self.sky_track0.len());
         for entry in &self.sky_track0 {
             track.push(Llsd::Array(vec![
@@ -437,8 +437,12 @@ impl DayCycle {
             Some(water) => water,
             // 136: an empty water track writes an empty map.
             None if self.water_track.is_empty() => Llsd::Map(Map::new()),
-            None => Llsd::Undef,
+            // The third case leaves a C# null in the slot at ViewerEnvironment.cs
+            // 124, and every serializer the pin has throws on it. The variant's
+            // own doc carries the measurement.
+            None => return Err(FrameError::MissingWaterFrame),
         };
+        Ok(())
     }
 }
 
@@ -550,13 +554,20 @@ impl ViewerEnvironment {
     /// the only way a caller outside the class reads the cycle, and
     /// `EnvironmentModule.cs` 703 is what sends it: `ToCapWLBytes` 494-511
     /// serializes the result and caches it.
-    pub fn to_wlosd(&self, message: Uuid, region: Uuid) -> Llsd {
+    ///
+    /// The `Err` is the case where the pin's own array cannot be serialized: a
+    /// water track whose first entry names a frame the dictionary does not hold
+    /// leaves a C# `null` in slot 3, and every serializer raises
+    /// `NullReferenceException` on it. `ToWLOSD` itself does not throw — it
+    /// returns the array with the null in it — so the refusal belongs here, at
+    /// the point where the pin's caller would have hit the throw.
+    pub fn to_wlosd(&self, message: Uuid, region: Uuid) -> Result<Llsd, FrameError> {
         let mut header = Map::new();
         header.insert("messageID".to_owned(), Llsd::Uuid(message));
         header.insert("regionID".to_owned(), Llsd::Uuid(region));
         let mut array = [Llsd::Map(header), Llsd::Undef, Llsd::Undef, Llsd::Undef];
-        self.cycle.write_wlosd(&mut array);
-        Llsd::Array(array.to_vec())
+        self.cycle.write_wlosd(&mut array)?;
+        Ok(Llsd::Array(array.to_vec()))
     }
 
     fn apply_osd(&mut self, body: &Osd) -> Modelled {
@@ -1915,22 +1926,33 @@ mod tests {
             let got = got.map(f32::to_bits);
             if *label == "the worst recorded cancellation row, 512 ulps" {
                 // The one row of the 9000 the measured formula does not
-                // reproduce. Two products of 0.135 whose difference is 3.5e-4,
-                // so a weight one ulp off moves the Z component 512 ulps. The
-                // assertion is the distance, not the answer: it records the gap
-                // as a measured fact and fails if it grows. Closing it is the
-                // open item docs/found/Q569b.md names.
-                let pin = want.map(f32::from_bits).map(f32::to_bits);
-                let distance = got
-                    .iter()
-                    .zip(pin.iter())
-                    .map(|(a, b)| (*a as i64 - *b as i64).unsigned_abs())
-                    .max()
-                    .unwrap_or(0);
-                assert_eq!(
-                    distance, 0x200,
-                    "{label}: the recorded gap changed, so the formula moved"
-                );
+                // reproduce, so the assertion cannot be the pin's bits and
+                // claiming otherwise would be false. What it can be is every
+                // component of the port's own answer, recorded beside the pin's
+                // and pinned here: a `slerp` that moved any one component away
+                // from either array fails, where the distance-only assertion
+                // this replaced passed on any implementation whose largest
+                // component gap stayed at 512. The two products are 0.135 whose
+                // difference is 3.5e-4, which is why one ulp of weight opens a
+                // gap this wide; closing it needs the harness that produced the
+                // 9000 pairs committed under `tools/`, which
+                // `docs/found/Q569b.md` names as the open item.
+                const PORT: [u32; 4] = [0xbf21_7dac, 0x3f46_6dc5, 0x39b8_2400, 0x3d11_7fd0];
+                // The same four components against the pin's recorded answer,
+                // as ulp distances. Recomputed from `want` rather than typed,
+                // so the row cannot drift from its own operands.
+                const PIN_ULPS: [u64; 4] = [1, 0, 512, 4];
+                assert_eq!(got, PORT, "{label}: the port's recorded answer moved");
+                for (index, ((mine, theirs), ulps)) in
+                    got.iter().zip(want.iter()).zip(PIN_ULPS).enumerate()
+                {
+                    let delta = (*mine as i64 - *theirs as i64).unsigned_abs();
+                    assert_eq!(
+                        delta, ulps,
+                        "{label}: component {index} is {delta} ulps from the pin, \
+                         recorded {ulps}"
+                    );
+                }
                 continue;
             }
             assert_eq!(
@@ -3195,9 +3217,86 @@ mod tests {
         // `ToCapWLBytes` 494-511 serializes this and caches it, so the bytes
         // are what a viewer is sent.
         assert_eq!(
-            ferroan_llsd::to_notation_full(&environment.to_wlosd(message, region)),
+            ferroan_llsd::to_notation_full(
+                &environment
+                    .to_wlosd(message, region)
+                    .expect("the recorded case pairs its water track with a frame")
+            ),
             recorded_str(&case["wlosd_text"], "the recorded array"),
             "the WindLight array"
+        );
+    }
+
+    /// The two arms of slot 3 the fixture's windlight case does not reach.
+    ///
+    /// The recorded case has a water track whose first entry names a frame the
+    /// dictionary holds, so it exercises the first arm only. `ViewerDaycycle.cs`
+    /// 129-137 has three outcomes and `ViewerEnvironment.cs` 124 builds the
+    /// array as `new() { null, null, null, null }`, so the other two are an
+    /// empty track, which writes the empty map 136 assigns, and a non-empty
+    /// track naming a frame the dictionary lacks, which leaves a C# `null` in
+    /// the slot for every serializer to throw on.
+    #[test]
+    fn a_water_track_naming_a_missing_frame_refuses_and_an_empty_one_writes_a_map() {
+        let message =
+            uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").expect("a uuid");
+        let region = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("a uuid");
+
+        // A fresh cell: the empty-track arm, which is not a refusal.
+        let fresh = ViewerEnvironment::new();
+        assert!(
+            fresh.cycle.water_track.is_empty(),
+            "a fresh cell has no water track"
+        );
+        assert!(fresh.cycle.water_frames.is_empty(), "and no water frame");
+        let array = fresh
+            .to_wlosd(message, region)
+            .expect("an empty water track writes the empty map, not a refusal");
+        let Llsd::Array(slots) = &array else {
+            panic!("the array is four slots, got {array:?}");
+        };
+        assert_eq!(slots.len(), 4, "the array keeps its four slots");
+        assert_eq!(
+            slots[3],
+            Llsd::Map(Map::new()),
+            "slot 3 is the empty map ViewerDaycycle.cs 136 assigns"
+        );
+
+        // The state `FromOSD` can reach: ViewerDaycycle.cs 227-269 pushes every
+        // element of the document's first track list and 197-220 fills
+        // `waterframes` from the `frames` map, so a track naming a frame the map
+        // lacks leaves the two apart.
+        let mut orphan = ViewerEnvironment::new();
+        orphan.cycle.water_track.push(TrackEntry {
+            time: -1.0,
+            frame_name: "WLWater".to_owned(),
+        });
+        assert!(
+            orphan.cycle.water_frames.is_empty(),
+            "the frame the track names is absent"
+        );
+        let error = orphan
+            .to_wlosd(message, region)
+            .expect_err("the pin leaves a null in slot 3 and every serializer throws");
+        assert!(matches!(error, FrameError::MissingWaterFrame), "{error:?}");
+
+        // The same track with the frame present takes the first arm, so the
+        // refusal is the missing frame and not the track.
+        let mut paired = orphan;
+        paired
+            .cycle
+            .water_frames
+            .push(("WLWater".to_owned(), crate::water::WaterData::default()));
+        let array = paired
+            .to_wlosd(message, region)
+            .expect("a track naming a held frame writes that frame");
+        let Llsd::Array(slots) = &array else {
+            panic!("the array is four slots, got {array:?}");
+        };
+        assert_ne!(
+            slots[3],
+            Llsd::Map(Map::new()),
+            "slot 3 is the frame, not the empty map"
         );
     }
 }
