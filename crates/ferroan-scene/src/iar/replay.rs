@@ -301,9 +301,7 @@ fn compare_logs(expected: &Value, got: &[Notice], compare: &str, context: &str) 
     let expected_rows: Vec<Value> = expected
         .as_array()
         .unwrap_or_else(|| panic!("{context}: logs must be an array"))
-        .iter()
-        .cloned()
-        .collect();
+        .to_vec();
     let got_rows: Vec<Value> = got
         .iter()
         .map(|notice| json!({"level": notice.level.as_str(), "message": notice.message}))

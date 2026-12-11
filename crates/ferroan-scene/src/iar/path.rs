@@ -81,11 +81,7 @@ pub(super) fn unescape_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut single_escape = false;
     for ch in path.chars() {
-        if ch == ESCAPE_CHARACTER && !single_escape {
-            single_escape = true;
-        } else {
-            single_escape = false;
-        }
+        single_escape = ch == ESCAPE_CHARACTER && !single_escape;
         if single_escape {
             if ch == PATH_DELIMITER {
                 out.push(PATH_DELIMITER);

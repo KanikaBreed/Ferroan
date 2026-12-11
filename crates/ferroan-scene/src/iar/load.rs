@@ -170,10 +170,7 @@ pub(super) fn execute(
 
     let reader = archive_reader(bytes)?;
     let mut session = crate::oar::tar::Session::with_caps(reader, iar_caps());
-    loop {
-        let Some(member) = session.next_member().map_err(LoadError::new)? else {
-            break;
-        };
+    while let Some(member) = session.next_member().map_err(LoadError::new)? {
         let p = member.path.clone();
         let is_dir = member.kind == crate::oar::tar::TYPE_DIRECTORY;
         // `ReadEntry` reads every member into memory, kept members and ignored
@@ -268,7 +265,10 @@ fn parse_control_int(text: &str) -> Result<i32, LoadError> {
     )))
 }
 
-/// `LoadInventoryFile`.
+/// `LoadInventoryFile`. The arguments ride the pin's own split: the member,
+/// the walk's state, and the three services and notice list the request
+/// carries as fields.
+#[allow(clippy::too_many_arguments)]
 fn load_inventory_file(
     p: &str,
     is_dir: bool,
@@ -567,7 +567,7 @@ fn load_asset_file(p: &str, notices: &mut Vec<Notice>, state: &mut State) -> Res
     } else {
         state.assets_failed += 1;
     }
-    if state.assets_ok % 50 == 0 {
+    if state.assets_ok.is_multiple_of(50) {
         notices.push(Notice::new(
             Level::Debug,
             format!(

@@ -283,7 +283,7 @@ impl IarInventory for RecordingInventory {
 
     fn add_item(&mut self, item: &IarItem, notices: &mut Vec<Notice>) -> bool {
         self.calls.push(CallRecord::Item(item.clone()));
-        if self.refuse_items.iter().any(|name| *name == item.name) {
+        if self.refuse_items.contains(&item.name) {
             // The refusal is the stub's `StoreItem` false: nothing stores and
             // the service is silent, as the pin's is.
             return false;
