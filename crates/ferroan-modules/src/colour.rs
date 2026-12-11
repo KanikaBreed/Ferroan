@@ -204,7 +204,7 @@ impl Hsv {
     /// negative hue because `interpolateHSV` shifts one side's hue by 360 and
     /// the renderer never re-folds it. Rust's `%` on `i32` truncates the same
     /// way, so the arms line up without a correction.
-
+    ///
     /// The four components are clamped to 0..255 before they become bytes, which
     /// is the pin's order — 94-101 before the casts at 106-116 — and `clamp_byte`
     /// cites those lines. An out-of-range `s` or `v` therefore answers 0 or 255
