@@ -309,7 +309,18 @@ fn parse_system_api(text: &str) -> Result<Vec<(String, String)>, String> {
         if !wanted(name) {
             continue;
         }
-        let inner = &decl[open + 1..decl.len() - 1];
+        // A method-shaped line must close its parameter list with `)` as the
+        // last byte before the stripped `;`. ISystemAPI.cs comes from a
+        // reference checkout, so a line that reaches here without one is
+        // malformed outside input: report it rather than slice past the end (a
+        // panic on `void foo(;`) or drop the last parameter (a silent wrong
+        // read of `void foo(int a;`).
+        let Some(body) = decl.strip_suffix(')') else {
+            return Err(format!(
+                "ISystemAPI.cs line is not a whole declaration: `{line}`"
+            ));
+        };
+        let inner = &body[open + 1..];
         let mut params = Vec::new();
         for param in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let ty = param
@@ -557,6 +568,24 @@ mod tests {
     fn an_interface_that_ends_inside_a_declaration_fails() {
         let error = parse_system_api("void botSetProfile(string botID,\n").unwrap_err();
         assert!(error.contains("ends inside the declaration"), "{error}");
+    }
+
+    #[test]
+    fn a_method_line_that_does_not_close_its_parameters_fails() {
+        // A method-shaped line missing its closing `)` is malformed input from
+        // the reference checkout: it must be reported, not panicked on
+        // (`void botCreateBot(;` slices past the end of the declaration) nor
+        // read with its last parameter silently dropped (`void botCreateBot(string a;`).
+        let open_paren = parse_system_api("void botCreateBot(;").unwrap_err();
+        assert!(
+            open_paren.contains("not a whole declaration"),
+            "{open_paren}"
+        );
+        let missing_close = parse_system_api("void botCreateBot(string a;").unwrap_err();
+        assert!(
+            missing_close.contains("not a whole declaration"),
+            "{missing_close}"
+        );
     }
 
     const BOT_DEFAULTS_SAMPLE: &str = r#"
