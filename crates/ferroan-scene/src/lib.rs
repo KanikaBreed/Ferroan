@@ -100,6 +100,7 @@ mod estate_store;
 mod frame;
 pub mod health;
 mod height;
+pub mod iar;
 mod initial;
 pub mod inventory_rez;
 pub mod inventory_transfer;
