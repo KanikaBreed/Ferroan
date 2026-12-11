@@ -167,8 +167,16 @@ fn clamp_land(heightvalue: f32) -> f32 {
 /// and one row below, which the loop has already drawn.
 ///
 /// The pin's own tests are `x - 1 > 0`, not `x - 1 >= 0`, so column 0 is never
-/// darkened, and `yr + 1 < hm.Height`, so the last row reaches nothing. Both
-/// are kept as written.
+/// darkened, and `yr + 1 < hm.Height`, so the last row reaches nothing. Both are
+/// kept as written.
+///
+/// Only the first can decide. Every call comes from inside `x < width - 1 &&
+/// yr < height - 1` (140), and `yr < height - 1` is the same inequality on
+/// integers as `yr + 1 < height`, so the second is true at every call in the pin
+/// and in the port and no terrain makes it the refusal. The test for the clause
+/// that does decide is `column_zero_is_never_darkened`, in the tests below;
+/// nothing can test this one, and the test after it says so rather than claiming
+/// that it does.
 fn darken_neighbour(map: &mut Bitmap, x: i32, yr: i32, height: i32, delta: i32) {
     if !(x - 1 > 0 && yr + 1 < height) {
         return;
@@ -347,9 +355,16 @@ mod tests {
     }
 
     #[test]
-    fn the_last_row_never_darkens_past_the_bitmap() {
-        // (1, 0) against (2, 1) would target `yr + 1` = 4, which the pin's
-        // `yr + 1 < hm.Height` refuses.
+    fn the_last_row_is_drawn_and_nothing_past_the_bitmap_is_written() {
+        // This does **not** pin `darken_neighbour`'s `yr + 1 < height`. That
+        // clause is the caller's own `yr < height - 1` on integers — the pin has
+        // 140 before 211 and the port the same — so it is true at every call and
+        // no terrain can make it the refusal that decides. The clause that can
+        // decide is `x - 1 > 0`, and `column_zero_is_never_darkened` above is
+        // the test that pins it. What this one pins is the shape of the tile the
+        // last row produces: (2, 1) at 30 against (3, 2) at 20 gives `hfdiff`
+        // +10, past +0.3, so the highlight arm builds a colour and writes
+        // nothing and the row below keeps its own height.
         let map = render(&terrain_of(&[(2, 1, 30.0)], 5.0), WATER).unwrap();
         assert_eq!(map.as_bytes().len(), 4 * 4 * 4);
         assert_eq!(map.get_pixel(0, 3), Some(Rgba::rgb(20, 100, 20)));
