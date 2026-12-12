@@ -51,6 +51,10 @@
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b. Parcel flags and group powers
 // follow ParcelManager.cs and GroupManager.cs at libopenmetaverse
 // a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+//
+// CanControlPrimMedia, CanInteractWithPrimMedia, GenericPrimMediaPermission
+// and IsGroupMember at Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 
 //! Scene permission decisions for building and inventory operations.
 
@@ -164,6 +168,34 @@ impl ActionPermissions<'_> {
                     },
                 )
         })
+    }
+
+    /// The object-level half of `CanControlPrimMedia` (`PermissionsModule.cs`
+    /// 2569–2599 at Pin10): `GetObjectPermissions(agentID, sog, false)` with
+    /// the Modify bit. The lock is never stripped here — the pin passes
+    /// `denyOnLocked` false — and an administrator answers the pin's
+    /// `IsAdministrator` arm through `privileged`, as every other gate does.
+    /// The entry and face halves the pin runs first live in
+    /// [`crate::media_write`], which asks this only for a stored entry.
+    pub fn can_control_media(&self, target: &ActionTarget<'_>) -> bool {
+        self.object_mask(target, false, self.administrator, false) & PERM_MODIFY != 0
+    }
+
+    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs`
+    /// 530–546 at Pin10) as `GenericPrimMediaPermission` (2641–2646) asks
+    /// it: with a powers argument of 0 the pin's second clause
+    /// `(gmd.GroupPowers & 0) == 0` is true for any membership data, so any
+    /// membership in the group answers. The pin asks it with the addressed
+    /// part's `GroupID` (2644), which is per-part data — an archive item or
+    /// a rez sets it on the part itself — and need not be the root's. The
+    /// wired `membership` is the login-time cache's slice for the root's
+    /// group the way `CanRezObject` and the edit gates read it, so the query
+    /// also consults `service_group_powers` for any other group: the frame
+    /// wires the agent's full login-groups map to it, the same login-time
+    /// membership cache the pin's `GroupsModule` holds. No other gate calls
+    /// this method, so they keep the wired-`membership` reading.
+    pub fn is_group_member(&self, group: Uuid) -> bool {
+        self.member_powers(group, false).is_some() || self.member_powers(group, true).is_some()
     }
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
@@ -311,4 +343,81 @@ impl ActionPermissions<'_> {
 
 fn can_copy(mask: u32, own: bool) -> bool {
     mask & PERM_COPY != 0 && (own || mask & PERM_TRANSFER != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_service_powers(_: Uuid) -> Option<u64> {
+        None
+    }
+
+    fn no_friend(_: Uuid, _: Uuid) -> bool {
+        false
+    }
+
+    fn actor_with(membership: Option<(Uuid, u64)>) -> ActionPermissions<'static> {
+        ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership,
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            service_group_powers: &no_service_powers,
+            friend_grant: &no_friend,
+        }
+    }
+
+    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs` 530–546)
+    /// as `GenericPrimMediaPermission` (2641–2646) asks it: with a powers
+    /// argument of 0 the pin's `(gmd.GroupPowers & 0) == 0` clause holds for
+    /// any membership data, so any membership in the group answers — a zero
+    /// powers value included — while no membership, another group's
+    /// membership and the nil group answer nothing. The oracle records no
+    /// group-bit row (its `DefaultPermissionsModule` has a null
+    /// `GroupsModule`, docs/found/Q609.md), so this and the frame's
+    /// group-navigate test carry the bit.
+    #[test]
+    fn is_group_member_answers_any_membership_in_the_group() {
+        let group = Uuid::from_u128(2);
+        let other = Uuid::from_u128(3);
+        assert!(actor_with(Some((group, 0))).is_group_member(group));
+        assert!(actor_with(Some((group, 1 << 25))).is_group_member(group));
+        assert!(!actor_with(None).is_group_member(group));
+        assert!(!actor_with(Some((other, 1))).is_group_member(group));
+        assert!(!actor_with(Some((Uuid::nil(), 1))).is_group_member(Uuid::nil()));
+    }
+
+    /// The media gate's group arm reads the addressed part's group
+    /// (`GenericPrimMediaPermission` 2644), which can differ from the root's:
+    /// the wired `membership` holds the root's group the way the edit gates
+    /// read it, and the service lookup — the frame wires the agent's login
+    /// groups to it — answers the part's group. A query that read only the
+    /// wired membership refuses a member of the part's group, and one that
+    /// read only the service would answer groups the edit gates refuse.
+    #[test]
+    fn is_group_member_consults_the_service_lookup_for_other_groups() {
+        let root_group = Uuid::from_u128(2);
+        let part_group = Uuid::from_u128(3);
+        let stranger = Uuid::from_u128(4);
+        let service = |group: Uuid| (group == part_group).then_some(1 << 25);
+        let actor = ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: Some((root_group, 1 << 25)),
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            service_group_powers: &service,
+            friend_grant: &no_friend,
+        };
+        assert!(actor.is_group_member(root_group));
+        assert!(actor.is_group_member(part_group));
+        assert!(!actor.is_group_member(stranger));
+        assert!(!actor.is_group_member(Uuid::nil()));
+    }
 }

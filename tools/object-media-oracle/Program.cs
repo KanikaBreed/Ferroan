@@ -11,10 +11,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.Messages.Linden;
 using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.World.Media.Moap;
+using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
@@ -72,6 +74,9 @@ public static class Program
         {
             ["registration"] = Registration(),
             ["gets"] = Gets(),
+            ["updates"] = Updates(),
+            ["navigates"] = Navigates(),
+            ["script_sets"] = ScriptSets(),
             ["copy"] = Copy(),
         };
         string text = document.ToJsonString(Json) + "\n";
@@ -82,7 +87,9 @@ public static class Program
             File.WriteAllText(Path.Combine(directory, "digest.txt"), digest + "\n");
             File.WriteAllText(Path.Combine(directory, "revision.txt"), revision + "\n");
             Console.WriteLine($"object-media: {document["registration"]!.AsArray().Count} registrations, "
-                + $"{document["gets"]!.AsArray().Count} gets, digest {digest}");
+                + $"{document["gets"]!.AsArray().Count} gets, {document["updates"]!.AsArray().Count} updates, "
+                + $"{document["navigates"]!.AsArray().Count} navigates, "
+                + $"{document["script_sets"]!.AsArray().Count} script sets, digest {digest}");
             return 0;
         }
         string stored = File.ReadAllText(Path.Combine(directory, "cases.json"));
@@ -359,7 +366,7 @@ public static class Program
             readBack.Add(faceEntry != null && faceEntry.MediaFlags);
         }
 
-        var (module, server, caps) = EnabledModule(scene);
+        var (module, server, caps) = EnabledModule(scene, Agent);
         // `GetCapsLocalPaths` holds no entry for a name nothing registered, so
         // indexing it with a cast fails with a key or null error that names
         // neither the row nor the path it wanted. The table is the non-generic
@@ -449,7 +456,7 @@ public static class Program
         part.Shape.Textures = textures;
         scene.AddNewSceneObject(group, false, false);
 
-        var (module, _, _) = EnabledModule(scene);
+        var (module, _, _) = EnabledModule(scene, Agent);
         SceneObjectPart dupe = part.Copy(7, Agent, Owner, 0, false);
 
         var before = new JsonArray();
@@ -497,8 +504,708 @@ public static class Program
         };
     }
 
+    /// <summary>
+    /// The update's observations (Q609): <c>HandleObjectMediaUpdate</c>
+    /// (347–448) through the capability the pin registers, with the request
+    /// bytes the pin's own <c>ObjectMediaUpdate.Serialize</c> writes. The set
+    /// covers TB243's four stored versions — the empty value's first version,
+    /// the short value's <c>Substring</c> throw, the nonnumeric slice's
+    /// <c>int.Parse</c> throw and the foreign prefix that parses at offset 5
+    /// and is rewritten as <c>x-mv:</c> — the version's ends (the wrap and the
+    /// value whose eleven-character body slices to a parseable ten), the
+    /// gates' two answers, the all-gated-away walk that writes no face and
+    /// still answers 200 with the version bumped, the listless store, and the
+    /// shapes the handler answers before any face: too many faces, a missing
+    /// or empty data list, and an absent part. Every row records the stored
+    /// list, the texture flags and the version after the call, so a partial
+    /// write — the faces before a version throw — is recorded as the pin
+    /// leaves it in memory.
+    /// </summary>
+    static JsonArray Updates()
+    {
+        var cases = new JsonArray
+        {
+            UpdateCase(
+                "owner-writes-stored-and-null",
+                new[] { Entry("https://stored.example/0"), null },
+                new[] { 0 },
+                "x-mv:0000000004/old",
+                Owner,
+                new[] { Entry("https://new.example/0"), Entry("https://new.example/1") }),
+            UpdateCase(
+                "stranger-skips-stored-writes-null",
+                new[] { Entry("https://stored.example/0"), null },
+                new[] { 0 },
+                "x-mv:0000000004/old",
+                Agent,
+                new[] { Entry("https://new.example/0"), Entry("https://new.example/1") }),
+            // The all-gated-away walk: every stored face carries an entry,
+            // so `CanControlPrimMedia` reads the entry and refuses the
+            // stranger on both (the everyone mask carries no Modify), and
+            // no face is written — yet the walk still completes: the
+            // put-back restores the input texture, the version bumps and
+            // the answer is 200. This is the shape a viewer sees when a
+            // stranger sends an update to a fully media-set prim.
+            UpdateCase(
+                "stranger-skips-all-stored-faces",
+                new[] { Entry("https://stored.example/0"), Entry("https://stored.example/1") },
+                new[] { 0, 1 },
+                "x-mv:0000000004/old",
+                Agent,
+                new[] { Entry("https://new.example/0"), Entry("https://new.example/1") }),
+            UpdateCase(
+                "listless-store",
+                null,
+                Array.Empty<int>(),
+                "",
+                Owner,
+                new[] { Entry("https://first.example/0"), null, Entry("https://third.example/2") }),
+            // The listless door runs no permission check, and that is the
+            // pin's own shape: `CanControlPrimMedia`'s gate lives only in
+            // the existing-list branch (415), because a prim with no media
+            // list carries no entry to control. A stranger writing the first
+            // media to a listless prim is stored and answered 200 exactly as
+            // the owner is — the self-review's evidence row for the parity
+            // the code comment records.
+            UpdateCase(
+                "stranger-listless-store",
+                null,
+                Array.Empty<int>(),
+                "",
+                Agent,
+                new[] { Entry("https://first.example/0"), null, Entry("https://third.example/2") }),
+            UpdateCase(
+                "stored-entry-empty-url-first-version",
+                new[] { Entry("https://a.example/0") },
+                new[] { 0 },
+                "",
+                Owner,
+                new[] { Entry("https://b.example/0") }),
+            UpdateCase(
+                "short-version-throws",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:12",
+                Owner,
+                new[] { Entry("https://new.example/0") }),
+            UpdateCase(
+                "nonnumeric-version-throws",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:abcdefghij/x",
+                Owner,
+                new[] { Entry("https://new.example/0") }),
+            UpdateCase(
+                "foreign-prefix-version-rewritten",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                // A five-character prefix whose ten characters at offset 5
+                // parse: the version increments and the column is rewritten
+                // as `x-mv:` whatever the prefix was.
+                "abcde0000000007/x",
+                Owner,
+                new[] { Entry("https://new.example/0") }),
+            UpdateCase(
+                "version-wraps-at-max",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:2147483647/x",
+                Owner,
+                new[] { Entry("https://new.example/0") }),
+            UpdateCase(
+                "version-min-slices-to-parse",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:-2147483648/x",
+                Owner,
+                new[] { Entry("https://new.example/0") }),
+            UpdateCase(
+                "too-many-faces",
+                new[] { Entry("https://stored.example/0"), null },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Owner,
+                Enumerable.Range(0, 7).Select(i => Entry($"https://seven.example/{i}")).ToArray()),
+            UpdateCase(
+                "request-shorter-than-stored",
+                new[]
+                {
+                    Entry("https://a.example/0"),
+                    Entry("https://b.example/1"),
+                    Entry("https://c.example/2"),
+                    Entry("https://d.example/3"),
+                },
+                new[] { 0, 1 },
+                "x-mv:0000000002/old",
+                Owner,
+                new[] { Entry("https://x.example/0"), Entry("https://y.example/1") }),
+            UpdateCase(
+                "missing-data-key",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:0000000003/old",
+                Owner,
+                null,
+                omitDataKey: true),
+            UpdateCase(
+                "empty-data-array",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:0000000003/old",
+                Owner,
+                Array.Empty<MediaEntry>()),
+            UpdateCase(
+                "absent-part",
+                new[] { Entry("https://stored.example/0") },
+                new[] { 0 },
+                "x-mv:0000000003/old",
+                Owner,
+                new[] { Entry("https://new.example/0") },
+                prim: Absent),
+        };
+        RequireDistinctParts(cases);
+        return cases;
+    }
+
+    /// <summary>
+    /// One update observation. <paramref name="faceMedia"/> is the request's
+    /// face list — a null entry in it is the wire's cleared face, and an empty
+    /// array is the wire's shape for a null <c>FaceMedia</c>.
+    /// <paramref name="omitDataKey"/> builds the map without the data key at
+    /// all, and <paramref name="prim"/> names a part other than the one the
+    /// scene holds.
+    /// </summary>
+    static JsonObject UpdateCase(
+        string label,
+        MediaEntry[] media,
+        int[] flags,
+        string url,
+        UUID caller,
+        MediaEntry[] faceMedia,
+        bool omitDataKey = false,
+        UUID? prim = null)
+    {
+        var (scene, part, inputFlags) = WriteSetup(label, media, flags, url);
+        JsonNode inputEntries = DescribeAll(media);
+        var (_, server, caps) = EnabledModule(scene, caller);
+        UUID named = prim ?? part.UUID;
+        string xml;
+        if (omitDataKey)
+        {
+            // The shape `ObjectMediaUpdate.Deserialize` reads to a null
+            // `FaceMedia` whose `.Length` at 369 throws.
+            var map = new OSDMap();
+            map["verb"] = OSD.FromString("UPDATE");
+            map["object_id"] = OSD.FromUUID(named);
+            xml = OSDParser.SerializeLLSDXmlString(map);
+        }
+        else
+        {
+            xml = OSDParser.SerializeLLSDXmlString(
+                new ObjectMediaUpdate { PrimID = named, FaceMedia = faceMedia }.Serialize());
+        }
+        var response = Post(server, CapPath(label, caps, "ObjectMedia"), xml);
+        return WriteRow(label, caller, part, inputEntries, url, inputFlags, xml, response, named);
+    }
+
+    /// <summary>
+    /// The navigate's observations (Q609): <c>HandleObjectMediaNavigateMessage</c>
+    /// (460–541) through the capability the pin registers, with the request
+    /// bytes the pin's own <c>ObjectMediaNavigateMessage.Serialize</c> writes.
+    /// The set covers the gate's three answers — a bit that answers, no bit,
+    /// and the owner bit from a stranger — the null list and the null entry
+    /// the handler answers before writing, the whitelist's four shapes (the
+    /// schemeless prefix that allows, the host wildcard, the foreign host
+    /// that refuses, and the scheme-prefixed entry the schemeless comparison
+    /// matches nothing against), the null list its enabled flag still reads,
+    /// the face bounds, the keys the message can omit (the indexer's undef
+    /// the deserializer coerces), the empty URL the pin writes, and an
+    /// absent part.
+    /// </summary>
+    static JsonArray Navigates()
+    {
+        var cases = new JsonArray
+        {
+            NavigateCase(
+                "anyone-bit-stranger",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/1",
+                0),
+            NavigateCase(
+                "owner-bit-owner",
+                new[] { Interact(1, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Owner,
+                "https://nav.example/2",
+                0),
+            NavigateCase(
+                "owner-bit-stranger",
+                new[] { Interact(1, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/3",
+                0),
+            NavigateCase(
+                "no-bits",
+                new[] { Interact(0, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Owner,
+                "https://nav.example/4",
+                0),
+            NavigateCase(
+                "null-entry-face",
+                new[] { Entry("https://stored.example/a"), null },
+                new[] { 0, 1 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/5",
+                1),
+            NavigateCase(
+                "no-list",
+                null,
+                Array.Empty<int>(),
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/6",
+                0),
+            NavigateCase(
+                "whitelist-allow",
+                new[] { Whitelisted(new[] { "ok.example/*" }) },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://ok.example/page",
+                0),
+            NavigateCase(
+                "whitelist-host-wildcard",
+                new[] { Whitelisted(new[] { "*example" }) },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://ok.example/page",
+                0),
+            NavigateCase(
+                "whitelist-deny",
+                new[] { Whitelisted(new[] { "other.example/*" }) },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://ok.example/page",
+                0),
+            // The scheme quirk, recorded because the matching compares the
+            // schemeless `Authority + AbsolutePath` against the entry as
+            // written: a scheme-prefixed entry matches nothing, so the
+            // viewer's own URL is refused here and allowed by `whitelist-allow`
+            // without the scheme (588–625).
+            NavigateCase(
+                "whitelist-scheme-entry-matches-nothing",
+                new[] { Whitelisted(new[] { "https://ok.example/*" }) },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://ok.example/page",
+                0),
+            NavigateCase(
+                "whitelist-enabled-null-list",
+                new[] { WhitelistEnabledNullList() },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://ok.example/page",
+                0),
+            NavigateCase(
+                "face-past-sides",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/7",
+                7),
+            NavigateCase(
+                "negative-face",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/8",
+                -1),
+            NavigateCase(
+                "missing-keys",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "",
+                0,
+                missingKeys: true),
+            NavigateCase(
+                "empty-url",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "",
+                0),
+            NavigateCase(
+                "absent-part",
+                new[] { Interact(4, "https://stored.example/a") },
+                new[] { 0 },
+                "x-mv:0000000002/old",
+                Agent,
+                "https://nav.example/9",
+                0,
+                prim: Absent),
+        };
+        RequireDistinctParts(cases);
+        return cases;
+    }
+
+    /// <summary>
+    /// One navigate observation. <paramref name="missingKeys"/> posts the
+    /// empty map instead: the deserializer's indexer reads undef for every
+    /// key, the URL the empty string, the part <c>UUID.Zero</c> and the face
+    /// 0 — the same coercions the Rust reader makes.
+    /// </summary>
+    static JsonObject NavigateCase(
+        string label,
+        MediaEntry[] media,
+        int[] flags,
+        string url,
+        UUID caller,
+        string navUrl,
+        int face,
+        bool missingKeys = false,
+        UUID? prim = null)
+    {
+        var (scene, part, inputFlags) = WriteSetup(label, media, flags, url);
+        JsonNode inputEntries = DescribeAll(media);
+        var (_, server, caps) = EnabledModule(scene, caller);
+        UUID named = prim ?? part.UUID;
+        string xml = missingKeys
+            ? OSDParser.SerializeLLSDXmlString(new OSDMap())
+            : OSDParser.SerializeLLSDXmlString(
+                new ObjectMediaNavigateMessage { URL = navUrl, PrimID = named, Face = face }
+                    .Serialize());
+        var response = Post(server, CapPath(label, caps, "ObjectMediaNavigate"), xml);
+        var row = WriteRow(label, caller, part, inputEntries, url, inputFlags, xml, response, named);
+        row["nav_url"] = navUrl;
+        row["face"] = face;
+        return row;
+    }
+
+    /// <summary>
+    /// The script door's observations (Q609): <c>SetMediaEntry</c> (177–206)
+    /// and <c>ClearMediaEntry</c> (208–211) called directly, as the script
+    /// engine calls them. The door runs no permission check — the script
+    /// engine's own gate is not this door's — and its version takes
+    /// <c>UUID.Zero</c> whatever the caller. A face the side count refuses
+    /// throws out of the door to its caller; the row records the throw and
+    /// the state the throw left.
+    /// </summary>
+    static JsonArray ScriptSets()
+    {
+        var cases = new JsonArray
+        {
+            ScriptCase(
+                "set-on-listless",
+                null,
+                Array.Empty<int>(),
+                "",
+                "set",
+                2,
+                Entry("https://set.example/2")),
+            ScriptCase(
+                "clear-on-listless",
+                null,
+                Array.Empty<int>(),
+                "",
+                "clear",
+                2,
+                null),
+            ScriptCase(
+                "set-on-existing",
+                new[] { Entry("https://a.example/0"), null },
+                new[] { 0 },
+                "x-mv:0000000003/old",
+                "set",
+                1,
+                Entry("https://b.example/1")),
+            ScriptCase(
+                "clear-existing",
+                new[] { Entry("https://a.example/0"), Entry("https://c.example/1") },
+                new[] { 0, 1 },
+                "x-mv:0000000005/old",
+                "clear",
+                0,
+                null),
+            ScriptCase(
+                "set-version-wrap",
+                new[] { Entry("https://a.example/0") },
+                new[] { 0 },
+                "x-mv:2147483647/x",
+                "set",
+                0,
+                Entry("https://b.example/0")),
+            ScriptCase(
+                "set-face-past-sides",
+                new[] { Entry("https://a.example/0") },
+                new[] { 0 },
+                "x-mv:0000000001/old",
+                "set",
+                7,
+                Entry("https://b.example/7")),
+            ScriptCase(
+                "set-negative-face",
+                new[] { Entry("https://a.example/0") },
+                new[] { 0 },
+                "x-mv:0000000001/old",
+                "set",
+                -1,
+                Entry("https://b.example/-1")),
+        };
+        RequireDistinctParts(cases);
+        return cases;
+    }
+
+    static JsonObject ScriptCase(
+        string label,
+        MediaEntry[] media,
+        int[] flags,
+        string url,
+        string call,
+        int face,
+        MediaEntry entry)
+    {
+        var (scene, part, inputFlags) = WriteSetup(label, media, flags, url);
+        JsonNode inputEntries = DescribeAll(media);
+        var source = new IniConfigSource();
+        source.AddConfig("MediaOnAPrim").Set("Enabled", "true");
+        var module = new MoapModule();
+        module.Initialise(source);
+        module.AddRegion(scene);
+        module.RegionLoaded(scene);
+        string threw = null;
+        string message = null;
+        try
+        {
+            if (call == "set")
+                module.SetMediaEntry(part, face, entry);
+            else
+                module.ClearMediaEntry(part, face);
+        }
+        catch (Exception ex)
+        {
+            // Every exception type is recorded rather than filtered, so a pin
+            // that threw something other than the face check's argument
+            // exception shows up here as itself.
+            threw = ex.GetType().FullName;
+            message = ex.Message;
+        }
+        MediaEntry[] after = part.Shape.Media == null ? null : part.Shape.Media.ToArray();
+        var faces = new JsonArray();
+        if (after != null)
+        {
+            foreach (MediaEntry stored in after)
+                faces.Add(Describe(stored));
+        }
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["call"] = call,
+            ["face"] = face,
+            ["entry"] = entry == null ? null : Describe(entry),
+            ["part"] = part.UUID.ToString(),
+            ["input_entries"] = inputEntries,
+            ["url"] = url,
+            ["sides"] = part.GetNumberOfSides(),
+            ["input_flags"] = inputFlags,
+            ["threw"] = threw,
+            ["message"] = message,
+            ["stored_media_after"] = after == null ? null : faces,
+            ["url_after"] = part.MediaUrl,
+            ["media_flags_read_back"] = FlagsReadBack(part),
+        };
+    }
+
+    /// <summary>
+    /// The part every write observation starts from: one box group with the
+    /// label's UUID, the recorded media list, texture flags and URL, and the
+    /// masks that give its owner Modify and no one else any. The pin's
+    /// <c>AggregatePerms</c> runs lazily on the first effective-permission
+    /// read, so setting the masks before the add is enough.
+    /// </summary>
+    static (Scene scene, SceneObjectPart part, JsonArray inputFlags) WriteSetup(
+        string label, MediaEntry[] media, int[] flags, string url)
+    {
+        var scene = NewScene();
+        var group = NewGroup(label);
+        var part = group.RootPart;
+        // The framework's mask, the one `AggregatePerms` reads through its
+        // alias: `All` gives the owner Modify and leaves everyone with
+        // Transfer only, so the gates' two answers are the masks' two.
+        part.OwnerMask = (uint)OpenSim.Framework.PermissionMask.All;
+        part.BaseMask = (uint)OpenSim.Framework.PermissionMask.All;
+        if (media != null)
+        {
+            var list = new PrimitiveBaseShape.MediaList();
+            foreach (MediaEntry entry in media)
+                list.Add(entry);
+            part.Shape.Media = list;
+        }
+        var textures = part.Shape.Textures;
+        var input = new JsonArray();
+        for (int face = 0; face < part.GetNumberOfSides(); face++)
+        {
+            Primitive.TextureEntryFace faceEntry =
+                textures.GetFace((uint)face) ?? textures.CreateFace((uint)face);
+            bool flagged = Array.IndexOf(flags, face) >= 0;
+            faceEntry.MediaFlags = flagged;
+            input.Add(flagged);
+        }
+        part.Shape.Textures = textures;
+        part.MediaUrl = url;
+        bool added = scene.AddNewSceneObject(group, false, false);
+        if (!added)
+            throw new InvalidOperationException(label + ": the group was not added to the scene");
+        return (scene, part, input);
+    }
+
+    /// <summary>
+    /// The row every cap write observation shares: the caller and the part's
+    /// owner and masks the replay reproduces, the request as recorded, the
+    /// answer, and the stored list, flags and version after the call. The
+    /// content type is the pin's HTTP layer default, read from the assembly
+    /// as the get rows read it.
+    /// </summary>
+    static JsonObject WriteRow(
+        string label,
+        UUID caller,
+        SceneObjectPart part,
+        JsonNode inputEntries,
+        string url,
+        JsonArray inputFlags,
+        string xml,
+        TestOSHttpResponse response,
+        UUID named)
+    {
+        MediaEntry[] after = part.Shape.Media == null ? null : part.Shape.Media.ToArray();
+        var faces = new JsonArray();
+        if (after != null)
+        {
+            foreach (MediaEntry entry in after)
+                faces.Add(Describe(entry));
+        }
+        return new JsonObject
+        {
+            ["label"] = label,
+            ["caller"] = caller.ToString(),
+            ["owner"] = part.OwnerID.ToString(),
+            ["owner_mask"] = part.OwnerMask,
+            ["base_mask"] = part.BaseMask,
+            ["part"] = part.UUID.ToString(),
+            ["prim"] = named.ToString(),
+            ["request"] = xml,
+            ["input_entries"] = inputEntries,
+            ["url"] = url,
+            ["sides"] = part.GetNumberOfSides(),
+            ["input_flags"] = inputFlags,
+            ["status"] = response.StatusCode,
+            ["content_type"] = response.ContentType
+                ?? (string)DefaultContentTypeField.GetValue(null),
+            ["body"] = response.RawBuffer == null ? null : Encoding.UTF8.GetString(response.RawBuffer),
+            ["body_sha256"] = response.RawBuffer == null
+                ? null
+                : Convert.ToHexString(SHA256.HashData(response.RawBuffer)).ToLowerInvariant(),
+            ["stored_media_after"] = after == null ? null : faces,
+            ["url_after"] = part.MediaUrl,
+            ["media_flags_read_back"] = FlagsReadBack(part),
+        };
+    }
+
+    static JsonArray FlagsReadBack(SceneObjectPart part)
+    {
+        var readBack = new JsonArray();
+        for (int face = 0; face < part.GetNumberOfSides(); face++)
+        {
+            Primitive.TextureEntryFace faceEntry = part.Shape.Textures.GetFace((uint)face);
+            readBack.Add(faceEntry != null && faceEntry.MediaFlags);
+        }
+        return readBack;
+    }
+
+    /// <summary>
+    /// The local path one capability name registered, or the named failure
+    /// the get rows already make of the same table.
+    /// </summary>
+    static string CapPath(string label, OpenSim.Framework.Capabilities.Caps caps, string name)
+    {
+        IDictionary paths = caps.CapsHandlers.GetCapsLocalPaths();
+        object granted = paths.Contains(name) ? paths[name] : null;
+        return granted as string
+            ?? throw new InvalidOperationException(label + $": the pin registered no {name} path");
+    }
+
+    static TestOSHttpResponse Post(OracleServer server, string path, string xml)
+    {
+        ISimpleStreamHandler handler = server.Find(path)
+            ?? throw new InvalidOperationException(path + ": the path is not on the listener");
+        byte[] body = Encoding.UTF8.GetBytes(xml);
+        var response = new TestOSHttpResponse();
+        handler.Handle(new PostedBody("POST", path, IPAddress.Loopback, new MemoryStream(body)), response);
+        return response;
+    }
+
+    static void RequireDistinctParts(JsonArray cases)
+    {
+        var parts = cases.Select(row => row!["part"]!.GetValue<string>()).ToList();
+        if (parts.Count != parts.Distinct().Count())
+            throw new InvalidOperationException("two rows in one section drew the same part UUID");
+    }
+
+    static MediaEntry Interact(int perms, string url) => new()
+    {
+        CurrentURL = url,
+        HomeURL = url,
+        InteractPermissions = (MediaPermission)perms,
+    };
+
+    static MediaEntry Whitelisted(string[] list) => new()
+    {
+        CurrentURL = "https://ok.example/start",
+        HomeURL = "https://ok.example/start",
+        InteractPermissions = (MediaPermission)4,
+        EnableWhiteList = true,
+        WhiteList = list,
+    };
+
+    static MediaEntry WhitelistEnabledNullList() => new()
+    {
+        CurrentURL = "https://stored.example/a",
+        InteractPermissions = (MediaPermission)4,
+        EnableWhiteList = true,
+        WhiteList = null,
+    };
+
+    /// <summary>
+    /// The enabled module on one scene, registered for the caps as <paramref name="caller"/>
+    /// so the handlers' agent is the caller, plus the permissions the update
+    /// and the navigate gates run through. <c>DefaultPermissionsModule.AddRegion</c>
+    /// subscribes its <c>CanControlPrimMedia</c>/<c>CanInteractWithPrimMedia</c>
+    /// to the scene's permissions facade and resolves <c>MoapModule</c> through
+    /// the interface MoapModule's own <c>AddRegion</c> registered, so MoapModule
+    /// is wired first. The default config enforces:
+    /// <c>serverside_object_permissions</c> defaults true, and the admin, friend
+    /// and group paths all answer false with no grid services behind them, so
+    /// the gates run on the part's masks and the entry's bits.
+    /// </summary>
     static (MoapModule module, OracleServer server, OpenSim.Framework.Capabilities.Caps caps)
-        EnabledModule(Scene scene)
+        EnabledModule(Scene scene, UUID caller)
     {
         var source = new IniConfigSource();
         source.AddConfig("MediaOnAPrim").Set("Enabled", "true");
@@ -506,10 +1213,13 @@ public static class Program
         module.Initialise(source);
         module.AddRegion(scene);
         module.RegionLoaded(scene);
+        var permissions = new DefaultPermissionsModule();
+        permissions.Initialise(new IniConfigSource());
+        permissions.AddRegion(scene);
         var server = new OracleServer();
         var caps = new OpenSim.Framework.Capabilities.Caps(
-            server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
-        scene.EventManager.TriggerOnRegisterCaps(Agent, caps);
+            server, "127.0.0.1", 9000, "/CAPS/oracle/", caller, "Oracle");
+        scene.EventManager.TriggerOnRegisterCaps(caller, caps);
         return (module, server, caps);
     }
 
