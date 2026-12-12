@@ -971,12 +971,19 @@ pub fn inventory_cross_mysql() -> ExitCode {
     )
 }
 
-/// Rust writes the six `UserProfiles` tables and the pinned SQLite plugin reads
-/// them, then the plugin writes and the Rust store reads, both through
-/// `System.Data.SQLite` rather than through sqlx.
+/// Rust writes the six `UserProfiles` tables and the pinned plugin reads them,
+/// then the plugin writes and the Rust store reads. The SQLite leg runs both
+/// directions through `System.Data.SQLite` rather than through sqlx, on one
+/// file the run owns. The MySQL leg runs on the shared MySQL server the other
+/// database cross-reads use, through `MySqlConnector`, with the run's rows
+/// scoped to the ids it owns; its filter also runs the list bounds' refusal
+/// test, so the row and running-total refusals have an automated leg on that
+/// backend,
+/// and the profiles module's mutex serialises the pair inside the one cargo
+/// test process. No HTTP and no live harness.
 ///
-/// MySQL and PostgreSQL are P1.11b and P1.11c. This names them rather than
-/// running a cross-read the store does not have yet.
+/// PostgreSQL is P1.11c. This names it rather than running a cross-read the
+/// store does not have yet.
 pub fn profiles_cross(backend: &str) -> ExitCode {
     match backend {
         "sqlite" => run_plugin_cross(
@@ -985,14 +992,20 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_CROSS",
             false,
         ),
-        "mysql" | "postgres" => {
+        "mysql" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_mysql",
+            "FERROAN_PROFILES_MYSQL_CROSS",
+            true,
+        ),
+        "postgres" => {
             eprintln!(
-                "profiles: {backend} is P1.11b and P1.11c; only `cargo xtask profiles cross sqlite` exists"
+                "profiles: postgres is P1.11c; `cargo xtask profiles cross sqlite` and `cross mysql` are the two that exist"
             );
             ExitCode::FAILURE
         }
         other => {
-            eprintln!("profiles: unknown backend {other}; expected sqlite");
+            eprintln!("profiles: unknown backend {other}; expected sqlite or mysql");
             ExitCode::FAILURE
         }
     }

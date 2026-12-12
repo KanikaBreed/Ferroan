@@ -31,18 +31,21 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The profiles store: `IProfilesData` on SQLite, over the six `UserProfiles`
-//! tables.
+//! The profiles store: `IProfilesData` on SQLite and MySQL, over the six
+//! `UserProfiles` tables.
 //!
-//! This is P1.11a. The JSON-RPC wire layer is P1.11d, the service and its
-//! eighteen handlers are P1.11e, and the MySQL and PostgreSQL stores are
-//! P1.11b and P1.11c. The evidence for this part is
+//! This is P1.11a and P1.11b. The JSON-RPC wire layer is P1.11d, the service
+//! and its eighteen handlers are P1.11e, and the PostgreSQL store is P1.11c.
+//! The evidence for the SQLite part is
 //! [docs/found/Q34a.md](../../../../docs/found/Q34a.md) and
-//! `cargo xtask profiles cross sqlite`.
+//! `cargo xtask profiles cross sqlite`; the MySQL part is
+//! [docs/found/Q34b.md](../../../../docs/found/Q34b.md) and
+//! `cargo xtask profiles cross mysql`.
 
 mod convert;
 mod model;
 mod store;
+mod store_mysql;
 
 pub use convert::{Cast, Convert};
 pub use model::{
@@ -51,5 +54,7 @@ pub use model::{
 };
 pub use store::{MAX_LIST_BYTES, MAX_LIST_ROWS, ProfilesStore, StoreError};
 
+#[cfg(test)]
+mod mysql_tests;
 #[cfg(test)]
 mod tests;

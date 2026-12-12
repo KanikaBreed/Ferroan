@@ -5,6 +5,67 @@
 // It is MIT, like the engine it links. The Rust crate calls only the
 // functions in ferroan_executor.h.
 //
+// The ported bodies are the F1.2 integer family (`llFloor`, `llCeil`,
+// `llRound`, `llModPow` and the `FloatToInteger` guard they share) and
+// the P4.F2.2 structural list edits (`llList2List`, `llDeleteSubList`,
+// `llList2ListStrided`, `llListInsertList`, `llList2ListSlice`,
+// `llListReplaceList`, under the `NormaliseLslRange`/`InLslRange` rule).
+// The rest of this file is Ferroan's own shim code. The ported sources'
+// notices:
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to C++ for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   (cite lines 1-37; the same BSD text is licenses/Halcyon.txt)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Those ported portions remain available under BSD-3-Clause and form part
+// of Ferroan's MIT-licensed work. The C# sources are not copied.
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The `FloatToInteger` guard also ports
+//   Source/InWorldz.Phlox/Util/LslConvert.cs
+//   (lines 22-27)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and remains available under MPL-2.0.
+//
 // The test-only conformance section ports code from Linden's SLua at
 // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md):
 // tests/SLConformance.test.cpp (the test closures and helpers) and
@@ -48,6 +109,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/ParseResult.h"
 #include "Luau/Script.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -3591,8 +3653,322 @@ void populate_game_control(IEnvironment &, lua_State *L) {
     register_game_control(L, "llcompat");
 }
 
+// ── Structural list edits (P4.F2.2, Q355) ──────────────────────────────────
+
+// Phlox at Pin10 7dbaf74dd6 states the six in LSLSystemAPI.cs: the range
+// rule `NormaliseLslRange` and `InLslRange` (15579-15586), `llList2List`
+// and `llDeleteSubList` (16097-16117), `llList2ListStrided` and
+// `llListInsertList` (16211-16239), `llList2ListSlice` (16301-16321) and
+// `llListReplaceList` (16363-16388). The engine has its own `List2List`,
+// `DeleteSubList`, `ListInsertList` and `ListReplaceList` (VM/src/lll.cpp
+// 320-608) with Halcyon-derived edge behaviour, and no `List2ListStrided`
+// or `List2ListSlice` builtin at all. As the Q336 integer family does,
+// the replacements below state the pin's rule itself and keep the contract
+// in one place. The row's seventh name, `osOldList2ListStrided`
+// (11992-12025), waits on the `ossl` routing: D10 puts the OSSL surface on
+// that table, the row lists a P4.16 dependency for it, and the manager's
+// standing order of 8 December holds the os* halves of mixed rows until the
+// Q418 compiler patch lands (docs/found/Q355.md). Its nine recorded cases
+// stay in the fixture as recorded-but-pending for the row that registers
+// the body under `ossl`.
+//
+// A list is a table whose elements are the LSL world's typed TValues
+// (llsl.h, LSLIType); the raw API copies an element exactly, the way the
+// engine's own builtins copy with `setobj`. A list length comes from the
+// table the script already holds, and the engine's memory limit bounds
+// what a script can build (kDefaultMemoryLimit, Script.h), so every size
+// below is a sum of two existing lengths and every loop is bounded by a
+// length the VM already charged for.
+
+// InLslRange (LSLSystemAPI.cs 15585-15586): a normal range takes
+// [start, end]; an inverted one takes everything outside (end, start).
+bool in_lsl_range(int index, int start, int end) {
+    return start <= end ? (index >= start && index <= end)
+                        : (index <= end || index >= start);
+}
+
+// NormaliseLslRange (LSLSystemAPI.cs 15579-15582): a negative index has
+// the length added once. The start is negative and the length is not, so
+// the sum cannot overflow; an index still outside selects nothing.
+void normalise_lsl_range(int length, int *start, int *end) {
+    if (*start < 0) *start += length;
+    if (*end < 0) *end += length;
+}
+
+// The selection llList2List states (LSLSystemAPI.cs 16097-16106), left on
+// top of the stack as a new list. `src` is the source list's stack index
+// and `len` its length; `keep` false states llDeleteSubList (16108-16117),
+// the complement. A count pass runs first so the result is built at its
+// exact size, the way the engine's own list2list pre-sizes with
+// `lua_createtable`, and a fill pass then copies from the source; the
+// predicate is pure integer arithmetic, so both passes select the same
+// indexes in the same order. No buffer this code owns is live across the
+// VM's calls: a refusal at the memory limit is the VM's longjmp (build.rs
+// keeps LUA_USE_LONGJMP), which skips every C++ destructor, so a collected
+// index buffer would be abandoned native memory the script's account never
+// sees — the rule the pure family's comments above state.
+void push_lsl_selection(lua_State *L, int src, int len, int start, int end, bool keep) {
+    if (len == 0) {
+        // Phlox: a null or empty source is an empty list.
+        lua_newtable(L);
+        return;
+    }
+    normalise_lsl_range(len, &start, &end);
+    int picked = 0;
+    for (int i = 0; i < len; i++) {
+        if (in_lsl_range(i, start, end) == keep) {
+            picked++;
+        }
+    }
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int i = 0; i < len; i++) {
+        if (in_lsl_range(i, start, end) == keep) {
+            lua_rawgeti(L, src, i + 1);
+            lua_rawseti(L, -2, ++k);
+        }
+    }
+}
+
+int ll_list2list(lua_State *L) {
+    luaL_checkstack(L, 3, "list conversion");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    push_lsl_selection(L, 1, len, start, end, true);
+    return 1;
+}
+
+int ll_deletesublist(lua_State *L) {
+    luaL_checkstack(L, 3, "list slice");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    push_lsl_selection(L, 1, len, start, end, false);
+    return 1;
+}
+
+int ll_list2liststrided(lua_State *L) {
+    luaL_checkstack(L, 3, "list stride");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    int stride = static_cast<int>(luaL_checkinteger(L, 4));
+    // Phlox (16211-16226): a stride under 1 is taken as 1; the range is
+    // normalised once; a start past end is not an exclusion range but
+    // start 0 and end len-1; the selected indexes are the multiples of
+    // the stride inside the range. The pin computes the first multiple in
+    // long arithmetic so the sum cannot overflow; int64 answers the same
+    // value here, and the loop bound keeps the index inside the list.
+    if (stride < 1) stride = 1;
+    normalise_lsl_range(len, &start, &end);
+    if (start > end) {
+        start = 0;
+        end = len - 1;
+    }
+    int64_t first = ((int64_t)std::max(start, 0) + stride - 1) / stride * stride;
+    int64_t last = std::min(end, len - 1);
+    // The count pass, the table at its exact size and the fill walk the
+    // same indexes, and no buffer this code owns is live across the VM's
+    // calls (the rule push_lsl_selection's comment states). The walk's
+    // `i < len` bound keeps the cast to the source index inside the list.
+    int picked = 0;
+    for (int64_t i = first; i <= last && i < len; i += stride) {
+        picked++;
+    }
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int64_t i = first; i <= last && i < len; i += stride) {
+        lua_rawgeti(L, 1, static_cast<int>(i) + 1);
+        lua_rawseti(L, -2, ++k);
+    }
+    return 1;
+}
+
+int ll_listinsertlist(lua_State *L) {
+    luaL_checkstack(L, 4, "list insert");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int dest_len = lua_objlen(L, 1);
+    int src_len = lua_objlen(L, 2);
+    int start = static_cast<int>(luaL_checkinteger(L, 3));
+    if (src_len == 0) {
+        // Phlox (16228-16239): an empty source returns the destination.
+        // The engine clones rather than handing back the caller's table
+        // (lll.cpp 505-512); LSL lists are immutable, so the clone is the
+        // same value.
+        int clone_len = dest_len;
+        lua_createtable(L, clone_len, 0);
+        for (int i = 0; i < clone_len; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, i + 1);
+        }
+        return 1;
+    }
+    // A negative start has the length added once and clamps into
+    // [0, len]; a start past the end clamps to the end.
+    if (start < 0) start += dest_len;
+    if (start < 0) start = 0;
+    if (start > dest_len) start = dest_len;
+    int wanted = dest_len + src_len;
+    lua_createtable(L, wanted, 0);
+    int n = 0;
+    for (int i = 0; i < start; i++) {
+        lua_rawgeti(L, 1, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    for (int i = 0; i < src_len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    for (int i = start; i < dest_len; i++) {
+        lua_rawgeti(L, 1, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    return 1;
+}
+
+int ll_list2listslice(lua_State *L) {
+    luaL_checkstack(L, 4, "list slice");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    int stride = static_cast<int>(luaL_checkinteger(L, 4));
+    int slice_index = static_cast<int>(luaL_checkinteger(L, 5));
+    // Phlox (16301-16321): a stride under 1 is taken as 1; a negative
+    // slice_index counts back from the stride's end, even when the stride
+    // runs past the list; an index outside -stride .. stride-1 selects
+    // nothing; the range itself is llList2List's exclusion range,
+    // inverted included.
+    if (stride < 1) stride = 1;
+    if (slice_index < 0) slice_index += stride;
+    if (slice_index < 0 || slice_index >= stride) {
+        lua_newtable(L);
+        return 1;
+    }
+    // The range first, as its own list (the pin reads `llList2List(src,
+    // start, end).Data`), then `slice_index` of each stride. The slice
+    // index walks the range's length, which the selection already bounded;
+    // the walk is wide because the pin's is `long` and `i += stride` must
+    // not overflow an int on the way past the end.
+    push_lsl_selection(L, 1, len, start, end, true);
+    int range_len = lua_objlen(L, -1);
+    int64_t wanted = 0;
+    for (int64_t i = slice_index; i < range_len; i += stride) wanted++;
+    lua_createtable(L, static_cast<int>(wanted), 0);
+    int n = 0;
+    for (int64_t i = slice_index; i < range_len; i += stride) {
+        lua_rawgeti(L, -2, static_cast<int>(i) + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    lua_remove(L, -2); // the range list
+    return 1;
+}
+
+int ll_listreplacelist(lua_State *L) {
+    luaL_checkstack(L, 4, "list replace");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int src_len = lua_objlen(L, 2);
+    int start = static_cast<int>(luaL_checkinteger(L, 3));
+    int end = static_cast<int>(luaL_checkinteger(L, 4));
+    // Phlox (16363-16388): the exclusion range. A normal range replaces
+    // [start, end] with the source, keeping the head before the insert
+    // point and the tail after the end. An inverted range keeps what lies
+    // between end and start and puts the source after it. The tail bound
+    // `end >= len ? len : max(end + 1, insert_at)` never computes end + 1
+    // at INT_MAX, because that arm needs end < len.
+    normalise_lsl_range(len, &start, &end);
+    int wanted = 0;
+    int insert_at = 0;
+    int tail_from = 0;
+    int keep_from = 0;
+    int keep_to = 0;
+    if (start <= end) {
+        insert_at = std::min(std::max(start, 0), len);
+        tail_from = end >= len ? len : std::max(end + 1, insert_at);
+        wanted = insert_at + src_len + (len - tail_from);
+    } else {
+        keep_from = std::max(end + 1, 0);
+        keep_to = std::min(start, len);
+        wanted = (keep_to > keep_from ? keep_to - keep_from : 0) + src_len;
+    }
+    lua_createtable(L, wanted, 0);
+    int n = 0;
+    if (start <= end) {
+        for (int i = 0; i < insert_at; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = 0; i < src_len; i++) {
+            lua_rawgeti(L, 2, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = tail_from; i < len; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+    } else {
+        for (int i = keep_from; i < keep_to; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = 0; i < src_len; i++) {
+            lua_rawgeti(L, 2, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+    }
+    return 1;
+}
+
+void register_listedit(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list2list, "List2List");
+        lua_rawsetfield(L, -2, "List2List");
+        lua_pushcfunction(L, ll_deletesublist, "DeleteSubList");
+        lua_rawsetfield(L, -2, "DeleteSubList");
+        lua_pushcfunction(L, ll_list2liststrided, "List2ListStrided");
+        lua_rawsetfield(L, -2, "List2ListStrided");
+        lua_pushcfunction(L, ll_listinsertlist, "ListInsertList");
+        lua_rawsetfield(L, -2, "ListInsertList");
+        lua_pushcfunction(L, ll_list2listslice, "List2ListSlice");
+        lua_rawsetfield(L, -2, "List2ListSlice");
+        lua_pushcfunction(L, ll_listreplacelist, "ListReplaceList");
+        lua_rawsetfield(L, -2, "ListReplaceList");
+    }
+    lua_pop(L, 1);
+}
+
+// The structural list family installs at the same three sites the say,
+// memory and F1.2 bindings install (Q336): the default-script run, the
+// region start and the quanta sessions. In an LSL environment the
+// compat-eligible builtins live in `ll` itself and there is no
+// `llcompat`; in an SLua environment `ll` keeps the engine's own SLua
+// semantics and the LSL-semantics replacements belong to `llcompat`, the
+// compat table (D10's tables).
+void populate_listedit(IEnvironment &environment, lua_State *L) {
+    if (environment.isLSL()) {
+        register_listedit(L, "ll");
+    }
+    register_listedit(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9 and structural list families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
@@ -3612,6 +3988,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listedit(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -4775,7 +5152,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5, F1.6 and F1.9 families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6, F1.9 and structural list families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
@@ -4813,6 +5190,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listedit(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -7803,8 +8181,8 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6 and F1.9
-// families, the P4.F1.7 pure string bindings, the nine base64 and URL
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9 and
+// structural list families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
 // scheduled scripts run the same functions on `ll` and the four `iw`
@@ -7820,10 +8198,13 @@ int capture_print(lua_State *L) {
 // hash family's shout path drops there the same way — a quanta script has
 // no chat to shout into. A scene call there is refused with the entry's own
 // text: a scheduled session has no part to answer from.
+// The quanta environment is SLua's, so the list family lands in
+// `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_listedit(environment, L);
     populate_game_control(environment, L);
     populate_hashes(environment, L);
     populate_random(environment, L);
