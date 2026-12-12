@@ -31,11 +31,14 @@
 //      `GetFundsForAgentID` 579–584, `GetBalance` 780–783,
 //      `UploadCovered`/`AmountCovered` 788–795, `doMoneyTransfer` 314–317,
 //      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
-//      615–627 and `requestPayPrice` 667–680)
+//      615–627, `requestPayPrice` 667–680 and `ObjectBuy`'s two gates
+//      799–813)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (`SendMoneyBalance` 2320–2338, `SendEconomyData` 3062–3088,
 //      `HandleRequestPayPrice` 11437–11441 and `SendPayPrice` 2339–2371, the
-//      packet writes this module's reply, economy data and pay price carry)
+//      packet writes this module's reply, economy data and pay price carry,
+//      and `SendBlueBoxMessage` 3406–3412, the child gate the buy blue box
+//      passes through)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (`PayPrice` 237, the five-value field the reply carries)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -49,11 +52,13 @@
 // a state no real region reaches, because the region process always merges
 // the master `RegionServerDefaults.ini` (`ConfigurationLoader.cs` 82), whose
 // `[Economy]` section exists with every key commented out (2384–2402). The
-// shipped defaults are therefore the code defaults here. `ObjectBuy` 799–862,
-// the currency endpoints and `RegionLoaded` 176–190, `ValidateLandBuy`/
-// `processLandBuy` 708–728 and `MoneyTransferAction` 736–738 belong to
-// P5.37, P5.39, P5.10 and P5.38 and are not ported; `requestPayPrice`
-// 667–680 is P5.36b, ported as [`MoneyModule::request_pay_price`].
+// shipped defaults are therefore the code defaults here. `ObjectBuy`'s two
+// gates (799–813) are Q711's, ported as [`MoneyModule::object_buy`]; the rest
+// of `ObjectBuy` (815–862, the scene lookup and the `BuyObject` walk) is the
+// frame's buy path. The currency endpoints and `RegionLoaded` 176–190,
+// `ValidateLandBuy`/`processLandBuy` 708–728 and `MoneyTransferAction`
+// 736–738 belong to P5.39, P5.10 and P5.38 and are not ported;
+// `requestPayPrice` 667–680 is P5.36b, ported as [`MoneyModule::request_pay_price`].
 // `BalanceUpdate`/`ObjectGiveMoney` 212–222 and 396–413 wait on the give
 // row (P5.47a); `doMoneyTransfer` is the `true` those rows call, kept here
 // as [`MoneyModule::do_money_transfer`].
@@ -61,8 +66,9 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's money module: which one a stock region registers, the
-//! economy data it advertises, the balance reply it sends (Q614) and the pay
-//! price reply it answers with (Q615).
+//! economy data it advertises, the balance reply it sends (Q614), the pay
+//! price reply it answers with (Q615) and the two gates every `ObjectBuy`
+//! block passes through before the frame buys (Q711).
 //!
 //! Tranquillity ships [`NAME`] (`SampleMoneyModule`): a module that keeps no
 //! money. It is registered when the `[Economy]` section names it or names
@@ -106,6 +112,12 @@ pub const NAME: &str = "BetaGridLikeMoneyModule";
 /// (`SampleMoneyModule.cs` 346, through `LLClientView.SendAlertMessage`
 /// 3186–3193 as an `AlertMessage`).
 pub const BALANCE_MISMATCH_ALERT: &str = "Unable to send your money balance to you!";
+
+/// The blue box the sell-disabled gate sends (`SampleMoneyModule.cs` 805).
+pub const BUY_NOT_IMPLEMENTED: &str = "Buying is not implemented in this version";
+/// The blue box the priced gate sends (`SampleMoneyModule.cs` 811).
+pub const BUY_PRICE_NOT_IMPLEMENTED: &str =
+    "Buying anything for a price other than zero is not implemented";
 
 /// The resolved `[Economy]` section: the shipped region's values when the
 /// operator names no other module. `Default` is what a real C# region reads —
@@ -205,6 +217,24 @@ pub enum PayPriceAction {
     /// `m_scenes` stays empty and even a direct call finds no scene), or
     /// `SendPayPrice`'s all-zero guard (2341–2346) held the packet back.
     None,
+}
+
+/// What `ObjectBuy` (799–813) does before it touches the object: one of the
+/// two blue-box refusals, the silent disabled module, or the walk on to
+/// `BuySellModule.BuyObject`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuyAction {
+    /// `SendBlueBoxMessage`'s text (805, 811). The frame gates the box on the
+    /// buyer not being a child (`LLClientView.SendBlueBoxMessage` 3408) and
+    /// builds the instant message (`SendInstantMessage` 1167–1256).
+    BlueBox(&'static str),
+    /// A module named elsewhere registered nothing: `OnNewClient`'s
+    /// `OnObjectBuy` subscription never ran (`AddRegion`'s `if (m_enabled)`
+    /// guard, 130–171), so the packet met no handler and nothing is sent.
+    Disabled,
+    /// Both gates passed: the module looks the scene up and walks on to
+    /// `BuyObject` (815–862, the frame's buy path).
+    Proceed,
 }
 
 /// The shipped money module's state: the resolved `[Economy]` section and the
@@ -385,6 +415,26 @@ impl MoneyModule {
                 .collect(),
             omitted_trailing_blocks: 0,
         })
+    }
+
+    /// `ObjectBuy`'s two gates (799–813), before the scene lookup: the
+    /// sell-enabled switch and the zero-price check. Either refusal answers
+    /// with a blue box and returns, so a priced block never touches the
+    /// object. A module named elsewhere never subscribed the handler, so its
+    /// blocks are silent — [`BuyAction::Disabled`]. The frame gates the blue
+    /// box on the buyer's presence (`SendBlueBoxMessage` 3408); the module
+    /// itself sends to the client whatever its child state is.
+    pub fn object_buy(&self, sale_price: i32) -> BuyAction {
+        if !self.config.enabled {
+            return BuyAction::Disabled;
+        }
+        if !self.config.sell_enabled {
+            return BuyAction::BlueBox(BUY_NOT_IMPLEMENTED);
+        }
+        if sale_price != 0 {
+            return BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED);
+        }
+        BuyAction::Proceed
     }
 }
 
@@ -616,5 +666,66 @@ mod tests {
             module.request_pay_price(Uuid::from_u128(0xDD), [1, 2, 3, 4, 5]),
             PayPriceAction::None
         );
+    }
+
+    /// Q711: the shipped module walks a zero-price block on to the buy.
+    #[test]
+    fn a_zero_price_block_proceeds() {
+        let module = MoneyModule::default();
+        assert_eq!(module.object_buy(0), BuyAction::Proceed);
+    }
+
+    /// Q711: a priced block — positive or negative — takes the price blue
+    /// box (811).
+    #[test]
+    fn a_priced_block_takes_the_price_blue_box() {
+        let module = MoneyModule::default();
+        assert_eq!(
+            module.object_buy(1),
+            BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED)
+        );
+        assert_eq!(
+            module.object_buy(-5),
+            BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED)
+        );
+    }
+
+    /// Q711: `SellEnabled = false` takes the sell blue box (805), and its
+    /// gate runs before the price gate — a priced block in a sell-disabled
+    /// module still answers "not implemented" (the fixture's
+    /// sell-disabled-and-priced case, beside sell-disabled-refused and
+    /// price-nonzero-refused).
+    #[test]
+    fn the_sell_gate_runs_before_the_price_gate() {
+        let module = MoneyModule::new(MoneyModuleConfig {
+            sell_enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(
+            module.object_buy(0),
+            BuyAction::BlueBox(BUY_NOT_IMPLEMENTED)
+        );
+        assert_eq!(
+            module.object_buy(7),
+            BuyAction::BlueBox(BUY_NOT_IMPLEMENTED)
+        );
+    }
+
+    /// Q711: a module named elsewhere never subscribed the handler, so the
+    /// buy is silent whatever the price and the sell switch.
+    #[test]
+    fn a_disabled_module_silences_the_buy() {
+        let module = MoneyModule::new(MoneyModuleConfig {
+            enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(module.object_buy(0), BuyAction::Disabled);
+        assert_eq!(module.object_buy(7), BuyAction::Disabled);
+        let disabled_and_unsellable = MoneyModule::new(MoneyModuleConfig {
+            enabled: false,
+            sell_enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(disabled_and_unsellable.object_buy(0), BuyAction::Disabled);
     }
 }

@@ -147,6 +147,17 @@ pub fn to_original_xml(group: &ObjectGroup) -> String {
     write_group(group, true, 0)
 }
 
+/// The original-format xml of a group that stands in a region. The pin's
+/// serializer writes each part's `RegionHandle` (SceneObjectSerializer.cs
+/// 1672), and `AttachToScene` stamps it from the scene's `RegionInfo`
+/// (SceneObjectGroup.cs 2381) — the copy branch's asset carries the handle
+/// of the region the group stands in. [`to_original_xml`] is the no-scene
+/// form: the zero handle, as the store-loaded parts and the crossing XML2
+/// of a group out of any region carry.
+pub fn to_original_xml_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, true, region_handle)
+}
+
 fn write_group(group: &ObjectGroup, original: bool, region_handle: u64) -> String {
     let mut out = Out::default();
     let Some(root) = group.parts.first() else {

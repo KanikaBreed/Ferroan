@@ -76,9 +76,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_CHILD_NOTICES,
-    REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
+    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND,
+    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -114,7 +114,7 @@ use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
 use crate::link;
-use crate::money::{MoneyAction, PayPriceAction};
+use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -416,6 +416,21 @@ const AUDIBLE_FULLY: u8 = 1;
 /// `CanSellObject` refuses (`BuySellModule.cs` 93). `SendAgentAlertMessage`
 /// adds the leading slash the pin adds for a non-modal alert.
 const SELL_DENIED: &str = "You don't have permission to set object on sale";
+/// `SampleMoneyModule.ObjectBuy`'s not-found alert (832). The pin dereferences
+/// the null scene or part at `part.IsRoot` before it reaches this line
+/// (TB217); Ferroan answers the alert instead (Q10). The three sale-check
+/// alerts below carry the part's name through `string.Format`.
+const BUY_NOT_FOUND: &str = "Unable to buy now. The object was not found.";
+/// `BuySellModule.BuyObject`'s transfer refusals (126–131 and 161–166): the
+/// dialog module's alert for an object whose effective owner permissions
+/// cannot transfer. The copy branch reads the same mask twice and sends the
+/// same text.
+const BUY_NOT_FOR_SALE: &str = "This item doesn't appear to be for sale";
+/// The copy branch's copy gate (`BuySellModule.cs` 168–173).
+const BUY_COPY_BLOCKED: &str = "This sale has been blocked by the permissions system";
+/// The contents branch's per-item gate (`BuySellModule.cs` 245–263): any task
+/// item that cannot transfer refuses the whole move.
+const BUY_CONTENTS_REFUSED: &str = "This item's inventory doesn't appear to be for sale";
 
 /// Clears the object-say flag when the blocking call returns, including
 /// [`TerrainError::Stopped`].
@@ -888,6 +903,14 @@ fn take_channel() -> (
     tokio::sync::mpsc::channel(TAKE_JOBS)
 }
 
+fn buy_channel() -> (
+    tokio::sync::mpsc::Sender<crate::buy::BuyJob>,
+    tokio::sync::mpsc::Receiver<crate::buy::BuyJob>,
+) {
+    // The same guard for the one buy worker, sized by [`BUY_JOBS`].
+    tokio::sync::mpsc::channel(BUY_JOBS)
+}
+
 fn appearance_channel() -> (
     tokio::sync::mpsc::Sender<AppearanceSave>,
     tokio::sync::mpsc::Receiver<AppearanceSave>,
@@ -1174,6 +1197,27 @@ enum Request {
     InventoryCreateUpdate {
         deleter: Uuid,
         item: crate::create_update::CreateUpdateItem,
+    },
+    /// The buy worker's delivery post (Q711): the alerts and the
+    /// `SendInventoryUpdate` packets one copy or contents buy owes the buyer,
+    /// in the pin's order — the move's per-item transfer alerts, then the
+    /// folder updates. The frame delivers both to the buyer's viewer; a
+    /// viewer that is gone drops them, as `OutPacket` to a closed client
+    /// does. No answer: the worker does not wait on the delivery.
+    BuyResults {
+        buyer: Uuid,
+        alerts: Vec<String>,
+        packets: Vec<ferroan_protocol::msgs::InventoryDescendents>,
+    },
+    /// The buy worker's prim-side removal (Q711): the task items the contents
+    /// move created in the buyer's folder leave the root prim, as
+    /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028–2047)
+    /// leaves them, and the root's full update is offered once for the
+    /// removals. No answer: the removal is the move's tail and the worker's
+    /// follow-up packets do not wait on it.
+    BuyRemoveItems {
+        root: u32,
+        item_ids: Vec<Uuid>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -1514,6 +1558,19 @@ enum Inbound {
     /// client that asked. A refused block gets the alert instead.
     ObjectSaleInfo {
         agent: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    },
+    /// `ObjectBuy`. Every block in packet order: the addressed local id, the
+    /// sale type and the price, with the packet's `CategoryID` — where a
+    /// bought copy lands. The frame runs the money module's gates, the
+    /// module's sale checks and `BuySellModule.BuyObject`'s branch per block:
+    /// the original branch commits here, and the copy and contents branches
+    /// send a job to the region's buy worker, which runs the asset store, the
+    /// inventory writes and the task move. A refused block gets the alert the
+    /// pin sends, and the module ignores `BuyObject`'s answer (861).
+    ObjectBuy {
+        agent: Uuid,
+        category: Uuid,
         blocks: Vec<(u32, u8, i32)>,
     },
     /// `ObjectDeselect`. A still prim sends no terse update.
@@ -1946,6 +2003,16 @@ struct Scene {
     /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
     /// takes the job.
     take_waiting: Arc<AtomicUsize>,
+    /// Admitted Copy and Contents buy jobs bound for the region's buy worker.
+    buy_tx: tokio::sync::mpsc::Sender<crate::buy::BuyJob>,
+    /// Keeps the buy channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    _buy_hold: Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>,
+    /// Buy jobs accepted and not yet taken by the buy worker — the
+    /// `region.buy-jobs` count. A [`BuySlot`] is reserved before the frame
+    /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
+    /// takes the job.
+    buy_waiting: Arc<AtomicUsize>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1990,6 +2057,13 @@ pub const REZ_REQUESTS: usize = 64;
 /// queue refuses the call before any group is copied and before any kill, and
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
+
+/// Buy jobs the frame has accepted and the region's buy worker has not taken
+/// yet (`region.buy-jobs`). One job is one admitted Copy or Contents block;
+/// C#'s `BuyObject` runs on the packet's own handler thread with no queue, so
+/// this is a Ferroan bound. A full queue refuses the block before any
+/// snapshot and any service call, and the object stays.
+pub const BUY_JOBS: usize = 16;
 
 /// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
@@ -2058,6 +2132,48 @@ impl TakeSlot {
 }
 
 impl Drop for TakeSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
+/// The frame reserves it before it snapshots a copy group or an item list,
+/// so a refused caller allocates nothing. Dropping it — the block sent
+/// nothing, or the queue dropped the job — frees the slot;
+/// [`BuySlot::keep`] hands it to the queued job, whose
+/// [`crate::buy::BuyInbox`] frees it when the buy worker takes the job.
+struct BuySlot(Option<Arc<AtomicUsize>>);
+
+impl BuySlot {
+    /// Take a slot, or refuse and report when [`BUY_JOBS`] jobs are already
+    /// accepted and untaken.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < BUY_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_BUY_JOBS,
+            Kind::Hard,
+            BUY_JOBS as u64,
+            held as u64 + 1,
+            "buy",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the buy worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for BuySlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);
@@ -2165,6 +2281,7 @@ pub struct TerrainFrame {
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    buy_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -2177,6 +2294,10 @@ pub struct TerrainFrame {
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
     take_waiting: Arc<AtomicUsize>,
+    /// Buy jobs the frame has accepted and the buy worker has not taken yet
+    /// — the `region.buy-jobs` count, shared with the frame's
+    /// [`Scene::buy_waiting`] and handed to [`Self::buy_inbox`].
+    buy_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
 }
@@ -2345,9 +2466,11 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (buy_tx, buy_rx) = buy_channel();
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
+        let buy_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -2404,6 +2527,9 @@ impl TerrainFrame {
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
+            buy_tx,
+            _buy_hold: None,
+            buy_waiting: Arc::clone(&buy_waiting),
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -2452,11 +2578,13 @@ impl TerrainFrame {
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
+            buy_rx: Mutex::new(Some(buy_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             take_waiting,
+            buy_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -2485,6 +2613,17 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
+    }
+
+    /// The region's buy worker takes this once and copies each admitted job.
+    /// Every job the inbox takes back its `region.buy-jobs` slot, so the
+    /// frame's reservation keeps counting the jobs accepted and untaken.
+    pub fn buy_inbox(&self) -> Option<crate::buy::BuyInbox> {
+        self.buy_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
     }
 
     /// The region's save worker takes this once and drains the deferred
@@ -2627,6 +2766,33 @@ impl TerrainFrame {
         self.request(Request::InventoryCreateUpdate { deleter, item })
     }
 
+    /// The buy worker's delivery post (Q711): the alerts and the
+    /// `SendInventoryUpdate` packets one copy or contents buy owes the buyer,
+    /// in the pin's order. The frame delivers both to the buyer's viewer.
+    pub fn buy_results(
+        &self,
+        buyer: Uuid,
+        alerts: Vec<String>,
+        packets: Vec<ferroan_protocol::msgs::InventoryDescendents>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::BuyResults {
+            buyer,
+            alerts,
+            packets,
+        })
+    }
+
+    /// The buy worker's prim-side removal (Q711): the task items the contents
+    /// move created leave the root prim, and the root's full update is
+    /// offered for the removals.
+    pub fn buy_remove_task_items(
+        &self,
+        root: u32,
+        item_ids: Vec<Uuid>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::BuyRemoveItems { root, item_ids })
+    }
+
     /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
     /// (`Scene.cs` 1010), as `RegionConfig` checked it. Off, a flag edit
     /// that sets physics leaves the active part count alone. The region
@@ -2655,6 +2821,17 @@ impl TerrainFrame {
     /// startup, before logins (Q71).
     pub fn set_propagate_permissions(&self, propagate: bool) {
         self.objects.set_propagate_permissions(propagate);
+    }
+
+    /// `Permissions.BypassPermissions()` for the buy's `SetOwner` fold gate
+    /// (`SceneObjectGroup.cs` 3934): the region's resolved value — the
+    /// module's `m_bypassPermissions` (`PermissionsModule.cs` 158), true
+    /// while server-side object permissions are off, and true with no module
+    /// at all, where `Scene.Permissions.BypassPermissions` finds no handler
+    /// and answers true (`Scene.Permissions.cs` 221–233). The region calls
+    /// this once at startup, before logins (Q711).
+    pub fn set_bypass_permissions(&self, bypass: bool) {
+        self.objects.set_bypass_permissions(bypass);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -3103,6 +3280,22 @@ impl TerrainFrame {
         blocks: Vec<(u32, u8, i32)>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectSaleInfo { agent, blocks })
+    }
+
+    /// `ObjectBuy`. One inbound slot, no answer. Every block travels in packet
+    /// order with the packet's category; a refused post is lost, as the other
+    /// object edits are.
+    pub fn object_buy(
+        &self,
+        agent: Uuid,
+        category: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectBuy {
+            agent,
+            category,
+            blocks,
+        })
     }
 
     /// `ObjectDeselect`. One inbound slot, no answer.
@@ -4152,6 +4345,11 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
         Inbound::ObjectSaleInfo { agent, blocks } => scene.set_sale_info(agent, &blocks),
+        Inbound::ObjectBuy {
+            agent,
+            category,
+            blocks,
+        } => scene.buy_object(agent, category, &blocks),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -4776,6 +4974,27 @@ fn answer(
         }
         Request::InventoryCreateUpdate { deleter, item } => {
             scene.deliver_create_update(deleter, &item);
+        }
+        Request::BuyResults {
+            buyer,
+            alerts,
+            packets,
+        } => {
+            for text in alerts {
+                scene.send(&buyer, AvatarPacket::AgentAlert(text));
+            }
+            for packet in packets {
+                scene.send(&buyer, AvatarPacket::Descendents(Box::new(packet)));
+            }
+        }
+        Request::BuyRemoveItems { root, item_ids } => {
+            let removed = scene.objects.remove_task_items(root, &item_ids);
+            if removed > 0 {
+                // Each removal's `ScheduleFullUpdate` (1494) lands on the
+                // root; one offer carries them, as the pin's entity updates
+                // coalesce the schedules made before a send.
+                scene.offer_edit(&[Offer::Full(root)]);
+            }
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
@@ -8107,6 +8326,286 @@ impl Scene {
         }
     }
 
+    /// `SampleMoneyModule.ObjectBuy` (799–862) per block, then
+    /// `BuySellModule.BuyObject` (107–275). The money module's gates run
+    /// first: a disabled module sends nothing (Q6), and a refusal blue-boxes
+    /// and returns — the blue box reaches the buyer only while they are a
+    /// non-child presence (`SendBlueBoxMessage`'s own gate, 3408), and the
+    /// return means a refused block never resolves a scene. What passes gets
+    /// the module's three sale checks against the live root, then the sale
+    /// type's branch: the original commits here, and the copy and contents
+    /// branches send a job to the region's buy worker, which runs the asset
+    /// store, the inventory writes and the task move. The module ignores
+    /// `BuyObject`'s answer (861), so a silently refused branch ends the
+    /// block the same way.
+    fn buy_object(&self, agent: Uuid, category: Uuid, blocks: &[(u32, u8, i32)]) {
+        for &(local_id, sale_type, sale_price) in blocks {
+            match self.money.object_buy(sale_price) {
+                BuyAction::BlueBox(text) => {
+                    if self.rooted(&agent) {
+                        self.send(&agent, AvatarPacket::BlueBox(text.to_owned()));
+                    }
+                    continue;
+                }
+                BuyAction::Disabled => continue,
+                BuyAction::Proceed => {}
+            }
+            // `LocateSceneClientIn` (615–627) collapsed to this frame: the
+            // buyer is in their own scene while a live root presence sits
+            // here. C# dereferences the null scene at `part.IsRoot` (TB217);
+            // Ferroan answers the not-found alert instead (Q10).
+            if !self.rooted(&agent) {
+                self.send(&agent, AvatarPacket::AgentAlert(BUY_NOT_FOUND.to_owned()));
+                continue;
+            }
+            // `s.GetSceneObjectPart(localID)` (826): a missing part — the
+            // parts a deleted group leaves behind included, as SceneGraph
+            // drops them (1316–1334) — is the same null the pin dereferences
+            // (Q10).
+            let Some(facts) = self.objects.describe(local_id) else {
+                self.send(&agent, AvatarPacket::AgentAlert(BUY_NOT_FOUND.to_owned()));
+                continue;
+            };
+            // The `!part.IsRoot` check runs before the null check (827–828):
+            // a child part is ignored silently.
+            if !facts.is_root {
+                continue;
+            }
+            let root = facts.root_local_id;
+            // The group's live readings the module's checks and the branch's
+            // gates read. A root that vanished between the description and
+            // the read gets the not-found the pin's group guard (115–117)
+            // answers with `false` — unreachable today, both reads run on
+            // this thread with nothing between them.
+            let Some((root_part, children)) = self.objects.buy_parts(root) else {
+                self.send(&agent, AvatarPacket::AgentAlert(BUY_NOT_FOUND.to_owned()));
+                continue;
+            };
+            // The module's three checks (831–860) against the live part.
+            if root_part.sale_type == crate::buy::SALE_TYPE_NOT {
+                self.send(
+                    &agent,
+                    AvatarPacket::AgentAlert(format!("Object {} is not for sale", root_part.name)),
+                );
+                continue;
+            }
+            if root_part.sale_price != sale_price {
+                self.send(
+                    &agent,
+                    AvatarPacket::AgentAlert(format!(
+                        "Object {} price does not match selected price",
+                        root_part.name
+                    )),
+                );
+                continue;
+            }
+            if root_part.sale_type != sale_type {
+                self.send(
+                    &agent,
+                    AvatarPacket::AgentAlert(format!(
+                        "Object {} sell type does not match selected type",
+                        root_part.name
+                    )),
+                );
+                continue;
+            }
+            // `BuyObject`'s group guard (115–116): a group in transit buys
+            // nothing, silently. The null and deleted groups are the missing
+            // part above — a deleted group's parts are gone from the scene,
+            // and Ferroan answers that null with the not-found alert (Q10).
+            if self.objects.in_transit(root) {
+                continue;
+            }
+            let masks = LinksetPermissions::from_parts(&root_part, &children);
+            match sale_type {
+                crate::buy::SALE_TYPE_ORIGINAL => {
+                    // The transfer gate (126–131): the group's effective
+                    // owner permissions, the AggregatePerms owner path.
+                    if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
+                        self.send(
+                            &agent,
+                            AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
+                        );
+                        continue;
+                    }
+                    // `SetOwner(buyer, ActiveGroupId)` (133): the pin's client
+                    // here holds no active group and Ferroan's frame tracks
+                    // none, so the group id is zero (docs/found). The commit
+                    // carries the propagate and bypass the region resolved.
+                    let propagated = self.objects.propagate_permissions();
+                    let bypass = self.objects.bypass_permissions();
+                    if self
+                        .objects
+                        .buy_original(root, agent, Uuid::nil(), propagated, bypass)
+                    {
+                        // `SendPropertiesToClient(remoteClient)` (151) and the
+                        // two schedules (154 and `SetOwner`'s 3941): the root's
+                        // properties to the buyer, and the full update to every
+                        // viewer that sees the root. The commit revised the
+                        // root's block at the two steps.
+                        self.offer_properties(agent, root);
+                        self.offer_edit(&[Offer::Full(root)]);
+                    }
+                    // A `false` here is the unreachable vanished-root case
+                    // above: nothing committed, so nothing is offered.
+                }
+                crate::buy::SALE_TYPE_COPY => {
+                    // The transfer gate (161–166), then the copy gate (168–173).
+                    if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
+                        self.send(
+                            &agent,
+                            AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
+                        );
+                        continue;
+                    }
+                    if masks.effective_owner & ferroan_types::PERM_COPY == 0 {
+                        self.send(
+                            &agent,
+                            AvatarPacket::AgentAlert(BUY_COPY_BLOCKED.to_owned()),
+                        );
+                        continue;
+                    }
+                    self.enqueue_buy_copy(agent, category, root);
+                }
+                crate::buy::SALE_TYPE_CONTENTS => {
+                    // The per-item gate (245–263): any task item that cannot
+                    // transfer refuses the whole move — no owner exclusion
+                    // here, unlike the move's own per-item check (1964). The
+                    // object's own transfer mask is never read: the contents
+                    // branch has no object gate.
+                    let transferable = root_part
+                        .items
+                        .iter()
+                        .all(|item| item.current_permissions & ferroan_types::PERM_TRANSFER != 0);
+                    if !transferable {
+                        self.send(
+                            &agent,
+                            AvatarPacket::AgentAlert(BUY_CONTENTS_REFUSED.to_owned()),
+                        );
+                        continue;
+                    }
+                    if root_part.items.is_empty() {
+                        // `invList.Count > 0` (266–267): an empty task list
+                        // moves nothing, creates no folder and sends no
+                        // packets. The sale and the object stay as they are.
+                        continue;
+                    }
+                    self.enqueue_buy_contents(agent, category, root);
+                }
+                // `default: return false` (270–271): a sale type the switch
+                // does not name buys nothing. The module's checks above admit
+                // only the type the part carries, and a part cannot carry one
+                // of these through the sale path, so this is the pin's dead
+                // default, ported as it stands.
+                _ => {}
+            }
+        }
+    }
+
+    /// `LocateSceneClientIn` (615–627) collapsed to this frame, and
+    /// `SendBlueBoxMessage`'s `!SceneAgent.IsChildAgent` gate (3408): the
+    /// agent holds a live root presence here. A departure removes the
+    /// presence, so membership is the liveness half — the pay-price path
+    /// reads it the same way (Q615).
+    fn rooted(&self, agent: &Uuid) -> bool {
+        self.presences
+            .get(agent)
+            .is_some_and(|avatar| !avatar.body.is_child())
+    }
+
+    /// The job half of the copy branch: reserve the slot, snapshot the group
+    /// with the sale reset the serializer sees, and send one job. The live
+    /// object keeps its sale — C# restores the sale fields before the branch
+    /// ends (176–188), so only the copy sees the reset — and no full update
+    /// is scheduled, as the branch writes nothing to the scene. A refused
+    /// send leaves the object alone; the slot frees on the return.
+    fn enqueue_buy_copy(&self, buyer: Uuid, category: Uuid, root: u32) {
+        // The slot is reserved before the group is copied: a full queue
+        // refuses here, so a refused caller allocates nothing.
+        let Some(slot) = BuySlot::take(&self.buy_waiting) else {
+            return;
+        };
+        let Some(group) = self.objects.buy_copy_snapshot(root) else {
+            // The vanished-root case the gate above answered; the slot drops
+            // and frees on the return.
+            return;
+        };
+        let job = crate::buy::BuyJob {
+            buyer,
+            sale_type: crate::buy::SALE_TYPE_COPY,
+            category,
+            group: Some(group),
+            contents: None,
+        };
+        self.send_buy_job(slot, job);
+    }
+
+    /// The job half of the contents branch: reserve the slot, snapshot the
+    /// root's task items and send one job. The sale and the object stay as
+    /// they are — the branch resets no sale and transfers nothing (242–268) —
+    /// and the prim-side removals ride with the worker. A refused send leaves
+    /// the object alone; the slot frees on the return.
+    fn enqueue_buy_contents(&self, buyer: Uuid, category: Uuid, root: u32) {
+        // The slot is reserved before the items are copied: a full queue
+        // refuses here, so a refused caller allocates nothing.
+        let Some(slot) = BuySlot::take(&self.buy_waiting) else {
+            return;
+        };
+        let Some((root_part, _)) = self.objects.buy_parts(root) else {
+            // The vanished-root case the gates above answered; unreachable
+            // today, both reads run on this thread with nothing between
+            // them. The slot drops and frees on the return.
+            return;
+        };
+        let job = crate::buy::BuyJob {
+            buyer,
+            sale_type: crate::buy::SALE_TYPE_CONTENTS,
+            // The move never reads the category: its folder is the new one it
+            // creates (`MoveTaskInventoryItems` 2260–2262).
+            category,
+            group: None,
+            contents: Some(crate::buy::ContentsSnapshot {
+                root: root_part.local_id,
+                name: root_part.name.clone(),
+                owner: root_part.owner_id,
+                items: root_part.items.clone(),
+            }),
+        };
+        self.send_buy_job(slot, job);
+    }
+
+    /// The queue send both buy branches share: the reservation is kept when
+    /// the job is queued and its inbox frees it on receipt. A full queue
+    /// reports the bound — the fallback refusal, as the take queue's is, the
+    /// frame being the channel's one sender and the counter never trailing
+    /// the queue — and a closed queue logs its own line instead, the missing
+    /// worker that is not the bound. The slot frees on the return either way.
+    fn send_buy_job(&self, slot: BuySlot, job: crate::buy::BuyJob) {
+        match self.buy_tx.try_send(job) {
+            Ok(()) => {
+                // The job is queued; its inbox frees the slot when the buy
+                // worker takes it, so the frame keeps nothing.
+                slot.keep();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    REGION_BUY_JOBS,
+                    Kind::Hard,
+                    BUY_JOBS as u64,
+                    (BUY_JOBS as u64).saturating_add(1),
+                    "buy",
+                );
+                drop(job);
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::error!(
+                    "ferroan-scene: the buy queue is closed; the admitted buy job was dropped without a buy worker"
+                );
+                drop(job);
+            }
+        }
+    }
+
     /// `AddNewPrim` when `CanRezObject` allows it. A parcel denial and a rez
     /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
@@ -10600,6 +11099,7 @@ mod tests {
         ));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (buy_tx, buy_rx) = buy_channel();
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -10655,6 +11155,9 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            buy_tx,
+            _buy_hold: Some(buy_rx),
+            buy_waiting: Arc::new(AtomicUsize::new(0)),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -16411,7 +16914,8 @@ mod tests {
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615) fall on a viewer's own
-                // request, never on an arrival.
+                // request, never on an arrival, and neither does a buy
+                // refusal's blue box (Q711).
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
@@ -16420,7 +16924,9 @@ mod tests {
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
                 | AvatarPacket::Health(_)
-                | AvatarPacket::PayPriceReply(_) => None,
+                | AvatarPacket::PayPriceReply(_)
+                | AvatarPacket::BlueBox(_)
+                | AvatarPacket::Descendents(_) => None,
             })
             .collect()
     }
@@ -16821,6 +17327,7 @@ mod tests {
     fn bare_scene() -> Scene {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (buy_tx, buy_rx) = buy_channel();
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -16883,6 +17390,9 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            buy_tx,
+            _buy_hold: Some(buy_rx),
+            buy_waiting: Arc::new(AtomicUsize::new(0)),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -28074,6 +28584,1372 @@ mod tests {
                 fixture_alerts,
                 "{name}: the alerts"
             );
+        }
+    }
+
+    /// The Q711 buy fixture: 32 buy cases replayed against the rebuilt
+    /// world. The 33rd entry carries the crc probes, which
+    /// [`crate::descendents`]'s tests own.
+    #[test]
+    fn the_buy_fixture_matches_pin10() {
+        let text = include_str!("../../../fixtures/object-buy/cases.json");
+        let recorded = include_str!("../../../fixtures/object-buy/digest.txt").trim();
+        assert_eq!(
+            link_fixture_sha256(text.as_bytes()),
+            recorded,
+            "the object-buy fixture digest changed: regenerate it with the object-buy oracle"
+        );
+        let cases: serde_json::Value = serde_json::from_str(text).expect("the buy fixture parses");
+        let cases = cases.as_array().expect("the buy fixture is an array");
+        assert_eq!(cases.len(), 33, "the buy fixture case count");
+        let mut buys = 0;
+        for case in cases {
+            if case.get("probes").is_some() {
+                continue;
+            }
+            assert_eq!(
+                case["input"]["op"].as_str().expect("an op"),
+                "buy",
+                "{}: the op",
+                case["name"].as_str().unwrap_or("?")
+            );
+            buys += 1;
+            replay_buy_case(case);
+        }
+        assert_eq!(buys, 32, "the buy case count");
+    }
+
+    /// One case: the world rebuild under the case's money state and
+    /// propagation, the input's flags, the operation, then the jobs the
+    /// frame owes the worker, the scene and the wire against the recording.
+    ///
+    /// The four throw cases collapse to the not-found alert — Ferroan has no
+    /// null scene to dereference (Q10, docs/found/Q711.md). The copy and
+    /// contents jobs end at the inbox: the worker's services and packets are
+    /// the plan tests in [`crate::buy`] and [`crate::descendents`] carry,
+    /// because the replay's frame runs no worker behind the inbox.
+    fn replay_buy_case(case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("?").to_owned();
+        let world = &case["world"];
+        let mut agents: HashMap<String, Uuid> = HashMap::new();
+        for key in ["owner", "stranger", "deed", "region"] {
+            agents.insert(key.to_owned(), fx_uuid(&world["agents"][key]));
+        }
+        let owner = agents["owner"];
+        let stranger = agents["stranger"];
+
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut groups = Vec::new();
+        let mut part_names: Vec<(String, Uuid)> = Vec::new();
+        for spec in world["groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: world groups"))
+        {
+            let parts = spec["parts"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: group parts"));
+            let root_position = link_fixture_vec(&parts[0]["position"]);
+            let mut built = Vec::new();
+            for (index, part) in parts.iter().enumerate() {
+                let part =
+                    buy_fixture_part(part, root_position, &agents, world, index, parts.len());
+                part_names.push((part.name.clone(), part.uuid));
+                built.push(part);
+            }
+            groups.push(crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: built,
+            });
+        }
+        let frame = link_test_frame(parcels, groups);
+
+        // The money module the case ran under: the shipped region, the
+        // sell-disabled refusal, or the unregistered module.
+        let money = match world["money"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: money"))
+        {
+            "Shipped" => crate::money::MoneyModuleConfig::default(),
+            "SellDisabled" => crate::money::MoneyModuleConfig {
+                sell_enabled: false,
+                ..crate::money::MoneyModuleConfig::default()
+            },
+            "ModuleDisabled" => crate::money::MoneyModuleConfig {
+                enabled: false,
+                ..crate::money::MoneyModuleConfig::default()
+            },
+            other => panic!("{name}: money state {other}"),
+        };
+        frame
+            .set_money_config(money)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The oracle's permissions module runs Enforce, so nothing bypasses,
+        // and propagation is the world's own flag.
+        frame.set_propagate_permissions(world["propagate"].as_bool().expect("a propagate flag"));
+        frame.set_bypass_permissions(false);
+
+        let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+        // `CompleteMovement` makes each arrival a root presence
+        // (`arrive_at_rest`): the buy's rooted gate reads it, and the sale
+        // path — which reads no presence — never needed it.
+        frame
+            .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .arrive(stranger, pose_at([136.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = owner_feed.drain_properties(10_000);
+        let _ = stranger_feed.drain_properties(10_000);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+
+        let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                build_local_of.insert(part.uuid, part.local_id);
+            }
+        }
+        let name_local: HashMap<&str, u32> = part_names
+            .iter()
+            .map(|(part_name, part_uuid)| {
+                (
+                    part_name.as_str(),
+                    *build_local_of
+                        .get(part_uuid)
+                        .unwrap_or_else(|| panic!("{name}: {part_name} was not admitted")),
+                )
+            })
+            .collect();
+        let local_uuid_of: HashMap<u32, Uuid> = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .map(|part| (part.local_id, part.uuid))
+            .collect();
+
+        let mut ticks_before: HashMap<u32, i64> = HashMap::new();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                ticks_before.insert(
+                    part.local_id,
+                    frame.objects.changed_ticks_for_test(part.local_id),
+                );
+            }
+        }
+
+        // The recorded starting state doubles as the rebuild's proof: every
+        // field the fixture's builder set, the pin recorded at the same
+        // value. The changed stamp reads false at the baseline by
+        // construction, which is what the recording says too.
+        assert_buy_groups(
+            &name,
+            "before",
+            &case["before"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
+
+        let input = &case["input"];
+        let agent = *agents
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
+            .unwrap_or_else(|| panic!("{name}: an unknown agent"));
+        let feed = if agent == owner {
+            &owner_feed
+        } else {
+            &stranger_feed
+        };
+
+        // The input's flags. Ferroan holds no deleted-presence state — a
+        // departure removes the presence, so membership is the liveness half
+        // (Q615) — and a deleted group leaves no parts behind, so both flags
+        // collapse to what the rooted and describe gates read (Q10).
+        if input["child"].as_bool().unwrap_or(false)
+            || input["deleted_presence"].as_bool().unwrap_or(false)
+        {
+            frame.set_child(agent, true).unwrap();
+            wait_frames(&frame, 2);
+        }
+        let mut deleted_root: Option<u32> = None;
+        if let Some(group_name) = input["deleted_group"].as_str() {
+            // The world spec names the group by its root part; the recording's
+            // group uuid is that part's.
+            let root_uuid = fx_uuid(
+                &world["groups"]
+                    .as_array()
+                    .expect("world groups")
+                    .iter()
+                    .find(|spec| spec["name"].as_str() == Some(group_name))
+                    .unwrap_or_else(|| panic!("{name}: the deleted group {group_name}"))["parts"]
+                    [0]["uuid"],
+            );
+            let root_local = *build_local_of
+                .get(&root_uuid)
+                .unwrap_or_else(|| panic!("{name}: the deleted group's root"));
+            assert!(
+                frame.objects.remove_group(root_local),
+                "{name}: the group removal"
+            );
+            deleted_root = Some(root_local);
+        }
+
+        // The inbox the worker would take, and the operation's blocks.
+        let mut inbox = frame.buy_inbox().expect("{name}: the buy inbox");
+        let category = fx_uuid(&world["category_folder"]);
+        let blocks: Vec<(u32, u8, i32)> = input["blocks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: blocks"))
+            .iter()
+            .map(|block| {
+                let local = match block["local"].as_str() {
+                    Some(part_name) => *name_local
+                        .get(part_name)
+                        .unwrap_or_else(|| panic!("{name}: part {part_name}")),
+                    None => block["local"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: a part name or a local id"))
+                        as u32,
+                };
+                (
+                    local,
+                    block["type"]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("{name}: type")) as u8,
+                    block["price"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: price")) as i32,
+                )
+            })
+            .collect();
+        frame.object_buy(agent, category, blocks).unwrap();
+        wait_frames(&frame, 3);
+
+        // The jobs: one per effect the pin's recording shows the worker ran
+        // for — each copy stored an asset, each contents move created a
+        // folder. The frame owes the worker nothing else.
+        let services = &case["scene"]["services"];
+        let copy_jobs = services["assets"].as_array().map_or(0, |rows| rows.len());
+        let contents_jobs = services["folders"].as_array().map_or(0, |rows| rows.len());
+        let mut jobs = Vec::new();
+        loop {
+            match inbox.try_recv() {
+                Ok(job) => jobs.push(job),
+                Err(error) => {
+                    assert!(
+                        matches!(error, tokio::sync::mpsc::error::TryRecvError::Empty),
+                        "{name}: the inbox: {error}"
+                    );
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            jobs.len(),
+            copy_jobs + contents_jobs,
+            "{name}: the frame owed the worker one job per recorded effect"
+        );
+
+        // Each job's payload against the recording, and the removals the
+        // contents move creates, which the replay drives itself.
+        let mut removals: Vec<(u32, Vec<Uuid>)> = Vec::new();
+        for job in &jobs {
+            assert_eq!(job.buyer, agent, "{name}: the job's buyer");
+            assert_eq!(job.category, category, "{name}: the job's category");
+            match job.sale_type {
+                crate::buy::SALE_TYPE_COPY => {
+                    assert!(job.contents.is_none(), "{name}: a copy carries no snapshot");
+                    let group = job
+                        .group
+                        .as_ref()
+                        .expect("{name}: a copy carries the group");
+                    let root = group.parts.first().expect("{name}: the group's root");
+                    // The snapshot the serializer sees: the sale reset the
+                    // branch writes before it serializes and restores before
+                    // it ends (BuySellModule.cs 176–188).
+                    assert_eq!(
+                        (root.sale_type, root.sale_price, root.click_action),
+                        (0, 10, 0),
+                        "{name}: the snapshot's sale reset"
+                    );
+                    let recorded_member = recorded_member_of(
+                        case,
+                        root.uuid,
+                        &local_uuid_of,
+                        &name,
+                        "the copy snapshot's root",
+                    );
+                    assert_buy_core(&name, "snapshot", &root.name, root, recorded_member);
+                    let recorded_items = recorded_member["items"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    assert_eq!(
+                        root.items.len(),
+                        recorded_items.len(),
+                        "{name}: the snapshot's item count"
+                    );
+                    for (item, recorded) in root.items.iter().zip(&recorded_items) {
+                        assert_buy_item(&name, "snapshot", &root.name, recorded, item);
+                    }
+                    if let Some(asset) = services["assets"].as_array().and_then(|rows| rows.first())
+                    {
+                        assert_copy_asset_digest(&name, case, world, group, asset);
+                    }
+                }
+                crate::buy::SALE_TYPE_CONTENTS => {
+                    assert!(
+                        job.group.is_none(),
+                        "{name}: a contents job carries no group"
+                    );
+                    let snapshot = job
+                        .contents
+                        .as_ref()
+                        .expect("{name}: a contents job carries the snapshot");
+                    let recorded_member = recorded_member_of(
+                        case,
+                        *local_uuid_of
+                            .get(&snapshot.root)
+                            .unwrap_or_else(|| panic!("{name}: the snapshot's root")),
+                        &local_uuid_of,
+                        &name,
+                        "the contents snapshot's root",
+                    );
+                    assert_eq!(
+                        snapshot.name,
+                        recorded_member["name"].as_str().expect("a name"),
+                        "{name}: the snapshot's name"
+                    );
+                    assert_eq!(
+                        snapshot.owner,
+                        fx_uuid(&recorded_member["owner"]),
+                        "{name}: the snapshot's owner"
+                    );
+                    let recorded_items = recorded_member["items"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    assert_eq!(
+                        snapshot.items.len(),
+                        recorded_items.len(),
+                        "{name}: the snapshot's item count"
+                    );
+                    for (item, recorded) in snapshot.items.iter().zip(&recorded_items) {
+                        assert_buy_item(&name, "snapshot", &snapshot.name, recorded, item);
+                    }
+                    // The removals the move creates: every task item the prim
+                    // keeps only when it can copy
+                    // (RemoveNonCopyTaskItemFromPrim).
+                    let leaves: Vec<Uuid> = snapshot
+                        .items
+                        .iter()
+                        .filter(|item| crate::buy::removes_from_prim(item, false))
+                        .map(|item| item.item_id)
+                        .collect();
+                    if !leaves.is_empty() {
+                        removals.push((snapshot.root, leaves));
+                    }
+                }
+                other => panic!("{name}: the job's sale type {other}"),
+            }
+        }
+
+        // The frame-level half of the contents move: the prim-side removals
+        // the worker posts, which stamp the root and offer its full update.
+        for (root, leaves) in removals {
+            frame.buy_remove_task_items(root, leaves).unwrap();
+        }
+        wait_frames(&frame, 3);
+
+        if !case["threw"].is_null() {
+            // Q10: the pin's null dereference becomes the not-found alert.
+            // The child and deleted presences fail the rooted gate, the
+            // missing part and the removed group fail describe, and every
+            // one of them answers the alert (docs/found/Q711.md).
+            assert!(jobs.is_empty(), "{name}: a throw owes no job");
+            let (alerts, boxes, worker) = buy_packets(feed);
+            // The alert's text is typed as a literal from SampleMoneyModule.cs
+            // 832 — the pin's own line, which the TB217 null dereference at
+            // 827 runs past, so no recording carries it and the constant
+            // alone would pin nothing (the Q10 decision; docs/found/Q711.md).
+            assert_eq!(
+                alerts,
+                vec!["Unable to buy now. The object was not found.".to_owned()],
+                "{name}: the not-found alert"
+            );
+            assert!(
+                boxes.is_empty() && worker.is_empty(),
+                "{name}: nothing else rode"
+            );
+            let (fulls, kills) = wire_fulls_and_kills(feed);
+            assert!(
+                fulls.is_empty() && kills.is_empty(),
+                "{name}: no update rode"
+            );
+            let other = if agent == owner {
+                &stranger_feed
+            } else {
+                &owner_feed
+            };
+            let (fulls, kills) = wire_fulls_and_kills(other);
+            assert!(
+                fulls.is_empty() && kills.is_empty(),
+                "{name}: the other viewer hears nothing"
+            );
+            if let Some(root_local) = deleted_root {
+                // The pin's deleted group stays in its recording as a group
+                // of dead members; Ferroan's convergence drops the parts, so
+                // the alert is the whole comparison.
+                assert!(
+                    frame.objects.parts_of(root_local).is_none(),
+                    "{name}: ferroan drops the deleted group's parts"
+                );
+            } else {
+                assert_buy_groups(
+                    &name,
+                    "scene",
+                    &case["scene"]["groups"],
+                    &frame,
+                    &build_local_of,
+                    &ticks_before,
+                );
+            }
+            return;
+        }
+
+        // The scene after: every group's stamp and every member in full.
+        // The pin's scheduling state — word, crc, flags — is not compared
+        // (docs/found/Q710.md).
+        assert_buy_groups(
+            &name,
+            "scene",
+            &case["scene"]["groups"],
+            &frame,
+            &build_local_of,
+            &ticks_before,
+        );
+
+        // The wire. The pin never pumps its queues after the operation, so
+        // its recorded updates stay empty even where the word says a full
+        // update was scheduled: ferroan's queued fulls are checked against
+        // the recorded word, not against the recording's wire.
+        let mut pin_local_of: HashMap<u32, Uuid> = HashMap::new();
+        let mut expected_fulls: Vec<u32> = Vec::new();
+        for group in case["scene"]["groups"].as_array().expect("scene groups") {
+            for member in group["members"].as_array().expect("members") {
+                pin_local_of.insert(
+                    member["local"].as_u64().expect("a local") as u32,
+                    fx_uuid(&member["uuid"]),
+                );
+                if member["word"].as_u64().expect("a word") != 0 {
+                    expected_fulls.push(
+                        *build_local_of
+                            .get(&fx_uuid(&member["uuid"]))
+                            .unwrap_or_else(|| panic!("{name}: a full for a part gone")),
+                    );
+                }
+            }
+        }
+        expected_fulls.sort_unstable();
+        expected_fulls.dedup();
+
+        for client in case["wire"]["clients"].as_array().expect("wire clients") {
+            let who = client["who"].as_str().expect("who");
+            let target = if who == "owner" {
+                &owner_feed
+            } else {
+                &stranger_feed
+            };
+            let drained = target.drain_properties(10_000);
+            let ferroan_replies: Vec<Uuid> = drained
+                .objects
+                .iter()
+                .map(|block| sale_block(block).object_id)
+                .collect();
+            let expected: Vec<Uuid> = client["props"]
+                .as_array()
+                .expect("props")
+                .iter()
+                .map(|row| {
+                    let local = row["local"].as_u64().expect("a local") as u32;
+                    *pin_local_of
+                        .get(&local)
+                        .unwrap_or_else(|| panic!("{name}: a prop local id the scene never holds"))
+                })
+                .collect();
+            assert_eq!(ferroan_replies, expected, "{name}: the properties replies");
+            assert!(
+                client["updates"].as_array().expect("updates").is_empty(),
+                "{name}: the pin recorded pumped wire updates"
+            );
+            let mut fixture_alerts = Vec::new();
+            for packet in client["packets"].as_array().expect("packets") {
+                match packet["kind"].as_str().expect("a kind") {
+                    "agent_alert" => {
+                        assert!(
+                            !packet["modal"].as_bool().expect("a modal flag"),
+                            "{name}: the alert is modal"
+                        );
+                        assert_eq!(
+                            fx_uuid(&packet["agent"]),
+                            agent,
+                            "{name}: the alert went to the caller"
+                        );
+                        let message = packet["message"].as_str().expect("a message");
+                        fixture_alerts
+                            .push(message.strip_prefix('/').unwrap_or(message).to_owned());
+                    }
+                    // The worker's packets: the replay runs no worker, so the
+                    // feed carries none of them; the plan tests own the rest.
+                    "descendents" | "create_update" => {}
+                    other => panic!("{name}: the pin sent {other}"),
+                }
+            }
+            let mut fixture_boxes = Vec::new();
+            for datagram in client["datagrams"].as_array().expect("datagrams") {
+                assert_eq!(
+                    datagram["kind"].as_str().expect("a kind"),
+                    "instant_message",
+                    "{name}: the datagram"
+                );
+                let message = datagram["message"].as_str().expect("a message");
+                fixture_boxes.push(message.trim_end_matches('\0').to_owned());
+            }
+            let (alerts, boxes, worker) = buy_packets(target);
+            assert_eq!(alerts, fixture_alerts, "{name}: the alerts");
+            assert_eq!(boxes, fixture_boxes, "{name}: the blue boxes");
+            assert!(
+                worker.is_empty(),
+                "{name}: the replay ran no worker, yet {} packets rode",
+                worker.len()
+            );
+            let (fulls, kills) = if expected_fulls.is_empty() {
+                wire_fulls_and_kills(target)
+            } else {
+                (wait_fulls(target, expected_fulls.len()), Vec::new())
+            };
+            assert!(kills.is_empty(), "{name}: a kill");
+            let mut locals: Vec<u32> = fulls.into_iter().map(|(local, _)| local).collect();
+            locals.sort_unstable();
+            assert_eq!(locals, expected_fulls, "{name}: the queued fulls");
+        }
+    }
+
+    /// The buy fixture's part: the link fixture's part plus what the buy path
+    /// reads and the copy's asset xml carries — the click action, the
+    /// creator, the task items — and the box shape the oracle's
+    /// `PrimitiveBaseShape.CreateBox` gives with its `TextureEntry = null`.
+    fn buy_fixture_part(
+        spec: &serde_json::Value,
+        root_position: [f32; 3],
+        agents: &HashMap<String, Uuid>,
+        world: &serde_json::Value,
+        index: usize,
+        count: usize,
+    ) -> crate::ObjectPart {
+        let mut part = link_fixture_part(spec, root_position, agents, world, index, count);
+        part.click_action = spec["click_action"].as_u64().expect("a click action") as u8;
+        let creator = world["creator"].as_str().expect("a creator").to_owned();
+        part.creator_id = creator.clone();
+        // CreateBox: the straight extrusion, the square profile and the 100
+        // percent scales; the blank shape carries zeros for all four, and the
+        // serializer writes the tracked fields.
+        part.shape.profile_curve = 1;
+        part.shape.path_curve = 16;
+        part.shape.path_scale_x = 100;
+        part.shape.path_scale_y = 100;
+        // The oracle nulls the texture entry and the setter turns null into
+        // the one zero byte (PrimitiveBaseShape.cs 302–313), so the asset
+        // carries `AA==`; the blank shape carries the plywood face instead.
+        part.shape.texture = vec![0];
+        // `AttachToScene` clamps the nonphysical prims into the scene's scale
+        // limits before the asset is ever serialized, and the floor is 0.001
+        // on both sides (stored_scene.rs's `nonphys_min`); the replay's frame
+        // passes no limits, so the builder carries the admitted value.
+        part.shape.scale = [0.001; 3];
+        // The pin's sit target defaults: the identity orientation
+        // (SceneObjectPart.cs 370) and the ARGB black text color (362). The
+        // blank part carries zeros for both.
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.color = 0xFF00_0000;
+        // The task items: AddInventoryItem stamps each with the part's uuid
+        // and the part's group id (SceneObjectPartInventory 1078–1080), and
+        // the world's creator and last owner ride every row.
+        let last_owner = fx_uuid(&world["last_owner"]);
+        let mut items = Vec::new();
+        for row in spec["items"].as_array().into_iter().flatten() {
+            let item_owner = match row["owner"].as_str() {
+                Some(who) => *agents
+                    .get(who)
+                    .unwrap_or_else(|| panic!("an unknown item owner")),
+                None => part.owner_id,
+            };
+            items.push(crate::objects::InventoryItem {
+                item_id: fx_uuid(&row["uuid"]),
+                parent_part_id: part.uuid,
+                asset_id: fx_uuid(&row["asset_id"]),
+                parent_id: part.uuid,
+                inv_type: row["inv_type"].as_i64().expect("an inv type") as i32,
+                asset_type: row["type"].as_i64().expect("a type") as i32,
+                name: row["name"].as_str().expect("a name").to_owned(),
+                description: String::new(),
+                creation_date: row["creation_date"].as_u64().expect("a date") as u32,
+                creator_id: creator.clone(),
+                xml_creator_data: None,
+                owner_id: item_owner,
+                last_owner_id: last_owner,
+                group_id: part.group_id,
+                next_permissions: row["next"].as_u64().expect("a mask") as u32,
+                current_permissions: row["current"].as_u64().expect("a mask") as u32,
+                base_permissions: row["base"].as_u64().expect("a mask") as u32,
+                everyone_permissions: row["everyone"].as_u64().expect("a mask") as u32,
+                group_permissions: row["group"].as_u64().expect("a mask") as u32,
+                flags: row["flags"].as_u64().expect("flags") as u32,
+                experience_id: Uuid::nil(),
+                running: true,
+            });
+        }
+        part.items = items;
+        part
+    }
+
+    /// Every recorded group's stamp and every member in full.
+    fn assert_buy_groups(
+        name: &str,
+        what: &str,
+        groups: &serde_json::Value,
+        frame: &TerrainFrame,
+        build_local_of: &HashMap<Uuid, u32>,
+        ticks_before: &HashMap<u32, i64>,
+    ) {
+        for group in groups.as_array().expect("groups") {
+            let group_name = group["name"].as_str().unwrap_or("?");
+            let root_local = *build_local_of
+                .get(&fx_uuid(&group["uuid"]))
+                .unwrap_or_else(|| panic!("{name}: {what}: group {group_name} was not admitted"));
+            let stamped =
+                frame.objects.changed_ticks_for_test(root_local) > ticks_before[&root_local];
+            assert_eq!(
+                stamped,
+                group["changed"].as_bool().expect("a changed flag"),
+                "{name}: {what}: group {group_name} stamp"
+            );
+            for member in group["members"].as_array().expect("members") {
+                assert_buy_member(name, what, member, frame, build_local_of);
+            }
+        }
+    }
+
+    /// One recorded member against the live part: the owner pair, the group
+    /// id, the five masks, the three sale fields, the click action and every
+    /// task item.
+    fn assert_buy_member(
+        name: &str,
+        what: &str,
+        member: &serde_json::Value,
+        frame: &TerrainFrame,
+        build_local_of: &HashMap<Uuid, u32>,
+    ) {
+        let part_name = member["name"].as_str().unwrap_or("?");
+        let local = *build_local_of
+            .get(&fx_uuid(&member["uuid"]))
+            .unwrap_or_else(|| panic!("{name}: {what}: {part_name} was not admitted"));
+        let part = frame
+            .objects
+            .parts_of(local)
+            .unwrap_or_else(|| panic!("{name}: {what}: {part_name} is gone"))
+            .0;
+        assert_eq!(
+            (part.sale_type, part.sale_price, part.click_action),
+            (
+                member["sale_type"].as_u64().expect("a sale type") as u8,
+                member["sale_price"].as_i64().expect("a sale price") as i32,
+                member["click_action"].as_u64().expect("a click action") as u8,
+            ),
+            "{name}: {what}: {part_name} sale"
+        );
+        assert_buy_core(name, what, part_name, &part, member);
+    }
+
+    /// The fields a snapshot and a live part share: everything except the
+    /// sale triple, which the callers that need it check separately.
+    fn assert_buy_core(
+        name: &str,
+        what: &str,
+        part_name: &str,
+        part: &crate::ObjectPart,
+        member: &serde_json::Value,
+    ) {
+        assert_eq!(
+            part.owner_id,
+            fx_uuid(&member["owner"]),
+            "{name}: {what}: {part_name} owner"
+        );
+        assert_eq!(
+            part.group_id,
+            fx_uuid(&member["group_id"]),
+            "{name}: {what}: {part_name} group"
+        );
+        assert_eq!(
+            part.last_owner_id,
+            fx_uuid(&member["last_owner"]),
+            "{name}: {what}: {part_name} last owner"
+        );
+        assert_eq!(
+            (
+                part.base_mask,
+                part.owner_mask,
+                part.group_mask,
+                part.everyone_mask,
+                part.next_owner_mask
+            ),
+            (
+                member["base_mask"].as_u64().expect("a mask") as u32,
+                member["owner_mask"].as_u64().expect("a mask") as u32,
+                member["group_mask"].as_u64().expect("a mask") as u32,
+                member["everyone_mask"].as_u64().expect("a mask") as u32,
+                member["next_owner_mask"].as_u64().expect("a mask") as u32,
+            ),
+            "{name}: {what}: {part_name} masks"
+        );
+        let recorded_items = member["items"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            part.items.len(),
+            recorded_items.len(),
+            "{name}: {what}: {part_name} item count"
+        );
+        for (item, recorded) in part.items.iter().zip(&recorded_items) {
+            assert_buy_item(name, what, part_name, recorded, item);
+        }
+    }
+
+    /// One recorded task item against the built one, field for field.
+    fn assert_buy_item(
+        name: &str,
+        what: &str,
+        part_name: &str,
+        recorded: &serde_json::Value,
+        item: &crate::objects::InventoryItem,
+    ) {
+        let label = format!(
+            "{name}: {what}: {part_name} item {}",
+            recorded["name"].as_str().unwrap_or("?")
+        );
+        assert_eq!(item.item_id, fx_uuid(&recorded["item_id"]), "{label} id");
+        assert_eq!(
+            item.name,
+            recorded["name"].as_str().expect("a name"),
+            "{label} name"
+        );
+        assert_eq!(
+            item.description,
+            recorded["description"].as_str().expect("a description"),
+            "{label} description"
+        );
+        assert_eq!(
+            item.asset_type,
+            recorded["type"].as_i64().expect("a type") as i32,
+            "{label} type"
+        );
+        assert_eq!(
+            item.inv_type,
+            recorded["inv_type"].as_i64().expect("an inv type") as i32,
+            "{label} inv type"
+        );
+        assert_eq!(
+            item.flags,
+            recorded["flags"].as_u64().expect("flags") as u32,
+            "{label} flags"
+        );
+        assert_eq!(
+            (
+                item.base_permissions,
+                item.current_permissions,
+                item.next_permissions,
+                item.everyone_permissions,
+                item.group_permissions
+            ),
+            (
+                recorded["base"].as_u64().expect("a mask") as u32,
+                recorded["current"].as_u64().expect("a mask") as u32,
+                recorded["next"].as_u64().expect("a mask") as u32,
+                recorded["everyone"].as_u64().expect("a mask") as u32,
+                recorded["group"].as_u64().expect("a mask") as u32,
+            ),
+            "{label} masks"
+        );
+        assert_eq!(item.owner_id, fx_uuid(&recorded["owner"]), "{label} owner");
+        assert_eq!(
+            item.last_owner_id,
+            fx_uuid(&recorded["last_owner"]),
+            "{label} last owner"
+        );
+        assert_eq!(
+            item.group_id,
+            fx_uuid(&recorded["group_id"]),
+            "{label} group"
+        );
+        assert_eq!(
+            item.asset_id,
+            fx_uuid(&recorded["asset_id"]),
+            "{label} asset"
+        );
+        assert_eq!(
+            item.creator_id,
+            recorded["creator_id"].as_str().expect("a creator"),
+            "{label} creator"
+        );
+        assert_eq!(
+            item.xml_creator_data.as_deref().unwrap_or(""),
+            recorded["creator_data"].as_str().expect("creator data"),
+            "{label} creator data"
+        );
+        assert_eq!(
+            item.creation_date,
+            recorded["creation_date"].as_u64().expect("a date") as u32,
+            "{label} creation"
+        );
+        assert_eq!(
+            item.experience_id,
+            fx_uuid(&recorded["experience_id"]),
+            "{label} experience"
+        );
+    }
+
+    /// The recorded member a fixture uuid names, from the case's own before
+    /// section.
+    fn recorded_member_of<'a>(
+        case: &'a serde_json::Value,
+        part_uuid: Uuid,
+        _local_uuid_of: &HashMap<u32, Uuid>,
+        name: &str,
+        what: &str,
+    ) -> &'a serde_json::Value {
+        case["before"]["groups"]
+            .as_array()
+            .expect("before groups")
+            .iter()
+            .flat_map(|group| group["members"].as_array().into_iter().flatten())
+            .find(|member| fx_uuid(&member["uuid"]) == part_uuid)
+            .unwrap_or_else(|| panic!("{name}: {what}"))
+    }
+
+    /// The copy's stored asset: ferroan's serialization of the job's group
+    /// under the world's region handle, pinned to the recording's local ids
+    /// at the elements the two worlds seed differently, against the recorded
+    /// length and digest.
+    fn assert_copy_asset_digest(
+        name: &str,
+        case: &serde_json::Value,
+        world: &serde_json::Value,
+        group: &crate::ObjectGroup,
+        asset: &serde_json::Value,
+    ) {
+        let xml = crate::xml::to_original_xml_in_region(
+            group,
+            world["region_handle"].as_u64().expect("a region handle"),
+        );
+        // Both worlds seed their local ids from a clock — the pin's Scene.cs
+        // from Random.Shared through the fixture's base, ferroan's
+        // first_local_id from the nanoseconds — and AllocateLocalId
+        // pre-increments (SceneBase.cs 290–293). The xml carries one LocalId
+        // element per part, in the group's own order, so the replay pins each
+        // of ferroan's to the recording's value for the same part — matched
+        // by uuid, the recording's members riding the same link order —
+        // before hashing.
+        let mut pin_locals = Vec::with_capacity(group.parts.len());
+        for part in &group.parts {
+            let member = case["before"]["groups"]
+                .as_array()
+                .expect("before groups")
+                .iter()
+                .flat_map(|row| row["members"].as_array().into_iter().flatten())
+                .find(|member| fx_uuid(&member["uuid"]) == part.uuid)
+                .unwrap_or_else(|| {
+                    panic!("{name}: the snapshot's part {} was not recorded", part.name)
+                });
+            pin_locals.push(member["local"].as_u64().expect("a local") as u32);
+        }
+        let masked = mask_local_ids(&xml, &pin_locals);
+        let mut data = masked.into_bytes();
+        // StringToBytes' terminator: the stored asset carries the xml plus a
+        // NUL.
+        data.push(0);
+        assert_eq!(
+            data.len(),
+            asset["data_len"].as_u64().expect("a data length") as usize,
+            "{name}: the asset's length"
+        );
+        assert_eq!(
+            link_fixture_sha256(&data),
+            asset["data_sha256"].as_str().expect("a digest"),
+            "{name}: the asset's digest"
+        );
+    }
+
+    /// The run-seeded values replaced, in document order: every
+    /// `<LocalId>` takes the pin's recorded local for the part in the same
+    /// position, and every part-level `<ParentID>` — the decimal one; the
+    /// task items' are uuid literals the recording already carries — takes
+    /// the pin's own rule, zero for the root and the root's local for every
+    /// child (SceneObjectGroup.cs 2384, 2404). The serializer writes the
+    /// group's parts in order and the recording's members ride the same link
+    /// order, and the count assertions keep a shape change from masking the
+    /// wrong element.
+    fn mask_local_ids(xml: &str, pin_locals: &[u32]) -> String {
+        let mut masked = String::with_capacity(xml.len());
+        let mut rest = xml;
+        let mut locals = 0usize;
+        let mut parents = 0usize;
+        loop {
+            let local_at = rest.find("<LocalId>");
+            let parent_at = rest.find("<ParentID>");
+            let (at, tag) = match (local_at, parent_at) {
+                (Some(a), Some(b)) => {
+                    if a <= b {
+                        (a, "<LocalId>")
+                    } else {
+                        (b, "<ParentID>")
+                    }
+                }
+                (Some(a), None) => (a, "<LocalId>"),
+                (None, Some(b)) => (b, "<ParentID>"),
+                (None, None) => break,
+            };
+            let start = at + tag.len();
+            let end = start + rest[start..].find('<').expect("the closing tag");
+            masked.push_str(&rest[..start]);
+            if tag == "<LocalId>" {
+                let pin = *pin_locals
+                    .get(locals)
+                    .unwrap_or_else(|| panic!("the xml carries more LocalIds than parts"));
+                locals += 1;
+                masked.push_str(&pin.to_string());
+            } else if rest[start..].starts_with('<') {
+                // A task item's uuid ParentID: the nested <UUID> element the
+                // recording already carries, byte for byte.
+            } else {
+                let pin = if parents == 0 {
+                    0
+                } else {
+                    *pin_locals.first().expect("the pin's root local")
+                };
+                parents += 1;
+                masked.push_str(&pin.to_string());
+            }
+            rest = &rest[end..];
+        }
+        assert_eq!(
+            locals,
+            pin_locals.len(),
+            "the copy's xml carries one LocalId per part"
+        );
+        assert_eq!(
+            parents,
+            pin_locals.len(),
+            "the copy's xml carries one part ParentID per part"
+        );
+        masked.push_str(rest);
+        masked
+    }
+
+    /// One take of the feed, bucketed the way the recording buckets it: the
+    /// alerts and blue boxes the frame owes, and the worker's packets, which
+    /// the replay never sees because no worker runs here.
+    fn buy_packets(feed: &ViewerFeed) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut alerts = Vec::new();
+        let mut blueboxes = Vec::new();
+        let mut worker = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::AgentAlert(text) => alerts.push(text),
+                AvatarPacket::BlueBox(text) => blueboxes.push(text),
+                AvatarPacket::CreateUpdate(_) => worker.push("create_update".to_owned()),
+                AvatarPacket::Descendents(_) => worker.push("descendents".to_owned()),
+                _ => {}
+            }
+        }
+        (alerts, blueboxes, worker)
+    }
+
+    fn fx_uuid(value: &serde_json::Value) -> Uuid {
+        let text = value
+            .as_str()
+            .unwrap_or_else(|| panic!("a fixture uuid: {value}"));
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+    }
+
+    /// The delivery post the worker makes: the alerts and the folder packets
+    /// ride to the buyer's viewer, and to no one else's.
+    #[test]
+    fn the_buy_results_reach_the_buyer() {
+        let owner = Uuid::from_u128(711_001);
+        let stranger = Uuid::from_u128(711_002);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_, owner_feed, _) = attach(&frame, owner);
+        let (_, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 64.0, 25.0]));
+        login(&frame, stranger, pose_at([132.0, 64.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let _ = agent_alert_texts(&owner_feed);
+        let _ = agent_alert_texts(&stranger_feed);
+        let packets = crate::descendents::descendents_packets(
+            owner,
+            owner,
+            Uuid::from_u128(711_003),
+            1,
+            0,
+            &[],
+            &[],
+            false,
+            false,
+        );
+        assert_eq!(packets.len(), 1, "the empty folder is one packet");
+        frame
+            .buy_results(
+                owner,
+                vec![crate::buy::COPY_INVENTORY_UNAVAILABLE.to_owned()],
+                packets,
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        let (alerts, boxes, worker) = buy_packets(&owner_feed);
+        // The literal from BuySellModule.cs 237 anchors the constant this
+        // test fed the frame, so a mis-transcription of either reddens here.
+        assert_eq!(
+            alerts,
+            vec!["Cannot buy now. Your inventory is unavailable".to_owned()]
+        );
+        assert!(boxes.is_empty(), "no blue box rode");
+        assert_eq!(worker, vec!["descendents".to_owned()]);
+        let (alerts, boxes, worker) = buy_packets(&stranger_feed);
+        assert!(
+            alerts.is_empty() && boxes.is_empty() && worker.is_empty(),
+            "the other viewer hears nothing"
+        );
+    }
+
+    /// The prim-side removal post: the items leave the root and the root's
+    /// full update goes out; when nothing leaves, nothing is offered.
+    #[test]
+    fn the_buy_removal_offers_the_root_only_when_items_leave() {
+        let owner = Uuid::from_u128(711_010);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(711_011);
+        part.name = "removal".to_owned();
+        part.owner_id = owner;
+        part.owner_mask = 0x9E000;
+        part.items = vec![crate::objects::InventoryItem {
+            item_id: Uuid::from_u128(711_012),
+            running: true,
+            ..crate::xml::blank_item(0)
+        }];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 64.0, 25.0]));
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let item_id = Uuid::from_u128(711_012);
+
+        // An id the prim does not carry removes nothing and offers nothing.
+        frame
+            .buy_remove_task_items(root, vec![Uuid::from_u128(711_013)])
+            .unwrap();
+        wait_frames(&frame, 3);
+        let (fulls, kills) = wire_fulls_and_kills(&feed);
+        assert!(
+            fulls.is_empty() && kills.is_empty(),
+            "nothing left the prim"
+        );
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.items.len(),
+            1,
+            "the item stays"
+        );
+
+        // The carried id leaves, stamps the root and offers its full update.
+        frame.buy_remove_task_items(root, vec![item_id]).unwrap();
+        wait_frames(&frame, 3);
+        let fulls = wait_fulls(&feed, 1);
+        assert_eq!(fulls[0].0, root, "the root's full update");
+        assert!(
+            frame.objects.parts_of(root).unwrap().0.items.is_empty(),
+            "the item left the prim"
+        );
+    }
+
+    /// The bound: sixteen jobs ride, the seventeenth is refused and reported
+    /// (`region.buy-jobs`), and the counter frees as the inbox takes jobs.
+    #[test]
+    fn the_buy_inbox_caps_at_sixteen_jobs() {
+        // The refusal counter is process-global, so the bound test (which
+        // refuses once) takes the lock in turn, as the crossing bound does.
+        static BUY_JOBS_METRICS: Mutex<()> = Mutex::new(());
+        let _guard = BUY_JOBS_METRICS.lock().unwrap();
+        let owner = Uuid::from_u128(711_020);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(711_021);
+        part.name = "bound".to_owned();
+        part.owner_id = owner;
+        part.base_mask = 0x9E000;
+        part.owner_mask = 0x9E000;
+        part.next_owner_mask = 0x82000;
+        part.sale_type = crate::buy::SALE_TYPE_COPY;
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 64.0, 25.0]));
+        // The rooted gate reads the arrival: without it the block answers the
+        // not-found alert and enqueues nothing.
+        frame
+            .arrive(owner, pose_at([128.0, 64.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let _ = wire_fulls_and_kills(&feed);
+        let _ = agent_alert_texts(&feed);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let mut inbox = frame.buy_inbox().expect("the buy inbox");
+        let category = Uuid::from_u128(711_022);
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_BUY_JOBS);
+
+        // Sixteen blocks in one packet ride to the inbox, and the test keeps
+        // the jobs: the bound counts jobs in flight, not jobs buffered, so
+        // nothing is taken until the refusal is in.
+        frame
+            .object_buy(owner, category, vec![(root, 2, 0); BUY_JOBS])
+            .unwrap();
+        wait_frames(&frame, 3);
+        frame
+            .object_buy(owner, category, vec![(root, 2, 0)])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_BUY_JOBS),
+            before + 1,
+            "the seventeenth job was refused and reported"
+        );
+        // The record's own fields, read the way the window bound's test
+        // reads its line: the bound, and the count the queue would hold had
+        // the refused block been admitted. The fallback's record is unreachable
+        // by design — the counter never trails the queue — so this is the one
+        // site the bound can report from.
+        let report = ferroan_diag::render();
+        assert!(
+            report
+                .contains("limit region.buy-jobs hard refuse configured=16 observed=17 route=buy"),
+            "{report}"
+        );
+        for index in 0..BUY_JOBS {
+            let job = inbox
+                .try_recv()
+                .unwrap_or_else(|error| panic!("job {index} never rode: {error}"));
+            assert_eq!(job.buyer, owner);
+            assert_eq!(job.sale_type, crate::buy::SALE_TYPE_COPY);
+        }
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "the inbox holds the sixteen jobs and nothing else"
+        );
+
+        // With the inbox drained, the counter freed, and the next job rides.
+        frame
+            .object_buy(owner, category, vec![(root, 2, 0)])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_BUY_JOBS),
+            before + 1,
+            "the freed counter admits the next job"
+        );
+        assert!(inbox.try_recv().is_ok(), "the freed counter's job rode");
+    }
+
+    /// The bypass gate (`SceneObjectGroup.cs` 3934 via `PermissionsModule.cs`
+    /// 692 and 158): with the region's server-side object permissions off the
+    /// module's `m_bypassPermissions` is true, `SetOwner` moves ownership
+    /// without folding the next-owner masks, and the config's resolution
+    /// drops propagation with it (`StaffPermissions::Bypass` resolves
+    /// `propagate_permissions` false). The replay always installs `false` —
+    /// the oracle's module runs Enforce — so this pins the `true` branch
+    /// beside it, with the `false` control proving the gate still folds.
+    #[test]
+    fn the_bypassed_original_buy_moves_owner_without_folding() {
+        for bypass in [true, false] {
+            let owner = Uuid::from_u128(711_030);
+            let stranger = Uuid::from_u128(711_031);
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(711_032);
+            part.name = "bypassed".to_owned();
+            part.owner_id = owner;
+            part.group_id = Uuid::nil();
+            part.last_owner_id = Uuid::from_u128(711_040);
+            part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            // A zero next-owner set makes the fold visible: the control's
+            // masks collapse, the bypassed part's stay.
+            part.next_owner_mask = 0;
+            part.everyone_mask = 0;
+            part.group_mask = 0;
+            part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+            part.sale_price = 0;
+            part.click_action = 7;
+            part.items = vec![crate::objects::InventoryItem {
+                item_id: Uuid::from_u128(711_033),
+                running: true,
+                owner_id: owner,
+                inv_type: 6,
+                asset_type: 6,
+                current_permissions: 565_248,
+                next_permissions: 2_147_483_647,
+                ..crate::xml::blank_item(0)
+            }];
+            let frame = link_test_frame(
+                crate::parcels::ParcelMap::test_cover(
+                    owner,
+                    1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+                ),
+                vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }],
+            );
+            frame
+                .set_money_config(crate::money::MoneyModuleConfig::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            frame.set_propagate_permissions(false);
+            frame.set_bypass_permissions(bypass);
+            let (_, _owner_feed, _) = attach(&frame, owner);
+            let (_, _stranger_feed, _) = attach(&frame, stranger);
+            login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
+            login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
+            frame
+                .arrive(owner, pose_at([132.0, 64.0, 25.0]), EAST)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            frame
+                .arrive(stranger, pose_at([136.0, 64.0, 25.0]), EAST)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            wait_frames(&frame, 6);
+            let root = frame.stored_groups()[0].parts[0].local_id;
+            frame
+                .object_buy(
+                    stranger,
+                    Uuid::nil(),
+                    vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+                )
+                .unwrap();
+            wait_frames(&frame, 3);
+
+            let part = frame.objects.parts_of(root).unwrap().0;
+            assert_eq!(
+                part.owner_id, stranger,
+                "bypass {bypass}: the transfer moves owner"
+            );
+            assert_eq!(
+                part.last_owner_id, owner,
+                "bypass {bypass}: the stamp rides the gate"
+            );
+            assert_eq!(
+                (part.sale_type, part.sale_price, part.click_action),
+                (0, 10, 0),
+                "bypass {bypass}: the sale reset"
+            );
+            assert_eq!(
+                part.items[0].owner_id, owner,
+                "bypass {bypass}: the loop stays off under bypass's propagate"
+            );
+            if bypass {
+                assert_eq!(
+                    part.owner_mask,
+                    ferroan_types::PERM_ALL_EFFECTIVE,
+                    "the fold is skipped"
+                );
+                assert_eq!(
+                    part.base_mask,
+                    ferroan_types::PERM_ALL_EFFECTIVE,
+                    "the base stays"
+                );
+            } else {
+                assert_eq!(part.owner_mask, 0, "the control folds the owner mask");
+                assert_eq!(
+                    part.base_mask,
+                    ferroan_types::PERM_EXPORT,
+                    "the control folds the base"
+                );
+            }
         }
     }
 
