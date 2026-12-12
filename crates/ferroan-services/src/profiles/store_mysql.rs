@@ -730,10 +730,16 @@ pub(super) async fn update_avatar_interests(
 /// preference read's miss. The three binds carry the row's first named
 /// behaviour: 926-927 bind the C# `bool`'s lower-cased `"true"` / `"false"`
 /// into the enum columns, and **929 lower-cases the stored email** (probe P10:
-/// the write stores `another@mixed.net` for `Another@MiXeD.NET` while the
-/// model keeps the caller's casing and the read answers the stored text as it
-/// stands). The pin's catch writes its message into `result`; this store
-/// reports the failure instead.
+/// the write stores the lower-cased address while the model keeps the
+/// caller's casing and the read answers the stored text as it stands; the L
+/// phase measures it on a non-ASCII address the two lower-casings agree on).
+/// The pin's production run lower-cases under en-US — `ProcessSetupService`
+/// sets both cultures at startup — and .NET's `ToLower()` and Rust's
+/// `to_lowercase` disagree on exactly two measured inputs, U+0130 and a
+/// word-final sigma; `docs/found/Q34b.md`'s review round records the
+/// measurement and why the port keeps Unicode's lowercase mapping. The pin's
+/// catch writes its message into `result`; this store reports the failure
+/// instead.
 pub(super) async fn update_user_preferences(
     pool: &MySqlPool,
     pref: &UserPreferences,
@@ -745,6 +751,9 @@ pub(super) async fn update_user_preferences(
     let values = [
         enum_text(pref.im_via_email).to_string(),
         enum_text(pref.visible).to_string(),
+        // 929's `ToLower()` under the pin's en-US; the two measured
+        // divergences from Unicode's lowercase are recorded in
+        // docs/found/Q34b.md.
         pref.email.to_lowercase(),
         pref.user_id.to_string(),
     ];

@@ -145,9 +145,13 @@ const X_EMAIL: &str = "Mixed@ExampleInvalid.COM";
 const L_USER: &str = "34b00000-0000-4000-8000-000000000040";
 const L_USER_TWO: &str = "34b00000-0000-4000-8000-000000000041";
 const L_AD: &str = "34b00000-0000-4000-8000-000000000042";
-/// The mixed-case email the update binds and the stored row must not keep.
-const L_EMAIL: &str = "Another@MiXeD.NET";
-const L_STORED: &str = "another@mixed.net";
+/// The mixed-case, non-ASCII email the update binds and the stored row must
+/// not keep. The À measures the non-ASCII lower-casing through both sides:
+/// every culture the pin can run (en-US at production, invariant at the
+/// oracle) and Rust's `to_lowercase` agree on it; the two inputs where .NET's
+/// `ToLower()` and Rust's disagree are recorded in `docs/found/Q34b.md`.
+const L_EMAIL: &str = "Ànother@MiXeD.NET";
+const L_STORED: &str = "ànother@mixed.net";
 /// The email the read-side user holds, which neither side lower-cases.
 const L_USER_TWO_EMAIL: &str = "Keep@Case.COM";
 
@@ -2185,13 +2189,18 @@ async fn profiles_mysql_cross_read() {
     );
     // The plugin's model keeps the caller's casing too: `preferences_after` is
     // the wire form of the model the write took, so it must still carry the
-    // mixed-case email and must not carry the lower-cased one — 929 lower-cases
-    // the bind, not the field, on either side.
+    // mixed case and must not carry the lower-cased one — 929 lower-cases the
+    // bind, not the field, on either side. The casing check reads the ASCII
+    // stretch of the address: `preferences_after` is the OSD text, and the
+    // measured `OSDParser.SerializeJsonString` escapes the À to the text
+    // `\u00C0` inside it (`docs/found/Q34b.md`, the review round), so the wire
+    // text carries the escape and not the character. The dump asserts below
+    // carry the full address, the non-ASCII one included, on both sides.
     let after = plugin_pref["preferences_after"]
         .as_str()
         .unwrap_or_else(|| panic!("the preferences write answers the model it took"));
     assert!(
-        after.contains(L_EMAIL),
+        after.contains("nother@MiXeD.NET"),
         "the plugin's model keeps the caller's casing: {after}"
     );
     assert!(
