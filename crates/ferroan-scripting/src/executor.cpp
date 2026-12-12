@@ -5,6 +5,67 @@
 // It is MIT, like the engine it links. The Rust crate calls only the
 // functions in ferroan_executor.h.
 //
+// The ported bodies are the F1.2 integer family (`llFloor`, `llCeil`,
+// `llRound`, `llModPow` and the `FloatToInteger` guard they share) and
+// the P4.F2.2 structural list edits (`llList2List`, `llDeleteSubList`,
+// `llList2ListStrided`, `llListInsertList`, `llList2ListSlice`,
+// `llListReplaceList`, under the `NormaliseLslRange`/`InLslRange` rule).
+// The rest of this file is Ferroan's own shim code. The ported sources'
+// notices:
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to C++ for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   (cite lines 1-37; the same BSD text is licenses/Halcyon.txt)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Those ported portions remain available under BSD-3-Clause and form part
+// of Ferroan's MIT-licensed work. The C# sources are not copied.
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The `FloatToInteger` guard also ports
+//   Source/InWorldz.Phlox/Util/LslConvert.cs
+//   (lines 22-27)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and remains available under MPL-2.0.
+//
 // The test-only conformance section ports code from Linden's SLua at
 // a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md):
 // tests/SLConformance.test.cpp (the test closures and helpers) and
@@ -48,6 +109,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/ParseResult.h"
 #include "Luau/Script.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -435,10 +497,12 @@ struct SayRecord : HostRecord {
 // The pure string functions hand a lone unpaired UTF-16 unit on to the next
 // call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
 // the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
-// print records below — must not carry it: each such encoding becomes U+FFFD,
-// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
-// chat and print bytes match the pin's. The conversion is in place and
-// length-preserving (three bytes to three), so the caps above are unchanged.
+// print records below, the hash family's digest inputs and the shout text
+// (Q590) — must not carry it: each such encoding becomes U+FFFD, the byte
+// .NET's UTF-8 encoder writes for a lone surrogate, so the recorded chat,
+// print, digest and shout bytes match the pin's. The conversion is in place
+// and length-preserving (three bytes to three), so the caps above are
+// unchanged.
 std::string strict_utf8_text(const char *text, size_t len) {
     std::string out(text, len);
     for (size_t i = 0; i + 2 < out.size(); ++i) {
@@ -1623,7 +1687,13 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // reader takes the engine's key object as its text — `luaSL_checkuuid`
 // answers a UUID userdata's string, and the length it does not report is
 // the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises.
+// limit id before it raises. No binding carries a key argument today, and
+// this reader has no caller; note that `luaSL_checkuuid` answers a
+// compressed key's 16 binary bytes, which `strlen` truncates at the first
+// zero byte — the walk's LST_KEY arm below renders those as the canonical
+// UUID text instead, and the first binding to carry a key argument owes
+// it the same rendering (a nil or leading-zero key must not cross as the
+// empty key `(key)""` is).
 const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
@@ -1680,44 +1750,135 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // its own depth too (`script.scene-list-depth`). A nested list's element is
 // a placeholder until its children's span is known; the children are the
 // slots that follow it, and the array is index-addressed, so the growth the
-// recursion causes cannot move an element under it. The element text stays
-// the VM's for the call, as the JSON marshalling's does.
+// recursion causes cannot move an element under it. An uncompressed element
+// text stays the VM's for the call, as the JSON marshalling's does; a
+// compressed key's rendered UUID text is the arena's own (the LST_KEY arm
+// below).
 //
-// The vector `out` belongs to the trampoline and to its argument only: a
-// second argument's walk would move the first's array if they shared one,
-// and the block points into it.
+// The arena belongs to the trampoline and to its argument only: a second
+// argument's walk would move the first's array if they shared one, and the
+// block points into it.
+
+// ── The per-call arena registry (D181's Notes, settled by Q505) ──────────
+//
+// The list argument's walk arena is the trampoline's own, and a longjmp
+// crosses it without running its destructor. D181 named the two surfaces
+// that cross a live arena — a later argument's refusal, and the raises
+// inside `scene_invoke` after a successful walk — and the guard that closes
+// them: a per-call arena registry drained before every raise and cleared at
+// the call's entry. Q505 is the first row whose bindings carry a list, so
+// this is where the discipline lands.
+//
+// Every arena is heap-owned and registered here, which is what makes the
+// guard safe on both sides:
+//
+// - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
+//   push-refusal re-raise and its throw/internal raise — drain the registry
+//   before raising, freeing every registered arena's buffer. A later
+//   argument's refusal therefore frees an earlier argument's built arena
+//   too (D181's first surface).
+// - the raises the shim cannot intercept — an engine reader's raise
+//   mid-walk, the VM's refusal of the closure push — leave the arena
+//   registered and alive. A heap arena outlives its dead frame, so the next
+//   list call's entry drain frees it safely, and the clear is what keeps a
+//   dead entry from being freed twice (D181's note on the clear). The entry
+//   drain is the trampoline's first act, before its first `scene_arena_new`:
+//   a trampoline carrying two list arguments registers two arenas and
+//   neither frees the other, because the drain runs once, at the entry, and
+//   `scene_arena_new` only registers.
+//
+// The registry is thread-local: the script thread is the only thread that
+// drives scripts (D6), and one call is in flight per script thread (D181),
+// so the registry holds one call's arenas at a time.
+//
+// The arena carries the walk's elements and the bytes the walk renders for
+// them: a compressed key's canonical UUID text, whose pointer an element
+// carries and the Rust side reads during `scene_invoke`, so it must outlive
+// the walk. The deque keeps every rendered byte's address stable across
+// later renders — a vector's reallocation would move the buffer out from
+// under an element already written.
+struct SceneArena {
+    std::vector<FerroanSceneElement> elements;
+    std::deque<uint8_t> texts;
+};
+
+thread_local std::vector<SceneArena *> scene_arenas;
+
+// Frees every registered arena and clears the registry. Run at every list
+// call's entry, before the first arena is registered, and before every
+// raise the shim controls.
+void scene_arena_drain() {
+    for (SceneArena *arena : scene_arenas) {
+        delete arena;
+    }
+    scene_arenas.clear();
+}
+
+// Registers one fresh arena for a list argument. The trampoline drains the
+// registry at its entry and calls this once per list argument, so a binding
+// carrying two lists registers two arenas and the entry drain — run once,
+// before both — frees neither.
+SceneArena *scene_arena_new() {
+    SceneArena *arena = new SceneArena();
+    scene_arenas.push_back(arena);
+    return arena;
+}
+
+// Frees the call's arena on the normal path, after `scene_invoke` returned.
+// An arena a raise already drained is not in the registry: the search fails
+// and the dangling pointer is never touched, so a path that reaches here
+// after a raise cannot free the same buffer twice.
+void scene_arena_free(SceneArena *arena) {
+    for (auto it = scene_arenas.begin(); it != scene_arenas.end(); ++it) {
+        if (*it == arena) {
+            scene_arenas.erase(it);
+            delete arena;
+            return;
+        }
+    }
+}
+
 // Refuses a scene list and stops the script with the refusal's text. The
-// arena is released before the raise: `luaL_error` longjmps, and a longjmp
-// across a live `std::vector` skips its destructor, so a refusal that
-// raised over the walked arena would leak it once per refused call. The
-// JSON marshalling's budget refusals answer instead of raising and so never
-// cross a live arena; this walk's refusals stop the script, the way a pin's
-// kill does, so the release stands here instead. The engine's own readers'
-// raises — a wrong-typed element, a key that will not render — are the
-// exception neither the walk nor the JSON marshalling covers. This release
-// covers the refusing argument's arena alone: a later argument's refusal
-// would cross an earlier argument's built arena, and the raises inside
-// `scene_invoke` after a successful walk — the closure's refused push, a
-// throw, an internal error, the push refusal's re-raise — cross the
-// trampoline's own live arenas. Both stay open until a binding carries a
-// list, and D181's Notes name them and the guard that closes them: a
-// per-call arena registry drained before every raise and cleared at the
-// call's entry, so an engine reader's raise cannot leave a dead vector for
-// a later drain to free.
-void scene_list_refuse(lua_State *L, std::vector<FerroanSceneElement> &out,
-                       const char *msg) {
-    std::vector<FerroanSceneElement>().swap(out);
+// registry is drained before the raise: `luaL_error` longjmps, and a longjmp
+// across a live arena skips its destructor, so the drain frees the refusing
+// argument's arena — and any earlier argument's built arena — before the
+// raise fires. The engine's own readers' raises — a wrong-typed element, a
+// key that will not render — are the exception neither this drain nor the
+// JSON marshalling covers; the arena they cross stays registered and alive
+// for the next list call's entry drain to free (the registry's note above).
+void scene_list_refuse(lua_State *L, const char *msg) {
+    scene_arena_drain();
     luaL_error(L, "%s", msg);
 }
 
-size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &out,
+// Renders 16 compressed key bytes as the engine's canonical UUID text:
+// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
+// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
+// static there and not exported. The caller's buffer is 37 bytes and the
+// format always writes 36 characters, so the NUL always fits.
+void render_uuid_text(const char *uuid, char *out) {
+    std::snprintf(
+        out, 37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
+        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
+        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
+        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
+        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
+        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
+        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
+        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
+size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
+    std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+        scene_list_refuse(L, "scene function: the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the stack");
+        scene_list_refuse(L, "scene function: the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -1726,7 +1887,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            scene_list_refuse(L, "scene function: the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -1750,7 +1911,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -1760,15 +1921,42 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         case static_cast<uint8_t>(LSLIType::LST_KEY): {
             bool compressed = false;
             const char *str = luaSL_checkuuid(L, -1, &compressed);
-            size_t str_len = std::strlen(str);
-            *text += str_len;
+            // A compressed key holds its 16 binary bytes, and `strlen` on
+            // them stops at the first zero byte: a nil or leading-zero UUID
+            // would cross as the empty text `(key)""` is, and a reader's
+            // empty-key test would take it for the clear the pin answers 0
+            // to (a non-empty key is a non-empty string and fails the type
+            // test, LSLSystemAPI.cs 16126-16129 and GltfVector). The bytes
+            // are not NUL-terminated text either, so no `strlen` runs over
+            // them at all — the branch measures the uncompressed path only.
+            // A compressed key crosses as its canonical UUID text, rendered
+            // into the arena whose deque keeps the address stable; an
+            // uncompressed key crosses as its own string, the VM's for the
+            // call — `(key)""` is that empty string, the clear.
+            char rendered[37];
+            const uint8_t *crossed;
+            size_t crossed_len;
+            if (compressed) {
+                render_uuid_text(str, rendered);
+                crossed_len = 36;
+                crossed = nullptr; // set once the charge has passed
+            } else {
+                crossed = reinterpret_cast<const uint8_t *>(str);
+                crossed_len = std::strlen(str);
+            }
+            *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
+            }
+            if (compressed) {
+                size_t first = arena.texts.size();
+                arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
+                crossed = &arena.texts[first];
             }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
-            out[at].text = reinterpret_cast<const uint8_t *>(str);
-            out[at].text_len = str_len;
+            out[at].text = crossed;
+            out[at].text_len = crossed_len;
             break;
         }
         case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
@@ -1792,15 +1980,15 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+                scene_list_refuse(L, "scene function: the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, out, entries, text, depth + 1));
+            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -1811,7 +1999,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -1819,8 +2007,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
     return span;
 }
 
-void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
-                std::vector<FerroanSceneElement> &out) {
+void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
@@ -1830,13 +2017,13 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, out, &entries, &text, 0);
-    if (slots != out.size()) {
+    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
-        scene_list_refuse(L, out, "scene function: the list argument is malformed");
+        scene_list_refuse(L, "scene function: the list argument is malformed");
     }
-    args.lists[slot] = out.data();
+    args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;
     args.list_tops[slot] = tops;
     args.list_count = slot + 1;
@@ -1976,9 +2163,13 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
-    // The closure goes on before the Rust call, as `pure_invoke`'s does: a
-    // refused closure push is a longjmp, and nothing Rust-owned may exist
-    // when it fires.
+    // The closure goes on before the Rust call, as `pure_invoke`'s does. A
+    // refused closure push is a longjmp that crosses a list argument's
+    // arena, and the arena cannot be drained here: the Rust call below reads
+    // its buffer. The registry is what makes this safe — the arena is
+    // heap-owned, so it outlives the dead frame, and the next list call's
+    // `scene_arena_new` frees it. Nothing else Rust-owned exists when the
+    // push fires: the block is not allocated until the answer arrives.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
     int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
@@ -2032,14 +2223,19 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
             }
         }
         lua_settop(L, top);
+        // The re-raise crosses a list argument's arena: drain before the
+        // longjmp, as the walk's refusals do.
+        scene_arena_drain();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
     default:
         // THROW and INTERNAL: the script dies with the text. The slot
         // carries no block on these statuses; the free is the shape's
-        // defense, as it is a no-op there.
+        // defense, as it is a no-op there. The drain covers a list
+        // argument's arena the raise would otherwise cross.
         ferroan_scene_free_result(&result);
+        scene_arena_drain();
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
@@ -3459,8 +3655,322 @@ void populate_game_control(IEnvironment &, lua_State *L) {
     register_game_control(L, "llcompat");
 }
 
+// ── Structural list edits (P4.F2.2, Q355) ──────────────────────────────────
+
+// Phlox at Pin10 7dbaf74dd6 states the six in LSLSystemAPI.cs: the range
+// rule `NormaliseLslRange` and `InLslRange` (15579-15586), `llList2List`
+// and `llDeleteSubList` (16097-16117), `llList2ListStrided` and
+// `llListInsertList` (16211-16239), `llList2ListSlice` (16301-16321) and
+// `llListReplaceList` (16363-16388). The engine has its own `List2List`,
+// `DeleteSubList`, `ListInsertList` and `ListReplaceList` (VM/src/lll.cpp
+// 320-608) with Halcyon-derived edge behaviour, and no `List2ListStrided`
+// or `List2ListSlice` builtin at all. As the Q336 integer family does,
+// the replacements below state the pin's rule itself and keep the contract
+// in one place. The row's seventh name, `osOldList2ListStrided`
+// (11992-12025), waits on the `ossl` routing: D10 puts the OSSL surface on
+// that table, the row lists a P4.16 dependency for it, and the manager's
+// standing order of 8 December holds the os* halves of mixed rows until the
+// Q418 compiler patch lands (docs/found/Q355.md). Its nine recorded cases
+// stay in the fixture as recorded-but-pending for the row that registers
+// the body under `ossl`.
+//
+// A list is a table whose elements are the LSL world's typed TValues
+// (llsl.h, LSLIType); the raw API copies an element exactly, the way the
+// engine's own builtins copy with `setobj`. A list length comes from the
+// table the script already holds, and the engine's memory limit bounds
+// what a script can build (kDefaultMemoryLimit, Script.h), so every size
+// below is a sum of two existing lengths and every loop is bounded by a
+// length the VM already charged for.
+
+// InLslRange (LSLSystemAPI.cs 15585-15586): a normal range takes
+// [start, end]; an inverted one takes everything outside (end, start).
+bool in_lsl_range(int index, int start, int end) {
+    return start <= end ? (index >= start && index <= end)
+                        : (index <= end || index >= start);
+}
+
+// NormaliseLslRange (LSLSystemAPI.cs 15579-15582): a negative index has
+// the length added once. The start is negative and the length is not, so
+// the sum cannot overflow; an index still outside selects nothing.
+void normalise_lsl_range(int length, int *start, int *end) {
+    if (*start < 0) *start += length;
+    if (*end < 0) *end += length;
+}
+
+// The selection llList2List states (LSLSystemAPI.cs 16097-16106), left on
+// top of the stack as a new list. `src` is the source list's stack index
+// and `len` its length; `keep` false states llDeleteSubList (16108-16117),
+// the complement. A count pass runs first so the result is built at its
+// exact size, the way the engine's own list2list pre-sizes with
+// `lua_createtable`, and a fill pass then copies from the source; the
+// predicate is pure integer arithmetic, so both passes select the same
+// indexes in the same order. No buffer this code owns is live across the
+// VM's calls: a refusal at the memory limit is the VM's longjmp (build.rs
+// keeps LUA_USE_LONGJMP), which skips every C++ destructor, so a collected
+// index buffer would be abandoned native memory the script's account never
+// sees — the rule the pure family's comments above state.
+void push_lsl_selection(lua_State *L, int src, int len, int start, int end, bool keep) {
+    if (len == 0) {
+        // Phlox: a null or empty source is an empty list.
+        lua_newtable(L);
+        return;
+    }
+    normalise_lsl_range(len, &start, &end);
+    int picked = 0;
+    for (int i = 0; i < len; i++) {
+        if (in_lsl_range(i, start, end) == keep) {
+            picked++;
+        }
+    }
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int i = 0; i < len; i++) {
+        if (in_lsl_range(i, start, end) == keep) {
+            lua_rawgeti(L, src, i + 1);
+            lua_rawseti(L, -2, ++k);
+        }
+    }
+}
+
+int ll_list2list(lua_State *L) {
+    luaL_checkstack(L, 3, "list conversion");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    push_lsl_selection(L, 1, len, start, end, true);
+    return 1;
+}
+
+int ll_deletesublist(lua_State *L) {
+    luaL_checkstack(L, 3, "list slice");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    push_lsl_selection(L, 1, len, start, end, false);
+    return 1;
+}
+
+int ll_list2liststrided(lua_State *L) {
+    luaL_checkstack(L, 3, "list stride");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    int stride = static_cast<int>(luaL_checkinteger(L, 4));
+    // Phlox (16211-16226): a stride under 1 is taken as 1; the range is
+    // normalised once; a start past end is not an exclusion range but
+    // start 0 and end len-1; the selected indexes are the multiples of
+    // the stride inside the range. The pin computes the first multiple in
+    // long arithmetic so the sum cannot overflow; int64 answers the same
+    // value here, and the loop bound keeps the index inside the list.
+    if (stride < 1) stride = 1;
+    normalise_lsl_range(len, &start, &end);
+    if (start > end) {
+        start = 0;
+        end = len - 1;
+    }
+    int64_t first = ((int64_t)std::max(start, 0) + stride - 1) / stride * stride;
+    int64_t last = std::min(end, len - 1);
+    // The count pass, the table at its exact size and the fill walk the
+    // same indexes, and no buffer this code owns is live across the VM's
+    // calls (the rule push_lsl_selection's comment states). The walk's
+    // `i < len` bound keeps the cast to the source index inside the list.
+    int picked = 0;
+    for (int64_t i = first; i <= last && i < len; i += stride) {
+        picked++;
+    }
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int64_t i = first; i <= last && i < len; i += stride) {
+        lua_rawgeti(L, 1, static_cast<int>(i) + 1);
+        lua_rawseti(L, -2, ++k);
+    }
+    return 1;
+}
+
+int ll_listinsertlist(lua_State *L) {
+    luaL_checkstack(L, 4, "list insert");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int dest_len = lua_objlen(L, 1);
+    int src_len = lua_objlen(L, 2);
+    int start = static_cast<int>(luaL_checkinteger(L, 3));
+    if (src_len == 0) {
+        // Phlox (16228-16239): an empty source returns the destination.
+        // The engine clones rather than handing back the caller's table
+        // (lll.cpp 505-512); LSL lists are immutable, so the clone is the
+        // same value.
+        int clone_len = dest_len;
+        lua_createtable(L, clone_len, 0);
+        for (int i = 0; i < clone_len; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, i + 1);
+        }
+        return 1;
+    }
+    // A negative start has the length added once and clamps into
+    // [0, len]; a start past the end clamps to the end.
+    if (start < 0) start += dest_len;
+    if (start < 0) start = 0;
+    if (start > dest_len) start = dest_len;
+    int wanted = dest_len + src_len;
+    lua_createtable(L, wanted, 0);
+    int n = 0;
+    for (int i = 0; i < start; i++) {
+        lua_rawgeti(L, 1, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    for (int i = 0; i < src_len; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    for (int i = start; i < dest_len; i++) {
+        lua_rawgeti(L, 1, i + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    return 1;
+}
+
+int ll_list2listslice(lua_State *L) {
+    luaL_checkstack(L, 4, "list slice");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    if (len == 0) {
+        lua_newtable(L);
+        return 1;
+    }
+    int start = static_cast<int>(luaL_checkinteger(L, 2));
+    int end = static_cast<int>(luaL_checkinteger(L, 3));
+    int stride = static_cast<int>(luaL_checkinteger(L, 4));
+    int slice_index = static_cast<int>(luaL_checkinteger(L, 5));
+    // Phlox (16301-16321): a stride under 1 is taken as 1; a negative
+    // slice_index counts back from the stride's end, even when the stride
+    // runs past the list; an index outside -stride .. stride-1 selects
+    // nothing; the range itself is llList2List's exclusion range,
+    // inverted included.
+    if (stride < 1) stride = 1;
+    if (slice_index < 0) slice_index += stride;
+    if (slice_index < 0 || slice_index >= stride) {
+        lua_newtable(L);
+        return 1;
+    }
+    // The range first, as its own list (the pin reads `llList2List(src,
+    // start, end).Data`), then `slice_index` of each stride. The slice
+    // index walks the range's length, which the selection already bounded;
+    // the walk is wide because the pin's is `long` and `i += stride` must
+    // not overflow an int on the way past the end.
+    push_lsl_selection(L, 1, len, start, end, true);
+    int range_len = lua_objlen(L, -1);
+    int64_t wanted = 0;
+    for (int64_t i = slice_index; i < range_len; i += stride) wanted++;
+    lua_createtable(L, static_cast<int>(wanted), 0);
+    int n = 0;
+    for (int64_t i = slice_index; i < range_len; i += stride) {
+        lua_rawgeti(L, -2, static_cast<int>(i) + 1);
+        lua_rawseti(L, -2, ++n);
+    }
+    lua_remove(L, -2); // the range list
+    return 1;
+}
+
+int ll_listreplacelist(lua_State *L) {
+    luaL_checkstack(L, 4, "list replace");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    int len = lua_objlen(L, 1);
+    int src_len = lua_objlen(L, 2);
+    int start = static_cast<int>(luaL_checkinteger(L, 3));
+    int end = static_cast<int>(luaL_checkinteger(L, 4));
+    // Phlox (16363-16388): the exclusion range. A normal range replaces
+    // [start, end] with the source, keeping the head before the insert
+    // point and the tail after the end. An inverted range keeps what lies
+    // between end and start and puts the source after it. The tail bound
+    // `end >= len ? len : max(end + 1, insert_at)` never computes end + 1
+    // at INT_MAX, because that arm needs end < len.
+    normalise_lsl_range(len, &start, &end);
+    int wanted = 0;
+    int insert_at = 0;
+    int tail_from = 0;
+    int keep_from = 0;
+    int keep_to = 0;
+    if (start <= end) {
+        insert_at = std::min(std::max(start, 0), len);
+        tail_from = end >= len ? len : std::max(end + 1, insert_at);
+        wanted = insert_at + src_len + (len - tail_from);
+    } else {
+        keep_from = std::max(end + 1, 0);
+        keep_to = std::min(start, len);
+        wanted = (keep_to > keep_from ? keep_to - keep_from : 0) + src_len;
+    }
+    lua_createtable(L, wanted, 0);
+    int n = 0;
+    if (start <= end) {
+        for (int i = 0; i < insert_at; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = 0; i < src_len; i++) {
+            lua_rawgeti(L, 2, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = tail_from; i < len; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+    } else {
+        for (int i = keep_from; i < keep_to; i++) {
+            lua_rawgeti(L, 1, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+        for (int i = 0; i < src_len; i++) {
+            lua_rawgeti(L, 2, i + 1);
+            lua_rawseti(L, -2, ++n);
+        }
+    }
+    return 1;
+}
+
+void register_listedit(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_list2list, "List2List");
+        lua_rawsetfield(L, -2, "List2List");
+        lua_pushcfunction(L, ll_deletesublist, "DeleteSubList");
+        lua_rawsetfield(L, -2, "DeleteSubList");
+        lua_pushcfunction(L, ll_list2liststrided, "List2ListStrided");
+        lua_rawsetfield(L, -2, "List2ListStrided");
+        lua_pushcfunction(L, ll_listinsertlist, "ListInsertList");
+        lua_rawsetfield(L, -2, "ListInsertList");
+        lua_pushcfunction(L, ll_list2listslice, "List2ListSlice");
+        lua_rawsetfield(L, -2, "List2ListSlice");
+        lua_pushcfunction(L, ll_listreplacelist, "ListReplaceList");
+        lua_rawsetfield(L, -2, "ListReplaceList");
+    }
+    lua_pop(L, 1);
+}
+
+// The structural list family installs at the same three sites the say,
+// memory and F1.2 bindings install (Q336): the default-script run, the
+// region start and the quanta sessions. In an LSL environment the
+// compat-eligible builtins live in `ll` itself and there is no
+// `llcompat`; in an SLua environment `ll` keeps the engine's own SLua
+// semantics and the LSL-semantics replacements belong to `llcompat`, the
+// compat table (D10's tables).
+void populate_listedit(IEnvironment &environment, lua_State *L) {
+    if (environment.isLSL()) {
+        register_listedit(L, "ll");
+    }
+    register_listedit(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6, F1.9 and structural list families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
@@ -3480,6 +3990,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listedit(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -4643,7 +5154,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5, F1.6 and F1.9 families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6, F1.9 and structural list families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
@@ -4681,6 +5192,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     populate_game_control(environment, L);
     populate_json(L);
+    populate_listedit(environment, L);
     populate_hashes(environment, L);
     register_formatstrings(L);
     populate_random(environment, L);
@@ -5088,7 +5600,7 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // 796-801, 1008 and 1019 and implements them at LSLSystemAPI.cs 12436-12439
 // (osSHA256), 15923-15928 (llMD5String), 15931-15935 (llSHA1String),
 // 15937-15941 (iwSHA256String), 15943-15984 (llComputeHash), 15985-15988
-// (llSHA256String with a nonce), 15990-16022 (llHMAC), 21408-21419 (llHash)
+// (llSHA256String with a nonce), 15990-16023 (llHMAC), 21408-21419 (llHash)
 // and 21560-21564 (llSHA256String, one argument). Every hex form is the
 // pin's `BitConverter.ToString(hash).Replace("-", "").ToLower()` or
 // `Convert.ToHexString(...).ToLowerInvariant()`: lowercase ASCII hex.
@@ -5107,14 +5619,26 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // committed evidence is the Phlox recording (fixtures/script-oracle/hash.txt,
 // hash.lsl and hash-cases.txt), not that cross-check.
 //
-// The three divergences that cannot be closed here are recorded in
-// docs/found/Q343.md: the raw VM bytes versus a .NET string's re-encoding
-// (identical for every string the pin can hold), the two-argument
-// `llSHA256String` being unreachable from an LSL compile (builtins.txt 396
-// declares one argument, and a second equal declaration in the compiler's
-// unordered symbol multimap would make the lookup order platform-dependent)
-// while remaining reachable from an SLua-level script, and the ASCII-only
-// algorithm lowercasing proven equivalent to `ToLowerInvariant` below.
+// The pin UTF-8-encodes its .NET string before every digest and every chat
+// byte, and a string can carry a lone unpaired unit: the pin's own
+// `llGetSubString` (15588-15601, over UTF-16 units) slices one half out of
+// a pair, and the engine's pure functions hold that unit as its three-byte
+// encoding. Every entry below converts the engine's bytes with
+// `strict_utf8_text` first, so a lone half digests as U+FFFD's EF BF BD and
+// the shout carries the same, the way the pin's recording holds them
+// (fixtures/script-oracle/hash-lone-surrogate.txt). Q590 closes the
+// divergence Q343 filed under "cannot be closed here" as "the raw VM bytes
+// versus a .NET string's re-encoding (identical for every string the pin
+// can hold)": the parenthetical missed the sliced lone half, which both
+// sides can hold.
+//
+// The two divergences that cannot be closed here are recorded in
+// docs/found/Q343.md: the two-argument `llSHA256String` being unreachable
+// from an LSL compile (builtins.txt 396 declares one argument, and a second
+// equal declaration in the compiler's unordered symbol multimap would make
+// the lookup order platform-dependent) while remaining reachable from an
+// SLua-level script, and the ASCII-only algorithm lowercasing proven
+// equivalent to `ToLowerInvariant` below.
 
 // ── The digest cores ──
 
@@ -5550,7 +6074,7 @@ void hex_lower(const uint8_t *data, size_t len, char *out) {
 }
 
 // RFC 4648 base64 with padding — `Convert.ToBase64String` (LSLSystemAPI.cs
-// 16021) — into the caller's fixed buffer, and the length written back. The
+// 16022) — into the caller's fixed buffer, and the length written back. The
 // only caller HMACs a digest, at most SHA-512's 64 bytes, which encode to 88
 // characters; a std::string here would be heap-owning at the push the entry
 // makes, and the VM can refuse that push through its own longjmp (see
@@ -5584,11 +6108,13 @@ size_t base64_into(const uint8_t *data, size_t len, char *out) {
 }
 
 // The UTF-16 code units `llHash` walks: the units a .NET string holds for
-// these bytes, surrogate pairs for the supplementary ones. Invalid runs take
-// one U+FFFD per maximal subpart, the rule .NET's UTF-8 decoder replaces
-// with; the digests never see invalid bytes from the pin, which cannot hold
-// them, but a VM string can, and this is the closest rule to it (found
-// file).
+// these bytes, surrogate pairs for the supplementary ones, and the engine's
+// own three-byte encoding of a lone unpaired unit (ED [A0-BF] [80-BF], what
+// functions/strings.rs `bytes` writes and `surrogate_at` reads) as the one
+// unit the pin's string holds for it (Q590). Invalid runs take one U+FFFD
+// per maximal subpart, the rule .NET's UTF-8 decoder replaces with; the
+// digests never see invalid bytes from the pin, which cannot hold them, but
+// a VM string can, and this is the closest rule to it (found file).
 struct Utf16Walk {
     const uint8_t *data;
     size_t len;
@@ -5625,6 +6151,23 @@ struct Utf16Walk {
                 return true;
             }
             uint8_t b1 = data[pos + 1];
+            // The engine's own three-byte encoding of a lone unpaired unit
+            // (ED [A0-BF] [80-BF], what functions/strings.rs `bytes` writes
+            // and `surrogate_at` reads): the pin's .NET string holds that
+            // one char, and llHash walks it as one unit (21408-21419), so
+            // the walk takes the triple as the unit here (Q590). The
+            // remaining 0xED forms stay invalid: .NET's decoder rejects
+            // them, and the maximal-subpart rule below replaces each with
+            // U+FFFD.
+            if (b == 0xed && b1 >= 0xa0 && b1 <= 0xbf && pos + 2 < len) {
+                uint8_t b2 = data[pos + 2];
+                if ((b2 & 0xc0) == 0x80) {
+                    pos += 3;
+                    unit = static_cast<uint16_t>(
+                        0xd000u | ((static_cast<uint32_t>(b1 & 0x3f)) << 6) | (b2 & 0x3f));
+                    return true;
+                }
+            }
             bool ok1 = b == 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf)
                      : b == 0xed ? (b1 >= 0x80 && b1 <= 0x9f)
                                  : (b1 >= 0x80 && b1 <= 0xbf);
@@ -5729,7 +6272,13 @@ void host_shout(lua_State *L, const std::string &detail) {
     if (record == nullptr) {
         return;
     }
-    std::string text = cap_chat_bytes("Script error: " + detail);
+    // The pin shouts its .NET string's chat encoding: ShoutError's
+    // CapChatBytes UTF-8-encodes the detail (1573-1582), so a lone half it
+    // carries leaves as U+FFFD's EF BF BD here too, the way the say and
+    // print records do (Q590). The conversion is length-preserving, so the
+    // cap below cuts the same bytes at the same place.
+    std::string text =
+        cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size()));
     switch (record->chat_sink) {
     case ChatSink::FirstSay: {
         auto *say = static_cast<SayRecord *>(record);
@@ -5828,10 +6377,14 @@ bool algo_is(const char *text, size_t len, const char *name) {
 }
 
 // `src + ":" + nonce.ToString()` — the input both nonce forms hash
-// (LSLSystemAPI.cs 15925 and 15987). std::to_string writes the decimal
-// `int.ToString()` writes for every int32, the '-' included.
+// (LSLSystemAPI.cs 15925 and 15988). std::to_string writes the decimal
+// `int.ToString()` writes for every int32, the '-' included. The pin
+// assembles the .NET string and UTF-8-encodes it (15925 and 15927), so a lone
+// unpaired unit `src` carries leaves as U+FFFD's EF BF BD here too (Q590):
+// the conversion is the say path's, length-preserving, and the appended
+// ':' and decimal are ASCII it never touches.
 std::string with_nonce(const char *src, size_t src_len, int32_t nonce) {
-    std::string input(src, src_len);
+    std::string input = strict_utf8_text(src, src_len);
     input += ':';
     input += std::to_string(nonce);
     return input;
@@ -5907,11 +6460,22 @@ int ll_md5_string(lua_State *L) {
 }
 
 int ll_sha1_string(lua_State *L) {
-    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`.
+    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`. The
+    // pin's encoder leaves a lone unpaired unit as U+FFFD, so the entry
+    // digests the converted bytes (Q590).
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha1, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The conversion copy ends its scope before the push, as
+        // ll_md5_string's nonce copy does: a script at its memory limit
+        // gets the push refused through the VM's longjmp, and the copy
+        // must not be alive to be skipped and leak.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha1, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -5940,7 +6504,14 @@ int ll_sha256_string(lua_State *L) {
             hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
         }
     } else {
-        hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+        {
+            // The converted copy ends its scope before the push, as the
+            // nonce branch's does (Q590): the pin UTF-8-encodes the .NET
+            // string, leaving a lone half as U+FFFD's EF BF BD.
+            HashStringScope scope;
+            std::string input = strict_utf8_text(src, src_len);
+            hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
@@ -5963,7 +6534,15 @@ int ll_sha256_string(lua_State *L) {
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The converted copy, scoped and guarded as the installed entries'
+        // are (Q590): the body answers the pin's UTF-8 encoding (12439)
+        // from the day the OSSL row binds it.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -6011,22 +6590,32 @@ int ll_compute_hash(lua_State *L) {
         return 1;
     }
     char hex[2 * 64 + 1];
-    size_t hex_len;
-    if (md5_sha1) {
-        uint8_t md5[16];
-        digest(Digest::Md5, reinterpret_cast<const uint8_t *>(src), src_len, md5);
-        char md5_hex[33];
-        hex_lower(md5, 16, md5_hex);
-        hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
-    } else {
-        hex_len = digest_hex(algo_digest, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The pin UTF-8-encodes the .NET string before either digest step
+        // (15946, 15970-15978), so the conversion runs once over the input
+        // and the copy ends its scope before the push, as the nonce
+        // entries' do (Q590). The md5_sha1 second step hashes the
+        // 32-character lowercase hex the first step wrote — ASCII the
+        // conversion never touches — and takes it directly.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        if (md5_sha1) {
+            uint8_t md5[16];
+            digest(Digest::Md5, reinterpret_cast<const uint8_t *>(input.data()), input.size(), md5);
+            char md5_hex[33];
+            hex_lower(md5, 16, md5_hex);
+            hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
+        } else {
+            hex_len = digest_hex(algo_digest, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
 int ll_hmac(lua_State *L) {
-    // LSLSystemAPI.cs 15990-16022: RFC 2104 HMAC over the UTF-8 of the
+    // LSLSystemAPI.cs 15990-16023: RFC 2104 HMAC over the UTF-8 of the
     // message with the UTF-8 of the private key, base64. builtins.txt 241
     // names the first two parameters (private_key, msg) in the opposite
     // order; names are positional decoration and the compiled script passes
@@ -6064,8 +6653,17 @@ int ll_hmac(lua_State *L) {
         return 1;
     }
     uint8_t out[64];
-    hmac(algo_digest, reinterpret_cast<const uint8_t *>(key), key_len, reinterpret_cast<const uint8_t *>(msg), msg_len,
-         out);
+    {
+        // The pin UTF-8-encodes the message and the key before the RFC
+        // 2104 construction (15993-15994), so each conversion copy ends
+        // its scope before the base64 push below, as the nonce entries'
+        // do (Q590).
+        HashStringScope scope;
+        std::string msg_in = strict_utf8_text(msg, msg_len);
+        std::string key_in = strict_utf8_text(key, key_len);
+        hmac(algo_digest, reinterpret_cast<const uint8_t *>(key_in.data()), key_in.size(),
+             reinterpret_cast<const uint8_t *>(msg_in.data()), msg_in.size(), out);
+    }
     char b64[88];
     size_t b64_len = base64_into(out, digest_bytes(algo_digest), b64);
     lua_pushlstring(L, b64, b64_len);
@@ -7671,8 +8269,8 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6 and F1.9
-// families, the P4.F1.7 pure string bindings, the nine base64 and URL
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6, F1.9 and
+// structural list families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
 // scheduled scripts run the same functions on `ll` and the four `iw`
@@ -7688,10 +8286,13 @@ int capture_print(lua_State *L) {
 // hash family's shout path drops there the same way — a quanta script has
 // no chat to shout into. A scene call there is refused with the entry's own
 // text: a scheduled session has no part to answer from.
+// The quanta environment is SLua's, so the list family lands in
+// `llcompat`, the compat table.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_listedit(environment, L);
     populate_game_control(environment, L);
     populate_hashes(environment, L);
     populate_random(environment, L);
