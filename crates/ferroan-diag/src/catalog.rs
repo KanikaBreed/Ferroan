@@ -310,6 +310,19 @@ pub const REGEX_REPLACEMENT_CHARS: &str = "regex.replacement-chars";
 pub const REGEX_CAPTURE_CHARS: &str = "regex.capture-chars";
 pub const REGEX_CAPTURE_RECORDS: &str = "regex.capture-records";
 pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
+/// One linkset pattern match's deadline (section 5 item 15, Q601). The pin's
+/// `LinksetData.cs` 208, 257 and 280 build a `Regex` with no match timeout;
+/// this is the bound Ferroan adds, under its own id rather than
+/// [`REGEX_MATCH_TIMEOUT`], which D131's 250 ms gives to the `os` calls.
+pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
+/// The subject a linkset pattern match measures a key against (Q601). .NET caps
+/// no subject and [`REGEX_SUBJECT_CHARS`] is the script engine's default, but a
+/// key a stored column or a script can put in a linkset store is longer than
+/// that, so the linkset bound carries a cap above the largest of the two and
+/// this id reports a refusal neither path reaches. `add_or_update_key`
+/// bounds no key length, so a key written past that cap is stored and then
+/// refused here.
+pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";

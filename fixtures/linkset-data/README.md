@@ -20,18 +20,26 @@ The header carries the pin, the culture the run was in — the invariant
 culture, whose empty name is what the oracle pins rather than inherits, so
 the key orders and the name are the same on any host — whether that runtime
 had full globalization, and the pin's `LINKSETDATA_MAX`. Each of the
-twenty-three cases is a `name`, the `steps` that were run and the `log` the pin
-answered for them, so the steps are the input both sides replay and the log is
-the evidence.
+thirty-three cases is a `name`, the `steps` that were run and the `log` the pin
+answered for them, so the steps are the input both sides replay and the log
+is the evidence.
 
 `LinksetData.cs` keeps the byte account, so every step that can move it
 records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
-Ferroan's is ordinal, so the two differ on seven of the 67 key-listing
-steps, and the membership differs only for a key built from U+001C–U+001F,
-which the pin's comparer makes one key and this store keeps four. Every
-`json` step records the document twice, in that cultural order and
+Ferroan's is ordinal, so the two differ on thirty-seven of the 177
+key-listing steps. That count is the one `key_label` in
+`crates/ferroan-scene/src/linkset_store/tests.rs` makes, which compares a
+key past `KEY_RECORD_LIMIT` 4096 as its units and its SHA-256 rather than as
+its text, and three of the thirty-seven are that placeholder ordering ahead
+of `LL` rather than a key doing so: the 70,000-unit key itself, `L` for the
+body and `Z` for the tail, orders between `LL` and `zz`, which is what the
+recording holds. Over the 172 lists the fixture records as text alone the
+figure is thirty-four. The membership differs only for a key built from
+U+001C–U+001F, which the pin's comparer makes one key and this store keeps
+four.
+Every `json` step records the document twice, in that cultural order and
 re-serialised with `StringComparer.Ordinal`, so a document of more than one
 entry is compared byte for byte rather than only through the writer under
 test. [docs/found/Q600.md](../../docs/found/Q600.md) records both
@@ -53,6 +61,31 @@ an account of `BytesUsed` 2147483647 with `BytesFree` 131072 loads verbatim,
 the next write's 6 bytes carry `BytesUsed` past `i32::MAX`, and both sides
 answer the pin's unchecked wrap — `BytesUsed` -2147483643, `BytesFree` clamped
 at 0, the over-limit verdict flipping — and re-serialise the wrapped figures.
+
+Three cases carry what a review of this recording found it did not hold.
+`case-invariant-i-family` and `case-invariant-backreference` hold the pin's
+answers under the `RegexOptions.CultureInvariant` those three pattern methods
+build with: the first over the `i` family — `i`, `I`, U+0130 and U+0131 — and
+the patterns `(?i)i`, `(?i)I`, `(?i)[a-z]` and `(?i)`U+0130, through find, count
+and multi-delete in that order, and the second over a backreference, which
+compares at run time rather than at the parse. The current culture's mapping
+answers differently on exactly one pair of characters, U+0069 against U+0130, so
+the pin's `(?i)i` finds `i` and `I` and leaves U+0130 behind, `(?i)[a-z]` finds
+`i`, `I` and `k` and neither U+0130 nor U+0131, and `(?i)(U+0130)\1` finds
+nothing at all. The account shows U+0130 and U+0131 each costing three accounted
+bytes with their one-byte value, because `GetCost` counts UTF-8 and not code
+units.
+
+`key-past-the-subject-cap` holds the three verdicts for a 70,000-unit key,
+which the pin matches, counts and deletes because .NET caps no subject. That
+key is written by a `write-long` step carrying its shape — 70,000 units, `L`
+for the body and `Z` for the tail — and every key list over 4096 code units is
+recorded as a length and a SHA-256 instead of as text, the rule the column
+figures below use for a document over the same limit. Without it the case
+would put that key into the file five times over. The tail unit is what makes
+the case sharp: `Z` is the key's last unit, so a matcher that stopped at the
+script engine's 65,536 would answer no key to `Z` and 0 from
+`LinksetDataCountMatches`, where the pin answers the key and 1.
 
 The six Q667 cases run a second store beside the first — the incoming store
 `SceneObjectGroup.LinkPartsToGroup` 4345 hands to `MergeLinksetData` — and each

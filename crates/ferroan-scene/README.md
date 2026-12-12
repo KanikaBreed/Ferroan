@@ -140,10 +140,12 @@ The `ObjectBuy` packet runs `SampleMoneyModule.ObjectBuy` (799–862) on the fra
 
 ## Linkset data
 
-`linkset_store.rs` is the root prim's live key-value store (Q600):
+`linkset_store.rs` is the root prim's live key-value store (Q600, Q601):
 `add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
-cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
-to Pin9. The order of the four tests in a write is the pin's — the full-store
+cost, and — since Q601 — `clear`, `delete_key`, `sub_list`, `find_keys`,
+`count_matches` and `multi_delete`, ported from `LinksetData.cs` at Pin10,
+where that file is byte-identical to Pin9. The order of the four tests in a write
+is the pin's — the full-store
 test first, then the blank key, then the stored password, then the unchanged
 value — and only then does the old cost leave and the new one arrive. So a
 write that still sees a positive `BytesFree` is stored and can carry
@@ -158,6 +160,62 @@ already serialises and the region-store reader already parses, so the JSON a
 later read sees is the blob that parser accepts; the pin orders its keys
 culturally and this one ordinally, which changes the key sequence inside the
 document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
+Q601's six methods keep the pin's order of tests. `delete_key` tests a blank key
+before the lock and before the empty store, so it answers −1 either way; then an
+empty store; then an absent key; then a stored password that does not match,
+which answers 1 and leaves the key; and only then removes it and gives its cost
+back, which answers 0. An unprotected key goes by any supplied pass. `clear`
+assigns the account rather than running the delta, so a store carrying `BytesUsed`
+past the maximum comes back to exactly 131072 free and 0 used.
+`LinksetDataMultiDelete` deletes a matching key whose stored password accepts the
+supplied pass, counts a matching key whose password does not in `not_deleted` and
+leaves it in the store, and counts a key the pattern never matched by neither.
+
+The three pattern methods run the pattern through `ferroan-regex`, the port of
+.NET's engine D131 authorises: P4.34 (Q322) for a pattern the runtime refuses,
+which raises `RegexParseException` with the parser's own offset and text exactly
+as the pin's `Regex` constructor does, and P4.34d (Q325) for the match. Where
+each one builds that `Regex` is observable and is kept: `FindLinksetDataKeys`
+builds it at 208 whatever its key list holds, so a refused pattern throws from an
+empty store there, while `LinksetDataCountMatches` answers 0 at 254 and
+`LinksetDataMultiDelete` answers at 277 before they build one at 257 and 280.
+The pin builds it with no match timeout and sets no
+`REGEX_DEFAULT_MATCH_TIMEOUT`, so section 5 item 15 of the plan — decided by the
+maintainer on 10 December 2026 — has Ferroan bound that match under
+[`linkset.pattern-match-timeout`](../../docs/LIMITS.md), one deadline per call
+rather than per key, and keeps the pin's unbounded match in the fixture. The
+option the pin passes is kept too: all three build with
+`RegexOptions.CultureInvariant`, and the current culture's mapping answers
+differently on exactly one pair of characters, U+0069 against U+0130, so
+`prepare_match_with` takes a `CaseMapping` and this row passes the invariant
+one, which folds `i` and `I` and leaves U+0130 to match itself
+([docs/found/Q601.md](../../docs/found/Q601.md)). The subject is bounded as
+well, under [`linkset.subject-units`](../../docs/LIMITS.md) rather than the
+script engine's `regex.subject-chars`: a key a stored column can carry is at
+most 8,388,608 UTF-16 code units and a script-written one at most the heap's
+524,288, so no key either path can put in a store is refused where the pin
+matches it. `add_or_update_key` tests only the account and blankness, so a key
+written past the cap directly is stored and then refused by all three calls,
+which the pin matches; that is the divergence
+[docs/found/Q601.md](../../docs/found/Q601.md) records beside it. Any
+`MatchError` raised inside the key loop abandons `multi_delete` where the pin
+cannot, and every key is matched before the first deletion runs, so a refusal
+leaves the store exactly as it was instead of deleting the entries before it and
+dropping the report.
+
+A negative `start` throws nothing. The row's claim that it throws from `Skip` is
+measured false at the pin: .NET 10's `Enumerable.Skip` returns the whole sequence
+for a count at or below zero, so `sub_list(-1, 2)` answers the first two keys and
+`sub_list(int.MinValue, 2)` the same ([docs/found/Q601.md](../../docs/found/Q601.md)).
+A `count` below 1 means every key, as 210–211 and 236–237 do.
+
+`Count` 52–58 is not ported here and no one row owns it: three of its four
+callers at the pin are the `llLinksetData*` functions and the `linkset_data`
+event's own rows, P4.G4.1, P4.G4.2 and P4.G4.3, at `LSL_Api.cs` 21354 and
+`LSLSystemAPI.cs` 17123 and 17248, and the fourth is the link-merge path at
+`SceneObjectGroup.cs` 4335, in the same block that calls `MergeLinksetData`
+321–355 and so belonging to P5.50 with it.
+
 `merge` is `MergeLinksetData` 321–355 (Q667), and it keeps four things that
 are easy to lose: the copy `break`s at the cap rather than continuing, so a
 source holding keys past the first that does not fit loses all of them; the
@@ -205,14 +263,13 @@ false on both sides and the fixture's `load-bytes-used-only` case records the
 pin's figure. [D195](../../docs/DECISIONS.md) claimed the opposite and was
 withdrawn when the compiled pin measured it.
 
-`Clear`, `Count`, the delete, find, list and count-matches methods are P5.49,
-and the `llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
-P4.G4.2, which are also the rows that put a store on a part: nothing in this
-crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
-outside the recording. The
-[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-twenty-three cases under `fixtures/linkset-data`, and
-`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+`Clear`, the delete, find, list and count-matches methods are P5.49, and the
+`llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and P4.G4.2,
+which are also the rows that put a store on a part: nothing in this crate holds
+one yet, so `merge`, `to_column` and `from_column` have no caller outside the
+recording. The [linkset data oracle](../../tools/linkset-data-oracle/README.md)
+records thirty-three cases under `fixtures/linkset-data`, and `cargo xtask
+linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC
 
