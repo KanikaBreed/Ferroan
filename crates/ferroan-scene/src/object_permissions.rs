@@ -185,12 +185,17 @@ impl ActionPermissions<'_> {
     /// 530–546 at Pin10) as `GenericPrimMediaPermission` (2641–2646) asks
     /// it: with a powers argument of 0 the pin's second clause
     /// `(gmd.GroupPowers & 0) == 0` is true for any membership data, so any
-    /// membership in the group answers. The frame wires `membership` from
-    /// the agent's login groups the way `CanRezObject` and the edit gates
-    /// read it, and the pin's `GroupsModule` membership cache is the same
-    /// login-time data.
+    /// membership in the group answers. The pin asks it with the addressed
+    /// part's `GroupID` (2644), which is per-part data — an archive item or
+    /// a rez sets it on the part itself — and need not be the root's. The
+    /// wired `membership` is the login-time cache's slice for the root's
+    /// group the way `CanRezObject` and the edit gates read it, so the query
+    /// also consults `service_group_powers` for any other group: the frame
+    /// wires the agent's full login-groups map to it, the same login-time
+    /// membership cache the pin's `GroupsModule` holds. No other gate calls
+    /// this method, so they keep the wired-`membership` reading.
     pub fn is_group_member(&self, group: Uuid) -> bool {
-        self.member_powers(group, false).is_some()
+        self.member_powers(group, false).is_some() || self.member_powers(group, true).is_some()
     }
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
@@ -384,5 +389,35 @@ mod tests {
         assert!(!actor_with(None).is_group_member(group));
         assert!(!actor_with(Some((other, 1))).is_group_member(group));
         assert!(!actor_with(Some((Uuid::nil(), 1))).is_group_member(Uuid::nil()));
+    }
+
+    /// The media gate's group arm reads the addressed part's group
+    /// (`GenericPrimMediaPermission` 2644), which can differ from the root's:
+    /// the wired `membership` holds the root's group the way the edit gates
+    /// read it, and the service lookup — the frame wires the agent's login
+    /// groups to it — answers the part's group. A query that read only the
+    /// wired membership refuses a member of the part's group, and one that
+    /// read only the service would answer groups the edit gates refuse.
+    #[test]
+    fn is_group_member_consults_the_service_lookup_for_other_groups() {
+        let root_group = Uuid::from_u128(2);
+        let part_group = Uuid::from_u128(3);
+        let stranger = Uuid::from_u128(4);
+        let service = |group: Uuid| (group == part_group).then_some(1 << 25);
+        let actor = ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: Some((root_group, 1 << 25)),
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            service_group_powers: &service,
+            friend_grant: &no_friend,
+        };
+        assert!(actor.is_group_member(root_group));
+        assert!(actor.is_group_member(part_group));
+        assert!(!actor.is_group_member(stranger));
+        assert!(!actor.is_group_member(Uuid::nil()));
     }
 }

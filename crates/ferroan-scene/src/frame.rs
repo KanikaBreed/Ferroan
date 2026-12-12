@@ -26165,6 +26165,130 @@ mod tests {
         assert_eq!(facts.media_url, format!("x-mv:0000000001/{member}"));
     }
 
+    /// The group bit reads the addressed part's group, not the root's:
+    /// `GenericPrimMediaPermission` (2641–2646 at Pin10) asks
+    /// `IsGroupMember(part.GroupID, agentID, 0)` (2644), and a part's
+    /// `group_id` is per-part data — an archive load reads the item's own
+    /// (`iar/items.rs` 415–418) and a rez assigns each part's
+    /// (`inventory_rez.rs` 815–819) — so a child can carry a group its root
+    /// does not. A member of the part's group navigates; an agent whose
+    /// membership is the root's group alone is refused, as the pin answers.
+    /// The group test above shares the part's and the root's group, so it
+    /// cannot tell the two readings apart; this one does, and a query that
+    /// answers from the root's group refuses the member and goes red here.
+    #[test]
+    fn the_group_interact_bit_reads_the_part_s_group() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(106);
+        let part_member = Uuid::from_u128(107);
+        let root_member = Uuid::from_u128(108);
+        let root_group = Uuid::from_u128(0xC6);
+        let part_group = Uuid::from_u128(0xC7);
+        // The root carries one group and the child another: the child's own
+        // `group_id`, the way an archive item or a rez sets it per part.
+        let mut root = link_part(60, owner, [120.0, 128.0, 30.0]);
+        root.group_id = root_group;
+        let mut child = link_part(61, owner, [121.0, 128.0, 30.0]);
+        child.group_id = part_group;
+        child.link_num = 2;
+        let mut entry = update_face("https://start.example/p");
+        // The Group bit alone (ObjectMedia.cs 38–49): no Anyone, no Owner,
+        // and neither agent owns the part, so only the group bit decides.
+        entry.perms_interact = 2;
+        child.shape.media_entries = Some(vec![Some(entry)]);
+        let child_uuid = child.uuid;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        // The part member's login groups carry the part's group alone.
+        let (_member_id, member_feed, _) = attach(&frame, part_member);
+        login(&frame, part_member, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(part_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(part_member, rights).unwrap();
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The part member navigates the child: the Group bit admits the
+        // part's group, the URL writes and the version takes the first
+        // version under the member's id.
+        let outcome = frame
+            .object_media_write(
+                part_member,
+                child_uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://part-member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+        let facts = frame
+            .object_media(child_uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://part-member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{part_member}"));
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The root member's login groups carry the root's group alone: the
+        // pin's `IsGroupMember(part.GroupID, …)` reads the part's group and
+        // finds no membership there, so the navigate is refused and nothing
+        // moves — not the URL, not the version.
+        let (_root_id, root_feed, _) = attach(&frame, root_member);
+        login(&frame, root_member, pose_at([130.0, 128.0, 25.0]));
+        let mut root_rights = DeleteRights::default();
+        root_rights.groups.insert(root_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(root_member, root_rights).unwrap();
+        let _ = wire_fulls_and_kills(&root_feed);
+
+        let outcome = frame
+            .object_media_write(
+                root_member,
+                child_uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://root-member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::Denied));
+        wait_frames(&frame, 3);
+        let _ = wire_fulls_and_kills(&member_feed);
+        let facts = frame
+            .object_media(child_uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://part-member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{part_member}"));
+    }
+
     /// The script door end to end: `set_media_entry` pads a listless part to
     /// the side count, takes `UUID.Zero` in the version, flags the face and
     /// offers the full update; `clear_media_entry` nulls the entry, clears
