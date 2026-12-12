@@ -6229,7 +6229,6 @@ impl RegionScene {
             id,
             dynamic: false,
             activated: false,
-            #[cfg(test)]
             mass: 0.0,
             rotation_locks: 0,
         });
@@ -6323,7 +6322,6 @@ impl RegionScene {
             id,
             dynamic: true,
             activated: false,
-            #[cfg(test)]
             mass: recorded_mass,
             rotation_locks: 0,
         });
