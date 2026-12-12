@@ -11,8 +11,11 @@
 //! [`Pending`] reply, a tokio oneshot the async caller awaits.
 //! [`TerrainFrame::object_say`] is the exception: the caller blocks on a
 //! standard-library channel, one call is in flight, and that wait is not the
-//! test-only `blocking_wait`. Each circuit has at most one
-//! [`Pending`] outstanding, so that channel is bounded by the circuits.
+//! test-only `blocking_wait`. A script's scene call (Q432c) waits the same
+//! way, on the script thread's own wait: one call is in flight per script
+//! thread, and the frame answers it from this loop, because the frame owns
+//! the scene state the call reads or writes (D39). Each circuit has at most
+//! one [`Pending`] outstanding, so that channel is bounded by the circuits.
 //! `AgentUpdate`, `SetAlwaysRun` and the
 //! child flag are posted with no answer on the bounded inbound queue, behind
 //! one coalesced wake. Every request first applies the posts already queued,
@@ -82,9 +85,10 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use ferroan_scripting::{
     EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
-    ScriptThread,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -108,7 +112,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -1018,6 +1022,14 @@ enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18. Installed from the loaded region and estate
+    /// settings before logins, beside the parcel region values. `None` reads
+    /// the stored word back.
+    StatsRegionFlags {
+        flags: Option<u32>,
+        reply: oneshot::Sender<u32>,
+    },
     /// The resolved `[Economy]` section, installed before logins (Q614).
     MoneyConfig {
         config: crate::money::MoneyModuleConfig,
@@ -1146,6 +1158,23 @@ enum Request {
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
+    },
+    /// A scene call a script makes inline (Q432c): the frame reads or writes
+    /// the part the script belongs to and answers on the script thread's own
+    /// wait, the `ObjectSay` shape — a plain channel, because the script
+    /// thread blocks for the answer while the frame keeps answering its own
+    /// request loop (D39: the frame owns the scene state, and the writes the
+    /// calls make run here, in frame order).
+    ScriptScene {
+        call: SceneCall,
+        reply: Sender<SceneAnswer>,
+    },
+    /// The stored scale of one part, for the scene-call replay test
+    /// (Q432c). Test-only.
+    #[cfg(test)]
+    PartScale {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -1360,6 +1389,100 @@ struct Interest {
 /// an empty object cache. The bot's `0x7` sets it. Clearing it asks for probes.
 pub const CACHE_EMPTY: u32 = 2;
 
+/// One group a presence wears. `ScenePresence.m_attachments` holds the
+/// `SceneObjectGroup`; Ferroan holds the root local id, the root uuid and the
+/// attachment point the `AttachmentPoint` setter (`SceneObjectGroup.cs`
+/// 445–458) wrote into the root's one-byte `Shape.State`. The point is a byte,
+/// so a value above 255 truncates before any bound sees it, exactly as the C#
+/// setter's `(byte)value` does (Q571a).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PresenceAttachment {
+    root_local_id: u32,
+    uuid: Uuid,
+    point: u8,
+}
+
+/// `ScenePresence.m_attachments` (300) and its `AttachmentsSyncLock` (302, made
+/// in the constructor at 1183). The frame loop owns the scene, so the lock is
+/// structural: it mirrors the C# `lock (m_attachments)` and keeps the list safe
+/// if a later part reaches a presence off the frame thread. Its bound is one id,
+/// `region.attachments` — 38 per presence, the pin's
+/// `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs` 33). P2.13c
+/// adds the refusal; this part names the id, and `Scene::add_attachment` is the
+/// list's only writer, so no restore, copy or load path can append behind it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Default)]
+struct AttachmentList {
+    inner: Mutex<Vec<PresenceAttachment>>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl AttachmentList {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PresenceAttachment>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `ScenePresence.AddAttachment` (5858) on the list: append in insertion
+    /// order. The C# also clears `gobj.IsDeleted` here, for an attachment that
+    /// comes back from serialization after login; Ferroan has no attachment
+    /// serialization at this part, so there is nothing to clear yet.
+    fn add(&self, attachment: PresenceAttachment) {
+        self.lock().push(attachment);
+    }
+
+    /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
+    /// the lock; the frame loop is single-threaded, so the lock is unobservable.
+    fn count(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// `ScenePresence.GetAttachments()` (5882): a copy in insertion order.
+    fn snapshot(&self) -> Vec<PresenceAttachment> {
+        self.lock().clone()
+    }
+
+    /// `ScenePresence.GetAttachments(uint attachmentPoint)` (5893): the groups
+    /// at one point, in insertion order, empty when none match. The C# guard
+    /// `if (attachmentPoint >= 0)` is a tautology for a `uint`; the point is a
+    /// byte here, so every value is in range and the filter always runs.
+    fn at_point(&self, point: u8) -> Vec<PresenceAttachment> {
+        self.lock()
+            .iter()
+            .copied()
+            .filter(|attachment| attachment.point == point)
+            .collect()
+    }
+
+    /// Lift the attachment `root` carries, returning whether it was worn. The
+    /// C# `RemoveAttachment` (5991) takes the lock at 5993 and does
+    /// `m_attachments.Remove(gobj)` at 5994, which drops the first equal entry
+    /// of a `List<SceneObjectGroup>` (300) and no others; this drops every
+    /// entry carrying the root. The two agree on every state the pin can reach,
+    /// because `AddAttachment` (5858) has one caller, `AttachmentsModule.cs`
+    /// 1152, reached only behind the duplicate refusal at 681–691, so no root
+    /// is ever listed twice — and the all-form is what keeps this list agreeing
+    /// with the registry, which is keyed by root alone, so a root seated twice
+    /// has one mark and not two. Recorded in `docs/found/Q571a.md`. The C# also
+    /// ends with `EndAttachmentPhysics` (5996); the physics half is P2.13c/d, so
+    /// this part only lifts the list entry.
+    fn remove(&self, root: u32) -> bool {
+        let mut list = self.lock();
+        let before = list.len();
+        list.retain(|attachment| attachment.root_local_id != root);
+        list.len() != before
+    }
+
+    /// `ScenePresence.ClearAttachments` (6002): lift every entry. As with
+    /// `remove`, the `EndAttachmentPhysics` tail is P2.13c/d.
+    fn clear(&self) -> Vec<PresenceAttachment> {
+        let mut list = self.lock();
+        std::mem::take(&mut *list)
+    }
+}
+
 struct Avatar {
     pose: Presence,
     body: Body,
@@ -1396,6 +1519,15 @@ struct Avatar {
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
     owner: Uuid,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
+    attachments: AttachmentList,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
+    /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
+    /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
+    /// it and this part only declares the field.
+    got_attachments_data: bool,
 }
 
 /// The NPC seat state (Q628): what a created NPC carries on its presence
@@ -1445,6 +1577,12 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18 (`SimStatsReporter.cs` 260–266, 408;
+    /// `LLClientView.cs` 6134–6137). Installed from the loaded region and
+    /// estate settings before logins; the parcel element keeps
+    /// [`parcel_region`](Self::parcel_region)'s D108 word.
+    stats_region_flags: u32,
     /// The region's money module (`SampleMoneyModule`), installed from the
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
@@ -1724,6 +1862,58 @@ impl FrameScriptClock {
     }
 }
 
+/// The scene-call bridge the region frame installs on the script thread at
+/// startup (Q432c): every call a script makes inline goes on the frame's own
+/// request channel and the answer comes back on the script thread's wait —
+/// the `object_say` shape, run from the other side. One call is in flight:
+/// the script thread is one, so a second concurrent caller is a misuse the
+/// bridge refuses rather than queues, the one-in-flight rule
+/// (`TerrainError::SayInFlight`) states for the object say. The refusal
+/// answers `Failed`, which stops the script with the text the way the pin's
+/// kill stops it; a frame that stopped answers the same.
+struct FrameBridge {
+    tx: Sender<Request>,
+    in_flight: AtomicBool,
+}
+
+impl SceneBridge for FrameBridge {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        if self.in_flight.swap(true, Ordering::AcqRel) {
+            return SceneAnswer::Failed("a scene call is already in flight".into());
+        }
+        let answer = self.deliver(call);
+        self.in_flight.store(false, Ordering::Release);
+        answer
+    }
+}
+
+impl FrameBridge {
+    /// One call on the frame's request channel, blocked for the answer. The
+    /// frame answers every request on its own loop and never waits on the
+    /// script thread while a scene call is in flight (the fresh-start,
+    /// derez and clock handlers answer by completion, Q432c), so the wait
+    /// ends: an answer, or the frame's drop of the reply when it stopped.
+    fn deliver(&self, call: SceneCall) -> SceneAnswer {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ScriptScene {
+                call,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return SceneAnswer::Failed("the region frame has stopped".into());
+        }
+        match reply_rx.recv() {
+            Ok(answer) => answer,
+            Err(_) => {
+                SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
+            }
+        }
+    }
+}
+
 /// Owns the heightmap and the login presences on `ferroan-scene`.
 pub struct TerrainFrame {
     tx: Sender<Request>,
@@ -1934,6 +2124,7 @@ impl TerrainFrame {
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -1989,6 +2180,10 @@ impl TerrainFrame {
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
+        // The frame's own handle on its request channel, for the scene-call
+        // bridge the script thread installs (Q432c): a script's inline scene
+        // call rides the channel the frame already answers.
+        let bridge_tx = tx.clone();
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
             .spawn(move || {
@@ -2001,6 +2196,7 @@ impl TerrainFrame {
                     ready_tx,
                     frame_physics,
                     ossl,
+                    bridge_tx,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -2346,6 +2542,19 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ParcelRegion { region, reply })?;
+        Ok(answer)
+    }
+
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18 (`SimStatsReporter.cs` 260–266, 408). The region
+    /// installs it beside [`set_parcel_region`](Self::set_parcel_region) after
+    /// settings and the estate are loaded, before logins; `None` reads the
+    /// stored word back, as [`allow_damage`](Self::allow_damage) does. The
+    /// default until then is 0, as the pin's report sends while its estate
+    /// module is missing or throws.
+    pub fn stats_region_flags(&self, flags: Option<u32>) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::StatsRegionFlags { flags, reply })?;
         Ok(answer)
     }
 
@@ -3467,6 +3676,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The scale one part reports, read the way a scene call reads it
+    /// (Q432c's `llGetScale`, `m_host.Scale`). Tests only: the scene-call
+    /// replay drives the script through the real path and reads the part's
+    /// state back through the frame, on the frame thread, after the write
+    /// the script made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_scale(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartScale { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4209,6 +4433,12 @@ fn answer(
             scene.parcel_region = region;
             let _ = reply.send(());
         }
+        Request::StatsRegionFlags { flags, reply } => {
+            if let Some(value) = flags {
+                scene.stats_region_flags = value;
+            }
+            let _ = reply.send(scene.stats_region_flags);
+        }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
             let _ = reply.send(());
@@ -4385,17 +4615,54 @@ fn answer(
             let _ = reply.send(());
         }
         Request::ScriptClock { reply } => {
-            let clock = match scene.script_clock.thread.as_ref() {
-                Some(thread) => RegionClock {
-                    sim_fps: thread.region_fps().unwrap_or(0.0),
-                    time_dilation: thread.region_time_dilation().unwrap_or(0.0),
-                },
-                None => RegionClock {
-                    sim_fps: 0.0,
-                    time_dilation: 0.0,
-                },
-            };
-            let _ = reply.send(clock);
+            // The read runs as a completion on the script thread, not a wait
+            // here (Q432c): the command waits for a drive to end, and a
+            // drive that makes a scene call must be answerable while it
+            // does — the answer to that call is this frame. A refused
+            // admission answers the zeros the absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.region_clock_async(Box::new(move |clock| {
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(clock);
+                        }
+                    }));
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: script clock: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(RegionClock {
+                                sim_fps: 0.0,
+                                time_dilation: 0.0,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionClock {
+                            sim_fps: 0.0,
+                            time_dilation: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+        Request::ScriptScene { call, reply } => {
+            // The frame's own scene-call handler (Q432c): the read or the
+            // write the marker names, answered per the pin's bodies, and the
+            // write applied to the stored scene here — the frame owns scene
+            // state (D39), and the viewers see the change with the frame's
+            // next offer, in frame order. The script thread blocks for the
+            // answer on its own wait; this loop is what answers it.
+            let answer = scene.scene_call(&call);
+            let _ = reply.send(answer);
+        }
+        #[cfg(test)]
+        Request::PartScale { local_id, reply } => {
+            let scale = scene.objects.part_scale(local_id);
+            let _ = reply.send(scale);
         }
         Request::RezScript {
             id,
@@ -4440,12 +4707,36 @@ fn answer(
             let _ = reply.send(consumed);
         }
         Request::DerezScript { id, reply } => {
-            let removed = scene
-                .script_clock
-                .thread
-                .as_ref()
-                .is_some_and(|thread| thread.derez(id).unwrap_or(false));
-            let _ = reply.send(removed);
+            // The derez runs as a completion on the script thread, as the
+            // script clock's does (Q432c): the command waits for a drive to
+            // end, and a drive that makes a scene call must be answerable
+            // while it does. A refused admission answers the false the
+            // absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.derez_async(
+                        id,
+                        Box::new(move |removed| {
+                            if let Some(reply) = take_reply(&done) {
+                                let _ = reply.send(removed);
+                            }
+                        }),
+                    );
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: derez script {id}: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(false);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
         }
         Request::StartRegionScript {
             item,
@@ -4459,30 +4750,70 @@ fn answer(
             // groups before the fetch, and the part or item may have moved
             // on since. A stopped or gone item is not started, and an empty
             // source is the pin's missing asset.
-            let outcome = match scene.script_clock.thread.as_ref() {
+            //
+            // The start itself runs as a completion on the script thread
+            // (Q432c): `state_entry` runs there and can make a scene call,
+            // and the answer to that call is this frame — a wait here would
+            // deadlock it. The re-read and the immediate outcomes stay on
+            // this thread.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
                     match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
-                        None => RegionScriptOutcome::Stopped,
-                        Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
-                        Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        None => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(stored) if !stored.running => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::Stopped);
+                            }
+                        }
+                        Some(_) if source.is_empty() => {
+                            if let Some(reply) = take_reply(&held) {
+                                let _ = reply.send(RegionScriptOutcome::MissingAsset);
+                            }
+                        }
                         // The stored item's flags carry its saved engine
-                        // choice, read with the source and the layout.
-                        Some(stored) => decide(
-                            thread,
-                            item,
-                            &source,
-                            parcel_allows,
-                            sink,
-                            stored.flags,
-                            layout,
-                        ),
+                        // choice, read with the source and the layout. A
+                        // refused admission never reaches the script thread,
+                        // so the frame answers the hold with the refusal.
+                        Some(stored) => {
+                            let item_id = item.item_id;
+                            let done = Arc::clone(&held);
+                            let sent = decide_async(
+                                thread,
+                                item,
+                                &source,
+                                parcel_allows,
+                                sink,
+                                stored.flags,
+                                layout,
+                                Box::new(move |outcome| {
+                                    if let Some(reply) = take_reply(&done) {
+                                        let _ = reply.send(outcome);
+                                    }
+                                }),
+                            );
+                            if let Err(error) = sent {
+                                log::warn!("ferroan-scene: region start {item_id}: {error}");
+                                if let Some(reply) = take_reply(&held) {
+                                    let _ =
+                                        reply.send(RegionScriptOutcome::Refused(error.to_string()));
+                                }
+                            }
+                        }
                     }
                 }
-                None => RegionScriptOutcome::Refused(
-                    "the region's script thread is not open".to_owned(),
-                ),
-            };
-            let _ = reply.send(outcome);
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionScriptOutcome::Refused(
+                            "the region's script thread is not open".to_owned(),
+                        ));
+                    }
+                }
+            }
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -4531,6 +4862,8 @@ impl Avatar {
             last_move: pose.position,
             interest,
             owner: Uuid::nil(),
+            attachments: AttachmentList::default(),
+            got_attachments_data: false,
         }
     }
 }
@@ -5461,6 +5794,7 @@ fn run(
     ready: Sender<()>,
     frame_physics: FramePhysics,
     ossl: OsslGate,
+    bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -5502,6 +5836,20 @@ fn run(
     match ScriptThread::start() {
         Ok(thread) => {
             install_ossl_gate(&thread, &ossl);
+            // The scene-call bridge (Q432c): the script thread answers every
+            // inline scene call of a session with an owner through this, on
+            // the frame's own request channel. Installed before the first
+            // request, as the gate is: a thread without one refuses every
+            // scene call with the entry's own text.
+            let bridge = FrameBridge {
+                tx: bridge_tx,
+                in_flight: AtomicBool::new(false),
+            };
+            if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
+                log::error!(
+                    "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -5976,7 +6324,9 @@ impl Scene {
         LiveScene {
             region_x: self.script_clock.location[0],
             region_y: self.script_clock.location[1],
-            region_flags: self.parcel_region.region_flags,
+            // `estateModule.GetRegionFlags()`, not the parcel element's D108
+            // word (`SimStatsReporter.cs` 260–266, 408).
+            region_flags: self.stats_region_flags,
             // `(uint)m_objectCapacity`.
             object_capacity: self.parcel_region.object_capacity as u32,
             root_agents,
@@ -7825,6 +8175,111 @@ impl Scene {
         }
     }
 
+    /// One scene call a script made inline (Q432c): the frame's handler for
+    /// the id the binding names. The pin's body is the contract, cited per
+    /// handler; the write runs through the stored scene's own change path —
+    /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
+    /// the change reaches the viewers with this frame's offer, in frame
+    /// order (D39: the frame owns the scene state).
+    fn scene_call(&self, call: &SceneCall) -> SceneAnswer {
+        match call.func {
+            SCENE_GET_SCALE => self.scene_get_scale(call),
+            SCENE_SET_SCALE => self.scene_set_scale(call),
+            other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
+        }
+    }
+
+    /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
+    /// (`LSLSystemAPI.cs` 2033 at Pin10). The part the script belongs to
+    /// answers its own scale — a child part answers the child's, as the
+    /// pin's `m_host` is the part itself — and the gone part answers the
+    /// null host's <1, 1, 1>. The read is the stored scene's own, runtime
+    /// first as every live-state read is (Q71), and a hidden part reads as
+    /// gone.
+    fn scene_get_scale(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0]));
+        };
+        match self.objects.part_scale(local_id) {
+            Some(scale) => SceneAnswer::Value(SceneValue::Vector(scale)),
+            None => SceneAnswer::Value(SceneValue::Vector([1.0, 1.0, 1.0])),
+        }
+    }
+
+    /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
+    /// 2039-2049. The null host returns; the physical prim does nothing
+    /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
+    /// `SceneObjectGroup.cs` 510-514 — the pin's `PhySleep` after it and
+    /// after the resize is a no-op at the harness's physics settings and
+    /// has no Ferroan counterpart); each axis is clamped into [0.01, 64]
+    /// and the part resizes. `Resize` (`SceneObjectPart.cs` 3304) clamps
+    /// again to the scene's nonphysical limits, which `apply_change` runs
+    /// with the same defaults (`Scene.cs` 206/211), and schedules the full
+    /// update, which `offer_edit` hands the viewers. The pin checks no
+    /// permission here, and the decision says so; the move and entry bits
+    /// do not apply to a scale-only change.
+    fn scene_set_scale(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and for the physical prim:
+        // nothing runs, and the call answers as it answers everywhere.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            // The part is gone or hidden: as the null host, nothing runs.
+            return gone;
+        };
+        if physical {
+            // A physical prim is not scaled (2043-2044).
+            return gone;
+        }
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its vector is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llSetScale arrived without its vector".into());
+        };
+        // The pin's clamp (2045-2047): each axis into [0.01, 64]. A NaN
+        // axis rides through it — .NET's `Math.Min` and `Math.Max` answer
+        // NaN when either argument is one — and the shared resize clamp
+        // below normalizes it to the limit exactly as the pin's
+        // `Utils.Clamp` (`Util.cs` 644-653, whose comparisons pass NaN
+        // through to `max`) does.
+        let scale = [
+            x.clamp(0.01, 64.0),
+            y.clamp(0.01, 64.0),
+            z.clamp(0.01, 64.0),
+        ];
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind: object_change::SCALE,
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale,
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// The local id a scene call's owner names: a region-start session's
+    /// part by UUID, a rezzed script's part by the local id the pin's
+    /// `TriggerRezScript` posts (`SceneObjectPartInventory.cs` 557-558).
+    /// `None` when no live part carries it; the handlers answer the pin's
+    /// null host for that (Q432c).
+    fn scene_owner_local(&self, owner: &SceneOwner) -> Option<u32> {
+        match owner {
+            SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
+            SceneOwner::Local(id) => u32::try_from(*id).ok(),
+        }
+    }
+
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
     /// 931–957 at Pin10), then `CrossAsyncCore`'s riderless path up to the
     /// send (1186–1328). A group already in transit ignores a second one. A
@@ -8376,7 +8831,15 @@ impl Scene {
             .zip(&plan.schedules)
             .map(|(part, scheduled)| {
                 let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
-                    .and_then(|built| built.revise_steps(part, &linkset, root, scheduled.steps))
+                    .and_then(|built| {
+                        built.revise_steps(
+                            part,
+                            &linkset,
+                            root,
+                            scheduled.steps,
+                            self.objects.is_attachment(root),
+                        )
+                    })
                     .map_err(|err| crate::stored_scene::copy_update_error(&err));
                 LinkMember {
                     part: part.clone(),
@@ -8412,7 +8875,13 @@ impl Scene {
     ) -> Option<LinkMember> {
         let view = self.objects.view(part.local_id)?;
         let update = match view.update.as_ref() {
-            Ok(block) => block.revise_steps(part, linkset, root, scheduled.steps),
+            Ok(block) => block.revise_steps(
+                part,
+                linkset,
+                root,
+                scheduled.steps,
+                self.objects.is_attachment(root),
+            ),
             Err(err) => Err(crate::stored_scene::copy_update_error(err)),
         };
         Some(LinkMember {
@@ -8711,6 +9180,92 @@ impl Scene {
         } else {
             PresenceState::Missing
         }
+    }
+
+    /// `ScenePresence.AddAttachment` (5858) together with the group-side flag it
+    /// writes: seat the group rooted at `local_id` on the presence `agent` wears,
+    /// at `point`. The C# attach path does this in two steps — `AttachmentPoint`
+    /// (which sets `IsAttachment` and `Shape.State`, `SceneObjectGroup.cs`
+    /// 453–457) then `sp.AddAttachment` (the list, `AttachmentsModule.cs` 1152) —
+    /// and this is the one place Ferroan writes both halves, the registry the
+    /// readers query and the presence list the module reports. The attach's other
+    /// field writes are P2.13c's: the parent, `AttachedPos`, the group position,
+    /// `AttachedAvatar` and the experience id, `AttachToAgent` 1144–1150.
+    ///
+    /// The bound is one id, `region.attachments` (38 per presence); P2.13c adds
+    /// the refusal, so this appends without one and is the list's only writer.
+    /// Returns the seated root uuid, or `None` when the presence or the group is
+    /// absent, and then writes neither half. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn add_attachment(&self, agent: Uuid, local_id: u32, point: u8) -> Option<Uuid> {
+        let avatar = self.presences.get(&agent)?;
+        let (_, root) = self.objects.parts_of(local_id)?;
+        let root_id = root.local_id;
+        let uuid = root.uuid;
+        self.objects.set_attachment(root_id, point);
+        avatar.attachments.add(PresenceAttachment {
+            root_local_id: root_id,
+            uuid,
+            point,
+        });
+        Some(uuid)
+    }
+
+    /// `ScenePresence.RemoveAttachment` (5991) and its group-side half: lift the
+    /// mark and the list entry. The group mark is lifted only when this presence
+    /// held the entry — the registry is keyed by root alone, so clearing it for a
+    /// root another presence wore would leave the two halves disagreeing. The
+    /// `EndAttachmentPhysics` tail is P2.13c/d. Returns whether the presence wore
+    /// it. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn remove_attachment(&self, agent: Uuid, root: u32) -> bool {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return false;
+        };
+        if !avatar.attachments.remove(root) {
+            return false;
+        }
+        self.objects.clear_attachment(root);
+        true
+    }
+
+    /// `ScenePresence.ClearAttachments` (6002) and its group-side half: lift
+    /// every mark and entry this presence wore. The `EndAttachmentPhysics` tail
+    /// is P2.13c/d. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn clear_attachments(&self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        for attachment in avatar.attachments.clear() {
+            self.objects.clear_attachment(attachment.root_local_id);
+        }
+    }
+
+    /// `ScenePresence.GetAttachmentsCount` (5873) for the presence `agent`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_count(&self, agent: Uuid) -> usize {
+        self.presences
+            .get(&agent)
+            .map_or(0, |avatar| avatar.attachments.count())
+    }
+
+    /// `ScenePresence.GetAttachments()` (5882) for the presence `agent`: a copy
+    /// in insertion order. Empty when the presence is absent.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_of(&self, agent: Uuid) -> Vec<PresenceAttachment> {
+        self.presences
+            .get(&agent)
+            .map_or_else(Vec::new, |avatar| avatar.attachments.snapshot())
+    }
+
+    /// `ScenePresence.GetAttachments(uint attachmentPoint)` (5893) for the
+    /// presence `agent`: the groups at one point, in insertion order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn attachments_at(&self, agent: Uuid, point: u8) -> Vec<PresenceAttachment> {
+        self.presences
+            .get(&agent)
+            .map_or_else(Vec::new, |avatar| avatar.attachments.at_point(point))
     }
 
     fn is_administrator(&self, agent: Uuid) -> bool {
@@ -9296,6 +9851,7 @@ mod tests {
     mod cache_states;
     mod health_damage;
     mod probes;
+    mod scale_replay;
     mod stored_arrival;
     mod viewer_cache_fixture;
     use std::time::Duration;
@@ -9351,6 +9907,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -15529,6 +16086,7 @@ mod tests {
             parcels: None,
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            stats_region_flags: 0,
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             npc: crate::npc::NpcModule::default(),
@@ -16380,6 +16938,25 @@ mod tests {
         let mut scene = bare_scene();
         scene.parcels = Some(Arc::clone(parcels));
         scene
+    }
+
+    /// The `SimStats` report reads the installed estate word, not the parcel
+    /// element's D108 word. The pin sends `estateModule.GetRegionFlags()`
+    /// (`SimStatsReporter.cs` 260–266, 408) where `SendLandProperties` reads
+    /// the handshake-derived word (D108), and the two differ on a default
+    /// region: 0x14000006 against 0x14108026.
+    #[test]
+    fn the_stats_report_reads_the_installed_estate_word() {
+        let mut scene = bare_scene();
+        scene.stats_region_flags = 0x1400_0006;
+        scene.parcel_region =
+            crate::parcels::ParcelRegion::from_handshake(0x1410_8026, 1.0, 15_000, false, false);
+        let live = scene.live_stats();
+        assert_eq!(live.region_flags, 0x1400_0006);
+        // The parcel element keeps its own word, and the capacity is still
+        // read from the parcel region.
+        assert_eq!(scene.parcel_region.region_flags, 0x1410_8026);
+        assert_eq!(live.object_capacity, 15_000);
     }
 
     fn record_parcels(scene: &mut Scene) -> Arc<std::sync::Mutex<Vec<Vec<u8>>>> {
@@ -19013,6 +19590,64 @@ mod tests {
         assert_eq!(job.groups.len(), 1);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
         assert!(inbox.try_recv().is_err());
+    }
+
+    /// `DeRezObjects`' admission skip — the row's deletor refusal. A seated group
+    /// is skipped before any check runs, so it is neither copied, deleted nor
+    /// killed and the viewer keeps it. Ferroan's skip is `derez_objects`'
+    /// `facts.attachment`, read from the registry through `StoredScene::describe`,
+    /// and it answers the pin's *effective* behaviour: `Scene.Inventory.cs`
+    /// 2915–2921 wraps its skip in `if (!sp.IsGod || action != DeRezAction.Return
+    /// || action != DeRezAction.Delete) continue`, whose two action tests cannot
+    /// both be false, so the god branch is unreachable and every attachment is
+    /// skipped — TB184. The group's owner deletes it when the term is gone, as
+    /// `worn_root` does in `delete_fans_out_two_kills_and_refuses_the_rest`, so
+    /// removing the term turns this test red rather than leaving it green for
+    /// another reason (Q571a).
+    #[test]
+    fn an_attached_group_is_skipped_by_the_delete() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x61);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Worn Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        // The primitive pcode with a zero state byte: `IsAttachmentCheckFull`'s
+        // shape half stays false, so only the registry can answer.
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x61);
+        // The writer P2.13c's attach path will drive.
+        frame.objects.set_attachment(root, 4);
+        assert!(frame.objects.describe(root).expect("facts").attachment);
+
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert_eq!(take_kills(&feeds[0], root), (0, 0), "skipped: no kill");
+        assert_eq!(take_kills(&feeds[1], root), (0, 0));
+        assert!(frame.objects.describe(root).is_some(), "still in the scene");
+        assert!(inbox.try_recv().is_err(), "no copy job for a skipped group");
     }
 
     /// A delete carries the packet's `DestinationID` into the copy job, the way
@@ -27109,5 +27744,247 @@ mod tests {
             )),
             "a disabled module sends no economy packet and no balance reply: {seen:?}"
         );
+    }
+
+    // ---- Q571a: the presence attachment list and the group fields it writes ----
+
+    /// One admitted group and the agent present at its point, the scene the
+    /// attachment writer is driven through.
+    fn attachment_scene(groups: Vec<crate::ObjectGroup>) -> (Scene, Uuid) {
+        let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(7);
+        scene.presences.insert(
+            agent,
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        (scene, agent)
+    }
+
+    /// A two-part group: the root and one member, so a reader that resolves a
+    /// member to its root is exercised on real ids rather than on an unknown
+    /// one. `admit` assigns the local ids and the member's parent.
+    fn cube_pair(uuid: u128, pcode: u8) -> crate::ObjectGroup {
+        let mut group = cube_group(uuid, pcode);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(uuid + 1000);
+        child.shape.pcode = pcode;
+        child.shape.scale = [1.0, 1.0, 1.0];
+        group.parts.push(child);
+        group
+    }
+
+    fn cube_group(uuid: u128, pcode: u8) -> crate::ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = pcode;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// `ScenePresence.m_attachments` (300) semantics: `AddAttachment` (5858)
+    /// appends in insertion order, `GetAttachmentsCount` (5873) counts,
+    /// `GetAttachments()` (5882) is a copy of the list, `GetAttachments(uint
+    /// attachmentPoint)` (5893) filters by point and is empty when nothing
+    /// matches, `RemoveAttachment` (5991) lifts one and answers for it, and
+    /// `ClearAttachments` (6002) lifts every entry.
+    #[test]
+    fn the_presence_list_is_a_copy_in_insertion_order_filtered_by_point() {
+        let list = AttachmentList::default();
+        assert_eq!(list.count(), 0);
+        assert!(list.snapshot().is_empty());
+        assert!(list.at_point(3).is_empty());
+        let seated = |root: u32, point: u8| PresenceAttachment {
+            root_local_id: root,
+            uuid: Uuid::from_u128(u128::from(root)),
+            point,
+        };
+        list.add(seated(1, 3));
+        list.add(seated(2, 0));
+        list.add(seated(3, 3));
+        assert_eq!(list.count(), 3);
+        // A copy: clearing the snapshot leaves the list alone.
+        let mut snapshot = list.snapshot();
+        assert_eq!(
+            snapshot.iter().map(|a| a.root_local_id).collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "insertion order"
+        );
+        snapshot.clear();
+        assert_eq!(list.count(), 3);
+        // The per-point filter keeps the order and skips the other points.
+        assert_eq!(
+            list.at_point(3)
+                .iter()
+                .map(|a| a.root_local_id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(list.at_point(4).is_empty());
+        // A removal answers for the group it lifted and for nothing after it.
+        assert!(list.remove(2));
+        assert!(!list.remove(2));
+        assert!(!list.remove(99));
+        assert_eq!(list.count(), 2);
+        // Clearing returns what it lifted.
+        let lifted = list.clear();
+        assert_eq!(
+            lifted.iter().map(|a| a.root_local_id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(list.count(), 0);
+        assert!(list.clear().is_empty());
+    }
+
+    /// `Scene::add_attachment` writes both halves in one call, as the C# attach
+    /// path does in two (`AttachmentPoint` at `SceneObjectGroup.cs` 445–458,
+    /// then `sp.AddAttachment` at `AttachmentsModule.cs` 1152): the group-side
+    /// mark every reader queries and the presence-side list. `remove_attachment`
+    /// and `clear_attachments` lift both.
+    #[test]
+    fn seating_a_group_writes_both_halves_and_lifting_them_clears_both() {
+        let (mut scene, agent) = attachment_scene(vec![cube_pair(1, 9)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        let member_id = scene.objects.groups[0].parts[1].local_id;
+        let root_uuid = scene.objects.groups[0].parts[0].uuid;
+        assert_ne!(root_id, member_id, "the group has a real member");
+        // `GotAttachmentsData` (88) starts false: nothing has arrived for this
+        // presence, and P2.13f's receiver is the first writer.
+        assert!(!scene.presences[&agent].got_attachments_data);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+
+        assert_eq!(
+            scene.add_attachment(agent, root_id, 4),
+            Some(root_uuid),
+            "the writer answers with the seated root uuid"
+        );
+        // The presence side.
+        assert_eq!(scene.attachments_count(agent), 1);
+        let worn = scene.attachments_of(agent);
+        assert_eq!(worn.len(), 1);
+        assert_eq!(worn[0].root_local_id, root_id);
+        assert_eq!(worn[0].uuid, root_uuid);
+        assert_eq!(worn[0].point, 4);
+        assert_eq!(scene.attachments_at(agent, 4).len(), 1);
+        assert!(scene.attachments_at(agent, 5).is_empty());
+        // The group side.
+        assert!(scene.objects.is_attachment(root_id));
+        assert!(scene.objects.attachment_check_full(root_id));
+        // A member of the group resolves to its root, the only part the C#
+        // setter writes.
+        assert!(scene.objects.is_attachment(member_id));
+        assert!(scene.objects.attachment_check_full(member_id));
+
+        assert!(scene.remove_attachment(agent, root_id));
+        assert!(!scene.objects.is_attachment(root_id));
+        assert!(!scene.objects.attachment_check_full(root_id));
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(scene.attachments_of(agent).is_empty());
+
+        // Clearing lifts every entry the presence wore. Seating the same root
+        // twice leaves two list entries and one registry mark, because
+        // `ScenePresence.AddAttachment` (5858) has no duplicate check either:
+        // the refusal is `AttachObjectInternal`'s, at `AttachmentsModule.cs`
+        // 684, which is P2.13c's.
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        scene.add_attachment(agent, root_id, 5).unwrap();
+        assert_eq!(scene.attachments_count(agent), 2);
+        // One remove lifts every entry carrying the root, the all-form the
+        // pin's `List<T>.Remove` (5994, drops the first only) differs from on
+        // a state the pin cannot reach: the two agree behind the refusal at
+        // 684, and the all-form is what keeps the list agreeing with the
+        // registry, which is keyed by root alone. A first-form remove would
+        // leave the count at 1 here and this leg goes red.
+        assert!(scene.remove_attachment(agent, root_id));
+        assert_eq!(
+            scene.attachments_count(agent),
+            0,
+            "one remove lifts both entries carrying the root"
+        );
+        assert!(!scene.objects.is_attachment(root_id));
+        // Seated twice again, the clear leg lifts every entry too.
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        scene.add_attachment(agent, root_id, 5).unwrap();
+        assert_eq!(scene.attachments_count(agent), 2);
+        scene.clear_attachments(agent);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+
+        // The group mark is lifted only by the presence that wore it. The
+        // registry is keyed by root alone, so a removal from a presence that
+        // holds no entry must leave the mark the wearer's readers depend on.
+        let other = Uuid::from_u128(8);
+        scene.presences.insert(
+            other,
+            Avatar::new(other, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        scene.add_attachment(agent, root_id, 4).unwrap();
+        assert!(
+            !scene.remove_attachment(other, root_id),
+            "the other presence wore nothing"
+        );
+        assert!(
+            scene.objects.is_attachment(root_id),
+            "its mark survives a removal from a presence that does not wear it"
+        );
+        assert_eq!(scene.attachments_count(other), 0);
+        assert!(scene.remove_attachment(agent, root_id));
+        assert!(!scene.objects.is_attachment(root_id));
+        // An absent presence answers as the C# null-presence paths do.
+        let stranger = Uuid::from_u128(99);
+        assert_eq!(scene.attachments_count(stranger), 0);
+        assert!(scene.attachments_of(stranger).is_empty());
+        assert!(!scene.remove_attachment(stranger, root_id));
+        scene.clear_attachments(stranger);
+    }
+
+    /// The one-byte point. The `AttachmentPoint` setter writes
+    /// `IsAttachment = value != 0` and then `Shape.State = (byte)value`
+    /// (`SceneObjectGroup.cs` 453–457), so a point above 255 leaves the flag set
+    /// over a zero state byte and Ferroan's `u8` point cannot represent the
+    /// value the packet carried — the truncation belongs to the caller that
+    /// reads the packet's `uint`, P2.13c. What this part fixes is that no reader
+    /// may recover the fact from the byte: a group seated at point 0 is still
+    /// `IsAttachment`, and a non-primitive group carries no primitive shape
+    /// state for `IsAttachmentCheckFull`'s second half to read at all.
+    #[test]
+    fn a_zero_point_and_a_nonprimitive_group_are_still_attachments() {
+        let (scene, agent) = attachment_scene(vec![cube_group(1, 0)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        // PCode 0 is not Primitive, so the shape half of
+        // `IsAttachmentCheckFull` (816–820) is false before and after.
+        assert!(!scene.objects.attachment_check_full(root_id));
+        scene.add_attachment(agent, root_id, 0).unwrap();
+        assert!(scene.objects.is_attachment(root_id));
+        assert!(
+            scene.objects.attachment_check_full(root_id),
+            "the flag half carries a group the shape half cannot see"
+        );
+        // The point is a byte, so 256 is not representable; 0 is, and it is the
+        // truncated form of 256.
+        assert_eq!(scene.attachments_at(agent, 0).len(), 1);
+        assert_eq!(scene.attachments_of(agent)[0].point, 0);
+        scene.remove_attachment(agent, root_id);
+        assert!(!scene.objects.attachment_check_full(root_id));
+    }
+
+    /// An absent presence or an unknown group writes nothing: the writer is the
+    /// only path into the registry, so a refusal here must not half-seat.
+    #[test]
+    fn seating_an_unknown_presence_or_group_writes_nothing() {
+        let (scene, agent) = attachment_scene(vec![cube_group(1, 9)]);
+        let root_id = scene.objects.groups[0].parts[0].local_id;
+        let stranger = Uuid::from_u128(99);
+        assert_eq!(scene.add_attachment(stranger, root_id, 4), None);
+        assert_eq!(scene.attachments_count(stranger), 0);
+        assert!(!scene.objects.is_attachment(root_id));
+        assert_eq!(scene.add_attachment(agent, 4242, 4), None);
+        assert_eq!(scene.attachments_count(agent), 0);
+        assert!(!scene.objects.is_attachment(root_id));
     }
 }

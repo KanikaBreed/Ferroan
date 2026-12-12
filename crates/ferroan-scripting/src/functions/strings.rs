@@ -1636,7 +1636,12 @@ fn mapped(src: &[u8], upper: bool) -> Vec<u8> {
 /// way. The runs between those encodings decode with U+FFFD for each
 /// invalid sequence, the replacement .NET `Encoding.UTF8` uses; an LSL
 /// string arrives as valid UTF-8.
-fn units(src: &[u8]) -> Vec<u16> {
+///
+/// [`super::ossl_aes`] reads the same units: the pin's AES bodies take .NET
+/// strings, and its `StringToBytesNoTerm` and the strict plaintext encoder
+/// both walk the units, so the port decodes the engine's bytes the same way
+/// before it walks them.
+pub(crate) fn units(src: &[u8]) -> Vec<u16> {
     let mut out = Vec::with_capacity(src.len());
     let mut run_start = 0usize;
     let mut i = 0usize;

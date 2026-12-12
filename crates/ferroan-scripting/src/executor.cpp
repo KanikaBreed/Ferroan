@@ -45,12 +45,46 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// The key bytes of ll_generate_key come from the operating system's CSPRNG,
+// not from the script stream below, so each supported platform's own system
+// call is included here, once. build.rs links bcrypt for the two Windows
+// layouts; the other two platforms take it from libc.
+#if defined(_WIN32)
+// The SDK's bcrypt.h is not self-contained: its only include is
+// <winapifamily.h>, and it takes LONG, ULONG, PUCHAR, BOOLEAN and the CNG
+// handle types from winnt.h and windef.h. Its own NTSTATUS fallback needs
+// LONG too, so nothing earlier in this file can supply it and <windows.h>
+// must come first. WIN32_LEAN_AND_MEAN keeps the rest of the SDK out and
+// NOMINMAX stops windows.h's min and max macros from eating the
+// std::numeric_limits<int32_t>::max() and ::min() uses further down. The
+// pinned engine's own sources do the same two things before including it
+// (Executor/src/Scheduler.cpp and Analysis/src/TypedAllocator.cpp at the
+// engine pin), and mingw-w64's bcrypt.h has the same shape, so one order
+// covers both Windows layouts build.rs knows.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h> // arc4random_buf
+#elif defined(__linux__)
+#include <sys/random.h>
+#include <cerrno>
+#else
+#error "ferroan-scripting has no operating-system random source for this platform"
+#endif
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -91,12 +125,17 @@ struct FerroanPureArgs {
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
-/// executor.rs. A throw or an internal error carries its text in `err`.
+/// executor.rs. A throw or an internal error carries its text in `err`. A
+/// shout carries the `Script error: ` text `ShoutError` speaks and the call
+/// answers the empty string, the script going on; a kill carries the .NET
+/// message the pin's `TerminateWithError` stops the script with.
 enum : int32_t {
     FERROAN_PURE_OK_INT = 0,
     FERROAN_PURE_OK_STR = 1,
     FERROAN_PURE_THROW = 2,
     FERROAN_PURE_INTERNAL = 3,
+    FERROAN_PURE_SHOUT = 4,
+    FERROAN_PURE_KILL = 5,
 };
 
 extern "C" {
@@ -1285,12 +1324,50 @@ int pure_push_entry(lua_State *L) {
     return 1;
 }
 
-// Calls one Rust entry and pushes the result. A throw or an internal error
+// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks (LSLSystemAPI.cs
+// 658-662) and the pin's kill shout lands.
+constexpr int32_t kDebugChannel = 2147483647;
+
+// Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
+// the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
+// not implemented" shout does: the say lands where a script's say lands, and
+// an environment without an `ll.Say` (the quanta print record) drops it.
+// `text` is NUL-terminated. The stack is left as it was found.
+void say_on_debug_channel(lua_State *L, const char *text) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            lua_pushlstring(L, text, std::strlen(text));
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// The `osAES` kill marker (Q353): the pin's `TerminateWithError` stops the
+// script with the .NET exception message its uncapped decryptor or its strict
+// plaintext encoder left (`PhloxExecutionScheduler.cs` 3452-3476, the bare
+// `e.Message`), the same kill the gate denial and `ll_modpow` take.
+// `t_host_kill` is that message while a kill is the fault on this thread and
+// empty otherwise: the pure-invoke kill path below sets it, `drive_region_start`
+// clears it at the start of every drive, and `handler_killed` reads it back
+// off the fault so the region pair reports the kill code (3). It is declared
+// here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
+thread_local std::string t_host_kill;
+
+// Calls one Rust entry and pushes the result. A throw, an internal error, a
+// shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
-// it. The string block is freed after the push copied its bytes - on the
-// push's success and on the VM's refusal of it both - so the Lua string
-// owns its own copy and nothing Rust-owned outlives the call; a block is
-// never even allocated before the protected call is in place.
+// it; a shout speaks its text and answers the empty string with the script
+// going on; a kill marks the fault as the pin's TerminateWithError stop. The
+// string block is freed after the push copied its bytes - on the push's
+// success and on the VM's refusal of it both - so the Lua string owns its
+// own copy and nothing Rust-owned outlives the call; a block is never even
+// allocated before the protected call is in place.
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
@@ -1352,6 +1429,34 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
     }
+    if (status == FERROAN_PURE_SHOUT) {
+        // The pin's `ShoutError` speaks the text on DEBUG_CHANNEL and the API
+        // answers the empty string, the script going on (LSLSystemAPI.cs
+        // 658-662, 11888-11889). `err` already carries the `Script error: `
+        // text. There is no Rust-owned block here, so the say and the empty
+        // push run unguarded, as `ossl_unported`'s shout does; at the
+        // script's absolute memory ceiling the say's own `ll.Say` call can
+        // refuse and stop the script instead of the empty answer, which is
+        // what that shout does there too.
+        lua_settop(L, top);
+        say_on_debug_channel(L, err);
+        lua_pushlstring(L, "", 0);
+        return 1;
+    }
+    if (status == FERROAN_PURE_KILL) {
+        // The pin's `TerminateWithError` stops the script with the .NET
+        // message in `err` (`PhloxExecutionScheduler.cs` 3452-3476). Mark the
+        // fault first so the engine keeps it, as `ll_modpow` and the gate
+        // denial do, record it as this thread's kill so `handler_killed`
+        // reports the kill code (3), then unwind with the same text.
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        t_host_kill.assign(err);
+        luaL_error(L, "%s", err);
+        return 0;
+    }
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
 }
@@ -1361,11 +1466,574 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_rawsetfield(L, -2, name);
 }
 
-// The generated host bindings of Q432b: the function ids, the trampolines
-// from src/bindings/ and register_pure, from the one marker scan build.rs
-// runs. A binding row adds a file under src/bindings/ and edits nothing
-// here; the file is regenerated under OUT_DIR whenever the scan's inputs
-// change.
+// ---------------------------------------------------------------------------
+// The scene-call bindings of Q432c. The frame thread answers them (D39: it
+// owns the scene state): the trampoline marshals the arguments into the
+// block below, `scene_invoke` calls the Rust entry, and the Rust side hands
+// the call to the bridge the region frame installed on this thread and
+// blocks for the answer. The structs mirror the `FerroanScene*` structs in
+// executor.rs field for field, the statuses match the `SCENE_*` constants
+// there, and the charging, the codec and the bounds are `crate::scene`'s.
+// The status codes and the element kinds stay hand-written: they are the
+// call contract, and no binding adds one.
+// ---------------------------------------------------------------------------
+
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
+/// element's children are the `child_span` slots that follow it in preorder,
+/// `child_count` of them. The text pointers are the VM's for the duration of
+/// the call, as the pure path's string slots are.
+struct FerroanSceneElement {
+    int32_t kind;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *text;
+    size_t text_len;
+    size_t child_count;
+    size_t child_span;
+};
+
+/// The list block a scene answer carries, mirroring `FerroanSceneList` in
+/// executor.rs. The shim reads the elements, pushes them and frees the whole
+/// block with `ferroan_scene_free_result`.
+struct FerroanSceneList {
+    const FerroanSceneElement *elements;
+    size_t element_count;
+    size_t element_cap;
+    const uint8_t *strings;
+    size_t strings_len;
+    size_t strings_cap;
+    size_t top_count;
+};
+
+/// The argument block, mirroring `FerroanSceneArgs` in executor.rs. The
+/// caps are the marker grammar's, and the readers below refuse a slot past
+/// them: the block is the trampoline's own, and a marker that named more
+/// arguments than the block holds could not be marshalled into it.
+struct FerroanSceneArgs {
+    const uint8_t *text[4];
+    size_t text_len[4];
+    int32_t text_count;
+    int32_t ints[4];
+    int32_t int_count;
+    float floats[2];
+    int32_t float_count;
+    float vectors[2][3];
+    int32_t vector_count;
+    float rotations[2][4];
+    int32_t rotation_count;
+    const FerroanSceneElement *lists[2];
+    /// The flat slots each list argument's array holds.
+    size_t list_slots[2];
+    /// The top-level child count each list argument carries.
+    size_t list_tops[2];
+    int32_t list_count;
+};
+
+/// The result slot `ferroan_scene_call` writes, mirroring
+/// `FerroanSceneResult` in executor.rs. Zero-filled here; the status the
+/// call returns says which fields carry the answer.
+struct FerroanSceneResult {
+    int32_t integer;
+    float number;
+    float vector[3];
+    float quaternion[4];
+    uint8_t *text;
+    size_t text_len;
+    size_t text_cap;
+    FerroanSceneList *list;
+};
+
+/// The status codes `ferroan_scene_call` returns, matching `SCENE_*` in
+/// executor.rs. A throw or an internal error carries its text in `err`.
+enum : int32_t {
+    FERROAN_SCENE_VOID = 0,
+    FERROAN_SCENE_INT = 1,
+    FERROAN_SCENE_FLOAT = 2,
+    FERROAN_SCENE_VECTOR = 3,
+    FERROAN_SCENE_ROTATION = 4,
+    FERROAN_SCENE_TEXT = 5,
+    FERROAN_SCENE_KEY = 6,
+    FERROAN_SCENE_LIST = 7,
+    FERROAN_SCENE_THROW = 8,
+    FERROAN_SCENE_INTERNAL = 9,
+};
+
+/// The list element kinds: the engine's own `LSLIType` numbers (llsl.h
+/// 8-18), matching `SCENE_KIND_*` in executor.rs.
+enum : int32_t {
+    FERROAN_SCENE_KIND_NULL = 0,
+    FERROAN_SCENE_KIND_INTEGER = 1,
+    FERROAN_SCENE_KIND_FLOATINGPOINT = 2,
+    FERROAN_SCENE_KIND_STRING = 3,
+    FERROAN_SCENE_KIND_KEY = 4,
+    FERROAN_SCENE_KIND_VECTOR = 5,
+    FERROAN_SCENE_KIND_QUATERNION = 6,
+    FERROAN_SCENE_KIND_LIST = 7,
+};
+
+/// The bytes one key argument may carry, matching
+/// `crate::scene::SCENE_KEY_BYTES` (docs/LIMITS.md,
+/// `script.scene-key-bytes`). The pin's keys are UUID text; the cap is the
+/// same shape the host keys ride under (`script.perms-key`).
+constexpr size_t FERROAN_SCENE_KEY_BYTES = 64;
+
+extern "C" {
+/// One scene-call function call. The Rust side reads the argument block for
+/// the duration of the call and writes the answer to the result slot; every
+/// heap block it writes is the shim's to free with `ferroan_scene_free_result`
+/// after the push copied its bytes.
+int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
+                           FerroanSceneResult *result, char *err, size_t err_cap);
+/// Frees the blocks a call wrote: a text block, the boxed list, or neither.
+/// A null slot does nothing.
+void ferroan_scene_free_result(FerroanSceneResult *result);
+/// The scene list charging (docs/LIMITS.md, `script.scene-list-bytes`,
+/// `script.scene-list-depth`): 1 when the charges are inside the budget, 0
+/// for a refusal the function reported on the id that tripped. `entries`
+/// and `text` are the walk's running charges and `depth` the nesting it is
+/// entering.
+int32_t ferroan_scene_charge(uint64_t entries, uint64_t text, uint64_t depth);
+/// Reports a key past `FERROAN_SCENE_KEY_BYTES` (docs/LIMITS.md,
+/// `script.scene-key-bytes`) before the reader raises.
+void ferroan_scene_key_refuse(uint64_t observed);
+}
+
+// ── The scene argument readers (Q432c) ────────────────────────────────────
+
+// The text and integer readers are the pure path's own (`pure_string`,
+// `pure_int`): the same chunk cap and the same refusal shape. The key
+// reader takes the engine's key object as its text — `luaSL_checkuuid`
+// answers a UUID userdata's string, and the length it does not report is
+// the NUL-terminated text's own — and refuses a key past the cap on its
+// limit id before it raises.
+const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, idx, &compressed);
+    size_t text_len = std::strlen(text);
+    if (text_len > FERROAN_SCENE_KEY_BYTES) {
+        ferroan_scene_key_refuse(text_len);
+        luaL_error(L, "scene function: argument %d is not a usable key", idx);
+    }
+    *len = text_len;
+    return reinterpret_cast<const uint8_t *>(text);
+}
+
+float scene_float(lua_State *L, int idx) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, idx, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "scene function: argument %d is not a number", idx);
+    }
+    return static_cast<float>(value);
+}
+
+// The vector and rotation readers take the engine's own type checks
+// (`luaL_checkvector`, `luaSL_checkquaternion` — the same two the JSON
+// marshalling reads list elements with) and fill the block's slot. The slot
+// is the trampoline's own: the markers cap the kinds at the block's arrays,
+// and the guard below is the shape's defense.
+void scene_vector(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 2) {
+        luaL_error(L, "scene function: vector slot %d is past the block", slot);
+    }
+    const float *vector = luaL_checkvector(L, idx);
+    args.vectors[slot][0] = vector[0];
+    args.vectors[slot][1] = vector[1];
+    args.vectors[slot][2] = vector[2];
+    args.vector_count = slot + 1;
+}
+
+void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 2) {
+        luaL_error(L, "scene function: rotation slot %d is past the block", slot);
+    }
+    const float *quaternion = luaSL_checkquaternion(L, idx);
+    for (int k = 0; k < 4; k++) {
+        args.rotations[slot][k] = quaternion[k];
+    }
+    args.rotation_count = slot + 1;
+}
+
+// The list reader walks the Lua list into the flat preorder the codec
+// carries: every element is charged its block against the budget before it
+// is read and each text element its bytes, so a refusal fires at the site
+// that would cross (docs/LIMITS.md, `script.scene-list-bytes`), and the
+// nesting is charged at the entry, so an empty nested list is charged at
+// its own depth too (`script.scene-list-depth`). A nested list's element is
+// a placeholder until its children's span is known; the children are the
+// slots that follow it, and the array is index-addressed, so the growth the
+// recursion causes cannot move an element under it. The element text stays
+// the VM's for the call, as the JSON marshalling's does.
+//
+// The vector `out` belongs to the trampoline and to its argument only: a
+// second argument's walk would move the first's array if they shared one,
+// and the block points into it.
+// Refuses a scene list and stops the script with the refusal's text. The
+// arena is released before the raise: `luaL_error` longjmps, and a longjmp
+// across a live `std::vector` skips its destructor, so a refusal that
+// raised over the walked arena would leak it once per refused call. The
+// JSON marshalling's budget refusals answer instead of raising and so never
+// cross a live arena; this walk's refusals stop the script, the way a pin's
+// kill does, so the release stands here instead. The engine's own readers'
+// raises — a wrong-typed element, a key that will not render — are the
+// exception neither the walk nor the JSON marshalling covers. This release
+// covers the refusing argument's arena alone: a later argument's refusal
+// would cross an earlier argument's built arena, and the raises inside
+// `scene_invoke` after a successful walk — the closure's refused push, a
+// throw, an internal error, the push refusal's re-raise — cross the
+// trampoline's own live arenas. Both stay open until a binding carries a
+// list, and D181's Notes name them and the guard that closes them: a
+// per-call arena registry drained before every raise and cleared at the
+// call's entry, so an engine reader's raise cannot leave a dead vector for
+// a later drain to free.
+void scene_list_refuse(lua_State *L, std::vector<FerroanSceneElement> &out,
+                       const char *msg) {
+    std::vector<FerroanSceneElement>().swap(out);
+    luaL_error(L, "%s", msg);
+}
+
+size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &out,
+                       uint64_t *entries, uint64_t *text, int depth) {
+    int len = lua_objlen(L, idx);
+    if (len < 0) {
+        scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+    }
+    if (lua_checkstack(L, 4) == 0) {
+        scene_list_refuse(L, out, "scene function: the list argument is past the stack");
+    }
+    size_t span = 0;
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, idx, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        *entries += 1;
+        if (!ferroan_scene_charge(*entries, *text, depth)) {
+            lua_pop(L, 1);
+            scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+        }
+        size_t at = out.size();
+        out.push_back(FerroanSceneElement{});
+        int child_span = 0;
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER):
+            out[at].kind = FERROAN_SCENE_KIND_INTEGER;
+            out[at].int_value = static_cast<int32_t>(lua_tointegerx(L, -1, nullptr));
+            break;
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a
+            // lua_Number; narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            out[at].kind = FERROAN_SCENE_KIND_FLOATINGPOINT;
+            out[at].float_value = static_cast<float>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            *text += str_len;
+            if (!ferroan_scene_charge(*entries, *text, depth)) {
+                lua_pop(L, 1);
+                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            }
+            out[at].kind = FERROAN_SCENE_KIND_STRING;
+            out[at].text = reinterpret_cast<const uint8_t *>(str);
+            out[at].text_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY): {
+            bool compressed = false;
+            const char *str = luaSL_checkuuid(L, -1, &compressed);
+            size_t str_len = std::strlen(str);
+            *text += str_len;
+            if (!ferroan_scene_charge(*entries, *text, depth)) {
+                lua_pop(L, 1);
+                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            }
+            out[at].kind = FERROAN_SCENE_KIND_KEY;
+            out[at].text = reinterpret_cast<const uint8_t *>(str);
+            out[at].text_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            out[at].kind = FERROAN_SCENE_KIND_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                out[at].components[k] = vector[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            out[at].kind = FERROAN_SCENE_KIND_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                out[at].components[k] = quaternion[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_LIST): {
+            // The entry charge runs before the walk, so the nesting is
+            // bounded even for an empty nested list.
+            if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
+                lua_pop(L, 1);
+                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            }
+            int child_count = lua_objlen(L, -1);
+            if (child_count < 0) {
+                lua_pop(L, 1);
+                scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+            }
+            int top = lua_gettop(L);
+            child_span = static_cast<int>(walk_scene_list(L, top, out, entries, text, depth + 1));
+            out[at].kind = FERROAN_SCENE_KIND_LIST;
+            out[at].child_count = static_cast<size_t>(child_count);
+            out[at].child_span = static_cast<size_t>(child_span);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_NULL):
+            out[at].kind = FERROAN_SCENE_KIND_NULL;
+            break;
+        default:
+            lua_pop(L, 1);
+            scene_list_refuse(L, out, "scene function: the list argument carries a value with no LSL type");
+        }
+        lua_pop(L, 1);
+        span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
+    }
+    return span;
+}
+
+void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
+                std::vector<FerroanSceneElement> &out) {
+    if (slot < 0 || slot >= 2) {
+        luaL_error(L, "scene function: list slot %d is past the block", slot);
+    }
+    if (lua_type(L, idx) != LUA_TTABLE) {
+        luaL_error(L, "scene function: argument %d is not a list", idx);
+    }
+    uint64_t entries = 0;
+    uint64_t text = 0;
+    size_t tops = static_cast<size_t>(lua_objlen(L, idx));
+    size_t slots = walk_scene_list(L, idx, out, &entries, &text, 0);
+    if (slots != out.size()) {
+        // The walk consumed every slot it appended: a mismatch is the
+        // shape its charging cannot produce.
+        scene_list_refuse(L, out, "scene function: the list argument is malformed");
+    }
+    args.lists[slot] = out.data();
+    args.list_slots[slot] = slots;
+    args.list_tops[slot] = tops;
+    args.list_count = slot + 1;
+}
+
+void scene_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
+    lua_pushcfunction(L, fn, name);
+    lua_rawsetfield(L, -2, name);
+}
+
+// ── The scene answer push (Q432c) ─────────────────────────────────────────
+
+// The block a guarded scene push hands the VM: one text block for a text or
+// key answer, the boxed list for a list answer. It lives on `scene_invoke`'s
+// frame for the duration of the protected call below, as `PurePushBlock`'s
+// does.
+struct ScenePushBlock {
+    int32_t kind;
+    uint8_t *text;
+    size_t text_len;
+    FerroanSceneList *list;
+};
+
+// Pushes one element's value. The block is the Rust encoder's, charged and
+// depth-bounded before it was handed over, and the index bounds are checked
+// at every step, so a block whose counts contradict its length raises
+// rather than reads past it.
+size_t push_scene_element(lua_State *L, const FerroanSceneList *list, size_t index) {
+    const FerroanSceneElement &element = list->elements[index];
+    switch (element.kind) {
+    case FERROAN_SCENE_KIND_NULL:
+        lua_pushnil(L);
+        break;
+    case FERROAN_SCENE_KIND_INTEGER:
+        luaSL_pushnativeinteger(L, element.int_value);
+        break;
+    case FERROAN_SCENE_KIND_FLOATINGPOINT:
+        luaSL_pushfloat(L, element.float_value);
+        break;
+    case FERROAN_SCENE_KIND_STRING:
+        lua_pushlstring(L, reinterpret_cast<const char *>(element.text), element.text_len);
+        break;
+    case FERROAN_SCENE_KIND_KEY:
+        // The key's text crosses as the engine holds a key: its UUID
+        // object, pushed with its own length as `push_lsl_default` pushes
+        // one.
+        luaSL_pushuuidlstring(
+            L, reinterpret_cast<const char *>(element.text), element.text_len);
+        break;
+    case FERROAN_SCENE_KIND_VECTOR:
+        lua_pushvector(L, element.components[0], element.components[1], element.components[2]);
+        break;
+    case FERROAN_SCENE_KIND_QUATERNION:
+        luaSL_pushquaternion(L, element.components[0], element.components[1],
+                             element.components[2], element.components[3]);
+        break;
+    case FERROAN_SCENE_KIND_LIST: {
+        if (element.child_count > static_cast<size_t>(INT32_MAX)) {
+            luaL_error(L, "scene list is past the index cap");
+        }
+        luaL_checkstack(L, 3, "scene list");
+        lua_createtable(L, static_cast<int>(element.child_count), 0);
+        size_t pos = index + 1;
+        for (size_t child = 0; child < element.child_count; child++) {
+            if (pos >= list->element_count) {
+                luaL_error(L, "scene list is truncated");
+            }
+            push_scene_element(L, list, pos);
+            lua_rawseti(L, -2, static_cast<int32_t>(child + 1));
+            const FerroanSceneElement &next = list->elements[pos];
+            pos += 1 + (next.kind == FERROAN_SCENE_KIND_LIST ? next.child_span : 0);
+        }
+        break;
+    }
+    default:
+        luaL_error(L, "scene list element carries a kind the engine does not have");
+    }
+    return 1 + (element.kind == FERROAN_SCENE_KIND_LIST ? element.child_span : 0);
+}
+
+// Pushes the answer's list: the table the top-level children build, each
+// child the preorder subtree the block marks.
+void push_scene_list(lua_State *L, const FerroanSceneList *list) {
+    if (list->top_count > 0 &&
+        (list->elements == nullptr || list->element_count == 0)) {
+        luaL_error(L, "scene list block is malformed");
+    }
+    if (list->top_count > static_cast<size_t>(INT32_MAX)) {
+        luaL_error(L, "scene list is past the index cap");
+    }
+    luaL_checkstack(L, 3, "scene list");
+    lua_createtable(L, static_cast<int>(list->top_count), 0);
+    size_t pos = 0;
+    for (size_t child = 0; child < list->top_count; child++) {
+        if (pos >= list->element_count) {
+            luaL_error(L, "scene list is truncated");
+        }
+        push_scene_element(L, list, pos);
+        lua_rawseti(L, -2, static_cast<int32_t>(child + 1));
+        const FerroanSceneElement &next = list->elements[pos];
+        pos += 1 + (next.kind == FERROAN_SCENE_KIND_LIST ? next.child_span : 0);
+    }
+}
+
+// The guarded push itself, the pure path's rule for a reason: the VM can
+// refuse a push — interning a string runs the `beforeallocate` check, and a
+// script at its memory limit is refused with LUA_ERRMEM — and that refusal
+// is the VM's own longjmp, which no C++ catch sees and only a protected
+// call's can. The block is Rust-owned and must be released on the refusal
+// too; `scene_invoke` frees it once the call returns.
+int scene_push_entry(lua_State *L) {
+    auto *block = static_cast<ScenePushBlock *>(lua_touserdata(L, 1));
+    switch (block->kind) {
+    case FERROAN_SCENE_TEXT:
+        lua_pushlstring(L, reinterpret_cast<const char *>(block->text), block->text_len);
+        return 1;
+    case FERROAN_SCENE_KEY:
+        luaSL_pushuuidlstring(
+            L, reinterpret_cast<const char *>(block->text), block->text_len);
+        return 1;
+    case FERROAN_SCENE_LIST:
+        push_scene_list(L, block->list);
+        return 1;
+    default:
+        // Unreachable: the Rust entry writes a kind the switch names.
+        return 0;
+    }
+}
+
+// Calls one Rust scene entry and pushes the answer. A throw or an internal
+// error raises a Lua error, which stops the script the way the pin's kill
+// stops it. The heap blocks are freed after the push copied their bytes —
+// on the push's success and on the VM's refusal of it both — so the Lua
+// values own their own copies and nothing Rust-owned outlives the call; a
+// block is never even allocated before the protected call is in place.
+int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
+    FerroanSceneResult result{};
+    char err[512];
+    err[0] = '\0';
+    // The closure goes on before the Rust call, as `pure_invoke`'s does: a
+    // refused closure push is a longjmp, and nothing Rust-owned may exist
+    // when it fires.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
+    int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    switch (status) {
+    case FERROAN_SCENE_VOID:
+        // A void answer pushes nothing; the stack goes back where it was
+        // found.
+        lua_settop(L, top);
+        return 0;
+    case FERROAN_SCENE_INT:
+        lua_settop(L, top);
+        return luaSL_pushnativeinteger(L, result.integer);
+    case FERROAN_SCENE_FLOAT:
+        lua_settop(L, top);
+        luaSL_pushfloat(L, result.number);
+        return 1;
+    case FERROAN_SCENE_VECTOR:
+        lua_settop(L, top);
+        lua_pushvector(L, result.vector[0], result.vector[1], result.vector[2]);
+        return 1;
+    case FERROAN_SCENE_ROTATION:
+        lua_settop(L, top);
+        luaSL_pushquaternion(L, result.quaternion[0], result.quaternion[1],
+                             result.quaternion[2], result.quaternion[3]);
+        return 1;
+    case FERROAN_SCENE_TEXT:
+    case FERROAN_SCENE_KEY:
+    case FERROAN_SCENE_LIST: {
+        ScenePushBlock block{status, result.text, result.text_len, result.list};
+        lua_pushlightuserdata(L, &block);
+        int pushed = lua_pcall(L, 1, 1, 0);
+        // The push copied its bytes, or refused them: the block is free
+        // either way.
+        ferroan_scene_free_result(&result);
+        if (pushed == 0) {
+            return 1;
+        }
+        // The refusal left the VM's error object on the stack. Read its
+        // text, drop it, and re-raise the VM's own error, so the script
+        // dies as the engine's memory error kills it and not as a new
+        // failure of the shim's, as the pure path does.
+        char msg[512];
+        msg[0] = '\0';
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            size_t msg_len = 0;
+            const char *text = lua_tolstring(L, -1, &msg_len);
+            if (text != nullptr) {
+                size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                std::memcpy(msg, text, n);
+                msg[n] = '\0';
+            }
+        }
+        lua_settop(L, top);
+        luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
+        return 0;
+    }
+    default:
+        // THROW and INTERNAL: the script dies with the text. The slot
+        // carries no block on these statuses; the free is the shape's
+        // defense, as it is a no-op there.
+        ferroan_scene_free_result(&result);
+        luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
+        return 0;
+    }
+}
+
+// The generated host bindings of Q432b and Q432c: the function ids, the
+// trampolines from src/bindings/ and register_pure and register_scene, from
+// the one marker scan build.rs runs. A binding row adds a file under
+// src/bindings/ and edits nothing here; the file is regenerated under
+// OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
@@ -1444,12 +2112,16 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
+// kill (Q353); `handler_killed` below reads it back off the fault beside the
+// divide-by-zero constant and the gate denial.
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial);
+    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+           (!t_host_kill.empty() && fault == t_host_kill);
 }
 
 int ll_modpow(lua_State *L) {
@@ -1536,6 +2208,296 @@ void register_iw(lua_State *L) {
     lua_setglobal(L, "iw");
 }
 
+// ── P4.F1.6 (Q340): random numbers and keys ───────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llFrand at
+// 1373, llGenerateKey at 16024, and iwIntRand, iwIntRandRange and
+// iwFrandRange at 18485-18491. The C# sources are not copied. The row's
+// compare is the range, the type and the equal-bound result; it does not
+// compare bits, so the stream below is Ferroan's own and not Phlox's
+// ThreadRandom, and several runs may differ in value and not in a verdict.
+//
+// The integer results push through luaSL_pushinteger, the engine's integer
+// push (llsl.h 113), not luaSL_pushnativeinteger: the native one pushes a
+// double on an SLua VM (lua_pushinteger, lapi.cpp 748-753), and then the
+// engine's own GetListEntryType reads the result as a float. Phlox returns
+// an LSL integer there, so the row's type compare needs the integer
+// subtype. On an LSL VM the two pushes are the same call.
+
+// One splitmix64 stream per thread, seeded from std::random_device. The
+// four number functions draw from it; the key does not — ll_generate_key
+// takes its bytes from the operating system's CSPRNG, because a key is a
+// secret and this stream is one state the whole thread shares. The
+// script thread is the caller (D6 keeps the engine on it), and a second
+// script thread draws its own numbers. No call starts a thread, keeps a
+// handle, or reads anything outside this thread.
+uint64_t random_u64() {
+    static thread_local uint64_t state = [] {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) | static_cast<uint64_t>(device());
+    }();
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+// [0, 1), the shape of Random.NextDouble and of Phlox's llFrand factor.
+double random_unit() {
+    return static_cast<double>(random_u64() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Uniform in 0 .. bound - 1 by rejection, so there is no modulo bias. Every
+// path that calls it passes a bound of at least 1.
+uint32_t random_below(uint32_t bound) {
+    const uint64_t threshold = (0ULL - bound) % bound;
+    uint64_t draw;
+    do {
+        draw = random_u64();
+    } while (draw < threshold);
+    return static_cast<uint32_t>(draw % bound);
+}
+
+// One argument as the number the call site passes: a number the LSL compiler
+// has already coerced to the builtins' declared type, or the value an SLua
+// script passed. The engine's lua_tonumberx also reads a numeric string, the
+// way Phlox's ConvToInt and ConvToFloat parse one (SyscallShim.cs); anything
+// else stops the script with a fault, the way a bad argument stops one there.
+// luaL_error does not return.
+double check_number(lua_State *L, int index, const char *name) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, index, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "%s: expected a number", name);
+    }
+    return value;
+}
+
+// One integer argument. The LSL call site has coerced it into the 32-bit
+// space; an SLua script may pass a wider finite number, which truncates and
+// then wraps modulo 2^32 the way the engine's own pushes do (llsl.h 113).
+int32_t check_int(lua_State *L, int index, const char *name) {
+    double value = check_number(L, index, name);
+    if (!std::isfinite(value)) {
+        luaL_error(L, "%s: expected a finite number", name);
+    }
+    double truncated = std::trunc(value);
+    if (truncated >= -2147483648.0 && truncated <= 2147483647.0) {
+        return static_cast<int32_t>(truncated);
+    }
+    double wrapped = std::fmod(truncated, 4294967296.0);
+    if (wrapped < 0.0) {
+        wrapped += 4294967296.0;
+    }
+    uint32_t bits = static_cast<uint32_t>(wrapped);
+    return bits <= 0x7FFFFFFFu
+               ? static_cast<int32_t>(bits)
+               : static_cast<int32_t>(static_cast<int64_t>(bits) - 0x100000000LL);
+}
+
+// Phlox 1373: (float)(ThreadRandom.NextDouble() * mag). The push narrows to
+// float, as the cast does.
+int ll_frand(lua_State *L) {
+    float mag = static_cast<float>(check_number(L, 1, "llFrand"));
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(mag));
+    return 1;
+}
+
+// The 16 bytes of one key, from the operating system's CSPRNG. Phlox's
+// UUID.Random() reinterprets Guid.NewGuid(), a version-4 GUID the OS CSPRNG
+// draws (libopenmetaverse UUID.cs 1080-1084 at the pin), and a script's key
+// is a secret — an HTTP-in token, a handshake nonce — so its bytes must not
+// come from the stream above: that stream is one 64-bit state every script
+// on the thread shares, and enough keys recovered it would predict every
+// later key on the thread, other scripts' included. This call keeps no
+// state, starts no thread and reads nothing outside this thread (D6). It
+// returns false only when the system source fails; there is no weak
+// fallback, because a predictable key is the defect it replaces.
+bool os_random_bytes(uint8_t *bytes, size_t len) {
+#if defined(_WIN32)
+    // bcrypt's system-preferred RNG fills the caller's buffer. The one call
+    // site passes its own 16-byte frame array and the constant 16. The
+    // answer is an NTSTATUS, and BCRYPT_SUCCESS is the SDK's own test for
+    // it, defined by bcrypt.h as (((NTSTATUS)(Status)) >= 0): a non-error
+    // code compares at or above zero and a failure code is negative.
+    // STATUS_SUCCESS says the same but <windows.h> does not declare it; it
+    // lives in ntstatus.h, which neither this file nor bcrypt.h includes.
+    return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#elif defined(__APPLE__)
+    // arc4random_buf cannot fail and never falls back to a weak source.
+    arc4random_buf(bytes, len);
+    return true;
+#else
+    // getrandom(2) blocks until the system CSPRNG is initialised and may
+    // answer short or with EINTR, so the loop runs to the full length.
+    size_t done = 0;
+    while (done < len) {
+        ssize_t got = getrandom(bytes + done, len - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<size_t>(got);
+    }
+    return true;
+#endif
+}
+
+// Phlox 16024: UUID.Random().ToString(). The 16 bytes come from the OS
+// CSPRNG above and carry a version-4 GUID's two fixed digits — the 15th
+// character is '4' and the 20th is 8, 9, a or b — so a script that checks a
+// key's version digit gets the pin's answer, outside the 8-4-4-4-12 shape
+// alone. luaSL_pushuuidbytes takes the bytes in string order (the engine
+// formats them byte by byte, llsl.cpp 51-74 of the pinned engine), so byte
+// 6 carries the version nibble and byte 8 the variant nibble. The string a
+// script sees through tostring or a cast is the lowercase 8-4-4-4-12 hex
+// with dashes, as OpenMetaverse's UUID formats. The engine's own GenerateKey
+// builtin is not the model: it fills its bytes from a test PRNG that its own
+// comment marks "not a good CSPRNG" (lll.cpp 987-988), while the pin's model
+// is Guid.NewGuid.
+int ll_generate_key(lua_State *L) {
+    uint8_t bytes[16] = {0};
+    if (!os_random_bytes(bytes, sizeof(bytes))) {
+        // The system random source failed. The script stops the way a bad
+        // argument does; no key is pushed and no weak bytes are invented.
+        luaL_error(L, "llGenerateKey: the operating system random source failed");
+    }
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0fU) | 0x40U);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3fU) | 0x80U);
+    luaSL_pushuuidbytes(L, bytes);
+    return 1;
+}
+
+// Phlox 18485-18488: ThreadRandom.Next over 0 .. max inclusive, or the
+// negation of that over max .. 0 when max is negative. The bound is clamped
+// so the Next argument stays inside int.
+int iw_int_rand(lua_State *L) {
+    int32_t max = check_int(L, 1, "iwIntRand");
+    int64_t bound = max < 0 ? static_cast<int64_t>(-(static_cast<int64_t>(max))) + 1
+                            : static_cast<int64_t>(max) + 1;
+    if (bound > INT32_MAX) {
+        bound = INT32_MAX;
+    }
+    int32_t value = static_cast<int32_t>(random_below(static_cast<uint32_t>(bound)));
+    if (max < 0) {
+        value = -value;
+    }
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18490: equal bounds return that bound; reversed bounds swap; the
+// form is new Random().Next(min, max + 1), inclusive of max. At max
+// 2147483647 the + 1 wraps to int.MinValue and Random.Next throws
+// ArgumentOutOfRangeException unless min is that same value, in which case
+// it returns it. The throw stops the script; the row records Phlox's shout
+// and the stopped script, and the host raises the script error that stops a
+// Ferroan script the same way, with Ferroan's own wording.
+int iw_int_rand_range(lua_State *L) {
+    int32_t min = check_int(L, 1, "iwIntRandRange");
+    int32_t max = check_int(L, 2, "iwIntRandRange");
+    if (min == max) {
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    if (max < min) {
+        int32_t swap = min;
+        min = max;
+        max = swap;
+    }
+    // The int wrap of max + 1, defined: the unsigned sum, then the
+    // two's-complement reading.
+    uint32_t raised = static_cast<uint32_t>(max) + 1u;
+    int32_t limit =
+        raised <= 0x7FFFFFFFu
+            ? static_cast<int32_t>(raised)
+            : static_cast<int32_t>(static_cast<int64_t>(raised) - 0x100000000LL);
+    if (static_cast<int64_t>(min) > static_cast<int64_t>(limit)) {
+        // Random.Next's ArgumentOutOfRangeException, whose text the pin's
+        // runtime supplies: 'minValue' cannot be greater than maxValue.
+        luaL_error(L, "iwIntRandRange: 'minValue' cannot be greater than maxValue");
+    }
+    if (min == limit) {
+        // Next(int.MinValue, int.MinValue) returns that bound. The only
+        // pair that reaches this arm is (int.MinValue, int.MaxValue).
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    uint32_t span = static_cast<uint32_t>(max) - static_cast<uint32_t>(min) + 1u;
+    int32_t value = static_cast<int32_t>(static_cast<int64_t>(min) +
+                                         static_cast<int64_t>(random_below(span)));
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18491: equal bounds return that bound; reversed bounds swap; the
+// form is NextDouble() * (max - min) + min, narrowed to float by the push.
+// The arguments are the floats the LSL call site passes, and the span is
+// the float subtraction Phlox makes before the double product.
+int iw_frand_range(lua_State *L) {
+    float min = static_cast<float>(check_number(L, 1, "iwFrandRange"));
+    float max = static_cast<float>(check_number(L, 2, "iwFrandRange"));
+    if (min == max) {
+        luaSL_pushfloat(L, min);
+        return 1;
+    }
+    if (max < min) {
+        float swap = min;
+        min = max;
+        max = swap;
+    }
+    float span = max - min;
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(span) + static_cast<double>(min));
+    return 1;
+}
+
+void register_random(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_frand, "Frand");
+        lua_rawsetfield(L, -2, "Frand");
+        lua_pushcfunction(L, ll_generate_key, "GenerateKey");
+        lua_rawsetfield(L, -2, "GenerateKey");
+    }
+    lua_pop(L, 1);
+}
+// The family's three `iw*` names, bound where the patched compiler imports
+// them from and where the SLua scripts call the cut names (D124, D167):
+// `iwIntRand`, `iwIntRandRange` and `iwFrandRange` are declared at
+// slua-patch/ossl-builtins.txt 73-75, so register_ossl holds a placeholder
+// for each until this entry goes in, the way register_hash_iw's does — the
+// entry goes in before that call at all three sites.
+void register_random_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "IntRand", iw_int_rand);
+    pure_set(L, "IntRandRange", iw_int_rand_range);
+    pure_set(L, "FrandRange", iw_frand_range);
+    pure_set(L, "iwIntRand", iw_int_rand);
+    pure_set(L, "iwIntRandRange", iw_int_rand_range);
+    pure_set(L, "iwFrandRange", iw_frand_range);
+    lua_setglobal(L, "iw");
+}
+
+// The F1.6 family installs into both builtin tables and the `iw` table from
+// this one setup (Q336's pattern), at the same three sites: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the five the same way.
+void populate_random(IEnvironment &, lua_State *L) {
+    register_random(L, "ll");
+    register_random(L, "llcompat");
+    register_random_iw(L);
+}
+
 // ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
 //
 // The patched LSL compiler imports every `os*` call from `ossl` and every
@@ -1559,9 +2521,6 @@ const OsslForm kOsslForms[] = {
 };
 
 constexpr int kOsslFormCount = static_cast<int>(sizeof(kOsslForms) / sizeof(kOsslForms[0]));
-
-// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks.
-constexpr int32_t kDebugChannel = 2147483647;
 
 // The type's zero, which the placeholder answers: 0, 0.0, "", NULL_KEY,
 // ZERO_VECTOR, ZERO_ROTATION or an empty list. A void form answers nothing.
@@ -1656,18 +2615,7 @@ int ossl_unported(lua_State *L) {
         form = same_arity != nullptr ? same_arity : &named;
     }
     std::string text = std::string("Script error: Command not implemented: ") + named.name;
-    lua_getglobal(L, "ll");
-    if (lua_istable(L, -1)) {
-        lua_rawgetfield(L, -1, "Say");
-        if (lua_isfunction(L, -1)) {
-            luaSL_pushnativeinteger(L, kDebugChannel);
-            lua_pushlstring(L, text.data(), text.size());
-            lua_call(L, 2, 0);
-        } else {
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
+    say_on_debug_channel(L, text.c_str());
     return push_lsl_default(L, form->ret);
 }
 
@@ -1908,24 +2856,171 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_rotation(L, "llcompat");
 }
 
+// ── Game control, floaters and point-at (P4.G9.7, Q481) ───────────────────
+
+// The pin's game-control getters read what a viewer sends about its game
+// controller. No viewer sends it to this region, so every call is the case
+// the SL wiki (LlGetGameControlMode) documents as -1: the script has no
+// game-control data for the avatar (LSLSystemAPI.cs 10534-10543; the pin's
+// own MissingLlFunctionTests.cs answers -1, an empty list and 0 for an
+// avatar key, a random key and "not a key" alike). The three bodies ignore
+// their argument, so these bindings read none either: a key and a string
+// answer the same, as at the pin, and the engine's `key id` declaration
+// (builtins.txt 124-126) needs no marshalling.
+
+// The pin's NotImplemented (LSLSystemAPI.cs 278) shouts
+// "Command not implemented: <name>" through ScriptShoutError (275-279), and
+// ShoutError (658-662) prefixes "Script error: " and sends it on
+// DEBUG_CHANNEL. The shout goes through this environment's own `ll.Say`, so
+// it lands where a script's say lands; an environment without one (the
+// quanta print record) drops it, the way the OSSL placeholder's shout does.
+// The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
+// throttle is not (the strings recording's note).
+void shout_not_implemented(lua_State *L, const char *name) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            // Neither call below may run with a Rust-owned container live.
+            // `lua_pushfstring` interns its text and the memory check can
+            // refuse the interning with the VM's longjmp, and `lua_call`
+            // runs the environment's `ll.Say`; that refusal is one no C++
+            // catch sees, so nothing Rust-owned may exist when it fires (the
+            // rule `pure_invoke`'s comment states). The stack owns the text
+            // instead, through the collector.
+            lua_pushfstring(L, "Script error: Command not implemented: %s", name);
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// llGetGameControlMode (LSLSystemAPI.cs 10537): -1, the wiki's no-data read.
+int ll_get_game_control_mode(lua_State *L) {
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+// llGetGameControlModeAxes (LSLSystemAPI.cs 10539): a new empty LSLList, the
+// same "no data" read. An empty LSL list is an empty table, the way the
+// engine's list functions read one (`lll.cpp` 547-553 checks `LUA_TTABLE` and
+// takes the length with `lua_objlen`) and the way push_lsl_default answers one.
+int ll_get_game_control_mode_axes(lua_State *L) {
+    lua_createtable(L, 0, 0);
+    return 1;
+}
+
+// llGetGameControlModeButtons (LSLSystemAPI.cs 10541): 0, the same read.
+int ll_get_game_control_mode_buttons(lua_State *L) {
+    luaSL_pushnativeinteger(L, 0);
+    return 1;
+}
+
+// llPointAt (LSLSystemAPI.cs 11328): `NotImplemented("llPointAt")`. The
+// vector argument is not read, as at the pin. YEngine's copy is an empty
+// body (LSL_Api.cs 4696-4698); Phlox is the reference (D124), so the shout
+// is the recorded behaviour and the YEngine difference is not the pass rule.
+int ll_point_at(lua_State *L) {
+    shout_not_implemented(L, "llPointAt");
+    return 0;
+}
+
+// llStopPointAt (LSLSystemAPI.cs 11329): `NotImplemented("llStopPointAt")`,
+// as above. YEngine's copy is an empty body (LSL_Api.cs 4700-4702).
+int ll_stop_point_at(lua_State *L) {
+    shout_not_implemented(L, "llStopPointAt");
+    return 0;
+}
+
+// llOpenFloater (LSLSystemAPI.cs 21169-21188): the pin sends the granter's
+// viewer a LoadURL when the URL is not empty and the granter is present and
+// not a child agent. The harness has no granter, so the recorded behaviour
+// is the silent case, and Ferroan's scripting layer has no LoadURL packet
+// path at all, so the call is the silent no-op the recording shows;
+// docs/found/Q481.md records the unported branch. The pin declares it void
+// (ISystemAPI.cs 1066, Defaults.cs 4510-4516) and the engine's table now says
+// the same: it ships `integer` at builtins.txt 324 and
+// slua-patch/ll-declarations.patch corrects the copy, so an expression that
+// uses the call's value does not compile here either. The engine refuses a
+// void call's value where one is needed ("May not cast none to string",
+// logger.cc 209), as it refuses llCloseFloater's and llPointAt's, and the VM
+// therefore never reads a result slot from this call, which answers nothing,
+// as the pin's body does. A statement call discards nothing either way and the
+// recording's is one.
+int ll_open_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// llCloseFloater (LSLSystemAPI.cs 21190-21194): the pin's stub — a viewer-
+// dependent close with no reliable protocol message, so it does nothing. The
+// pinned engine's builtins.txt does not declare this name (it is one of the
+// Phlox-only `ll` names), so slua-patch/ll-builtins.txt declares it for the
+// build; without that declaration an LSL script calling it does not compile
+// here while the pin compiles it.
+int ll_close_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// The seven install into both builtin tables, at the same three sites the
+// F1.2, F1.3 and F1.5 families install (Q336, Q337, Q339), so a scheduled
+// script and a default script resolve them the same way.
+void register_game_control(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_game_control_mode, "GetGameControlMode");
+        lua_rawsetfield(L, -2, "GetGameControlMode");
+        lua_pushcfunction(L, ll_get_game_control_mode_axes, "GetGameControlModeAxes");
+        lua_rawsetfield(L, -2, "GetGameControlModeAxes");
+        lua_pushcfunction(L, ll_get_game_control_mode_buttons, "GetGameControlModeButtons");
+        lua_rawsetfield(L, -2, "GetGameControlModeButtons");
+        lua_pushcfunction(L, ll_point_at, "PointAt");
+        lua_rawsetfield(L, -2, "PointAt");
+        lua_pushcfunction(L, ll_stop_point_at, "StopPointAt");
+        lua_rawsetfield(L, -2, "StopPointAt");
+        lua_pushcfunction(L, ll_open_floater, "OpenFloater");
+        lua_rawsetfield(L, -2, "OpenFloater");
+        lua_pushcfunction(L, ll_close_floater, "CloseFloater");
+        lua_rawsetfield(L, -2, "CloseFloater");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_game_control(IEnvironment &, lua_State *L) {
+    register_game_control(L, "ll");
+    register_game_control(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5 and F1.9 families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
 // them all. The pure string functions join on `ll` for the LSL scripts and on
-// `iw` for the SLua ones.
+// `iw` for the SLua ones. The scene-call bindings join on `ll` in all three
+// environments (Q432c): a script the region did not start on a part is
+// refused by the Rust entry with its own text, so the registration is the
+// same everywhere and the refusal is where the difference reads.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
     register_pure(L, "ll");
+    register_scene(L, "ll");
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -2753,28 +3848,36 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5 and F1.9 families and the five JSON functions of P4.F2.6 and
-// P4.F2.7 — the same bindings the default-script run installs beside the
-// sleep — plus the timer row's two bindings the region-start environment
-// adds. The region start is the production path for a loaded prim's
-// scripts (ferroan_executor_region_open), and a script there calls the
-// same functions the default run does: the review's fault was a region
-// start calling llStringLength or iwReverseString faulting with "runtime
-// error" where the default run returned the pin's values, because this
-// environment omitted the registrations the other two carry.
+// F1.3, F1.5, F1.6 and F1.9 families, the five JSON functions of P4.F2.6 and
+// P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
+// default-script run installs beside the sleep — plus the timer row's two
+// bindings the region-start environment adds. The scene calls are the only
+// ones this environment answers from the region frame: the start's session
+// carries its part (D39), so a `state_entry` that reads or writes scene
+// state is answered here. The region start is the production path for a
+// loaded prim's scripts (ferroan_executor_region_open), and a script there
+// calls the same functions the default run does: the review's fault was a
+// region start calling llStringLength or iwReverseString faulting with
+// "runtime error" where the default run returned the pin's values, because
+// this environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
     register_pure(L, "ll");
+    register_scene(L, "ll");
     register_iw(L);
     register_start_timer(L, "ll");
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -2915,6 +4018,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // A kill marker from an earlier drive does not carry over: this drive's
+    // `handler_killed` reads only a kill this drive raised (Q353).
+    t_host_kill.clear();
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -5467,33 +6573,39 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6 and F1.9
 // families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
-// P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same
-// functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say) — the nine of P4.F1.8 installed
-// by the generated `register_pure` below like the rest — resolve
-// `ll.Floor`, `ll.VecMag`,
-// `ll.Rot2Axis` and the rest the same way (Q336, Q337, Q339), and resolve
-// every JSON getter and setter the same way. Both quanta entries
-// (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
-// the scheduled `begin_script`/`resume_script` sessions build on) cover the
-// scheduled entry from this one install. The say functions stay out: the
-// quanta host context is the print record, not the say record `ll.Say`
-// reads, and the hash family's shout path drops there the same way — a
-// quanta script has no chat to shout into.
+// P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
+// scheduled scripts run the same functions on `ll` and the four `iw`
+// names the default script's environment carries (populate_say) — the
+// nine of P4.F1.8 installed by the generated `register_pure` below like
+// the rest — resolve `ll.Floor`, `ll.VecMag`, `ll.Rot2Axis` and the rest
+// the same way (Q336, Q337, Q339), and resolve every JSON getter and
+// setter the same way. Both quanta entries (`ferroan_executor_run_quanta`
+// and `ferroan_executor_quanta_open`, which the scheduled
+// `begin_script`/`resume_script` sessions build on) cover the scheduled
+// entry from this one install. The say functions stay out: the quanta host
+// context is the print record, not the say record `ll.Say` reads, and the
+// hash family's shout path drops there the same way — a quanta script has
+// no chat to shout into. A scene call there is refused with the entry's own
+// text: a scheduled session has no part to answer from.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
+    register_scene(L, "ll");
     register_iw(L);
     populate_json(L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {

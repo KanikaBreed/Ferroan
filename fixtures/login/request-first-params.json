@@ -1,0 +1,132 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The reply the real handler gives for each first-param shape, under both registered methods: the serialized methodResponse the wire carries, or the exception the recorder itself threw. A nil param is the one shape the pin\u0027s cast accepts and then null-checks, so it answers the failed reply; every other non-struct shape throws the cast, and the fault text names the runtime type the deserializer produced. The struct row satisfies both credential rules and drives the login service.",
+  "cases": [
+    {
+      "shape": "nil",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elogin\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Efalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EIncomplete login credentials. Check your username and password.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ereason\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ekey\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 410
+    },
+    {
+      "shape": "nil",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Efalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 209
+    },
+    {
+      "shape": "string",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003EFixture\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.String\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 433
+    },
+    {
+      "shape": "string",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003EFixture\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.String\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 430
+    },
+    {
+      "shape": "i4",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Ci4\u003E7\u003C/i4\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 432
+    },
+    {
+      "shape": "i4",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Ci4\u003E7\u003C/i4\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 429
+    },
+    {
+      "shape": "int",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cint\u003E7\u003C/int\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 432
+    },
+    {
+      "shape": "int",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cint\u003E7\u003C/int\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 429
+    },
+    {
+      "shape": "boolean",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 434
+    },
+    {
+      "shape": "boolean",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 431
+    },
+    {
+      "shape": "double",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cdouble\u003E1.5\u003C/double\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 433
+    },
+    {
+      "shape": "double",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cdouble\u003E1.5\u003C/double\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 430
+    },
+    {
+      "shape": "dateTime",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003CdateTime.iso8601\u003E20261210T09:05:07\u003C/dateTime.iso8601\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.DateTime\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 435
+    },
+    {
+      "shape": "dateTime",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003CdateTime.iso8601\u003E20261210T09:05:07\u003C/dateTime.iso8601\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.DateTime\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 432
+    },
+    {
+      "shape": "array",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstring\u003Ea\u003C/string\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [login_to_simulator] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Collections.ArrayList\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 448
+    },
+    {
+      "shape": "array",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstring\u003Ea\u003C/string\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003EfaultCode\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E-32603\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003EfaultString\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERequested method [set_login_level] from 192.0.2.10 threw exception: Unable to cast object of type \u0027System.Collections.ArrayList\u0027 to type \u0027System.Collections.Hashtable\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 445
+    },
+    {
+      "shape": "struct",
+      "method": "login_to_simulator",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Elogin_to_simulator\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Efirst\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elast\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EResident\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epasswd\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Epw\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elevel\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E3\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elogin\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Efalse\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ECould not authenticate your avatar. Please check your username and password, and check the grid if problems persist.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Ereason\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ekey\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 463
+    },
+    {
+      "shape": "struct",
+      "method": "set_login_level",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall\u003E\u003CmethodName\u003Eset_login_level\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Efirst\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elast\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EResident\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Epasswd\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Epw\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Elevel\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E3\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_bytes": 207
+    }
+  ]
+}

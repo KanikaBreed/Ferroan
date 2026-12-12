@@ -1,7 +1,7 @@
 # Linkset data oracle
 
 Runs the pinned `LinksetData` store and writes the evidence under
-`fixtures/linkset-data` for Q600 and Q601: the four return codes of
+`fixtures/linkset-data` for Q600, Q601 and Q667: the four return codes of
 `AddOrUpdateLinksetDataKey`, the byte account after every step, the key list,
 the reads, the cost table of `LinksetDataEntry.GetCost`, the verdicts of
 `LinksetDataEntry.CheckPassword`, the JSON document `SerializeLinksetData`
@@ -9,7 +9,10 @@ writes, what `DeserializeLinksetData` makes of it, the escapes the serializer
 applies, and — since Q601 — `Clear`, `DeleteLinksetDataKey`,
 `FindLinksetDataKeys`, `GetLinksetDataSubList`, `LinksetDataCountMatches` and
 `LinksetDataMultiDelete`, including the exception each pattern method raises for
-a pattern the runtime refuses. It does not run Ferroan.
+a pattern the runtime refuses, and — from Q667 — what `MergeLinksetData` leaves
+both roots holding, the `prims.linksetdata` column each of them would write, and
+what a column document carrying `BytesUsed` but no `BytesFree` loads as. It does
+not run Ferroan.
 
 `LinksetData.cs` is byte-identical at Pin9 `41f18f983b` and Pin10
 `7dbaf74dd6` (git blob `bedc85c3254ec682bd6e33be4df4ac9dd3a53da3`), and the
@@ -50,7 +53,7 @@ identical bytes.
 
 ## What the recording holds
 
-Twenty-two cases, each a fresh store and a list of steps, with the pin's answer
+Thirty cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -70,12 +73,28 @@ of the C#. The cases that carry the row's evidence:
 | `escaping`, `escaping-key` | the serializer's escapes, character for character, in a single-key document that is byte-identical to what Ferroan writes |
 | `one-byte-free`, `full-store` | TB224 and section 5 item 6: one write carries `BytesUsed` past 131072 and answers 0, every later write answers 1, and `json-reload` records what the pin's own `DeserializeLinksetData` makes of the over-cap document — the account and the entry count, not the 131 KiB text |
 | `key-order` | the pin's cultural key order, recorded beside the culture it came from |
+| `load-bytes-used-only` | a column document carrying `BytesUsed` but no `BytesFree`: the parameterless constructor's `BytesFree = LINKSETDATA_MAX` survives the deserialisation, `LinksetDataOverLimit` is false on both sides and the store re-serialises with the constructor's figure — the withdrawn D195's match, as a recorded figure |
+| `write-onto-corrupted-account` | a cell no writer produces — `BytesUsed` i32::MAX with the whole account free — loads verbatim, and the next write's charge wraps the way the pin's unchecked `int` does: `BytesUsed` -2147483643, `BytesFree` clamped at 0, the over-limit verdict flipping, and the document re-serialised with the wrapped figures |
 | `delete-key` | Q601: `DeleteLinksetDataKey`'s three codes and the order of its tests — a blank key before the empty store, an absent key, then a password that does not match answering 1 and leaving the key, then 0 with the cost given back; an unprotected key goes by any pass and an empty value gives nothing back |
 | `find-and-list` | Q601: `GetLinksetDataSubList`, `FindLinksetDataKeys` and `LinksetDataCountMatches` over the eight mixed-case keys whose cultural and ordinal orders differ, whole-list only, plus the two patterns the runtime refuses |
 | `find-window` | Q601: the same three calls over five lowercase keys whose two orders the recording shows to be one order, so a window compares exactly — `start` past the end, `count` below 1, `int.MinValue` and `int.MaxValue` starts, and the negative starts the row claims throw |
 | `pattern-on-empty-store` | Q601: the four early returns. `LinksetDataCountMatches` answers 0 at 254 and `LinksetDataMultiDelete` answers at 277 before they build a `Regex`, while `FindLinksetDataKeys` builds one at 208 whatever its key list holds, so a refused pattern throws from an empty store there alone |
 | `multi-delete` | Q601: a matching key whose stored password does not match stays and is counted in `not_deleted`, one with an empty stored password goes by any pass, the account gives each deleted key's cost back, a refused pattern deletes nothing, and a pattern that matches nothing counts nothing |
 | `clear`, `clear-a-full-store` | Q601: `Clear` puts the account back to 0 and 131072, including from the store TB224's write leaves past the maximum, and a cleared store serialises to `null` again |
+
+The six Q667 cases each run a second store beside the first — the incoming
+store `SceneObjectGroup.LinkPartsToGroup` 4345 hands to
+`MergeLinksetData` — and every `merge` step records both roots. The cases that
+carry the row's evidence:
+
+| Case | What it decides |
+| --- | --- |
+| `merge-basic` | a whole merge: the root's own key wins over the incoming one, the incoming entries arrive with their passwords, and the incoming store is cleared and its account reset from 60 bytes to a fresh 0 |
+| `merge-near-cap` | a destination one byte from the cap: its own key is skipped before the cap is tested, the first incoming key is copied and carries `BytesUsed` to 131074 with `BytesFree` clamped at 0, and the keys after it are never visited — section 5 item 17's loss. Later writes answer 1, including the shrinking one |
+| `merge-over-limit` | a destination already over the cap: the copy stops at the first candidate and every key of the source is lost |
+| `merge-seeded-column` | the incoming store is a column document loaded the way `SQLiteSimulationData.cs` 1958 loads one, and it carries the three shapes the copy distinguishes: a blank key skipped, a key the root holds skipped, and a new key copied and charged. The document's account is 23, not the 57 its entries cost, and is read verbatim |
+| `merge-loaded-root` | the destination is a column document whose account does not match the sum of its entries, so the merge answers 76 where one that rebuilt its account from the entries it holds would answer 41 |
+| `merge-empty-child` | `MergeLinksetData` itself has no `Count() > 0` guard — that is the caller's, at `SceneObjectGroup.cs` 4335 — so an empty source runs the loop zero times and still clears |
 
 The oracle pins `CultureInfo.CurrentCulture`, `CurrentUICulture` and both
 `DefaultThreadCurrent…` properties to the invariant culture before it runs
@@ -105,10 +124,29 @@ does not depend on the key order — and `json-reload` records the pin's own
 `DeserializeLinksetData` verdict on each, the account and the entry count
 rather than the text.
 
+A `merge` step logs both roots rather than one figure for the pair.
+`source_order` is the key order the pin's `SortedList` walked, and it is the
+one list the Rust side's `normalise` does not sort, because a source whose
+cultural and ordinal orders differ would copy different keys wherever the cap
+bites inside it; `the_merge_source_order_is_the_pins_and_not_the_ordinals`
+holds every recorded source to an order this store can reproduce, and requires
+that at least one of them stopped at the cap. `root_before` and `child_before`
+are the two accounts the merge started from, `root` and `child` the two it left
+each holding — surviving keys, `BytesUsed`, `BytesFree` and the entry count,
+each on its own side and none collapsed to a total. `root_column` and
+`child_column` are the `prims.linksetdata` text each root would write, in the
+ordinal key order Ferroan holds, with `root_column_length` and
+`root_column_sha256` beside them: a column over `ColumnRecordLimit` (4096
+UTF-16 code units) is carried by its length and its digest instead of its text,
+which is what keeps a near-cap case out of the fixture at 131 KiB.
+`root_reload` and `child_reload` are what the pin's own
+`DeserializeLinksetData` makes of each column — the state of both sides after a
+restart, with the account, the entry count and the surviving keys.
+
 Q601's six methods are driven, and a step whose call threw records the
 exception's type name and message instead of an answer, because which of the two
 a negative `start` raises is one of the row's claims and the recording holds
-whichever the pin does. `MergeLinksetData` is not driven: it is P5.50 (Q667).
+whichever the pin does.
 `Count` 52–58 is not driven either, and no one row owns it: three of its four
 callers at the pin are the `llLinksetData*` functions on P4.G4.1 to P4.G4.3
 (`LSL_Api.cs` 21354 and `LSLSystemAPI.cs` 17123 and 17248), and the fourth is
