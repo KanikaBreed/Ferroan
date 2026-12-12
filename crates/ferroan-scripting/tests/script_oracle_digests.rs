@@ -53,7 +53,7 @@ fn every_recording_set_matches_its_digest() {
     // The sets are discovered by the walk above, and a set is only ever added.
     // This number is a fixed lower bound, not a count of the sets: no row raises
     // it when its own set joins. Fewer than the floor means a digest went missing.
-    assert!(sets >= 30, "found {sets} recording sets");
+    assert!(sets >= 31, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
