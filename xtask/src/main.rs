@@ -137,8 +137,10 @@
 //! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
 //! on an in-process scene, reads the archive it wrote back with the pinned
 //! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
-//! the `ArchiveConstants` member names. The command does not start the live
-//! harness.
+//! the `ArchiveConstants` member names. `verify` then runs the gated D180
+//! load proof: the scene test writes the tall terrain archive through
+//! `save_oar` and the oracle reads the member back with the pin's
+//! `RAW32.LoadStream`. The command does not start the live harness.
 //!
 //! `iar generate` and `verify` rebuild the IAR load oracle and diff
 //! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
@@ -541,7 +543,7 @@ fn main() -> ExitCode {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
-        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),

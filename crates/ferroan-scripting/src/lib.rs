@@ -129,6 +129,7 @@ mod slots;
 mod snapshot;
 mod stats;
 mod thread;
+mod throttles;
 mod timers;
 mod tokenize;
 mod write;
@@ -177,9 +178,10 @@ pub use events::{
     POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
 };
 pub use functions::{
-    IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
-    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
-    iw_reverse_list,
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
+    LslValue, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_parse_string2_list, iw_reverse_list,
+    os_format_string,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -224,6 +226,7 @@ pub use thread::{
     SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
     StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
+pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
