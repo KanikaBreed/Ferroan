@@ -9,10 +9,11 @@ writes, what `DeserializeLinksetData` makes of it, the escapes the serializer
 applies, and — since Q601 — `Clear`, `DeleteLinksetDataKey`,
 `FindLinksetDataKeys`, `GetLinksetDataSubList`, `LinksetDataCountMatches` and
 `LinksetDataMultiDelete`, including the exception each pattern method raises for
-a pattern the runtime refuses, and — from Q667 — what `MergeLinksetData` leaves
-both roots holding, the `prims.linksetdata` column each of them would write, and
-what a column document carrying `BytesUsed` but no `BytesFree` loads as. It does
-not run Ferroan.
+a pattern the runtime refuses, the case mapping those three fold with, and a key
+past the subject cap the script regex calls run under, and — from Q667 — what
+`MergeLinksetData` leaves both roots holding, the `prims.linksetdata` column
+each of them would write, and what a column document carrying `BytesUsed` but no
+`BytesFree` loads as. It does not run Ferroan.
 
 `LinksetData.cs` is byte-identical at Pin9 `41f18f983b` and Pin10
 `7dbaf74dd6` (git blob `bedc85c3254ec682bd6e33be4df4ac9dd3a53da3`), and the
@@ -53,7 +54,7 @@ identical bytes.
 
 ## What the recording holds
 
-Thirty cases, each a fresh store and a list of steps, with the pin's answer
+Thirty-three cases, each a fresh store and a list of steps, with the pin's answer
 to every step recorded beside it. `crates/ferroan-scene/src/linkset_store/tests.rs`
 replays the steps and compares the whole log, so a wrong order of the pin's
 four tests is a difference in the comparison rather than a number copied out
@@ -81,6 +82,9 @@ of the C#. The cases that carry the row's evidence:
 | `pattern-on-empty-store` | Q601: the four early returns. `LinksetDataCountMatches` answers 0 at 254 and `LinksetDataMultiDelete` answers at 277 before they build a `Regex`, while `FindLinksetDataKeys` builds one at 208 whatever its key list holds, so a refused pattern throws from an empty store there alone |
 | `multi-delete` | Q601: a matching key whose stored password does not match stays and is counted in `not_deleted`, one with an empty stored password goes by any pass, the account gives each deleted key's cost back, a refused pattern deletes nothing, and a pattern that matches nothing counts nothing |
 | `clear`, `clear-a-full-store` | Q601: `Clear` puts the account back to 0 and 131072, including from the store TB224's write leaves past the maximum, and a cleared store serialises to `null` again |
+| `case-invariant-i-family` | Q601: the `RegexOptions.CultureInvariant` fold those three build with, over the `i` family — `i`, `I`, U+0130 and U+0131 — and the patterns `(?i)i`, `(?i)I`, `(?i)[a-z]` and `(?i)`U+0130, through find, count and multi-delete in that order. The current culture's mapping answers differently on exactly one pair of characters, so both answers are worth recording and only one of them is the pin's |
+| `case-invariant-backreference` | Q601: the same mapping where a backreference compares at run time rather than at the parse. `(?i)(U+0130)\1` captures U+0130 and compares it with the unit after it, which the invariant mapping leaves unmatched and the current culture's folds to `i` and `I` |
+| `key-past-the-subject-cap` | Q601: a 70,000-unit key, which the pin matches, counts and deletes because .NET caps no subject. The `write-long` step carries its shape — 70,000 units, `L` for the body and `Z` for the tail — rather than its text, every key list over 4096 code units is recorded as a length and a SHA-256, and the tail unit is what a matcher that stopped at the script engine's 65,536 would miss |
 
 The six Q667 cases each run a second store beside the first — the incoming
 store `SceneObjectGroup.LinkPartsToGroup` 4345 hands to
@@ -156,11 +160,21 @@ carries the measurement.
 
 The pin's `LinksetData.cs` 208, 257 and 280 build `new Regex(pattern,
 RegexOptions.CultureInvariant)` with no match timeout, and the recording keeps
-that unbounded match: section 5 item 15 of
-[the Phase 5 plan](../../docs/plans/PHASE5-REGION-FEATURES.md), decided by the
-maintainer on 10 December 2026, has Ferroan bound it under
+that unbounded match: section 5 item 15 of [the Phase 5
+plan](../../docs/plans/PHASE5-REGION-FEATURES.md), decided by the maintainer on
+10 December 2026, has Ferroan bound it under
 [`linkset.pattern-match-timeout`](../../docs/LIMITS.md) and no case here can
-show the bound firing, because a case that fired it would be a case the pin never
-answers. `crates/ferroan-scene/src/linkset_store/tests.rs` carries that bound's
-own test. The oracle runs under the invariant culture it pins, so a pattern whose
-meaning is culture-sensitive is not one this recording can decide either way.
+show the bound firing, because a case that fired it would be a case the pin
+never answers. `crates/ferroan-scene/src/linkset_store/tests.rs` carries that
+bound's own test. The option is recorded too, and the fold it makes is the one
+thing the two mappings answer differently on: the invariant mapping leaves
+U+0130 out of the `i` family, so `case-invariant-i-family` and
+`case-invariant-backreference` hold the pin's answers for the family and for a
+backreference, and `key-past-the-subject-cap` holds the three verdicts for a
+key past the script engine's cap, which the pin matches because .NET caps no
+subject. An earlier version of this README said the pinned culture meant a
+culture-sensitive pattern was not one this recording could decide. That was
+wrong: a `RegexOptions.CultureInvariant` match does not read the culture at
+all, so the recording decides it, and `\w` was named there as culture-sensitive
+when it is a category read that holds the same 50,419 units under both
+cultures.

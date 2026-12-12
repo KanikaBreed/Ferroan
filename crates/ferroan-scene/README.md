@@ -177,11 +177,20 @@ The pin builds it with no match timeout and sets no
 `REGEX_DEFAULT_MATCH_TIMEOUT`, so section 5 item 15 of the plan — decided by the
 maintainer on 10 December 2026 — has Ferroan bound that match under
 [`linkset.pattern-match-timeout`](../../docs/LIMITS.md), one deadline per call
-rather than per key, and keeps the pin's unbounded match in the fixture. Any
-`MatchError` raised inside the key loop abandons `multi_delete` where the pin
-cannot — a timeout, or a key past `regex.subject-chars` that
-`MatchClock::is_match` refuses before matching — leaving the entries deleted
-before it.
+rather than per key, and keeps the pin's unbounded match in the fixture. The
+option the pin passes is kept too: all three build with
+`RegexOptions.CultureInvariant`, and the current culture's mapping answers
+differently on exactly one pair of characters, U+0069 against U+0130, so
+`prepare_match_with` takes a `CaseMapping` and this row passes the invariant
+one, which folds `i` and `I` and leaves U+0130 to match itself
+([docs/found/Q601.md](../../docs/found/Q601.md)). The subject is bounded as
+well, under [`linkset.subject-units`](../../docs/LIMITS.md) rather than the
+script engine's `regex.subject-chars`: a key a stored column can carry is at
+most 8,388,608 UTF-16 code units, so no key the store can hold legally is
+refused where the pin matches it. Any `MatchError` raised inside the key loop
+abandons `multi_delete` where the pin cannot, and every key is matched before
+the first deletion runs, so a refusal leaves the store exactly as it was instead
+of deleting the entries before it and dropping the report.
 
 A negative `start` throws nothing. The row's claim that it throws from `Skip` is
 measured false at the pin: .NET 10's `Enumerable.Skip` returns the whole sequence
@@ -243,14 +252,13 @@ false on both sides and the fixture's `load-bytes-used-only` case records the
 pin's figure. [D195](../../docs/DECISIONS.md) claimed the opposite and was
 withdrawn when the compiled pin measured it.
 
-`Clear`, the delete, find, list and count-matches methods are P5.49,
-and the `llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
-P4.G4.2, which are also the rows that put a store on a part: nothing in this
-crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
-outside the recording. The
-[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-thirty cases under `fixtures/linkset-data`, and
-`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+`Clear`, the delete, find, list and count-matches methods are P5.49, and the
+`llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and P4.G4.2,
+which are also the rows that put a store on a part: nothing in this crate holds
+one yet, so `merge`, `to_column` and `from_column` have no caller outside the
+recording. The [linkset data oracle](../../tools/linkset-data-oracle/README.md)
+records thirty-three cases under `fixtures/linkset-data`, and `cargo xtask
+linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC
 
