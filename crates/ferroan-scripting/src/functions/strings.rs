@@ -1641,7 +1641,6 @@ fn mapped(src: &[u8], upper: bool) -> Vec<u8> {
 /// strings, and its `StringToBytesNoTerm` and the strict plaintext encoder
 /// both walk the units, so the port decodes the engine's bytes the same way
 /// before it walks them.
-
 pub(crate) fn units(src: &[u8]) -> Vec<u16> {
     let mut out = Vec::with_capacity(src.len());
     let mut run_start = 0usize;
