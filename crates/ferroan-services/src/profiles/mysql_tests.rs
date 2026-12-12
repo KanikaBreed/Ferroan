@@ -2190,12 +2190,17 @@ async fn profiles_mysql_cross_read() {
     // The plugin's model keeps the caller's casing too: `preferences_after` is
     // the wire form of the model the write took, so it must still carry the
     // mixed case and must not carry the lower-cased one — 929 lower-cases the
-    // bind, not the field, on either side. The casing check reads the ASCII
-    // stretch of the address: `preferences_after` is the OSD text, and the
-    // measured `OSDParser.SerializeJsonString` escapes the À to the text
-    // `\u00C0` inside it (`docs/found/Q34b.md`, the review round), so the wire
-    // text carries the escape and not the character. The dump asserts below
-    // carry the full address, the non-ASCII one included, on both sides.
+    // bind, not the field, on either side. Both halves of the casing check
+    // read the ASCII stretch of the address: `preferences_after` is the OSD
+    // text, and the measured `OSDParser.SerializeJsonString` escapes every
+    // non-ASCII character inside it (`docs/found/Q34b.md`, the review
+    // round), so a literal non-ASCII form — the bound one or the stored one —
+    // never appears in the wire text, and an assert over it could not fail.
+    // The lower-cased stretch is what a port that lower-cased the field would
+    // put on the wire (as the escaped full form, whose ASCII tail this
+    // matches), and what the pin's caller-casing model does not. The dump
+    // asserts below carry the full address, the non-ASCII one included, on
+    // both sides.
     let after = plugin_pref["preferences_after"]
         .as_str()
         .unwrap_or_else(|| panic!("the preferences write answers the model it took"));
@@ -2204,7 +2209,7 @@ async fn profiles_mysql_cross_read() {
         "the plugin's model keeps the caller's casing: {after}"
     );
     assert!(
-        !after.contains(L_STORED),
+        !after.contains("nother@mixed.net"),
         "the plugin's model must not carry the lower-cased email: {after}"
     );
     let dump_plugin = pin_dump(&oracle, &ado, &owned_body());
