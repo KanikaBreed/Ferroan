@@ -302,9 +302,11 @@ pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
 pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
 /// The subject a linkset pattern match measures a key against (Q601). .NET caps
 /// no subject and [`REGEX_SUBJECT_CHARS`] is the script engine's default, but a
-/// key this store holds legally can be longer than that, so the linkset bound
-/// carries a cap above the largest one and this id reports a refusal no legal
-/// key reaches.
+/// key a stored column or a script can put in a linkset store is longer than
+/// that, so the linkset bound carries a cap above the largest of the two and
+/// this id reports a refusal neither path reaches. `add_or_update_key`
+/// bounds no key length, so a key written past that cap is stored and then
+/// refused here.
 pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";

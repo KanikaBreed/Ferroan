@@ -186,11 +186,16 @@ one, which folds `i` and `I` and leaves U+0130 to match itself
 ([docs/found/Q601.md](../../docs/found/Q601.md)). The subject is bounded as
 well, under [`linkset.subject-units`](../../docs/LIMITS.md) rather than the
 script engine's `regex.subject-chars`: a key a stored column can carry is at
-most 8,388,608 UTF-16 code units, so no key the store can hold legally is
-refused where the pin matches it. Any `MatchError` raised inside the key loop
-abandons `multi_delete` where the pin cannot, and every key is matched before
-the first deletion runs, so a refusal leaves the store exactly as it was instead
-of deleting the entries before it and dropping the report.
+most 8,388,608 UTF-16 code units and a script-written one at most the heap's
+524,288, so no key either path can put in a store is refused where the pin
+matches it. `add_or_update_key` tests only the account and blankness, so a key
+written past the cap directly is stored and then refused by all three calls,
+which the pin matches; that is the divergence
+[docs/found/Q601.md](../../docs/found/Q601.md) records beside it. Any
+`MatchError` raised inside the key loop abandons `multi_delete` where the pin
+cannot, and every key is matched before the first deletion runs, so a refusal
+leaves the store exactly as it was instead of deleting the entries before it and
+dropping the report.
 
 A negative `start` throws nothing. The row's claim that it throws from `Skip` is
 measured false at the pin: .NET 10's `Enumerable.Skip` returns the whole sequence

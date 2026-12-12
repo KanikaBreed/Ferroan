@@ -2431,9 +2431,9 @@ fn a_bound_that_stops_a_multi_delete_leaves_the_store_whole() {
 /// `regex.subject-chars` is 65,536 UTF-16 code units and a key one unit past it
 /// is a key the pin matches, counts and deletes, because .NET caps no subject
 /// and `LinksetData.cs` 280 builds its `Regex` with no bound. So
-/// `super::PATTERN_SUBJECT_UNITS` is sized above every key a store can hold and
-/// all three calls answer over one; a bound that carried the script engine's
-/// default would refuse here. The recorded case `key-past-the-subject-cap`
+/// `super::PATTERN_SUBJECT_UNITS` is sized above every key a stored column or
+/// a script can put in a store and all three calls answer over one; a bound
+/// that carried the script engine's default would refuse here. The recorded case `key-past-the-subject-cap`
 /// holds the pin's own answer for a 70,000-unit key through find, count and
 /// multi-delete, and this is the same boundary one unit past the script cap.
 ///

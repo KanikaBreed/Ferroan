@@ -222,8 +222,8 @@ pub mod delete {
 /// cannot do because it never stops.
 ///
 /// The subject cap is raised above the script engine's default for the same
-/// reason: .NET caps no subject, and a key this store holds legally is one the
-/// pin matches. See [`PATTERN_SUBJECT_UNITS`].
+/// reason: .NET caps no subject, and a key either path can put in a store is
+/// a key the pin matches. See [`PATTERN_SUBJECT_UNITS`].
 const PATTERN_BOUND: MatchBound = MatchBound {
     id: ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT,
     millis: 250,
@@ -233,8 +233,8 @@ const PATTERN_BOUND: MatchBound = MatchBound {
     subject_route: "linkset.subject",
 };
 
-/// The subject cap [`PATTERN_BOUND`] carries: the largest key a store can hold,
-/// in UTF-16 code units, so that no legal key is refused.
+/// The subject cap [`PATTERN_BOUND`] carries: the largest key either of the
+/// two paths that put a key in a store can write, in UTF-16 code units.
 ///
 /// Two paths put a key in a store and the larger of the two decides. A script
 /// writes one, and the largest string the script heap holds whole is 524,288
@@ -244,9 +244,19 @@ const PATTERN_BOUND: MatchBound = MatchBound {
 /// [`COLUMN_MAX_BYTES`] 8 MiB before it parses it, and a key's UTF-16 code units
 /// never exceed its UTF-8 bytes because every character costs at least one of
 /// those, so a loaded key is at most 8,388,608 units. Eight MiB is therefore
-/// above every legal key, and the copy it allows is bounded by the store's own
-/// content: one call's subjects are the store's keys, and their total is what
-/// the cell bound already bounds.
+/// above every key either path can put in a store, and the copy it allows is
+/// bounded by the store's own content: one call's subjects are the store's
+/// keys, and their total is what the cell bound already bounds.
+///
+/// It is not above every key the store can hold.
+/// [`LinksetStore::add_or_update_key`] tests only [`LinksetStore::over_limit`]
+/// and blankness, so one write to an
+/// empty store admits a key of any length, and `BytesUsed` is not clamped, so
+/// the account bounds the entry count only after the fact. A key past this
+/// cap is stored, and then refused by all three pattern calls under
+/// `ferroan_diag::LINKSET_SUBJECT_UNITS` where the pin matches it. That
+/// divergence is recorded in `docs/found/Q601.md` and held by
+/// `a_key_past_the_linkset_subject_cap_leaves_the_store_whole`.
 const PATTERN_SUBJECT_UNITS: u32 = COLUMN_MAX_BYTES as u32;
 
 /// One stored entry: `LinksetDataEntry`'s `Value` and `Password` (413–415).
@@ -579,8 +589,9 @@ impl LinksetStore {
     /// uncapped — and would have deleted every matching key and answered a
     /// list, so the divergence is an error where the pin answers, not a half
     /// finished delete. Only a timeout at [`PATTERN_BOUND`]'s deadline can
-    /// reach it: no key a store can hold legally passes
-    /// [`PATTERN_SUBJECT_UNITS`].
+    /// reach it for a key either path can put in a store: no such key passes
+    /// [`PATTERN_SUBJECT_UNITS`]. A key written past that cap directly
+    /// reports `linkset.subject-units` instead.
     pub fn multi_delete(&mut self, pattern: &str, pass: &str) -> Result<MultiDelete, MatchError> {
         let mut out = MultiDelete::default();
         if self.entries.is_empty() {
