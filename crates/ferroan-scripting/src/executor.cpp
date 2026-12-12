@@ -6817,7 +6817,9 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // answer without an event leaves the pending events in place: the handler
 // may park on another lane call before the queue dispatches. Returns 0, 1 with
 // the reason in err when the session is not parked or a piece does not fit the
-// contract, or 2 when a piece is above the byte cap and nothing was stored.
+// contract, or 2 when a piece is above the byte cap and nothing was stored. A
+// failure to store the answer reports 1 with the reason in err and leaves the
+// session parked, so the scheduler can answer it again.
 extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value_kind,
                                             const uint8_t *value, size_t value_len, int has_event,
                                             const uint8_t *event_key, size_t event_key_len,
@@ -6885,41 +6887,57 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
     // aggregate cap, so the sum fits a size_t on every supported target.
     const size_t event_bytes = has_event != 0 ? event_key_len + event_data_len : 0;
     const size_t aggregate = record.lane_event_bytes + event_bytes;
-    record.lane_value_kind = value_kind;
-    if (value_len > 0 && value != nullptr) {
-        record.lane_value.assign(value, value + value_len);
-    } else {
-        record.lane_value.clear();
-    }
-    *events_dropped = 0;
-    *event_bytes_dropped = 0;
-    *event_bytes_seen = has_event != 0 ? aggregate : 0;
-    if (has_event != 0) {
-        if (record.lane_events.size() >= FERROAN_EXECUTOR_LANE_EVENTS) {
-            // The pin's script event queue holds 64 and drops an incoming
-            // ordinary event when full; a dataserver event is ordinary there.
-            // Count this one for the scheduler's report.
-            *events_dropped = 1;
-        } else if (aggregate > FERROAN_EXECUTOR_LANE_EVENT_BYTES) {
-            // The per-piece cap left the aggregate open: 64 events with two
-            // pieces each are 16 MiB for one session. The bound on what the
-            // queue retains together is the pin's own worst case for it, and
-            // this event is the one that would carry it over. Drop it as the
-            // pin drops an incoming event when its queue is full — the answer
-            // lands — and carry the total it would have made for the report.
-            *event_bytes_dropped = 1;
+    try {
+        record.lane_value_kind = value_kind;
+        if (value_len > 0 && value != nullptr) {
+            record.lane_value.assign(value, value + value_len);
         } else {
-            record.lane_events.push_back(LaneEventData{
-                std::vector<uint8_t>(event_key, event_key + event_key_len),
-                std::vector<uint8_t>(event_data, event_data + event_data_len),
-            });
-            record.lane_event_bytes += event_bytes;
+            record.lane_value.clear();
         }
+        *events_dropped = 0;
+        *event_bytes_dropped = 0;
+        *event_bytes_seen = has_event != 0 ? aggregate : 0;
+        if (has_event != 0) {
+            if (record.lane_events.size() >= FERROAN_EXECUTOR_LANE_EVENTS) {
+                // The pin's script event queue holds 64 and drops an incoming
+                // ordinary event when full; a dataserver event is ordinary there.
+                // Count this one for the scheduler's report.
+                *events_dropped = 1;
+            } else if (aggregate > FERROAN_EXECUTOR_LANE_EVENT_BYTES) {
+                // The per-piece cap left the aggregate open: 64 events with two
+                // pieces each are 16 MiB for one session. The bound on what the
+                // queue retains together is the pin's own worst case for it, and
+                // this event is the one that would carry it over. Drop it as the
+                // pin drops an incoming event when its queue is full — the answer
+                // lands — and carry the total it would have made for the report.
+                *event_bytes_dropped = 1;
+            } else {
+                record.lane_events.push_back(LaneEventData{
+                    std::vector<uint8_t>(event_key, event_key + event_key_len),
+                    std::vector<uint8_t>(event_data, event_data + event_data_len),
+                });
+                record.lane_event_bytes += event_bytes;
+            }
+        }
+        record.lane_answered = true;
+        record.lane_parked = false;
+        record.lane_request = false;
+        return 0;
+    } catch (const std::exception &ex) {
+        // The value assign and the event push_back above are this entry's
+        // only allocations, and both carry a strong guarantee, so a throw
+        // leaves the record consistent: the stored value may already be this
+        // answer's, but lane_events, lane_event_bytes, lane_answered,
+        // lane_parked and lane_request are as they were, the session stays
+        // parked and the scheduler can answer it again. Reporting through err
+        // keeps the exception from unwinding across the C boundary into the
+        // unsafe call in executor.rs, which is not a defined path.
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "the lane answer could not be stored");
+        return 1;
     }
-    record.lane_answered = true;
-    record.lane_parked = false;
-    record.lane_request = false;
-    return 0;
 }
 
 double still_clock() { return 0.0; }
