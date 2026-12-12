@@ -468,16 +468,17 @@ fn triangle_normal(d1: &[f32; 3], d2: &[f32; 3]) -> [f32; 3] {
 
 /// `TerrainChannel.NormalToSlope` (`LSLSystemAPI.cs` 10221-10227): the
 /// downhill vector of the normal, not normalised. A zero Z answers 1;
-/// otherwise Z is the squared horizontal length over `-Z`, so flat ground's
-/// `(0, 0, 1)` normal answers the slope `(0, 0, -0)` — `0.0 / -1.0` is
-/// negative zero in .NET and in Rust alike, and the recording's exact text
-/// carries the sign.
+/// otherwise Z is the squared horizontal length over `-Z` — the pin writes
+/// the divisor as `-1f * normal.Z`, and `-normal[2]` is that product bit for
+/// bit, both being exact sign flips — so flat ground's `(0, 0, 1)` normal
+/// answers the slope `(0, 0, -0)`: `0.0 / -1.0` is negative zero in .NET and
+/// in Rust alike, and the recording's exact text carries the sign.
 pub(crate) fn normal_to_slope(normal: [f32; 3]) -> [f32; 3] {
     let mut slope = normal;
     slope[2] = if normal[2] == 0.0 {
         1.0
     } else {
-        (normal[0] * normal[0] + normal[1] * normal[1]) / (-1.0 * normal[2])
+        (normal[0] * normal[0] + normal[1] * normal[1]) / -normal[2]
     };
     slope
 }
