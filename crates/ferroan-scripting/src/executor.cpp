@@ -45,12 +45,46 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// The key bytes of ll_generate_key come from the operating system's CSPRNG,
+// not from the script stream below, so each supported platform's own system
+// call is included here, once. build.rs links bcrypt for the two Windows
+// layouts; the other two platforms take it from libc.
+#if defined(_WIN32)
+// The SDK's bcrypt.h is not self-contained: its only include is
+// <winapifamily.h>, and it takes LONG, ULONG, PUCHAR, BOOLEAN and the CNG
+// handle types from winnt.h and windef.h. Its own NTSTATUS fallback needs
+// LONG too, so nothing earlier in this file can supply it and <windows.h>
+// must come first. WIN32_LEAN_AND_MEAN keeps the rest of the SDK out and
+// NOMINMAX stops windows.h's min and max macros from eating the
+// std::numeric_limits<int32_t>::max() and ::min() uses further down. The
+// pinned engine's own sources do the same two things before including it
+// (Executor/src/Scheduler.cpp and Analysis/src/TypedAllocator.cpp at the
+// engine pin), and mingw-w64's bcrypt.h has the same shape, so one order
+// covers both Windows layouts build.rs knows.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h> // arc4random_buf
+#elif defined(__linux__)
+#include <sys/random.h>
+#include <cerrno>
+#else
+#error "ferroan-scripting has no operating-system random source for this platform"
+#endif
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -91,12 +125,17 @@ struct FerroanPureArgs {
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
-/// executor.rs. A throw or an internal error carries its text in `err`.
+/// executor.rs. A throw or an internal error carries its text in `err`. A
+/// shout carries the `Script error: ` text `ShoutError` speaks and the call
+/// answers the empty string, the script going on; a kill carries the .NET
+/// message the pin's `TerminateWithError` stops the script with.
 enum : int32_t {
     FERROAN_PURE_OK_INT = 0,
     FERROAN_PURE_OK_STR = 1,
     FERROAN_PURE_THROW = 2,
     FERROAN_PURE_INTERNAL = 3,
+    FERROAN_PURE_SHOUT = 4,
+    FERROAN_PURE_KILL = 5,
 };
 
 extern "C" {
@@ -1285,12 +1324,50 @@ int pure_push_entry(lua_State *L) {
     return 1;
 }
 
-// Calls one Rust entry and pushes the result. A throw or an internal error
+// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks (LSLSystemAPI.cs
+// 658-662) and the pin's kill shout lands.
+constexpr int32_t kDebugChannel = 2147483647;
+
+// Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
+// the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
+// not implemented" shout does: the say lands where a script's say lands, and
+// an environment without an `ll.Say` (the quanta print record) drops it.
+// `text` is NUL-terminated. The stack is left as it was found.
+void say_on_debug_channel(lua_State *L, const char *text) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            lua_pushlstring(L, text, std::strlen(text));
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// The `osAES` kill marker (Q353): the pin's `TerminateWithError` stops the
+// script with the .NET exception message its uncapped decryptor or its strict
+// plaintext encoder left (`PhloxExecutionScheduler.cs` 3452-3476, the bare
+// `e.Message`), the same kill the gate denial and `ll_modpow` take.
+// `t_host_kill` is that message while a kill is the fault on this thread and
+// empty otherwise: the pure-invoke kill path below sets it, `drive_region_start`
+// clears it at the start of every drive, and `handler_killed` reads it back
+// off the fault so the region pair reports the kill code (3). It is declared
+// here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
+thread_local std::string t_host_kill;
+
+// Calls one Rust entry and pushes the result. A throw, an internal error, a
+// shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
-// it. The string block is freed after the push copied its bytes - on the
-// push's success and on the VM's refusal of it both - so the Lua string
-// owns its own copy and nothing Rust-owned outlives the call; a block is
-// never even allocated before the protected call is in place.
+// it; a shout speaks its text and answers the empty string with the script
+// going on; a kill marks the fault as the pin's TerminateWithError stop. The
+// string block is freed after the push copied its bytes - on the push's
+// success and on the VM's refusal of it both - so the Lua string owns its
+// own copy and nothing Rust-owned outlives the call; a block is never even
+// allocated before the protected call is in place.
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
@@ -1350,6 +1427,34 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
+        return 0;
+    }
+    if (status == FERROAN_PURE_SHOUT) {
+        // The pin's `ShoutError` speaks the text on DEBUG_CHANNEL and the API
+        // answers the empty string, the script going on (LSLSystemAPI.cs
+        // 658-662, 11888-11889). `err` already carries the `Script error: `
+        // text. There is no Rust-owned block here, so the say and the empty
+        // push run unguarded, as `ossl_unported`'s shout does; at the
+        // script's absolute memory ceiling the say's own `ll.Say` call can
+        // refuse and stop the script instead of the empty answer, which is
+        // what that shout does there too.
+        lua_settop(L, top);
+        say_on_debug_channel(L, err);
+        lua_pushlstring(L, "", 0);
+        return 1;
+    }
+    if (status == FERROAN_PURE_KILL) {
+        // The pin's `TerminateWithError` stops the script with the .NET
+        // message in `err` (`PhloxExecutionScheduler.cs` 3452-3476). Mark the
+        // fault first so the engine keeps it, as `ll_modpow` and the gate
+        // denial do, record it as this thread's kill so `handler_killed`
+        // reports the kill code (3), then unwind with the same text.
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        t_host_kill.assign(err);
+        luaL_error(L, "%s", err);
         return 0;
     }
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
@@ -2007,12 +2112,27 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// The format row's kill marker (Q348): the text of the last pin throw a
+// bound format body raised on this thread — the gate's denial
+// (`OsslGate.cs` 121-128) or the composite format's `FormatException`
+// message. The text is the signal and the payload the way `t_ossl_denial`
+// is for the placeholder's kill: every producer of these texts is a kill,
+// so a later Unknown fault whose text equals the last one is that kill's
+// own producer again. The binding sets it beside `setFault`, before the
+// raise.
+thread_local std::string t_format_kill;
+
+// `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
+// kill (Q353); `handler_killed` below reads it back off the fault beside the
+// divide-by-zero constant and the gate denial.
 bool handler_killed(Script *script) {
     if (script == nullptr || script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
         return false;
     }
     const auto &fault = script->getFaultString();
-    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial);
+    return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+           (!t_format_kill.empty() && fault == t_format_kill) ||
+           (!t_host_kill.empty() && fault == t_host_kill);
 }
 
 int ll_modpow(lua_State *L) {
@@ -2099,6 +2219,296 @@ void register_iw(lua_State *L) {
     lua_setglobal(L, "iw");
 }
 
+// ── P4.F1.6 (Q340): random numbers and keys ───────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llFrand at
+// 1373, llGenerateKey at 16024, and iwIntRand, iwIntRandRange and
+// iwFrandRange at 18485-18491. The C# sources are not copied. The row's
+// compare is the range, the type and the equal-bound result; it does not
+// compare bits, so the stream below is Ferroan's own and not Phlox's
+// ThreadRandom, and several runs may differ in value and not in a verdict.
+//
+// The integer results push through luaSL_pushinteger, the engine's integer
+// push (llsl.h 113), not luaSL_pushnativeinteger: the native one pushes a
+// double on an SLua VM (lua_pushinteger, lapi.cpp 748-753), and then the
+// engine's own GetListEntryType reads the result as a float. Phlox returns
+// an LSL integer there, so the row's type compare needs the integer
+// subtype. On an LSL VM the two pushes are the same call.
+
+// One splitmix64 stream per thread, seeded from std::random_device. The
+// four number functions draw from it; the key does not — ll_generate_key
+// takes its bytes from the operating system's CSPRNG, because a key is a
+// secret and this stream is one state the whole thread shares. The
+// script thread is the caller (D6 keeps the engine on it), and a second
+// script thread draws its own numbers. No call starts a thread, keeps a
+// handle, or reads anything outside this thread.
+uint64_t random_u64() {
+    static thread_local uint64_t state = [] {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) | static_cast<uint64_t>(device());
+    }();
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+// [0, 1), the shape of Random.NextDouble and of Phlox's llFrand factor.
+double random_unit() {
+    return static_cast<double>(random_u64() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Uniform in 0 .. bound - 1 by rejection, so there is no modulo bias. Every
+// path that calls it passes a bound of at least 1.
+uint32_t random_below(uint32_t bound) {
+    const uint64_t threshold = (0ULL - bound) % bound;
+    uint64_t draw;
+    do {
+        draw = random_u64();
+    } while (draw < threshold);
+    return static_cast<uint32_t>(draw % bound);
+}
+
+// One argument as the number the call site passes: a number the LSL compiler
+// has already coerced to the builtins' declared type, or the value an SLua
+// script passed. The engine's lua_tonumberx also reads a numeric string, the
+// way Phlox's ConvToInt and ConvToFloat parse one (SyscallShim.cs); anything
+// else stops the script with a fault, the way a bad argument stops one there.
+// luaL_error does not return.
+double check_number(lua_State *L, int index, const char *name) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, index, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "%s: expected a number", name);
+    }
+    return value;
+}
+
+// One integer argument. The LSL call site has coerced it into the 32-bit
+// space; an SLua script may pass a wider finite number, which truncates and
+// then wraps modulo 2^32 the way the engine's own pushes do (llsl.h 113).
+int32_t check_int(lua_State *L, int index, const char *name) {
+    double value = check_number(L, index, name);
+    if (!std::isfinite(value)) {
+        luaL_error(L, "%s: expected a finite number", name);
+    }
+    double truncated = std::trunc(value);
+    if (truncated >= -2147483648.0 && truncated <= 2147483647.0) {
+        return static_cast<int32_t>(truncated);
+    }
+    double wrapped = std::fmod(truncated, 4294967296.0);
+    if (wrapped < 0.0) {
+        wrapped += 4294967296.0;
+    }
+    uint32_t bits = static_cast<uint32_t>(wrapped);
+    return bits <= 0x7FFFFFFFu
+               ? static_cast<int32_t>(bits)
+               : static_cast<int32_t>(static_cast<int64_t>(bits) - 0x100000000LL);
+}
+
+// Phlox 1373: (float)(ThreadRandom.NextDouble() * mag). The push narrows to
+// float, as the cast does.
+int ll_frand(lua_State *L) {
+    float mag = static_cast<float>(check_number(L, 1, "llFrand"));
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(mag));
+    return 1;
+}
+
+// The 16 bytes of one key, from the operating system's CSPRNG. Phlox's
+// UUID.Random() reinterprets Guid.NewGuid(), a version-4 GUID the OS CSPRNG
+// draws (libopenmetaverse UUID.cs 1080-1084 at the pin), and a script's key
+// is a secret — an HTTP-in token, a handshake nonce — so its bytes must not
+// come from the stream above: that stream is one 64-bit state every script
+// on the thread shares, and enough keys recovered it would predict every
+// later key on the thread, other scripts' included. This call keeps no
+// state, starts no thread and reads nothing outside this thread (D6). It
+// returns false only when the system source fails; there is no weak
+// fallback, because a predictable key is the defect it replaces.
+bool os_random_bytes(uint8_t *bytes, size_t len) {
+#if defined(_WIN32)
+    // bcrypt's system-preferred RNG fills the caller's buffer. The one call
+    // site passes its own 16-byte frame array and the constant 16. The
+    // answer is an NTSTATUS, and BCRYPT_SUCCESS is the SDK's own test for
+    // it, defined by bcrypt.h as (((NTSTATUS)(Status)) >= 0): a non-error
+    // code compares at or above zero and a failure code is negative.
+    // STATUS_SUCCESS says the same but <windows.h> does not declare it; it
+    // lives in ntstatus.h, which neither this file nor bcrypt.h includes.
+    return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#elif defined(__APPLE__)
+    // arc4random_buf cannot fail and never falls back to a weak source.
+    arc4random_buf(bytes, len);
+    return true;
+#else
+    // getrandom(2) blocks until the system CSPRNG is initialised and may
+    // answer short or with EINTR, so the loop runs to the full length.
+    size_t done = 0;
+    while (done < len) {
+        ssize_t got = getrandom(bytes + done, len - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<size_t>(got);
+    }
+    return true;
+#endif
+}
+
+// Phlox 16024: UUID.Random().ToString(). The 16 bytes come from the OS
+// CSPRNG above and carry a version-4 GUID's two fixed digits — the 15th
+// character is '4' and the 20th is 8, 9, a or b — so a script that checks a
+// key's version digit gets the pin's answer, outside the 8-4-4-4-12 shape
+// alone. luaSL_pushuuidbytes takes the bytes in string order (the engine
+// formats them byte by byte, llsl.cpp 51-74 of the pinned engine), so byte
+// 6 carries the version nibble and byte 8 the variant nibble. The string a
+// script sees through tostring or a cast is the lowercase 8-4-4-4-12 hex
+// with dashes, as OpenMetaverse's UUID formats. The engine's own GenerateKey
+// builtin is not the model: it fills its bytes from a test PRNG that its own
+// comment marks "not a good CSPRNG" (lll.cpp 987-988), while the pin's model
+// is Guid.NewGuid.
+int ll_generate_key(lua_State *L) {
+    uint8_t bytes[16] = {0};
+    if (!os_random_bytes(bytes, sizeof(bytes))) {
+        // The system random source failed. The script stops the way a bad
+        // argument does; no key is pushed and no weak bytes are invented.
+        luaL_error(L, "llGenerateKey: the operating system random source failed");
+    }
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0fU) | 0x40U);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3fU) | 0x80U);
+    luaSL_pushuuidbytes(L, bytes);
+    return 1;
+}
+
+// Phlox 18485-18488: ThreadRandom.Next over 0 .. max inclusive, or the
+// negation of that over max .. 0 when max is negative. The bound is clamped
+// so the Next argument stays inside int.
+int iw_int_rand(lua_State *L) {
+    int32_t max = check_int(L, 1, "iwIntRand");
+    int64_t bound = max < 0 ? static_cast<int64_t>(-(static_cast<int64_t>(max))) + 1
+                            : static_cast<int64_t>(max) + 1;
+    if (bound > INT32_MAX) {
+        bound = INT32_MAX;
+    }
+    int32_t value = static_cast<int32_t>(random_below(static_cast<uint32_t>(bound)));
+    if (max < 0) {
+        value = -value;
+    }
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18490: equal bounds return that bound; reversed bounds swap; the
+// form is new Random().Next(min, max + 1), inclusive of max. At max
+// 2147483647 the + 1 wraps to int.MinValue and Random.Next throws
+// ArgumentOutOfRangeException unless min is that same value, in which case
+// it returns it. The throw stops the script; the row records Phlox's shout
+// and the stopped script, and the host raises the script error that stops a
+// Ferroan script the same way, with Ferroan's own wording.
+int iw_int_rand_range(lua_State *L) {
+    int32_t min = check_int(L, 1, "iwIntRandRange");
+    int32_t max = check_int(L, 2, "iwIntRandRange");
+    if (min == max) {
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    if (max < min) {
+        int32_t swap = min;
+        min = max;
+        max = swap;
+    }
+    // The int wrap of max + 1, defined: the unsigned sum, then the
+    // two's-complement reading.
+    uint32_t raised = static_cast<uint32_t>(max) + 1u;
+    int32_t limit =
+        raised <= 0x7FFFFFFFu
+            ? static_cast<int32_t>(raised)
+            : static_cast<int32_t>(static_cast<int64_t>(raised) - 0x100000000LL);
+    if (static_cast<int64_t>(min) > static_cast<int64_t>(limit)) {
+        // Random.Next's ArgumentOutOfRangeException, whose text the pin's
+        // runtime supplies: 'minValue' cannot be greater than maxValue.
+        luaL_error(L, "iwIntRandRange: 'minValue' cannot be greater than maxValue");
+    }
+    if (min == limit) {
+        // Next(int.MinValue, int.MinValue) returns that bound. The only
+        // pair that reaches this arm is (int.MinValue, int.MaxValue).
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    uint32_t span = static_cast<uint32_t>(max) - static_cast<uint32_t>(min) + 1u;
+    int32_t value = static_cast<int32_t>(static_cast<int64_t>(min) +
+                                         static_cast<int64_t>(random_below(span)));
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18491: equal bounds return that bound; reversed bounds swap; the
+// form is NextDouble() * (max - min) + min, narrowed to float by the push.
+// The arguments are the floats the LSL call site passes, and the span is
+// the float subtraction Phlox makes before the double product.
+int iw_frand_range(lua_State *L) {
+    float min = static_cast<float>(check_number(L, 1, "iwFrandRange"));
+    float max = static_cast<float>(check_number(L, 2, "iwFrandRange"));
+    if (min == max) {
+        luaSL_pushfloat(L, min);
+        return 1;
+    }
+    if (max < min) {
+        float swap = min;
+        min = max;
+        max = swap;
+    }
+    float span = max - min;
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(span) + static_cast<double>(min));
+    return 1;
+}
+
+void register_random(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_frand, "Frand");
+        lua_rawsetfield(L, -2, "Frand");
+        lua_pushcfunction(L, ll_generate_key, "GenerateKey");
+        lua_rawsetfield(L, -2, "GenerateKey");
+    }
+    lua_pop(L, 1);
+}
+// The family's three `iw*` names, bound where the patched compiler imports
+// them from and where the SLua scripts call the cut names (D124, D167):
+// `iwIntRand`, `iwIntRandRange` and `iwFrandRange` are declared at
+// slua-patch/ossl-builtins.txt 73-75, so register_ossl holds a placeholder
+// for each until this entry goes in, the way register_hash_iw's does — the
+// entry goes in before that call at all three sites.
+void register_random_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "IntRand", iw_int_rand);
+    pure_set(L, "IntRandRange", iw_int_rand_range);
+    pure_set(L, "FrandRange", iw_frand_range);
+    pure_set(L, "iwIntRand", iw_int_rand);
+    pure_set(L, "iwIntRandRange", iw_int_rand_range);
+    pure_set(L, "iwFrandRange", iw_frand_range);
+    lua_setglobal(L, "iw");
+}
+
+// The F1.6 family installs into both builtin tables and the `iw` table from
+// this one setup (Q336's pattern), at the same three sites: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the five the same way.
+void populate_random(IEnvironment &, lua_State *L) {
+    register_random(L, "ll");
+    register_random(L, "llcompat");
+    register_random_iw(L);
+}
+
 // ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
 //
 // The patched LSL compiler imports every `os*` call from `ossl` and every
@@ -2122,9 +2532,6 @@ const OsslForm kOsslForms[] = {
 };
 
 constexpr int kOsslFormCount = static_cast<int>(sizeof(kOsslForms) / sizeof(kOsslForms[0]));
-
-// SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks.
-constexpr int32_t kDebugChannel = 2147483647;
 
 // The type's zero, which the placeholder answers: 0, 0.0, "", NULL_KEY,
 // ZERO_VECTOR, ZERO_ROTATION or an empty list. A void form answers nothing.
@@ -2219,18 +2626,7 @@ int ossl_unported(lua_State *L) {
         form = same_arity != nullptr ? same_arity : &named;
     }
     std::string text = std::string("Script error: Command not implemented: ") + named.name;
-    lua_getglobal(L, "ll");
-    if (lua_istable(L, -1)) {
-        lua_rawgetfield(L, -1, "Say");
-        if (lua_isfunction(L, -1)) {
-            luaSL_pushnativeinteger(L, kDebugChannel);
-            lua_pushlstring(L, text.data(), text.size());
-            lua_call(L, 2, 0);
-        } else {
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
+    say_on_debug_channel(L, text.c_str());
     return push_lsl_default(L, form->ret);
 }
 
@@ -2259,6 +2655,443 @@ void register_ossl(lua_State *L) {
         }
         lua_pop(L, 1);
     }
+}
+
+// ── The format strings of P4.F1.13b (Q348) ─────────────────────────────────
+//
+// `osFormatString` (`LSLSystemAPI.cs` 12324-12327) and `iwFormatString`
+// (15733-15766). The logic is Rust: the composite format port in
+// `ferroan-format` for the os body, the replacement walk in
+// `functions::formatstrings` for the iw body; the entries below marshal the
+// format text and the member list and turn the answers into the push, the
+// kill, the over-limit shout and the sleep the pin produces. The structs
+// mirror the Rust ones field for field, and the statuses and tags are the
+// `FORMAT_*` constants of executor.rs.
+//
+// A kill is the pin's throw: the gate's denial or the `FormatException`
+// message, carried in `err` by `FERROAN_FORMAT_KILL`. The binding marks the
+// fault first so the engine keeps it (the `ll_modpow` order), raises the
+// same text, and `handler_killed` reads it back through `t_format_kill`;
+// the region pair reports the kill as its own code and the host speaks the
+// pin's shout with the message (Q336's path). A Ferroan bound — the member
+// list past `script.format-bytes`, a text the boundary cannot transcode, a
+// format limit — raises a plain fault with its text, the way the JSON and
+// replace refusals answer.
+
+/// Mirrors `FerroanFormatMember` in executor.rs. `tag` is one of the
+/// `FERROAN_FORMAT_MEMBER_*` values, `str_ptr`/`str_len` the text of a
+/// `FERROAN_FORMAT_MEMBER_TEXT` member (null only with a zero length),
+/// `int_value` the integer of a `FERROAN_FORMAT_MEMBER_INT` member and
+/// `float_bits` the raw f32 bits of the numeric members: one for SINGLE,
+/// three in order for VECTOR, four in order for QUATERNION. The bytes live
+/// for the call.
+struct FerroanFormatMember {
+    uint8_t tag;
+    const uint8_t *str_ptr;
+    size_t str_len;
+    int32_t int_value;
+    uint32_t float_bits[4];
+};
+
+/// Mirrors `FerroanFormatOut` in executor.rs: the result block the entry
+/// writes (a heap block the shim frees with `ferroan_format_free_string`
+/// after the push copied the bytes), the over-limit flag and the call's last
+/// sleep in milliseconds, `-1` for none.
+struct FerroanFormatOut {
+    uint8_t *result_ptr;
+    size_t result_len;
+    size_t result_cap;
+    int32_t over_limit;
+    int32_t sleep_ms;
+};
+
+static_assert(sizeof(FerroanFormatMember) == 48, "the entries charge mirrors the block size");
+static_assert(sizeof(FerroanFormatOut) == 32, "the out block matches the Rust struct");
+
+/// The bodies `ferroan_format_call` runs, matching `FORMAT_OS`/`FORMAT_IW`
+/// in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_OS = 0,
+    FERROAN_FORMAT_IW = 1,
+};
+
+/// The member tags, matching `FORMAT_MEMBER_*` in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_MEMBER_TEXT = 0,
+    FERROAN_FORMAT_MEMBER_INT = 1,
+    FERROAN_FORMAT_MEMBER_SINGLE = 2,
+    FERROAN_FORMAT_MEMBER_VECTOR = 3,
+    FERROAN_FORMAT_MEMBER_QUATERNION = 4,
+};
+
+/// The statuses the entries return, matching `FORMAT_*` in executor.rs. `1`
+/// is unused: the pure entries spend it on a string-status result, and the
+/// format entries name their block through `FerroanFormatOut`.
+enum : int32_t {
+    FERROAN_FORMAT_OK = 0,
+    FERROAN_FORMAT_THROW = 2,
+    FERROAN_FORMAT_INTERNAL = 3,
+    FERROAN_FORMAT_KILL = 4,
+};
+
+extern "C" {
+/// One format body. The Rust side reads the format text and the member
+/// blocks for the duration of the call and writes the answer through `out`;
+/// a kill or a refusal carries its text in `err`. A null pointer is only
+/// passed with a zero length or count.
+int32_t ferroan_format_call(int32_t func, const uint8_t *format, size_t format_len,
+                            const FerroanFormatMember *members, int32_t member_count,
+                            FerroanFormatOut *out, char *err, size_t err_cap);
+/// Frees a result block a format call wrote. A null pointer does nothing.
+void ferroan_format_free_string(uint8_t *ptr, size_t len, size_t cap);
+/// The call's charge check (docs/LIMITS.md, script.format-bytes): returns 1
+/// when `entries` member blocks carrying `text` bytes of texts between them
+/// stay inside the budget, 0 when they do not — the `script.format-bytes`
+/// refusal is reported before the 0 comes back, so the marshalling's
+/// readout exists at the site that would allocate.
+int32_t ferroan_format_entries_ok(uint64_t entries, uint64_t text_bytes);
+/// Writes the over-limit shout text into `out` (the capacity includes the
+/// trailing NUL): returns 0 when it fits, `-1` when it does not and nothing
+/// was written. The text has the one source the port keeps it in
+/// (`IW_FORMAT_OVER_LIMIT_SHOUT` in executor.rs).
+int32_t ferroan_format_over_limit_shout(char *out, size_t cap);
+}
+
+// Releases the marshalling before a raise. `luaL_error` is the VM's longjmp
+// and skips destructors, so the file's order — nothing heap-owning alive
+// across a longjmp the shim does not control, `pure_invoke`'s comment —
+// releases the vector's buffer and the rendered texts here, at the two
+// points this binding controls: the budget's refusal and every raise after
+// the Rust call has read the marshalling. The marshal's own raising calls
+// (a wrong-typed element, the cast's memory refusal) are the JSON marshal's
+// pre-existing class and stay with it.
+void release_format_marshalling(std::vector<FerroanFormatMember> &members,
+                                std::deque<std::string> &rendered) {
+    members = std::vector<FerroanFormatMember>{};
+    rendered = std::deque<std::string>{};
+}
+
+// A protected call's refusal left the VM's error object on the stack. Read
+// its text, restore the stack, free the block — the release the longjmp
+// would skip, and with it the in-flight charge — and re-raise the VM's own
+// error, so the script dies as the engine's memory error kills it and not
+// as a new failure of the shim's.
+[[noreturn]] void raise_format_refusal(lua_State *L, int top, const FerroanFormatOut &out,
+                                       const char *fallback) {
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : fallback);
+}
+
+// Read the member list into the flat blocks the Rust call takes. A missing
+// or nil list is empty — an LSL call always carries one, and an SLua call
+// that passes none gets the empty-list answer. A non-table is the caller's
+// error to raise. A key renders through the engine's cast into `rendered`,
+// whose deque keeps the bytes alive: the cast's text is a new string the
+// stack no longer references, and a slot may point into it for the whole
+// call. A deque reference stays valid when later elements are added.
+//
+// The charge starts at the format text's own bytes, which join the member
+// blocks and texts against `script.format-bytes`; `format_len` rides in so
+// the two sides charge the same call. Returns false when the charge passes
+// the budget (docs/LIMITS.md): the refusal is reported by
+// ferroan_format_entries_ok before the false comes back, and the caller
+// answers it without handing the list to Rust.
+bool marshal_format_members(lua_State *L, int index, size_t format_len,
+                            std::vector<FerroanFormatMember> &out, std::deque<std::string> &rendered) {
+    if (lua_isnoneornil(L, index)) {
+        return true;
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return true;
+    }
+    uint64_t text = static_cast<uint64_t>(format_len);
+    if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "format members");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanFormatMember slot = {};
+        // Whether this element's charge already ran in the case body (the
+        // key/list cast path charges before its copy) and whether that charge
+        // crossed the budget; both settle at the loop tail, after the pop, so
+        // the stack stays balanced on either answer.
+        bool charged = false;
+        bool refuse = false;
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_FORMAT_MEMBER_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            float narrow = static_cast<float>(value);
+            std::memcpy(&slot.float_bits[0], &narrow, sizeof(float));
+            slot.tag = FERROAN_FORMAT_MEMBER_SINGLE;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            slot.str_ptr = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                std::memcpy(&slot.float_bits[k], &vector[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                std::memcpy(&slot.float_bits[k], &quaternion[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY):
+        case static_cast<uint8_t>(LSLIType::LST_LIST):
+        case static_cast<uint8_t>(LSLIType::LST_ERROR): {
+            // Phlox's lists hold keys as strings (16128-16129): the cast
+            // renders the element's text and the format bodies see that
+            // string. A failed cast answers the engine helper's default, ""
+            // (lll.cpp 187-190), as the JSON cast does. The cast consumes
+            // the element and leaves its result on the stack, which the pop
+            // below removes in either case. The charge runs before the copy:
+            // the element's text joins the running total and the budget
+            // answers before the text enters `rendered`, so a refused call
+            // leaves the deque holding nothing the refusal passed — this
+            // loop's one copy is made only after every check on it.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            if (str != nullptr) {
+                charged = true;
+                uint64_t next = text + str_len;
+                if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), next)) {
+                    refuse = true;
+                } else {
+                    text = next;
+                    rendered.emplace_back(str, str_len);
+                    const std::string &kept = rendered.back();
+                    slot.str_ptr = reinterpret_cast<const uint8_t *>(kept.data());
+                    slot.str_len = kept.size();
+                }
+            }
+            break;
+        }
+        default:
+            // LST_NULL, and any kind the switch cannot name: the pin renders
+            // a null member as the empty string (.NET `string.Format` writes
+            // null as ""), and Phlox's lists hold no kind the bodies cannot
+            // read.
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            break;
+        }
+        lua_pop(L, 1);
+        if (refuse) {
+            return false;
+        }
+        if (!charged && slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
+        out[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+// The shared body of the two bindings: read the format and the member list,
+// run the Rust entry, and answer the pin's shapes — the result push through
+// the guarded push, the kill with the fault marked first (the `ll_modpow`
+// order, so the engine keeps the text and `handler_killed` reads it back),
+// the over-limit shout through this environment's own `ll.Say` on
+// DEBUG_CHANNEL (the placeholder's shout path; an environment without one
+// drops it), and the call's last sleep set on the script — the pin's
+// `ScriptSleep` (241-250) replaces `NextWakeup`, so this sets the sleep the
+// way `llSleep`'s binding writes it, without the add.
+int format_invoke(lua_State *L, int32_t func) {
+    const char *name = func == FERROAN_FORMAT_OS ? "osFormatString" : "iwFormatString";
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s: expected a string format", name);
+    }
+    size_t format_len = 0;
+    const char *format = lua_tolstring(L, 1, &format_len);
+    if (format == nullptr || format_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        luaL_error(L, "%s: format is not a usable string", name);
+    }
+    // The closure goes on before the marshalling, not merely before the Rust
+    // call: the VM can refuse the push with LUA_ERRMEM — the closure's own
+    // allocation runs the script's `beforeallocate` check (luaF_newCclosure
+    // through luaM_newgco_, lfunc.cpp 166-168, lmem.cpp 725-729) and the
+    // debug name's interning runs the same refusal (lstring.cpp 201-206) —
+    // and that refusal is the VM's longjmp, which skips C++ destructors. The
+    // marshalled containers below are heap-owning, so the push has to fire
+    // while only Lua stack values are live. The member list is read by
+    // absolute index 2, so the earlier push does not disturb it; the
+    // marshal's own raising calls — the JSON class recorded in
+    // docs/found/Q348.md — cross only the closure, a GC object the VM owns;
+    // and the stack is back at the closure by the result push, the marshal
+    // and the shout path both being net-zero on it. `top` stays the height
+    // found before the push, so the refusal helper's restore is unchanged.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+    std::vector<FerroanFormatMember> members;
+    std::deque<std::string> rendered;
+    if (!marshal_format_members(L, 2, format_len, members, rendered)) {
+        // The budget refused the call; the refusal is reported in the
+        // marshalling. A plain fault: the pin builds its lists with no cap.
+        // The half-marshalled containers are released before the raise: the
+        // longjmp would skip their destructors.
+        release_format_marshalling(members, rendered);
+        luaL_error(L, "%s: the call is over the script.format-bytes budget", name);
+        return 0;
+    }
+    FerroanFormatOut out = {};
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_format_call(
+        func, reinterpret_cast<const uint8_t *>(format), format_len,
+        members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out, err,
+        sizeof(err));
+    // The call has read the marshalling, and every path below raises or runs
+    // a VM call the memory limit can refuse — so the containers go here:
+    // nothing heap-owning stays alive across a longjmp the shim does not
+    // control.
+    release_format_marshalling(members, rendered);
+    if (status == FERROAN_FORMAT_KILL) {
+        // The pin's throw: mark the fault first so the engine keeps it
+        // (Script.cpp setLuaFaultFromStatus does not clobber an existing
+        // fault), set the kill marker, then raise the same text. The engine's
+        // `luaL_error` is a void longjmp (lualib.h 7).
+        t_format_kill.assign(err);
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (status != FERROAN_FORMAT_OK) {
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (out.over_limit != 0) {
+        // The iw over-limit path (15751-15754): `LSLError` shouts on
+        // DEBUG_CHANNEL (277, 658-662) and `ChatSleep` writes its 15, which
+        // the Rust side answers as the call's last sleep. The shout goes
+        // before the result push, the way the pin's runs inside the call,
+        // and protected the way the push is: the call frame is the VM's
+        // allocation, a memory refusal at the script's limit is a longjmp,
+        // and the result block plus its in-flight charge must not outlive
+        // the call — so a refused shout frees the block and re-raises the
+        // VM's own error.
+        char shout[512];
+        if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
+            lua_getglobal(L, "ll");
+            if (lua_istable(L, -1)) {
+                lua_rawgetfield(L, -1, "Say");
+                if (lua_isfunction(L, -1)) {
+                    luaSL_pushnativeinteger(L, kDebugChannel);
+                    lua_pushlstring(L, shout, std::strlen(shout));
+                    int shouted = lua_pcall(L, 2, 0, 0);
+                    if (shouted != 0) {
+                        raise_format_refusal(L, top, out, "format over-limit shout failed");
+                    }
+                } else {
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    if (out.sleep_ms >= 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setSleep(static_cast<float>(out.sleep_ms) / 1000.0f);
+        }
+    }
+    // The result push runs inside a protected call, the way `pure_invoke`
+    // runs it: a result larger than the script's whole memory limit is
+    // refused before it is copied, and the block is freed on the refusal too
+    // so nothing Rust-owned outlives the call.
+    PurePushBlock block{out.result_ptr, out.result_len, out.result_cap};
+    lua_pushlightuserdata(L, &block);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua string owns its own copy; the block is free.
+        ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. The helper reads
+    // its text, restores the stack, frees the block — the release the
+    // longjmp would skip — and re-raises the VM's own error, so the script
+    // dies as the engine's memory error kills it and not as a new failure of
+    // the shim's.
+    raise_format_refusal(L, top, out, "format result push failed");
+    return 0;
+}
+
+int format_os_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_OS);
+}
+
+int format_iw_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_IW);
+}
+
+// Binds the two bodies at the three populate sites, beside the placeholder
+// installation: `osFormatString` on `ossl` under its full name (the compiler
+// imports every `os*` call under the full name, D167), and `iwFormatString`
+// on `iw` under both the cut name and the full name, the way `register_iw`
+// binds the four string functions. `register_ossl` keeps a name a row has
+// bound, so this runs before it and the placeholder never overwrites the
+// body. Both tables are made when missing, as `register_ossl` makes them.
+void register_formatstrings(lua_State *L) {
+    for (const char *table : {"ossl", "iw"}) {
+        lua_getglobal(L, table);
+        bool missing = !lua_istable(L, -1);
+        lua_pop(L, 1);
+        if (missing) {
+            lua_createtable(L, 0, 0);
+            lua_setglobal(L, table);
+        }
+    }
+    lua_getglobal(L, "ossl");
+    lua_pushcfunction(L, format_os_string, "osFormatString");
+    lua_rawsetfield(L, -2, "osFormatString");
+    lua_pop(L, 1);
+    lua_getglobal(L, "iw");
+    pure_set(L, "FormatString", format_iw_string);
+    pure_set(L, "iwFormatString", format_iw_string);
+    lua_pop(L, 1);
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -2471,8 +3304,147 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_rotation(L, "llcompat");
 }
 
+// ── Game control, floaters and point-at (P4.G9.7, Q481) ───────────────────
+
+// The pin's game-control getters read what a viewer sends about its game
+// controller. No viewer sends it to this region, so every call is the case
+// the SL wiki (LlGetGameControlMode) documents as -1: the script has no
+// game-control data for the avatar (LSLSystemAPI.cs 10534-10543; the pin's
+// own MissingLlFunctionTests.cs answers -1, an empty list and 0 for an
+// avatar key, a random key and "not a key" alike). The three bodies ignore
+// their argument, so these bindings read none either: a key and a string
+// answer the same, as at the pin, and the engine's `key id` declaration
+// (builtins.txt 124-126) needs no marshalling.
+
+// The pin's NotImplemented (LSLSystemAPI.cs 278) shouts
+// "Command not implemented: <name>" through ScriptShoutError (275-279), and
+// ShoutError (658-662) prefixes "Script error: " and sends it on
+// DEBUG_CHANNEL. The shout goes through this environment's own `ll.Say`, so
+// it lands where a script's say lands; an environment without one (the
+// quanta print record) drops it, the way the OSSL placeholder's shout does.
+// The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
+// throttle is not (the strings recording's note).
+void shout_not_implemented(lua_State *L, const char *name) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            // Neither call below may run with a Rust-owned container live.
+            // `lua_pushfstring` interns its text and the memory check can
+            // refuse the interning with the VM's longjmp, and `lua_call`
+            // runs the environment's `ll.Say`; that refusal is one no C++
+            // catch sees, so nothing Rust-owned may exist when it fires (the
+            // rule `pure_invoke`'s comment states). The stack owns the text
+            // instead, through the collector.
+            lua_pushfstring(L, "Script error: Command not implemented: %s", name);
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// llGetGameControlMode (LSLSystemAPI.cs 10537): -1, the wiki's no-data read.
+int ll_get_game_control_mode(lua_State *L) {
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+// llGetGameControlModeAxes (LSLSystemAPI.cs 10539): a new empty LSLList, the
+// same "no data" read. An empty LSL list is an empty table, the way the
+// engine's list functions read one (`lll.cpp` 547-553 checks `LUA_TTABLE` and
+// takes the length with `lua_objlen`) and the way push_lsl_default answers one.
+int ll_get_game_control_mode_axes(lua_State *L) {
+    lua_createtable(L, 0, 0);
+    return 1;
+}
+
+// llGetGameControlModeButtons (LSLSystemAPI.cs 10541): 0, the same read.
+int ll_get_game_control_mode_buttons(lua_State *L) {
+    luaSL_pushnativeinteger(L, 0);
+    return 1;
+}
+
+// llPointAt (LSLSystemAPI.cs 11328): `NotImplemented("llPointAt")`. The
+// vector argument is not read, as at the pin. YEngine's copy is an empty
+// body (LSL_Api.cs 4696-4698); Phlox is the reference (D124), so the shout
+// is the recorded behaviour and the YEngine difference is not the pass rule.
+int ll_point_at(lua_State *L) {
+    shout_not_implemented(L, "llPointAt");
+    return 0;
+}
+
+// llStopPointAt (LSLSystemAPI.cs 11329): `NotImplemented("llStopPointAt")`,
+// as above. YEngine's copy is an empty body (LSL_Api.cs 4700-4702).
+int ll_stop_point_at(lua_State *L) {
+    shout_not_implemented(L, "llStopPointAt");
+    return 0;
+}
+
+// llOpenFloater (LSLSystemAPI.cs 21169-21188): the pin sends the granter's
+// viewer a LoadURL when the URL is not empty and the granter is present and
+// not a child agent. The harness has no granter, so the recorded behaviour
+// is the silent case, and Ferroan's scripting layer has no LoadURL packet
+// path at all, so the call is the silent no-op the recording shows;
+// docs/found/Q481.md records the unported branch. The pin declares it void
+// (ISystemAPI.cs 1066, Defaults.cs 4510-4516) and the engine's table now says
+// the same: it ships `integer` at builtins.txt 324 and
+// slua-patch/ll-declarations.patch corrects the copy, so an expression that
+// uses the call's value does not compile here either. The engine refuses a
+// void call's value where one is needed ("May not cast none to string",
+// logger.cc 209), as it refuses llCloseFloater's and llPointAt's, and the VM
+// therefore never reads a result slot from this call, which answers nothing,
+// as the pin's body does. A statement call discards nothing either way and the
+// recording's is one.
+int ll_open_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// llCloseFloater (LSLSystemAPI.cs 21190-21194): the pin's stub — a viewer-
+// dependent close with no reliable protocol message, so it does nothing. The
+// pinned engine's builtins.txt does not declare this name (it is one of the
+// Phlox-only `ll` names), so slua-patch/ll-builtins.txt declares it for the
+// build; without that declaration an LSL script calling it does not compile
+// here while the pin compiles it.
+int ll_close_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// The seven install into both builtin tables, at the same three sites the
+// F1.2, F1.3 and F1.5 families install (Q336, Q337, Q339), so a scheduled
+// script and a default script resolve them the same way.
+void register_game_control(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_game_control_mode, "GetGameControlMode");
+        lua_rawsetfield(L, -2, "GetGameControlMode");
+        lua_pushcfunction(L, ll_get_game_control_mode_axes, "GetGameControlModeAxes");
+        lua_rawsetfield(L, -2, "GetGameControlModeAxes");
+        lua_pushcfunction(L, ll_get_game_control_mode_buttons, "GetGameControlModeButtons");
+        lua_rawsetfield(L, -2, "GetGameControlModeButtons");
+        lua_pushcfunction(L, ll_point_at, "PointAt");
+        lua_rawsetfield(L, -2, "PointAt");
+        lua_pushcfunction(L, ll_stop_point_at, "StopPointAt");
+        lua_rawsetfield(L, -2, "StopPointAt");
+        lua_pushcfunction(L, ll_open_floater, "OpenFloater");
+        lua_rawsetfield(L, -2, "OpenFloater");
+        lua_pushcfunction(L, ll_close_floater, "CloseFloater");
+        lua_rawsetfield(L, -2, "CloseFloater");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_game_control(IEnvironment &, lua_State *L) {
+    register_game_control(L, "ll");
+    register_game_control(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5 and F1.9 families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
@@ -2490,9 +3462,14 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
+    populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -3320,7 +4297,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5 and F1.9 families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6 and F1.9 families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds. The scene calls are the only
@@ -3343,9 +4320,14 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
+    populate_random(environment, L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -3486,6 +4468,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // A kill marker from an earlier drive does not carry over: this drive's
+    // `handler_killed` reads only a kill this drive raised (Q353).
+    t_host_kill.clear();
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -6038,7 +7023,7 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6 and F1.9
 // families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
@@ -6059,14 +7044,19 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
     populate_json(L);
+    register_formatstrings(L);
     register_ossl(L);
+    // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
+    register_pure(L, "ossl");
 }
 
 std::mutex &quanta_mutex() {

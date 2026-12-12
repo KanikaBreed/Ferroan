@@ -24,11 +24,18 @@ conformance = []
 golden-fixtures = []
 
 [dependencies]
+aes = "0.9.4"
+# `alloc` turns on cipher's allocating `encrypt_padded_vec`/`decrypt_padded_vec`;
+# cbc's default is `block-padding` alone, which cfg's those methods out.
+cbc = { version = "0.2.1", features = ["alloc"] }
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
+ferroan-format = { path = "../ferroan-format" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+getrandom = "0.4"
 md-5 = "0.10.6"
+sha2 = "0.10.9"
 tracing = "0.1"
 uuid = "1.27.0"
 
@@ -36,7 +43,6 @@ uuid = "1.27.0"
 ferroan-physics = { path = "../ferroan-physics" }
 ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
-sha2 = "0.10.9"
 
 [build-dependencies]
 sha2 = "0.10.9"
