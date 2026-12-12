@@ -1121,8 +1121,10 @@ impl MysqlGroupsStore {
     /// bound: `MySQLGenericTableHandler.DoQueryWithConnection` (212-280) keeps
     /// every row a `select` matches with every cell decoded, and a corrupt,
     /// foreign or restored `os_groups_Store` database decides how much one
-    /// read materialises. The two `count(*)` statements answer one row and go
-    /// through [`Self::query_single`].
+    /// read materialises. The `count(*)` statement of [`Self::count`], whose
+    /// four callers are `groups_count`, `member_count`, `role_count` and
+    /// `role_member_count`, answers one row and goes through
+    /// [`Self::query_single`].
     async fn read_bounded(&self, sql: &str, binds: &[&str]) -> Result<Vec<MySqlRow>, StoreError> {
         let (rows, _) = self.read_bounded_from(sql, binds, 0, 0).await?;
         Ok(rows)
