@@ -12,9 +12,12 @@
 //! of a new kind cannot arrive unclaimed while P4.13b/Q248 owns the whole of it.
 //!
 //! What is checked is that the recording is a faithful record of the fixtures it was made from.
-//! Every expected value below is read off `restoredqueue.xml`, `restoredqueue-stopped.xml` or
-//! `restoredqueue.lsl` — the inputs the oracle was handed — and not off a second copy of the
-//! data, so the test cannot pass by agreeing with itself:
+//! Most of the expected values below are read off `restoredqueue.xml`, `restoredqueue-stopped.xml`
+//! or `restoredqueue.lsl` — the inputs the oracle was handed — and not off a second copy of the
+//! data, so the test cannot pass by agreeing with itself. Not all of them are: the expectations
+//! the fixtures cannot falsify are listed after the bullets, each with the source it comes from,
+//! and a reader of P4.13b's compare should read that list before trusting any one line of this
+//! test:
 //!
 //! - the digest is the set's own, `restoredqueue.sha256`, the SHA-256 of `restoredqueue.txt`
 //!   alone;
@@ -41,15 +44,46 @@
 //!   handler for, in the document's order, each carrying the detect count the script's own probe
 //!   counted and the parameter the engine delivered to the handler — the document's own
 //!   `<Params>` text for an event it queued, and the pin's `CHANGED_REGION_START` for the one the
-//!   engine posts itself, which is the only delivered parameter here whose expected value is not a
-//!   fixture's — and `timer`, which the document queues and the script has no handler for, is
-//!   among the events `dequeued` counts and is not among them;
+//!   engine posts itself, which no document carries — and `timer`, which the document queues and
+//!   the script has no handler for, is among the events `dequeued` counts and is not among them;
 //! - no fresh `state_entry` ran in either section, and the running section leaves an empty queue
-//!   behind it. The `state-entry` line is the one expected value here that is not read off the
-//!   fixtures: it carries the harness's own verdict — the runners' `RequireQueue` fails the
-//!   generation if a fresh `state_entry` said anything, so the recorded line can only read
-//!   `none` — and the test's assertion on it guards the fixture's shape, the capture the verdict
-//!   is drawn from being the section's own `said` lines and `said-count`.
+//!   behind it. The `state-entry` line carries the harness's own verdict rather than anything a
+//!   fixture holds — the runners' `RequireQueue` fails the generation if a fresh `state_entry`
+//!   said anything, so the recorded line can only read `none` — and the test's assertion on it
+//!   guards the fixture's shape, the capture the verdict is drawn from being the section's own
+//!   `said` lines and `said-count`.
+//!
+//! The expectations the fixtures cannot falsify, and where each one comes from. Every one of them
+//! is a constant in this file, so no edit to a document can move it and no fixture can refute it;
+//! what the fixtures do is bound everything around it. This is the list a reader of P4.13b's
+//! compare should hold beside the bullets above, which describe what the fixtures do prove:
+//!
+//! - the pin revision `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, from `docs/REFERENCES.md` at
+//!   Pin10. The recording's first line names it and the test compares the two;
+//! - the engine the run asks `SceneObjectGroup.CreateScriptInstances` for, `InWorldz.Phlox`, which
+//!   is the pin's shipped default (`PhloxEngineHeader.cs` 69, `PhloxName`) and a value no document
+//!   carries;
+//! - the engine the run ends up on, `YEngine`, which is the name the region's own
+//!   `IScriptModule.HasScript` walk answers (`SceneBase.cs` 505, `Scene.Inventory.cs` 176-190).
+//!   Neither document names it — both say `Engine="XEngine"` — and the test asserts the recorded
+//!   `held` differs from the `requested` one, so those two lines are evidence about the scene's
+//!   walk and not about the document;
+//! - `changed`, the event the engine posts itself at a region start
+//!   (`XMRInstCtor.cs` 393-423, the `RegionStart` case at 419-420). Neither document carries one,
+//!   and the test asserts that;
+//! - `1024`, the single parameter the engine delivers to that `changed`: the pin's
+//!   `CHANGED_REGION_START` (`LSL_Constants.cs` 382, the same value written `0x400` at
+//!   `PhloxEngine.cs` 1211, posted by `changedEvent_CRS` at `XMRInstCtor.cs` 450);
+//! - the six `qtouch` surface-touch literals — `<-1, -1, 0>`, three `<0, 0, 0>`, `<-1, -1, 0>` and
+//!   `-1`, in the order the constructor writes them: ST, normal, binormal, position, UV and face.
+//!   They are `DetectParams`'s defaults, set by `initializeSurfaceTouch` (`Helpers.cs` 156-164)
+//!   from the constructor at 103-116. A document cannot carry them: the pin's reader assigns ten
+//!   of a detect record's fields (`XMRInstCtor.cs` 1028-1038) and leaves these six at the
+//!   constructor's, so every restored record has them and the recording writes them as one line.
+//!   A port that filled them from a scene query, or left them at zero, would answer a script's
+//!   `llDetectedTouch*` differently from the pin's;
+//! - the `state-entry` verdict `none`, the harness's own and not a measurement of the run, for the
+//!   reason the last bullet above gives.
 //!
 //! The reader is the pin's `processXstate`
 //! (`Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstCtor.cs` 800-1147), reached through
