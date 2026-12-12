@@ -3059,7 +3059,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root),
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
