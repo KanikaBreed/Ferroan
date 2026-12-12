@@ -1761,7 +1761,10 @@ mod replay {
                 position: [0.0, 0.0, 0.0],
                 from_group: false,
             },
-            asset_type: u8::try_from(written[0]).expect("the recorded type byte"),
+            // The byte 1665-1671 already checked against the recording's own
+            // `enums` block, so no conversion is left to do: it is a `u8` and the
+            // job takes a `u8`.
+            asset_type: written[0],
             item_id: source_item(),
             timestamp: 1_700_000_456,
         };
