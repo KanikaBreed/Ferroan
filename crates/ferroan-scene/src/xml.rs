@@ -1944,4 +1944,28 @@ mod tests {
             seed["original"].as_str().unwrap(),
         );
     }
+
+    /// The column writer's null arm, exercised: `media_xml` renders a null
+    /// entry the way the pin's `MediaList.ToXml` does — a null is `new OSD()`
+    /// and the array goes through `SerializeLLSDXmlString`, which writes an
+    /// undef `<undef />` (`PrimitiveBaseShape.cs` 1593–1622 at the
+    /// libopenmetaverse pin; [Q608](../../../docs/found/Q608.md) measured the
+    /// two entry points writing identical bytes for every value except undef,
+    /// `<undef />` from the spaced form and `<undef/>` from the bytes form).
+    /// The bytes form `to_xml` mirrors would write `<undef/>`, so this pins
+    /// the spaced form the pin's own entry point writes for the nulls a media
+    /// write stores; the object reader's `parse_media` reads such an item back
+    /// as a default face, the shape the pin's reader gives the same item.
+    #[test]
+    fn media_xml_renders_null_entries_as_the_pins_spaced_undef() {
+        let faces: Vec<Option<crate::payloads::MediaFace>> = vec![None, None];
+        let xml = super::media_xml(&faces);
+        assert_eq!(xml.matches("<undef />").count(), 2, "{xml}");
+        assert!(!xml.contains("<undef/>"), "{xml}");
+        assert!(
+            xml.starts_with(r#"<OSMedia type="sl" version="0.1"><OSData>"#)
+                && xml.ends_with("</OSData></OSMedia>"),
+            "{xml}"
+        );
+    }
 }
