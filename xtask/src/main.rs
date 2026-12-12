@@ -399,6 +399,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
+       cargo xtask object-buy generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
        cargo xtask persist generate|verify
@@ -500,6 +501,8 @@ fn main() -> ExitCode {
         ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["object-sale", "generate"] => access_oracle::run("object-sale", "ObjectSaleOracle", true),
         ["object-sale", "verify"] => access_oracle::run("object-sale", "ObjectSaleOracle", false),
+        ["object-buy", "generate"] => access_oracle::run("object-buy", "ObjectBuyOracle", true),
+        ["object-buy", "verify"] => access_oracle::run("object-buy", "ObjectBuyOracle", false),
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
