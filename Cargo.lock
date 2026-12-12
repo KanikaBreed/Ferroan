@@ -754,6 +754,7 @@ dependencies = [
  "chrono",
  "ferroan-config",
  "ferroan-diag",
+ "ferroan-format",
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-testkit",
