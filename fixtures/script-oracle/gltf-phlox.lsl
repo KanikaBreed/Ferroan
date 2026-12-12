@@ -60,5 +60,6 @@ default
         llSay(0, "glgoalias " + GLGO(LINK_ROOT, 256));
         llSay(0, "unres " + UNRES());
         llSay(0, "badparam " + BADP());
+        llSay(0, "ovrkeyclear " + (string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, (key)""]));
     }
 }

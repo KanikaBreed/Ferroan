@@ -1467,6 +1467,35 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
     );
     answers.push("0".to_owned());
 
+    // ovrkeyclear: the key-typed unset — `(key)""` is the empty string in the
+    // pin's lists (Phlox holds keys as strings, llGetListEntryType
+    // 16126-16129), so GltfUnset (LSLSystemAPI.cs 20050) takes it as the
+    // clear. Face zero's base colour — ovrset's <0.5, 0.25, 0.75> — is nulled
+    // and the write answers 1: the edit seeds from the stored data, so the
+    // surviving alpha keeps the entry and ToData writes the codec's default
+    // colour over it, the recorded data coming back {'bc':[r1,r1,r1,r1],…}
+    // with the other fields. A reader that took only ListValue::Text as the
+    // unset would answer 0 here and keep the stored colour, failing this
+    // answer and the final state below.
+    let keyclear = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 0],
+                lists: vec![vec![ListValue::Int(1), ListValue::Key(vec![])]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        keyclear,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the key-typed unset override write did not answer 1"
+    );
+    answers.push("1".to_owned());
+
     // Every assembled answer against the recording's say, named by its case.
     assert_eq!(
         answers.len(),

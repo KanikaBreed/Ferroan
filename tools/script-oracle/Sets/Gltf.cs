@@ -94,7 +94,13 @@
 //   numbers (LSLSystemAPI.cs 20082, 20098) — the wrong-type and
 //   out-of-range rejections, `ovrbadtype` and `ovrbadmode` (the alpha mode's
 //   bound is GltfAlphaMode's range, 20114; the first also pins that a valid
-//   pair ahead of a refused one stores nothing) — and the four error paths,
+//   pair ahead of a refused one stores nothing) — the key-typed unset,
+//   `ovrkeyclear` clearing face zero's base colour with `(key)""`: Phlox's
+//   lists hold keys as strings (`llGetListEntryType` 16126-16129), so the
+//   pin's `GltfUnset` (20050) takes the empty key as the empty string and
+//   clears the field, the stored data coming back without `bc` and the write
+//   answering 1, where a reader that took only `ListValue::Text` as the unset
+//   would answer 0 and keep the stored colour — and the four error paths,
 //   whose ShoutError texts are recorded as `error` lines: Ferroan has no
 //   shout channel, so those four lines are evidence of the pin's behavior
 //   and nothing in Ferroan reproduces them (docs/found/Q505.md).
@@ -291,6 +297,7 @@ internal static partial class Program
         ("glgoalias", "GLGO(LINK_ROOT, 256)"),
         ("unres", "UNRES()"),
         ("badparam", "BADP()"),
+        ("ovrkeyclear", "(string)llSetLinkGLTFOverrides(LINK_ROOT, 0, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, (key)\"\"])"),
     };
 
     // ── The scripts ──────────────────────────────────────────────────────────

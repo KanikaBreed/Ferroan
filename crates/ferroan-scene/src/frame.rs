@@ -94,8 +94,8 @@ use ferroan_scripting::scene_ids::{
 };
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
-    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
-    SceneValue, ScriptThread,
+    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -146,18 +146,27 @@ const LINK_THIS: i32 = -4;
 // ── The Q505 override value readers and the readable override output ───────
 //
 // `GltfColor`, `GltfUnit`, `GltfInt` and `GltfAlphaMode` (`LSLSystemAPI.cs`
-// 20078-20115) read one list value for `llSetLinkGLTFOverrides`: `""` clears
-// the override, a value of the right type is the override, and any other type
-// is the wrong type — the pin's `when` guard fails, the call falls to its
-// `default`, shouts on DEBUG_CHANNEL and answers 0 without a write. The
-// bridge has no shout channel, so `Err` here is the handler's "answer 0, write
-// nothing" (docs/found/Q505.md). `Ok(None)` is the clear, `Ok(Some(v))` the
-// value.
+// 20078-20115) read one list value for `llSetLinkGLTFOverrides`: the unset —
+// the empty string — clears the override, a value of the right type is the
+// override, and any other type is the wrong type — the pin's `when` guard
+// fails, the call falls to its `default`, shouts on DEBUG_CHANNEL and answers
+// 0 without a write. The bridge has no shout channel, so `Err` here is the
+// handler's "answer 0, write nothing" (docs/found/Q505.md). `Ok(None)` is the
+// clear, `Ok(Some(v))` the value.
+//
+// The pin's unset test is `GltfUnset`, `v is string s && s.Length == 0`
+// (LSLSystemAPI.cs 20050), and Phlox's lists hold keys as strings
+// (`llGetListEntryType` 16126-16129): a `(key)""` element is the empty
+// string, the unset, and clears that override. The shim carries a key element
+// as `ListValue::Key`, so the empty key clears here exactly as the empty text
+// does; a non-empty key is a non-empty string, which fails every reader's
+// type test as the wrong type.
 
-/// `GltfColor`: a vector clamped into [0, 1], `""` clears, else wrong type.
+/// `GltfColor`: a vector clamped into [0, 1], the unset (empty text or key)
+/// clears, else wrong type.
 fn read_gltf_color(value: &ListValue) -> Result<Option<[f32; 3]>, ()> {
     match value {
-        ListValue::Text(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
         ListValue::Vector(c) => Ok(Some([
             c[0].clamp(0.0, 1.0),
             c[1].clamp(0.0, 1.0),
@@ -168,26 +177,28 @@ fn read_gltf_color(value: &ListValue) -> Result<Option<[f32; 3]>, ()> {
 }
 
 /// `GltfUnit`: a float or int clamped into [0, 1] (`PrimFloat` takes both),
-/// `""` clears, else wrong type.
+/// the unset (empty text or key) clears, else wrong type.
 fn read_gltf_unit(value: &ListValue) -> Result<Option<f32>, ()> {
     match value {
-        ListValue::Text(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
         ListValue::Float(f) => Ok(Some(f.clamp(0.0, 1.0))),
         ListValue::Int(i) => Ok(Some((*i as f32).clamp(0.0, 1.0))),
         _ => Err(()),
     }
 }
 
-/// `GltfInt`: an integer only, `""` clears, else wrong type.
+/// `GltfInt`: an integer only, the unset (empty text or key) clears, else
+/// wrong type.
 fn read_gltf_int(value: &ListValue) -> Result<Option<i32>, ()> {
     match value {
-        ListValue::Text(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
         ListValue::Int(i) => Ok(Some(*i)),
         _ => Err(()),
     }
 }
 
-/// `GltfAlphaMode`: `GltfInt` in [OPAQUE, MASK], `""` clears, else wrong type.
+/// `GltfAlphaMode`: `GltfInt` in [OPAQUE, MASK], the unset (empty text or key)
+/// clears, else wrong type.
 fn read_gltf_alpha_mode(value: &ListValue) -> Result<Option<i32>, ()> {
     match read_gltf_int(value)? {
         None => Ok(None),
