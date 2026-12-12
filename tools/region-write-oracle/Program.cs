@@ -511,7 +511,8 @@ public static class Program
             .Replace("\u0085", "\\u0085")
             .Replace("\u00A0", "\\u00A0")
             .Replace("\u2003", "\\u2003")
-            .Replace("\u3000", "\\u3000");
+            .Replace("\u3000", "\\u3000")
+            .Replace("\u221E", "<infty>");
 
         // Parameter 4: the nested Convert pair, the i16 boundary set with
         // the range rows the conversion's tests carry beyond it, and the
@@ -684,6 +685,25 @@ public static class Program
         }
         foreach (var s in new[] { "\u00A05", "\u30005" })
         {
+            cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
+                ((float)Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString("R", CultureInfo.InvariantCulture))}");
+        }
+
+        // The cap's symbol words on the (260) paths. The coercion's
+        // `Double.TryParse` retries them on the Unicode trim when the number
+        // grammar fails; none of the three `Convert` forms has a symbol
+        // fallback, so each throws where the coercion now answers a number.
+        // These rows are what keeps the retry a cap-only change: a parameter
+        // carrying one of them posts nothing, as `set_region_info_rejects`
+        // asserts for all five on all three parameters.
+        foreach (var s in new[] { "\u221E", "-\u221E", "+\u221E", "NaN", "\u00A0NaN" })
+        {
+            cases.Add($"convert260 int16(decimal [{Label(s)}]) -> {Safe(() =>
+                Convert.ToInt16(Convert.ToDecimal(s, culture.NumberFormat))
+                    .ToString(CultureInfo.InvariantCulture))}");
+            cases.Add($"convert260 int16 [{Label(s)}] -> {Safe(() =>
+                Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
             cases.Add($"convert260 float-decimal [{Label(s)}] -> {Safe(() =>
                 ((float)Convert.ToDecimal(s, culture.NumberFormat))
                     .ToString("R", CultureInfo.InvariantCulture))}");

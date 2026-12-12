@@ -1067,6 +1067,22 @@ mod tests {
         let mut bad_level = nine.to_vec();
         bad_level[6] = b"5.9";
         assert!(set_region_info(&message(b"setregioninfo", &bad_level)).is_none());
+        // The cap's symbol words throw on every (260) form, which is what
+        // keeps the coercion's symbol retry a cap-only change: the fixture's
+        // `convert260` rows carry all three Convert forms throwing on all
+        // five symbols, and these are the same five on the same three
+        // parameters - 4 the nested pair, 5 the float cast and 6 the
+        // single-argument `ToInt16`.
+        for symbol in ["\u{221E}", "-\u{221E}", "+\u{221E}", "NaN", "\u{A0}NaN"] {
+            for index in [4usize, 5, 6] {
+                let mut bad = nine.to_vec();
+                bad[index] = symbol.as_bytes();
+                assert!(
+                    set_region_info(&message(b"setregioninfo", &bad)).is_none(),
+                    "parameter {index} carrying {symbol:?} posts nothing"
+                );
+            }
+        }
         // Ten blocks post the first nine.
         let mut ten = nine.to_vec();
         ten.push(b"ignored");
