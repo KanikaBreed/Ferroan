@@ -1862,17 +1862,23 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // would cross as the empty text `(key)""` is, and a reader's
             // empty-key test would take it for the clear the pin answers 0
             // to (a non-empty key is a non-empty string and fails the type
-            // test, LSLSystemAPI.cs 16126-16129 and GltfVector). So a
-            // compressed key crosses as its canonical UUID text, rendered
-            // into the arena whose deque keeps the address stable, and an
+            // test, LSLSystemAPI.cs 16126-16129 and GltfVector). The bytes
+            // are not NUL-terminated text either, so no `strlen` runs over
+            // them at all — the branch measures the uncompressed path only.
+            // A compressed key crosses as its canonical UUID text, rendered
+            // into the arena whose deque keeps the address stable; an
             // uncompressed key crosses as its own string, the VM's for the
             // call — `(key)""` is that empty string, the clear.
             char rendered[37];
-            const uint8_t *crossed = reinterpret_cast<const uint8_t *>(str);
-            size_t crossed_len = std::strlen(str);
+            const uint8_t *crossed;
+            size_t crossed_len;
             if (compressed) {
                 render_uuid_text(str, rendered);
                 crossed_len = 36;
+                crossed = nullptr; // set once the charge has passed
+            } else {
+                crossed = reinterpret_cast<const uint8_t *>(str);
+                crossed_len = std::strlen(str);
             }
             *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
