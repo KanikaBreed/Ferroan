@@ -87,8 +87,8 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
 use ferroan_scripting::{
-    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    EngineLayout, EngineThrottles, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -2081,7 +2081,11 @@ impl TerrainFrame {
         // from the region's config before anything runs; a value the gate
         // refuses throws out of the module's `Initialise`, and the region
         // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
-        let ossl = OsslGate::new(&frame_physics.config)?;
+        let ossl = Arc::new(OsslGate::new(&frame_physics.config)?);
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
+        // the engine's two anti-abuse switches beside the gate, in the same
+        // throw-on-a-bad-boolean shape (Q348).
+        let throttles = EngineThrottles::from_config(&frame_physics.config)?;
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -2196,6 +2200,7 @@ impl TerrainFrame {
                     ready_tx,
                     frame_physics,
                     ossl,
+                    throttles,
                     bridge_tx,
                 )
             })
@@ -5772,9 +5777,22 @@ fn restore_held(
 /// the denial text is the gate's own, so the only refusals left are a
 /// stopped thread or a full command queue, neither possible before the first
 /// command; either is logged.
-fn install_ossl_gate(thread: &ScriptThread, gate: &OsslGate) {
+fn install_ossl_gate(thread: &ScriptThread, gate: Arc<OsslGate>) {
     if let Err(error) = thread.set_ossl_gate(gate) {
         log::error!("ferroan-scene: the OSSL gate did not reach the script thread: {error}");
+    }
+}
+
+/// Put the engine's two anti-abuse switches in front of the scripts on the
+/// thread before any script starts on it (Q348): the pin's engine holds the
+/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310) and every
+/// `iwFormatString` call meets them. The thread is fresh and nothing in the
+/// command can fail, so the only refusals left are a stopped thread or a
+/// full command queue, neither possible before the first command; either is
+/// logged.
+fn install_engine_throttles(thread: &ScriptThread, throttles: EngineThrottles) {
+    if let Err(error) = thread.set_engine_throttles(throttles) {
+        log::error!("ferroan-scene: the engine throttles did not reach the script thread: {error}");
     }
 }
 
@@ -5793,7 +5811,8 @@ fn run(
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
     frame_physics: FramePhysics,
-    ossl: OsslGate,
+    ossl: Arc<OsslGate>,
+    throttles: EngineThrottles,
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
@@ -5835,7 +5854,8 @@ fn run(
     *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
     match ScriptThread::start() {
         Ok(thread) => {
-            install_ossl_gate(&thread, &ossl);
+            install_ossl_gate(&thread, ossl);
+            install_engine_throttles(&thread, throttles);
             // The scene-call bridge (Q432c): the script thread answers every
             // inline scene call of a session with an owner through this, on
             // the frame's own request channel. Installed before the first
@@ -11146,6 +11166,48 @@ mod tests {
             matches!(started, Err(TerrainError::Ossl(_))),
             "the frame started with an unreadable OSSL switch"
         );
+    }
+
+    /// The engine's two anti-abuse switches read in the same throw-on-a-bad-
+    /// boolean shape (Q348): a `ChatThrottle` or `FormatStringThrottle` that
+    /// is neither `true` nor `false` fails the frame's start with the
+    /// throttle's structured error — the section, key and value the pin's
+    /// `PhloxEngine.Initialise` threw on (`PhloxEngine.cs` 304, 310) — so
+    /// the region does not start, the same refusal the gate's gets above.
+    #[test]
+    fn unreadable_engine_throttle_switches_fail_the_frame_start() {
+        for (key, value) in [("ChatThrottle", "yes"), ("FormatStringThrottle", "maybe")] {
+            let config = ferroan_config::Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\n{key} = {value}\n"
+            ))
+            .unwrap();
+            let started = TerrainFrame::with_object_settings(
+                None,
+                None,
+                Arc::default(),
+                None,
+                crate::PhysicsScaleLimits::default(),
+                true,
+                true,
+                String::new(),
+                config,
+            );
+            match started {
+                Err(TerrainError::EngineThrottle(
+                    ferroan_scripting::EngineThrottleError::Boolean {
+                        section,
+                        key: refused_key,
+                        value: refused_value,
+                    },
+                )) => {
+                    assert_eq!(section, "InWorldz.Phlox");
+                    assert_eq!(refused_key, key);
+                    assert_eq!(refused_value, value);
+                }
+                Ok(_) => panic!("the frame started with an unreadable {key}"),
+                Err(other) => panic!("the frame refused with the wrong error: {other:?}"),
+            }
+        }
     }
 
     /// The live continuation: a start that sleeps is answered at once, and

@@ -32,6 +32,12 @@ pub enum TerrainError {
     /// `PhloxEngine.Initialise` throws there, and the region does not start.
     #[error("OSSL configuration: {0}")]
     Ossl(#[from] ferroan_scripting::OsslConfigError),
+    /// The region ini's engine throttles could not be read:
+    /// `FormatStringThrottle` or `ChatThrottle` is neither `true` nor
+    /// `false`. The pin's `PhloxEngine.Initialise` throws there too
+    /// (`PhloxEngine.cs` 304, 310), and the region does not start (Q348).
+    #[error("engine throttle configuration: {0}")]
+    EngineThrottle(#[from] ferroan_scripting::EngineThrottleError),
 }
 
 #[derive(Debug, Error)]

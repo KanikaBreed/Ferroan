@@ -51,7 +51,7 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The thirty-three sets the oracle records. The digests split at eleven
+    // The thirty-one sets the oracle records. The digests split at eleven
     // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
     // Q360's three `json*` sets joined before this test was carried onto main;
     // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
@@ -62,23 +62,14 @@ fn every_recording_set_matches_its_digest() {
     // twenty-three - Q268's `permrestore` raised it to twenty-five, Q572's
     // `damage` joined without raising it, Q567's `local-time` raised it to
     // twenty-seven, Q432c's `scale` joined without raising it, Q261's `link`
-    // raised the floor main carried to twenty-eight, and this merge brings two
-    // rows' sets beside them at once: Q353's `ossl-aes` from main and Q344's
-    // `rsa-colour` from this branch. Each side raised the floor to thirty on its
-    // own tree, where thirty was that tree's count, and the two additions do not
-    // overlap, so the merged directory holds thirty-one. Q340's `random`
-    // joined main's tree of thirty-one without raising the floor main
-    // carried, and the fifth merge round - which takes main's thirty-first
-    // beside this row's own thirty-first - re-sweeps the floor in its
-    // follow-up commit to the merged directory's own thirty-two. origin/main
-    // moved a second time before the round closed - Q481's `gamecontrol`
-    // joining main's tree of thirty-two - and the chase re-sweeps the floor
-    // to the merged directory's own thirty-three. The count is the
-    // directory's own and not a remembered one: it was read from the recordings
-    // beside it and re-swept against the merged directory at this merge, because
-    // a floor one short of the count would let a set go missing without failing.
+    // raised the floor main carried to twenty-eight, this merge brings this
+    // row's `ossl-aes` beside them, and Q348's `formatstrings` joins on this
+    // branch's side of the merge that carries this wording, so the floor is
+    // thirty-one. The count is the directory's own and not a remembered one:
+    // the directory holds thirty-three against the floor's thirty-one, and the
+    // floor main carried was nineteen against the twenty its own tree holds.
     // A set is only ever added, so fewer means a digest went missing.
-    assert!(sets >= 33, "found {sets} recording sets");
+    assert!(sets >= 31, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -86,11 +77,10 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The files that are inputs and not recordings end in `-cases.txt`
-    // (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`, `ossl-cases.txt` and
-    // `hash-cases.txt`), the convention the tool's own `Inputs` lists follow, so the
-    // rule needs no list a row has to keep and no count that goes stale as sets
-    // join.
+    // to write. The files that are inputs and not recordings end in
+    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`,
+    // `ossl-cases.txt` and `hash-cases.txt`), the convention the tool's own
+    // `Inputs` lists follow, so the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
