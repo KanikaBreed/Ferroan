@@ -21,6 +21,8 @@ ferroan-outbound = { path = "../ferroan-outbound" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 thiserror = "2.0.21"
 tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
+pnj2k = "0.3"
+uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]
 base64 = "0.22"
