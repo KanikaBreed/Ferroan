@@ -14785,7 +14785,11 @@ mod tests {
     /// One recorded beat of a push-box case: the box state after that beat's
     /// step, and the provider call deltas where the recording carries them
     /// (from the attach beat on, the box asleep or the providers detached
-    /// recording 0).
+    /// recording 0). Gated with the bit compare that is its only reader
+    /// (D150 pins the compare to linux-x64): on every other host the beats
+    /// would carry fields nothing reads, and the Windows lib-test check
+    /// fails on exactly that.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     struct PushBeat {
         position: [u32; 3],
         velocity: [u32; 3],
@@ -14798,7 +14802,9 @@ mod tests {
 
     /// The `beat` lines of one push-box case, in order, with the case's own
     /// count checked against them and the beat indices checked to run
-    /// `0..beats`.
+    /// `0..beats`. Gated with the struct it returns, whose only reader is
+    /// the linux-x64 bit compare.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn parse_push_beats(case: &str, block: &str, beats: usize) -> Vec<PushBeat> {
         let mut out: Vec<PushBeat> = Vec::new();
         for line in block.lines() {
@@ -15033,15 +15039,17 @@ mod tests {
             } else {
                 None
             };
-            // The parser's own asserts (beat order, beat count) run on every
-            // host; only linux-x64 binds the beats for the bit compare, so
-            // the binding is gated with the loop that reads it and the other
-            // hosts run the call unbound instead of carrying an unused
-            // variable.
+            // The beats bind only where the bit compare reads them: D150
+            // pins the compare to linux-x64, and on every other host the
+            // parsed beats would have no reader — the struct, the parser and
+            // the binding gate with the compare, so no host carries a field
+            // nothing reads (the Windows lib-test check failed on exactly
+            // that before the gate). The parser's own structural asserts
+            // (beat order, beat count, field presence) run before the scene
+            // on the host that compares the bits; the other hosts' path
+            // checks the scene's output instead.
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let recorded = parse_push_beats(case, block, beats);
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            let _ = parse_push_beats(case, block, beats);
             let (got, mass) = run_scene(move |scene| {
                 // The static platform, then the scenario box, as the recording
                 // creates them.
