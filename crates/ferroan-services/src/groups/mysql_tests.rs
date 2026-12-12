@@ -18,13 +18,14 @@
 //! let the task report SUCCESS without comparing a row. Every literal below is
 //! the pin's, probed through `tools/groups-oracle` at Pin10 `7dbaf74dd6`.
 //!
-//! The round trip and the cross-read empty the eight `os_groups_*` tables of
-//! whatever database `FERROAN_MYSQL_URL` names before they write, as the avatar,
-//! griduser and xasset MySQL tests do, so the database must be one the run owns:
-//! CI's is its own `mysql:8.4` service and `cargo xtask groups cross mysql`
-//! starts and removes its own container. The two serialise on `MYSQL`, which
-//! `cargo test`'s parallel threads would otherwise let empty those tables at
-//! once when all four variables are set.
+//! The round trip, the cross-read and the three bound probes empty the eight
+//! `os_groups_*` tables of whatever database `FERROAN_MYSQL_URL` names before
+//! they write, as the avatar, griduser and xasset MySQL tests do, so the
+//! database must be one the run owns: CI's is its own `mysql:8.4` service and
+//! `cargo xtask groups cross mysql` starts and removes its own container. The
+//! five that write serialise on `MYSQL`, which `cargo test`'s parallel threads
+//! would otherwise let empty those tables at once when all four variables are
+//! set.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -35,11 +36,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
-    RoleMembershipData,
+    BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
+    RoleData, RoleMembershipData,
 };
 use super::mysql::MysqlGroupsStore;
-use super::store::StoreError;
+use super::store::{MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
 
 /// The MySQL tests that write serialise on this, as the avatar and griduser
 /// tests do: each empties the eight `os_groups_*` tables first, and `cargo test`
@@ -745,6 +746,369 @@ async fn mysql_groups_store_refuses_a_bad_realm_and_a_other_backend() {
         matches!(error, StoreError::Backend("mysql")),
         "a sqlite pool answered {error:?}"
     );
+}
+
+// ------------------------------------------------------------ the read bounds
+
+/// How many times a limit id has refused, read from the diagnostics counters.
+/// `groups::tests`' own copy of this is private to that module and reads the
+/// SQLite and PostgreSQL stores' refusals; these probes read the same readout
+/// for this store's, against a database of their own.
+fn limit_hits(id: &str) -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find(|line| {
+            line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .and_then(|(_, count)| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The bound probes' ids: `a33b` where `groups::tests`' own probes use `a577`,
+/// and disjoint from every literal at the top of this file.
+fn bound_id(n: u32) -> Uuid {
+    uuid(&format!("00000000-0000-4000-8000-a33b{n:08x}"))
+}
+
+/// A derived table answering one row per `n` in `1..=10^places`, drawn from
+/// five ten-row digit tables. MySQL's recursive CTE would need
+/// `cte_max_recursion_depth` raised past its default of 1000, which is a
+/// session setting the pool would have to apply to the connection that runs the
+/// insert, and a probe that depends on one connection is a probe that depends
+/// on the pool's scheduling.
+fn sequence(places: usize) -> String {
+    assert!(
+        (1..=5).contains(&places),
+        "five digit tables cover five places"
+    );
+    let mut tables = Vec::new();
+    let mut terms = Vec::new();
+    for (index, alias) in ['a', 'b', 'c', 'd', 'e']
+        .into_iter()
+        .take(places)
+        .enumerate()
+    {
+        tables.push(format!(
+            "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL \
+             SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL \
+             SELECT 8 UNION ALL SELECT 9) {alias}"
+        ));
+        terms.push(format!(
+            "{alias}.d * {}",
+            10usize.pow(places as u32 - 1 - index as u32)
+        ));
+    }
+    format!(
+        "(SELECT {} + 1 AS n FROM {})",
+        terms.join(" + "),
+        tables.join(", ")
+    )
+}
+
+/// A seeding pool over the database `FERROAN_MYSQL_URL` names, for the probes'
+/// engine-side inserts: a hundred thousand separately bound inserts would cost
+/// seconds of their own on every run, and a wide cell is the server's `REPEAT`
+/// and not the client's string.
+async fn seed_pool() -> sqlx::MySqlPool {
+    let url = std::env::var("FERROAN_MYSQL_URL").expect("open_mysql already read it");
+    let pool = Pool::connect_sqlx_url(&url)
+        .await
+        .expect("the seeding pool opens the database open_mysql opened");
+    pool.mysql()
+        .expect("the URL names a MySQL database")
+        .clone()
+}
+
+/// The row bound on one read. The pin's
+/// `MySQLGenericTableHandler.DoQueryWithConnection` (212-280 at Pin10
+/// `7dbaf74dd6`) builds a `List<T>` at 214, loops `while (reader.Read())` at
+/// 225 and `result.Add(row)` at 275, keeping every row a `select` matches with
+/// every cell decoded, so a corrupt, foreign or restored `os_groups_Store`
+/// database decides how much one read materialises. This store streams, admits
+/// exactly `MAX_STORE_ROWS` rows and refuses the next on `groups.store-rows`.
+///
+/// Ordinary CI cannot run this one: it needs a database the run owns and may
+/// empty, which is what `cargo xtask groups cross mysql` starts and removes.
+/// It runs against one of those, as `docs/TESTING.md` says the MySQL groups
+/// tests do, and it empties and refills the eight tables like its siblings.
+#[tokio::test]
+async fn the_mysql_groups_store_refuses_a_read_past_the_row_bound() {
+    let Some(store) = open_mysql().await else {
+        return;
+    };
+    let _mysql = MYSQL.lock().await;
+    store.wipe().await.expect("wipe");
+    let seed = seed_pool().await;
+    let group = bound_id(1);
+    sqlx::query(&format!(
+        "INSERT INTO os_groups_membership (GroupID, PrincipalID, SelectedRoleID) \
+         SELECT ?, CONCAT('q33b-row-', LPAD(n, 6, '0')), '' FROM {} seq",
+        sequence(5)
+    ))
+    .bind(group.to_string())
+    .execute(&seed)
+    .await
+    .expect("seed the cap memberships");
+
+    // The admitted half: a read of exactly the cap answers and reports nothing,
+    // which is the half of `docs/LIMITS.md`'s `groups.store-rows` no other
+    // probe pins and the half that keeps the refusal below from coming from
+    // inside the first row.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let rows = store
+        .retrieve_members(group)
+        .await
+        .expect("a read at the cap is allowed");
+    assert_eq!(rows.len(), MAX_STORE_ROWS);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS),
+        before,
+        "a read at the cap reports no refusal"
+    );
+    drop(rows);
+
+    // One row past the cap: the read refuses, and the refusal is reported.
+    sqlx::query(
+        "INSERT INTO os_groups_membership (GroupID, PrincipalID, SelectedRoleID) \
+         VALUES (?, 'q33b-row-overflow', '')",
+    )
+    .bind(group.to_string())
+    .execute(&seed)
+    .await
+    .expect("seed the overflow member");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(
+        matches!(store.retrieve_members(group).await, Err(StoreError::Limit)),
+        "a read one row past the cap refuses"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the row bound reports through groups.store-rows"
+    );
+    sqlx::query("DELETE FROM os_groups_membership")
+        .execute(&seed)
+        .await
+        .expect("clear the probe's memberships");
+}
+
+/// The row bound across a batch read's *chunks*, which is the shape the finding
+/// named: `RetrieveRolesOfGroups` cuts the deduplicated group ids at
+/// `GroupsBatch.Size` (500) keys per statement
+/// (`IGroupsData.cs` 182-188), so one logical read keeps more rows than any
+/// single statement answers. Chunk one here keeps exactly `MAX_STORE_ROWS`
+/// roles, 500 groups of 200, and the crossing chunk carries three more under
+/// the 501st group. Without the carry into the chunk reads that chunk counts
+/// only its own three rows and the read answers 100,003 of them.
+///
+/// The crossing chunk's rows are ordinary here, where the SQLite probe's carry a
+/// character past the byte bound: MySQL's version 5 schema declares every role
+/// text column a `varchar(255)`, so no role row can be a byte past the bound on
+/// its own, and the refusal is the row bound alone.
+#[tokio::test]
+async fn the_mysql_groups_store_refuses_a_cross_chunk_batch_on_the_row_bound() {
+    let Some(store) = open_mysql().await else {
+        return;
+    };
+    let _mysql = MYSQL.lock().await;
+    store.wipe().await.expect("wipe");
+    let seed = seed_pool().await;
+    sqlx::query(&format!(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         SELECT CONCAT('00000000-0000-4000-8000-a33b', LPAD(LOWER(HEX(FLOOR((n - 1) / 200) + 1)), 8, '0')), \
+                CONCAT('00000000-0000-4000-8000-a33b', LPAD(n, 8, '0')), \
+                CONCAT('q33b-xrow-', LPAD(n, 8, '0')), '', '8' \
+         FROM {} seq",
+        sequence(5)
+    ))
+    .execute(&seed)
+    .await
+    .expect("seed the cap roles");
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         VALUES ('00000000-0000-4000-8000-a33b000001f5', '00000000-0000-4000-8000-a33b00900001', 'q33b-xrow-a', '', '8'), \
+                ('00000000-0000-4000-8000-a33b000001f5', '00000000-0000-4000-8000-a33b00900002', 'q33b-xrow-b', '', '8'), \
+                ('00000000-0000-4000-8000-a33b000001f5', '00000000-0000-4000-8000-a33b00900003', 'q33b-xrow-c', '', '8')",
+    )
+    .execute(&seed)
+    .await
+    .expect("seed the crossing roles");
+    let ids: Vec<Uuid> = (1..=501u32).map(bound_id).collect();
+
+    // The admitted half: the first 500 ids are exactly one chunk keeping the
+    // cap's worth of rows.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    let bytes_before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_roles_of_groups(&ids[..BATCH_SIZE])
+        .await
+        .expect("a batch keeping exactly the cap is admitted");
+    assert_eq!(admitted.len(), MAX_STORE_ROWS);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS),
+        rows_before,
+        "a batch at the cap reports no row refusal"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        bytes_before,
+        "a batch at the cap reports no byte refusal"
+    );
+    drop(admitted);
+
+    // The refusal half: the 501st id adds the crossing chunk, whose first row
+    // is past the cap across the chunks before it.
+    let rows_before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried row count refuses the crossing chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > rows_before,
+        "the carried row count reports through groups.store-rows"
+    );
+    sqlx::query("DELETE FROM os_groups_roles")
+        .execute(&seed)
+        .await
+        .expect("clear the probe's roles");
+}
+
+/// The byte bound, on the shape MySQL's own schema makes reachable. Every text
+/// cell of the version 5 tables is bounded by its declaration — a `varchar(255)`
+/// or a `text`, the last at 65,535 bytes — so no single row can carry a cell
+/// past `MAX_STORE_ROW_BYTES` through a statement the server accepts:
+/// `REPEAT('0', 67108865)` answers NULL and the insert answers error 1301,
+/// "Result of repeat() was larger than max_allowed_packet (67108864)", measured
+/// on a `mysql:8.4` container at the schema `fixtures/db/mysql/schema.sql`
+/// loads. The reachable refusal is the running total, which this probe drives
+/// with 1,030 groups each carrying a `Charter` at the column's maximum.
+///
+/// The admitted half comes first for the same reason as the row probe's: one
+/// whole chunk of 500 keeps 32,775,000 bytes and answers, so the refusal below
+/// cannot come from inside the first chunk. The full read then carries that
+/// total into the second chunk, which stays under it at 65,550,000, and into the
+/// third, whose rows pass it — so the refusal is the carry and not one chunk's
+/// own text. A row under the bound keeps its own cell, which is what the
+/// projection's `CASE WHEN` guard must not do to a kept row.
+#[tokio::test]
+async fn the_mysql_groups_store_refuses_a_read_past_the_byte_bound() {
+    let Some(store) = open_mysql().await else {
+        return;
+    };
+    let _mysql = MYSQL.lock().await;
+    store.wipe().await.expect("wipe");
+    let seed = seed_pool().await;
+    // The arithmetic the probe rests on, stated rather than assumed. The `text`
+    // column holds 65,535 bytes at most and the name adds the fifteen of
+    // `q33b-wide-00000`, so a row's own measured text is far under the bound —
+    // no refusal below can come from a row on its own — while `ROWS` of them are
+    // over it, so one must come from the total. Both halves are assertions and
+    // not comments, because a seed sized from a constant that no longer matches
+    // the bound would otherwise report a refusal for the wrong reason.
+    const CELL: i64 = 65_535;
+    const ROWS: i64 = 1_030;
+    let per_row = CELL + "q33b-wide-00000".len() as i64;
+    assert!(
+        per_row < MAX_STORE_ROW_BYTES as i64,
+        "one row's own text is {per_row} bytes and must be under the bound"
+    );
+    assert!(
+        ROWS * per_row > MAX_STORE_ROW_BYTES as i64,
+        "{ROWS} rows of {per_row} bytes must be over the bound"
+    );
+    assert!(
+        BATCH_SIZE as i64 * per_row < MAX_STORE_ROW_BYTES as i64,
+        "one whole chunk must be under the bound"
+    );
+    assert!(
+        2 * BATCH_SIZE as i64 * per_row < MAX_STORE_ROW_BYTES as i64,
+        "two whole chunks must be under the bound, so the crossing chunk is the third"
+    );
+    sqlx::query(&format!(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter, ShowInList) \
+         SELECT CONCAT('00000000-0000-4000-8000-a33b', LPAD(LOWER(HEX(n)), 8, '0')), '', \
+                CONCAT('q33b-wide-', LPAD(n, 5, '0')), REPEAT('0', {CELL}), 1 \
+         FROM (SELECT n FROM {} seq WHERE n <= {ROWS}) picked",
+        sequence(4)
+    ))
+    .execute(&seed)
+    .await
+    .expect("seed the wide groups");
+
+    // A row under the bound keeps its own cell.
+    let plain = bound_id(2000);
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter, ShowInList) \
+         VALUES (?, '', 'q33b-plain', 'the charter', 1)",
+    )
+    .bind(plain.to_string())
+    .execute(&seed)
+    .await
+    .expect("seed the plain group");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let kept = store
+        .retrieve_group(plain)
+        .await
+        .expect("a row under the bound reads")
+        .expect("the row is found");
+    assert_eq!(
+        kept.data.get("Charter").map(String::len),
+        Some("the charter".len()),
+        "the row under the bound keeps its own cell"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        before,
+        "a row under the bound reports no refusal"
+    );
+
+    // The running total of one read.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups("q33b-wide").await,
+            Err(StoreError::Limit)
+        ),
+        "the running total refuses the read"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the running total reports through groups.store-row-bytes"
+    );
+
+    // The carried total across a batch read's chunks.
+    let ids: Vec<Uuid> = (1..=ROWS as u32).map(bound_id).collect();
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_groups_by_id(&ids[..BATCH_SIZE])
+        .await
+        .expect("one chunk under the byte bound is admitted");
+    assert_eq!(admitted.len(), BATCH_SIZE);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        before,
+        "a chunk under the byte bound reports no refusal"
+    );
+    drop(admitted);
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups_by_id(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried text total refuses past the byte bound"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the carried total reports through groups.store-row-bytes"
+    );
+    sqlx::query("DELETE FROM os_groups_groups")
+        .execute(&seed)
+        .await
+        .expect("clear the probe's groups");
 }
 
 /// A pool over a copy of `fixtures/db/sqlite/os_groups_Store.db`. The refusals
