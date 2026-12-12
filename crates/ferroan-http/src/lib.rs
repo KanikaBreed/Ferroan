@@ -19,6 +19,7 @@ mod query;
 mod service;
 mod value;
 mod xml;
+pub mod xmlrpc;
 
 pub use client::{
     FormOptions, FormStatusPolicy, post_form, post_form_with, post_form_with_client, post_llsd_xml,
@@ -33,6 +34,9 @@ pub use query::{
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
 pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
+pub use xmlrpc::{
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+};
 
 /// Tranquillity revision of the committed `fixtures/http` documents.
 /// `query.rs` and `xml.rs` were ported from `713857f`; regenerating at this

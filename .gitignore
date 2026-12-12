@@ -67,6 +67,8 @@ tools/nini-oracle/bin/
 tools/nini-oracle/obj/
 tools/money-oracle/bin/
 tools/money-oracle/obj/
+tools/profiles-oracle/bin/
+tools/profiles-oracle/obj/
 tools/npc-oracle/bin/
 tools/npc-oracle/obj/
 tools/linkset-data-oracle/bin/
