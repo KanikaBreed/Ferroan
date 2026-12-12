@@ -93,6 +93,9 @@
 // setter in a real linkset - a NONE root re-cooked on its own body, a NONE
 // child whose actor leaves and comes back re-welded to the group's mass,
 // and the same root deliveries on a welded root (ShapeTypeOracle.cs).
+// It also writes push-box.txt: the harness push-box scenario on the backend
+// itself - an impulse push, the same push as a force, a rotation-locked box
+// and a watched step-listener attach, wake and detach (ForcesOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -273,10 +276,15 @@ static partial class RecordOracle
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
         manifest.Append("terrain-lift").Append('\n');
+        manifest.Append("avatar-fly-up").Append('\n');
+        manifest.Append("avatar-fly-down").Append('\n');
+        manifest.Append("avatar-fly-to-walk").Append('\n');
+        manifest.Append("avatar-mass").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
+        manifest.Append("push-box").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -446,6 +454,18 @@ static partial class RecordOracle
         string terrainLift = TerrainLiftText();
         RejectMachinePaths(terrainLift, reference);
         File.WriteAllText(Path.Combine(directory, "terrain-lift.txt"), terrainLift);
+        string avatarFlyUp = AvatarFlyUpText();
+        RejectMachinePaths(avatarFlyUp, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-up.txt"), avatarFlyUp);
+        string avatarFlyDown = AvatarFlyDownText();
+        RejectMachinePaths(avatarFlyDown, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-down.txt"), avatarFlyDown);
+        string avatarFlyToWalk = AvatarFlyToWalkText();
+        RejectMachinePaths(avatarFlyToWalk, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-to-walk.txt"), avatarFlyToWalk);
+        string avatarMass = AvatarMassText();
+        RejectMachinePaths(avatarMass, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-mass.txt"), avatarMass);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
@@ -458,6 +478,9 @@ static partial class RecordOracle
         string shapeType = ShapeTypeText();
         RejectMachinePaths(shapeType, reference);
         File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
+        string pushBox = PushBoxText();
+        RejectMachinePaths(pushBox, reference);
+        File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
     }
 
 

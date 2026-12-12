@@ -181,6 +181,21 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
+    /// message text from `UUID.Zero` and the empty name
+    /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not
+    /// being a child (3408); the region's mapping builds the instant message
+    /// (`LLClientView.SendInstantMessage` 1167–1256), which the pin hand-builds
+    /// without spec zero coding (1160–1165), and the circuit sends plain.
+    BlueBox(String),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packets (Q711): the buy
+    /// worker builds them from the folder read-back after a copy or a contents
+    /// move, and the frame delivers them to the buyer. C# writes them on the
+    /// `Asset` throttle category without automatic splitting
+    /// (`LLClientView.cs` 2432–2495); Ferroan's circuit carries them with the
+    /// other avatar packets on the task outbox, as the create-update reply
+    /// does (docs/found/Q213.md).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

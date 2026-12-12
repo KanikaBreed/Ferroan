@@ -37,6 +37,42 @@ extern "C" {
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
 
+/* Dataserver events one session's lane event queue holds. Keep this equal
+ * to LANE_EVENTS in src/executor.rs. The pin's script event queue holds 64
+ * and drops an incoming ordinary event when full. */
+#define FERROAN_EXECUTOR_LANE_EVENTS 64
+
+/* Bytes one piece of a lane answer may hold: the answer's value, an event's
+ * query key and an event's answer text. Keep this equal to
+ * LANE_ANSWER_BYTES in src/executor.rs. The pin caps no piece of a deferred
+ * answer and carries it by reference, so this is Ferroan's own bound on what
+ * the session record keeps; the number is the pin's budget for one script,
+ * 131072 bytes (MemoryInfo.MAX_MEMORY 0x20000, the value llGetMemoryLimit
+ * returns), because an answer the script cannot hold is refused rather than
+ * copied. A piece above it is not read. */
+#define FERROAN_EXECUTOR_LANE_ANSWER_BYTES 131072
+
+/* Bytes one session's lane event queue may retain in total: the query keys and
+ * the answer texts of the dataserver events it holds, added together. Keep
+ * this equal to LANE_EVENT_BYTES in src/executor.rs.
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES bounds one piece, and the queue holds
+ * FERROAN_EXECUTOR_LANE_EVENTS of them, each with two pieces, so one session's
+ * queue alone can retain 16 MiB and the 64 held sessions about 1 GiB between
+ * them. This is the bound on what the queue holds together, and its number is
+ * the pin's own worst case for that queue, not one script's memory budget: the
+ * pin bounds the queue by count alone (MAX_EVENT_QUEUE_SIZE 64,
+ * RuntimeState.cs 23, 477-484), and the longest text its dataserver calls post
+ * is 4,097 bytes — "1," on a MAX_EXPERIENCE_VALUE_BYTES 4,095 value,
+ * LSLSystemAPI.cs 20571, 20596 — or MAX_KEYS_REPLY_CHARS 4,096 (:20651)
+ * against a 36-character query key (:19545), so 64 queued events are 264,512
+ * bytes there. The 131,072 one script's memory holds is below that: it drops
+ * the 32nd of those events, which the pin delivers, and every later one.
+ * An event that would carry the total above it is dropped and counted
+ * for the scheduler's report (the pin drops an incoming ordinary event when
+ * its queue is full), and none of it is copied. The total goes back down as
+ * events dispatch. */
+#define FERROAN_EXECUTOR_LANE_EVENT_BYTES 1048576
+
 /* Keep this equal to SNAPSHOT_BYTES in src/snapshot.rs. */
 #define FERROAN_EXECUTOR_SNAPSHOT_BYTES 8388608
 
@@ -160,7 +196,10 @@ typedef struct FerroanRegion FerroanRegion;
  * TerminateWithError kills it, and err then carries the engine's message
  * (Q336); *compile_refused is 1 only when the compiler refused the source,
  * so the compile phase is told from a fault after it. The source is not
- * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES. *lane_parked is 1
+ * when a service lane host call parked the script (the lane owns the session
+ * until the scheduler answers the call; see
+ * ferroan_executor_lane_take_request).
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -172,7 +211,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             int *killed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
                                             int *ran_kinds, int *compile_refused,
-                                            char *err, size_t err_cap);
+                                            int *lane_parked, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
@@ -202,7 +241,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int *ran_changed, float *sleep, int *finished,
                                      int *head_outcome, int *timer_requested,
                                      double *timer_seconds, int *ran_count,
-                                     int *ran_kinds, char *err, size_t err_cap);
+                                     int *ran_kinds, int *lane_parked,
+                                     char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
@@ -355,6 +395,53 @@ int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_l
                                      int32_t *sleep_ms, char *err, size_t err_cap);
 
 /*
+ * The service lane's defer request the parked host function recorded, for
+ * the scheduler to take once after the drive that parked the session. The
+ * wire is [uint32 fn_len][fn bytes][uint32 count][args...], each argument
+ * either [uint8 kind][uint32 len][bytes] or [uint8 kind][int64 value],
+ * little endian; the kinds are 0 (string), 1 (key) and 2 (integer).
+ * Two-phase: with buf null or cap below the request's size the size goes
+ * out in *out_needed and the request stays for the retry; with the buffer
+ * sized the request is copied out and cleared. Returns 0 when copied out,
+ * 1 when the buffer is too small, 2 when the session is not parked with a
+ * request or the call is off the script thread (text in err).
+ */
+int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size_t cap,
+                                       size_t *out_len, size_t *out_needed,
+                                       char *err, size_t err_cap);
+
+/*
+ * Stores the answer the lane ran for the parked call, after the scheduler's
+ * sequence guard passed and before it puts the session back on the run queue
+ * or the sleep heap; the next drive resumes the host function with it.
+ * value_kind is 0 (no value), 1 (string) or 2 (key); value is the answer's
+ * bytes. has_event with event_key/event_data is the dataserver event the
+ * call's body posted: it joins the session's event queue in answer order
+ * and dispatches when the handler goes inactive, as the pin queues every
+ * event its script posts. The queue holds FERROAN_EXECUTOR_LANE_EVENTS; an
+ * event arriving past the cap is dropped and events_dropped is set to 1 (the
+ * scheduler reports it on script.lane-events). An answer without an event
+ * leaves the pending events in place. No piece is copied while it is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES: the answer's value, the event key and
+ * the event data are each checked first, and one above the cap is refused
+ * before any copy. The queue's retained bytes are bounded too: an event that
+ * would carry the total above FERROAN_EXECUTOR_LANE_EVENT_BYTES is dropped,
+ * event_bytes_dropped is set to 1 and event_bytes_seen carries the total that
+ * event would have made (the scheduler reports that on
+ * script.lane-event-bytes). Both drops leave the answer itself stored.
+ * Returns 0, 1 with the reason in err when the session is not parked or a
+ * piece does not fit the contract, or 2 when a piece is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES and nothing was stored (the scheduler
+ * reports that on script.lane-answer-bytes and faults the session).
+ */
+int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
+                                 const uint8_t *value, size_t value_len, int has_event,
+                                 const uint8_t *event_key, size_t event_key_len,
+                                 const uint8_t *event_data, size_t event_data_len,
+                                 char *err, size_t err_cap, int *events_dropped,
+                                 int *event_bytes_dropped, size_t *event_bytes_seen);
+
+/*
  * Runs one Luau source to completion. The clock does not advance.
  * Writes grew, kept, used and the VM limit. Does not call lua_gc or
  * luaSL_may_interrupt. The source is not read when len is above
@@ -456,6 +543,24 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
+ * The conformance cases of P4.28a4, each named by its TEST_CASE in
+ * tests/SLConformance.test.cpp at the pin. The value covers the P4.28a1 to
+ * P4.28a3 cases, which need no registration beyond the test-only part's
+ * defaults.
+ */
+#ifdef FERROAN_CONFORMANCE
+#define FERROAN_CONFORMANCE_CASE_VALUE 0
+#define FERROAN_CONFORMANCE_CASE_LLEVENTS 1
+#define FERROAN_CONFORMANCE_CASE_LLTIMERS 2
+#define FERROAN_CONFORMANCE_CASE_LYIELDABLE 3
+#define FERROAN_CONFORMANCE_CASE_LLPRIM 4
+#define FERROAN_CONFORMANCE_CASE_LLPARTICLE 5
+/* The largest script name the entry accepts; the name bounds the chunk name
+ * the entry builds for luau_load. */
+#define FERROAN_CONFORMANCE_NAME_BYTES 256
+#endif
+
+/*
  * ── The permission-grant session (P4.12) ─────────────────────────────────
  *
  * One LSL script's grant flow, the engine's half of the pin's. The open
@@ -541,29 +646,83 @@ void ferroan_executor_perms_close(FerroanPerms *session);
 /*
  * Runs one conformance script (P4.28a1) on the Executor host: the source is
  * compiled with luau_compile_asset, the image is built, the script is
- * instantiated and its staged main runs under the Resident policy. The
- * test-only part of the shim registers integer, collectgarbage, give_uuid and
- * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * instantiated, and its staged chunk — the named chunk described below — is
+ * resumed directly with lua_resume, the same loop the bare VM runs
+ * (SLConformance.test.cpp 331-338): resume, loop while LUA_BREAK, then read
+ * the last value off the completed thread's stack. No wrapper frame stands
+ * between the resume and the chunk, so the chunk is the outermost frame and
+ * the run carries no quanta window: the engine's interrupt callback returns
+ * early outside a handler scope, so the entry installs its own deadline
+ * interrupt callback around the resume loop and a script that never
+ * completes is cut at the next safepoint (return 3, the elapsed milliseconds
+ * in *result_len, refused on script.conformance-run-milliseconds); the
+ * engine's allocation callback is inert outside those scopes too, so the
+ * entry installs an allocation callback beside it that enforces the
+ * script's memory limit with the engine's own accounting against the public
+ * used-memory API (return 4, below). The Lyieldable and LLTimers cases
+ * restore ares strict mode to the engine's default (false) before the image
+ * is built, because both persist stacks that hold closures the serializer
+ * must write by value, which strict mode refuses. The test-only part of the
+ * shim registers integer, collectgarbage, give_uuid and give_quaternion, and
+ * the environment carries the constant globals and the luaopen_ll testing
+ * helpers. It also re-opens the base and ares libraries,
  * which the Executor's safe subset withholds (getfenv and setfenv, the
  * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
  * stay with the Executor.
+ * conformance_case selects the pinned case (the FERROAN_CONFORMANCE_CASE_*
+ * values above). A case above its range is refused without reading the
+ * source. The LLEvents, LLTimers, Lyieldable, llprim and llparticle cases
+ * (P4.28a4) register what their pinned setups register: the breaker global,
+ * the event registration callback that refuses "disallowed", the
+ * SetLinkPrimitiveParamsFast and AdjustDamage stubs, the setclock, getclock
+ * and get_last_interval globals with the timer clock and callback, the
+ * yieldable closures, and serialize_particles. The LLEvents and LLTimers
+ * cases also re-open the sl library with the engine's public luaopen_sl and
+ * its expose_internal_funcs flag true, which is what the bare VM does and
+ * what exposes _handleEvent and _tick the scripts call.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
  * full length, and the return is 2 when the value does not fit, in which
- * case nothing was written into result. Returns 0 when the script completed,
- * and 1 when it faulted, did not finish, or the source or environment was
- * refused, with the text in err when err is non-null and err_cap is at least
- * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * case nothing was written into result. The return is 3 when the resume loop
+ * passed its time bound: the elapsed milliseconds are in *result_len,
+ * nothing was written into result, and the caller refuses the run on
+ * script.conformance-run-milliseconds. The return is 4 when the script's
+ * memory bound refused the run — its initial charge, measured before the
+ * first resume, or an allocation callback refusal during the run: the bytes
+ * that crossed the bound are in *result_len, nothing was written into
+ * result, and the caller refuses the run on script.conformance-memory-bytes.
+ * A breach reports even when the script caught the engine's memory error and
+ * completed. The return is 5 when the recursive yieldable helper refused a
+ * descent past the depth bound: a count past the bound before its first
+ * descent, or a nested chain whose level would push the run's live helper
+ * frames past one full in-limit chain. The refused count — or, on a nesting
+ * hit, the live-frame count that crossed the budget — is in *result_len,
+ * nothing was written into result, and the caller refuses the run on
+ * script.conformance-recursion-depth. A hit reports even when the script
+ * caught the helper's error and completed. Returns 0 when the script
+ * completed, and 1 when it faulted or the source or environment was refused,
+ * with the text in err when err is non-null and err_cap is at least 1. The
+ * source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * `name`/`name_len` is the case's script file name (the TEST_CASE's
+ * argument, e.g. "lltimers.lua"). The bare VM loads each chunk under
+ * "=" + that name (SLConformance.test.cpp), and the lltimers script reads
+ * the name back through debug.info; the Executor's image load hardcodes
+ * "=lua_script" (Executor.cpp 200), so the entry compiles the source a
+ * second time as raw bytecode, loads the chunk on the handler thread under
+ * the pinned name and stages it in place of the image main. A null, empty,
+ * overlong (above FERROAN_CONFORMANCE_NAME_BYTES) or NUL-containing name is
+ * refused without reading the source.
  *
  * This entry exists only under the crate's `conformance` feature (the build
  * defines FERROAN_CONFORMANCE for it); the default library has neither this
  * declaration nor the implementation.
  */
 #ifdef FERROAN_CONFORMANCE
-int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
-                                 size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name, size_t name_len,
+                                 int conformance_case, uint8_t *result, size_t result_cap, size_t *result_len,
+                                 char *err, size_t err_cap);
 
 /*
  * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host
