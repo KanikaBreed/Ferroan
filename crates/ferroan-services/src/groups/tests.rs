@@ -5636,13 +5636,20 @@ fn limit_hits(id: &str) -> u64 {
 }
 
 /// The diagnostics counters are process-global and libtest runs `#[tokio::test]`
-/// bodies in parallel, so the bound probes below share this mutex: a refusal
-/// from one probe landing between another's `before` snapshot and its re-read
-/// would pass the `> before` assertion even when that probe's own call never
-/// reported through its limit id. Each probe holds the guard for its whole
-/// body. No other test in this crate moves a `groups.store-` counter: only
-/// these probes seed rows or cells past the bounds.
-static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+/// bodies in parallel, so every probe that moves a `groups.store-` counter
+/// shares this mutex: a refusal from one landing between another's `before`
+/// snapshot and its re-read would pass the `> before` assertion even when that
+/// probe's own call never reported through its limit id, and would fail the
+/// `== before` half of a probe that read at the cap and expects no refusal.
+/// Each probe holds the guard for its whole body. The seven SQLite probes
+/// below and the three MySQL ones in `groups::mysql_tests` are the only tests
+/// in this binary that move these two ids, so all ten take this lock; a MySQL
+/// probe takes `MYSQL` first and this second, which is the one order either
+/// file takes, so neither can hold one lock while waiting on the other.
+/// `crates/ferroan-services/tests/groups_fuzz.rs` is a separate test binary
+/// with its own counters and its own `PG_SERIAL`, so it is in this crate and
+/// outside this race.
+pub(super) static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// The bound probes' ids, disjoint from every family the comment at the top of
