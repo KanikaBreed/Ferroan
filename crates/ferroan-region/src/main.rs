@@ -3188,6 +3188,48 @@ mod tests {
         );
     }
 
+    /// The other half of the same value, and the half nothing covered: the call
+    /// site. The test above pins what [`im_region_id_of`] answers, and
+    /// `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs` pins that whatever
+    /// [`TerrainFrame::set_im_region`]
+    /// installs is what an outgoing message carries. What is left is the argument
+    /// `install_region_values` passes, and a test of the helper cannot see it.
+    /// Measured, not argued: reverting the call to
+    /// `settings.map(|row| row.region_id).unwrap_or_default()` — the nil a fresh
+    /// region's store has no row for, which `1a0a24164` fixed — builds clean and
+    /// leaves all 605 tests of this crate passing over 11 result sections, and
+    /// `install_region_values` is private to this binary, so no other crate can
+    /// reach it either.
+    ///
+    /// So this reads the source, the way `serve_installs_the_region_reprioritization`
+    /// below reads it for the reason its own comment gives. There is no cheaper
+    /// behavioural route from here: the frame holds the installed id in a field the
+    /// frame thread alone reads and exposes no accessor for, and the scene observes
+    /// it only by putting it in an outgoing message, which this crate's socket
+    /// harness has no decoder for.
+    #[test]
+    fn install_region_values_passes_the_regions_own_id_to_the_frame() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn install_region_values(")
+            .expect("install_region_values")
+            .1
+            .split_once("\nasync fn ")
+            .expect("the install ends at the next function");
+        let call = body
+            .0
+            .find("frame.set_im_region(")
+            .map(|start| &body.0[start..])
+            .expect("the install sets the instant-message region id");
+        assert!(
+            call.starts_with("frame.set_im_region(im_region_id_of(settings, config))"),
+            "the install must pass the region's own id with or without a stored row; \
+             what it passes is `{}`",
+            call.lines().next().unwrap_or("")
+        );
+    }
+
     /// `serve` installs the region interval and distance on the frame. The
     /// frame's built-in values match the shipped file, so a test of those
     /// defaults still passes when the call is deleted. A non-default pair
