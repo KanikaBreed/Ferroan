@@ -792,6 +792,12 @@ mod tests {
         /// every `ADDITEM` answers false and nothing is stored, so the
         /// fallback chain runs to its end and the caller reads the refusal.
         refuse_items: bool,
+        /// The `GetFolderForType` answer (`Scene.AddInventoryItem` 629–635):
+        /// when `Some`, the type lookup returns that folder and the item's
+        /// fallback lands there; `None` answers the refusal the connector
+        /// reads as no folder of the type, which is every lookup the tests
+        /// before the typed-folder case made.
+        typed_folder: Mutex<Option<Uuid>>,
         recorded: Mutex<Vec<String>>,
         assets: Mutex<Vec<Vec<u8>>>,
         items: Mutex<Vec<HashMap<String, String>>>,
@@ -908,6 +914,7 @@ mod tests {
             version,
             refuse_root,
             refuse_items,
+            typed_folder: Mutex::new(None),
             recorded: Mutex::new(Vec::new()),
             assets: Mutex::new(Vec::new()),
             items: Mutex::new(Vec::new()),
@@ -952,6 +959,39 @@ mod tests {
                     let fields = fields_of(&body);
                     let method = fields.get("METHOD").map(String::as_str).unwrap_or_default();
                     let reply = match method {
+                        "GETFOLDERFORTYPE" => {
+                            let typed = services
+                                .typed_folder
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone();
+                            match typed {
+                                // The folder the test seeded: the lookup
+                                // answers it and the worker's fallback puts
+                                // the item there.
+                                Some(id) => {
+                                    let principal = Uuid::parse_str(
+                                        fields
+                                            .get("PRINCIPAL")
+                                            .map(String::as_str)
+                                            .unwrap_or_default(),
+                                    )
+                                    .unwrap_or_default();
+                                    let type_code = fields
+                                        .get("TYPE")
+                                        .map(String::as_str)
+                                        .unwrap_or_default()
+                                        .parse()
+                                        .unwrap_or(0);
+                                    folder_reply(id, principal, type_code, services.version)
+                                }
+                                // No folder of the type: the refusal the
+                                // connector reads as none, which is what
+                                // every lookup answered before the
+                                // typed-folder case.
+                                None => result_reply(false),
+                            }
+                        }
                         "GETROOTFOLDER" => {
                             if services.refuse_root {
                                 result_reply(false)
@@ -3066,6 +3106,147 @@ mod tests {
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::Descendents(_))),
             "no folder packet rode the refusal"
+        );
+    }
+
+    /// The zero-category copy: the packet's category rides into the item's
+    /// folder as it arrives (`BuySellModule.cs` 211) and the pin's first add
+    /// needs `IsNotZero()` (`Scene.Inventory.cs` 616), so the type-folder
+    /// lookup is the entry — one `GetFolderForType` (629) for the buyer's
+    /// object type, the item placed in the folder that answers (635), and the
+    /// single `AddItem` after the arm (652) whose `true` the branch reads
+    /// (230): the create-update reply rides (232) and the inventory-unavailable
+    /// alert (237) stays with the refusals. No root folder is asked — the
+    /// typed folder answered, and the root lookup is the miss's fallback alone
+    /// (639). The arm's accepted add returns the method's `true` without
+    /// falling through to the root fallback: the one add, the typed folder as
+    /// its `Folder` and the reply together pin that.
+    #[tokio::test]
+    async fn a_zero_category_copy_lands_in_the_type_folder_and_answers_the_reply() {
+        let case = case_named("copy-buy-copies");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let handle = world["region_handle"].as_u64().expect("a region handle");
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = fx_uuid(&recorded_root["uuid"]);
+        part.name = recorded_root["name"].as_str().expect("a name").to_owned();
+        part.description = String::new();
+        part.owner_id = fx_uuid(&recorded_root["owner"]);
+        part.group_id = fx_uuid(&recorded_root["group_id"]);
+        part.last_owner_id = fx_uuid(&recorded_root["last_owner"]);
+        part.creator_id = world["creator"].as_str().expect("a creator").to_owned();
+        part.base_mask = recorded_root["base_mask"].as_u64().expect("a base mask") as u32;
+        part.owner_mask = recorded_root["owner_mask"].as_u64().expect("an owner mask") as u32;
+        part.next_owner_mask = recorded_root["next_owner_mask"]
+            .as_u64()
+            .expect("a next mask") as u32;
+        part.everyone_mask = recorded_root["everyone_mask"]
+            .as_u64()
+            .expect("an everyone mask") as u32;
+        part.group_mask = recorded_root["group_mask"].as_u64().expect("a group mask") as u32;
+        part.sale_type = 0;
+        part.sale_price = 10;
+        part.click_action = 0;
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_COPY,
+            // The packet's zero category: the first add's `IsNotZero()` guard
+            // (616) skips it, so the typed lookup is the entry.
+            category: Uuid::nil(),
+            group: Some(group),
+            contents: None,
+        };
+
+        // The typed folder answers with an id of its own, distinct from the
+        // root the mock serves, so the assertions tell the two apart.
+        let typed_folder_id = Uuid::from_u128(0xF1);
+        let (base, services) = mock_services(Uuid::from_u128(0xF3), 1, false, false).await;
+        *services
+            .typed_folder
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(typed_folder_id);
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        let feed = attach_buyer(&frame, buyer).await;
+        copy_job(&job, &inventory, &assets, &frame, handle).await;
+
+        // The service path: the lookup with the connector's parameters (the
+        // buyer's principal, the item's asset type), then the one add in the
+        // typed folder. No first add at the zero folder and no root-folder
+        // ask — the typed folder answered.
+        assert_eq!(
+            services.methods(),
+            vec!["GETFOLDERFORTYPE", "ADDITEM"],
+            "the zero-category copy's service path"
+        );
+        let lookup = fields_of(&services.of_method("GETFOLDERFORTYPE").remove(0));
+        assert_eq!(
+            lookup.get("TYPE").map(String::as_str),
+            Some(ASSET_TYPE_OBJECT.to_string().as_str()),
+            "the lookup asks the item's asset type"
+        );
+        assert_eq!(
+            lookup.get("PRINCIPAL").map(String::as_str),
+            Some(buyer.to_string().as_str()),
+            "the lookup asks the buyer's folder"
+        );
+        let add = services.of_method("ADDITEM").remove(0);
+        let fields = fields_of(&add);
+        assert_eq!(
+            fields.get("Folder").map(String::as_str),
+            Some(typed_folder_id.to_string().as_str()),
+            "the typed folder as the item's folder"
+        );
+
+        // The delivery: the reply on the buyer's feed and no alert — the
+        // branch reads the add's true (230–232), and the
+        // inventory-unavailable alert (237) stays with the refusals. The
+        // predicate waits for either packet, so a worker that answered the
+        // refusal here reddens the alert assertion instead of the deadline.
+        let packets = wait_until_drain(&feed, |drained| {
+            drained.iter().any(|packet| {
+                matches!(packet, AvatarPacket::CreateUpdate(_))
+                    || matches!(packet, AvatarPacket::AgentAlert(_))
+            })
+        });
+        let alerts: Vec<&str> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            alerts.is_empty(),
+            "no inventory-unavailable alert rode the typed folder's add: {alerts:?}"
+        );
+        let updates: Vec<_> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::CreateUpdate(update) => Some(update),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1, "the copy's one reply");
+        let update = &updates[0];
+        assert_eq!(update.agent_data.agent_id, buyer, "the recipient");
+        assert_eq!(update.inventory_data.len(), 1, "the one block");
+        let block = &update.inventory_data[0];
+        assert_eq!(
+            block.folder_id, typed_folder_id,
+            "the reply carries the folder the add left the item in"
+        );
+        assert_eq!(
+            block.item_id,
+            Uuid::parse_str(fields.get("ID").expect("an item id")).expect("the add's item id"),
+            "the reply carries the added item"
         );
     }
 
