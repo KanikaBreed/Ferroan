@@ -357,7 +357,17 @@ fn pem_blocks(text: &str) -> Vec<PemBlock<'_>> {
         // marker inside a block's own body is then found as another marker;
         // the runtime reaches the same marker by resuming at the first hyphen
         // of the body instead, and a body that decodes as base64 holds no
-        // hyphen at all, so the two agree on what is found.
+        // hyphen at all, so the two agree on what is found. The nested shape
+        // is the case the agreement is about: the first hyphen of such a body
+        // is the nested marker's own, which does not start "-----END ", so
+        // the runtime refuses the wrapper there - "we're not a PreEB, so
+        // resume searching there" - and locates the nested block, while this
+        // port locates the wrapper too and finds the nested marker as another
+        // one. The wrapper is never counted on either side: its body does not
+        // decode. The unit test
+        // `a_begin_marker_inside_a_block_body_is_found_by_both_sides` pins
+        // the four measured shapes and docs/found/Q344.md records the probe
+        // behind them.
         from = begin + PEM_BEGIN.len();
         // A marker counts only at the start of the input or when the one
         // character before it is whitespace - not merely when the rest of its
@@ -1374,6 +1384,88 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
         assert!(
             import_private(format!("{junk_encrypted}{one_line}").as_bytes()).is_some(),
             "an encrypted block whose body is not base64 does not count"
+        );
+    }
+
+    /// A begin marker inside a block's own body: the shape where the two
+    /// scan resumes differ and the found sets still agree. The runtime takes
+    /// the first hyphen after the begin marker's dashes and, unless it starts
+    /// `-----END `, refuses the wrapper and resumes at that hyphen - the
+    /// nested marker's own, base64 holding none - so it locates the nested
+    /// block and `ImportPem` counts it. This port resumes at the marker's
+    /// prefix, locates the wrapper too, finds the nested marker as another
+    /// marker, and never counts the wrapper, its body not decoding. The four
+    /// answers are the pin's, measured on .NET 10.0.15 by the probe at
+    /// `.scratch/nestprobe`; docs/found/Q344.md records the round and the
+    /// rejection of the finding that claimed a divergence here.
+    #[test]
+    fn a_begin_marker_inside_a_block_body_is_found_by_both_sides() {
+        let lines: Vec<&str> = WIDE_KEY_PEM.lines().collect();
+        assert_eq!(
+            lines[0], "-----BEGIN PRIVATE KEY-----",
+            "the constant's head"
+        );
+        assert_eq!(
+            lines[lines.len() - 1],
+            "-----END PRIVATE KEY-----",
+            "the constant's tail"
+        );
+        let body = lines[1..lines.len() - 1].join("\n");
+        let open = "-----BEGIN CERTIFICATE-----\n";
+        let close = "-----END CERTIFICATE-----\n";
+
+        // The finding's shape: the nested block preceded by a line break,
+        // its end marker followed by a newline. The pin signs with the
+        // control's exact signature.
+        let nested_direct = format!("{open}{WIDE_KEY_PEM}{close}");
+        assert!(
+            import_private(nested_direct.as_bytes()).is_some(),
+            "a nested key after a line break imports: the runtime refuses the wrapper at the first hyphen and finds the nested block"
+        );
+
+        // Base64 body lines before the nested block: base64 holds no
+        // hyphen, so the first hyphen in the body is still the nested
+        // marker's and the trace is the same.
+        let with_body = format!("{open}{body}\n{WIDE_KEY_PEM}{close}");
+        assert!(
+            import_private(with_body.as_bytes()).is_some(),
+            "a nested key behind base64 body lines imports"
+        );
+
+        // A clean certificate - valid base64 body, no nested marker - with
+        // the key block after its end marker: the certificate is a block
+        // the runtime locates, a label the count skips, and the key behind
+        // it imports.
+        let clean_cert = format!("{open}{body}\n-----END CERTIFICATE-----\n{WIDE_KEY_PEM}");
+        assert!(
+            import_private(clean_cert.as_bytes()).is_some(),
+            "the key behind a clean certificate imports, the certificate skipped in the count"
+        );
+
+        // The nested marker glued to text: the one preceding character is
+        // not whitespace, so neither the runtime's one-character rule nor
+        // the port's precursor check recognises it, and the wrapper's body
+        // is not base64. Both sides find no key.
+        let glued = format!("{open}key{WIDE_KEY_PEM}{close}");
+        assert!(
+            import_private(glued.as_bytes()).is_none(),
+            "a glued nested marker refuses: NoPemFound on the pin, no candidate here"
+        );
+
+        // The end-to-end answer, on a key inside the bit bound: the scan
+        // constant above is the 6,144-bit key the bound test trips,
+        // importable and not signable, so the sign comparison runs on the
+        // pkcs1 label test's own control. The nested block needs its
+        // newline: the constant carries no trailing one, and without it the
+        // wrapper's dashes would glue two characters behind the end marker,
+        // which the trailing rule refuses on both sides.
+        let nested_pkcs1 = format!("{open}{PKCS1_PRIV_PEM}\n{close}");
+        let control = sign_rsa(b"nested data", PKCS1_PRIV_PEM.as_bytes(), b"SHA256");
+        assert!(!control.is_empty(), "the control key signs");
+        assert_eq!(
+            sign_rsa(b"nested data", nested_pkcs1.as_bytes(), b"SHA256"),
+            control,
+            "the nested shape answers what the bare key answers"
         );
     }
 
