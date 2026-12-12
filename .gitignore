@@ -69,6 +69,8 @@ tools/money-oracle/bin/
 tools/money-oracle/obj/
 tools/alert-bytes-oracle/bin/
 tools/alert-bytes-oracle/obj/
+tools/profiles-oracle/bin/
+tools/profiles-oracle/obj/
 tools/npc-oracle/bin/
 tools/npc-oracle/obj/
 tools/linkset-data-oracle/bin/
