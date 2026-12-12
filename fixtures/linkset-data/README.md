@@ -29,9 +29,17 @@ records `bytes_used` and `bytes_free` beside its return code, and every step
 that lists keys records the pin's own order. That order is cultural —
 `SortedList<string, LinksetDataEntry>` uses `Comparer<string>.Default` — and
 Ferroan's is ordinal, so the two differ on thirty-seven of the 177
-key-listing steps, and the membership differs only for a key built from U+001C–U+001F,
-which the pin's comparer makes one key and this store keeps four. Every
-`json` step records the document twice, in that cultural order and
+key-listing steps. That count is the one `key_label` in
+`crates/ferroan-scene/src/linkset_store/tests.rs` makes, which compares a
+key past `KEY_RECORD_LIMIT` 4096 as its units and its SHA-256 rather than as
+its text, and three of the thirty-seven are that placeholder ordering ahead
+of `LL` rather than a key doing so: the 70,000-unit key itself, `L` for the
+body and `Z` for the tail, orders between `LL` and `zz`, which is what the
+recording holds. Over the 172 lists the fixture records as text alone the
+figure is thirty-four. The membership differs only for a key built from
+U+001C–U+001F, which the pin's comparer makes one key and this store keeps
+four.
+Every `json` step records the document twice, in that cultural order and
 re-serialised with `StringComparer.Ordinal`, so a document of more than one
 entry is compared byte for byte rather than only through the writer under
 test. [docs/found/Q600.md](../../docs/found/Q600.md) records both
