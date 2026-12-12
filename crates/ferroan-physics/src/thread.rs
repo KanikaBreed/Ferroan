@@ -1053,6 +1053,18 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
     }
 
+    /// Test read-out: the movement intent the record holds (5550-5554) and the
+    /// jump and flying flags `SetCharacterMovement` (3954-3966) writes with it,
+    /// or `None` when the scene holds no such character. Q574's guard recording
+    /// compares the pin's stored fields against this read-out.
+    #[cfg(test)]
+    pub fn scene_character_desired(
+        &self,
+        handle: u32,
+    ) -> Result<Option<([f32; 3], bool, bool)>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
+    }
+
     /// `RemoveCharacter` (3760): the query marker, the controller and the
     /// two shapes leave the scene.
     pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
@@ -1225,6 +1237,22 @@ impl Physics {
     ) -> Result<Vec<Option<crate::native::PrimRead>>, NativeError> {
         let locals = locals.to_vec();
         self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
+    }
+
+    /// One placed part's cook for the recording replay: see
+    /// [`crate::native::RegionScene::prim_cook`]. The joltc subtype is the
+    /// mirror of `JoltPrim.ShapeKind` (`JoltPrim.cs` 178), so a recording's
+    /// `kind` lines compare against what Ferroan actually built; the hull
+    /// count reads back only where the part's own shape is the compound — a
+    /// cells part's shared unit cook sits behind a scaled wrapper whose
+    /// base no joltc accessor reaches.
+    #[cfg(test)]
+    pub(crate) fn scene_prim_cook(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::native::PrimCook>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_cook(*l)).collect()))
     }
 
     /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`

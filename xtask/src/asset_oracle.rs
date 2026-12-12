@@ -89,6 +89,15 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
+const PROFILES_CROSS: PluginCross = PluginCross {
+    label: "profiles",
+    artifacts: ".scratch/profiles-oracle/artifacts",
+    project: "tools/profiles-oracle/ProfilesOracle.csproj",
+    dll: "bin/ProfilesOracle/release/ProfilesOracle.dll",
+    oracle_env: "FERROAN_PROFILES_ORACLE",
+    ado_prefix: "FERROAN_PROFILES_ADO",
+};
+
 const ESTATE_SERVICE: PluginCross = PluginCross {
     label: "estate-service",
     artifacts: ".scratch/estate-experience-oracle/artifacts",
@@ -799,6 +808,30 @@ pub fn groups_cross_postgres() -> ExitCode {
         false,
     )
 }
+
+/// Record or check the Pin10 `POST /groups` replies the pinned
+/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), and the three
+/// `GETMEMBERSHIP` bodies `fixtures/group-memberships` holds, which the same
+/// handler answers over that directory's `seed.sql` after the pin's own
+/// `os_groups_Store` migration has run. The oracle makes its own temporary copy
+/// of the two committed database fixtures and seeds the first through
+/// `IGroupsData` and `IGridUserData`, as the estate and Experience oracle does.
+pub fn groups_service(writing: bool) -> ExitCode {
+    let fixtures = crate::repo_root().join("fixtures");
+    service_paths(
+        &GROUPS_CROSS,
+        writing,
+        &[
+            (
+                "service",
+                fixtures.join("groups").join("service.json"),
+                None,
+            ),
+            ("memberships", fixtures.join("group-memberships"), None),
+        ],
+    )
+}
+
 /// Record the pin's `LibraryService` tree over the shipped
 /// `AppData/inventory/Libraries.xml` into `fixtures/library/tree.json`
 /// (Q28f): the digest of the order-sensitive canonical form, the counts,
@@ -938,10 +971,55 @@ pub fn inventory_cross_mysql() -> ExitCode {
     )
 }
 
+/// Rust writes the six `UserProfiles` tables and the pinned SQLite plugin reads
+/// them, then the plugin writes and the Rust store reads, both through
+/// `System.Data.SQLite` rather than through sqlx.
+///
+/// MySQL and PostgreSQL are P1.11b and P1.11c. This names them rather than
+/// running a cross-read the store does not have yet.
+pub fn profiles_cross(backend: &str) -> ExitCode {
+    match backend {
+        "sqlite" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_sqlite_cross_read",
+            "FERROAN_PROFILES_CROSS",
+            false,
+        ),
+        "mysql" | "postgres" => {
+            eprintln!(
+                "profiles: {backend} is P1.11b and P1.11c; only `cargo xtask profiles cross sqlite` exists"
+            );
+            ExitCode::FAILURE
+        }
+        other => {
+            eprintln!("profiles: unknown backend {other}; expected sqlite");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Run each mode against `fixtures/<target.label>/<file>`.
 fn service_http(
     target: &PluginCross,
     writing: bool,
     modes: &[(&str, &str, Option<&str>)],
+) -> ExitCode {
+    let fixtures = crate::repo_root().join("fixtures").join(target.label);
+    let absolute: Vec<(&str, std::path::PathBuf, Option<&str>)> = modes
+        .iter()
+        .map(|(mode, file, variable)| (*mode, fixtures.join(file), *variable))
+        .collect();
+    service_paths(target, writing, &absolute)
+}
+
+/// Run each mode over one loopback port. The fixture path is absolute because
+/// one oracle may cover directories that are not its own label's: the Groups
+/// memberships bodies live in `fixtures/group-memberships`, not
+/// `fixtures/groups`.
+fn service_paths(
+    target: &PluginCross,
+    writing: bool,
+    modes: &[(&str, std::path::PathBuf, Option<&str>)],
 ) -> ExitCode {
     let (dll, pin) = match build_plugin_oracle(target) {
         Ok(result) => result,
@@ -955,10 +1033,9 @@ fn service_http(
         }
     };
     let action = if writing { "generate" } else { "verify" };
-    let fixtures = crate::repo_root().join("fixtures").join(target.label);
-    for &(mode, file, variable) in modes {
+    for (mode, path, variable) in modes {
         if let Some(variable) = variable
-            && std::env::var_os(variable).is_none()
+            && std::env::var_os(*variable).is_none()
         {
             println!(
                 "{}: {mode} HTTP oracle skipped ({variable} unset)",
@@ -968,8 +1045,8 @@ fn service_http(
         }
         let status = crate::dotnet_ci::command("dotnet")
             .arg(&dll)
-            .args([mode, action, &pin, &port.to_string()])
-            .arg(fixtures.join(file))
+            .args([*mode, action, &pin, &port.to_string()])
+            .arg(path)
             .status();
         if !matches!(status, Ok(status) if status.success()) {
             eprintln!("{}: {mode} HTTP oracle failed: {status:?}", target.label);

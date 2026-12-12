@@ -140,6 +140,12 @@
 //! the `ArchiveConstants` member names. The command does not start the live
 //! harness.
 //!
+//! `iar generate` and `verify` rebuild the IAR load oracle and diff
+//! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
+//! synthetic archives, with the console command and the read request each
+//! observed. The scene is in-process; the command does not start the live
+//! harness.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -153,8 +159,18 @@
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
-//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
-//! tables on SQLite, `groups cross mysql` does the same over version 5 on a throwaway MySQL container of its own, and `groups cross postgres` over the version 6 schema on PostgreSQL. None of these starts a server or the live harness.
+//! `profiles cross sqlite` runs the profiles store against the pinned SQLite
+//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite, `groups cross mysql` does the same over version 5 on a
+//! throwaway MySQL container of its own, and `groups cross postgres` over the
+//! version 6 schema on PostgreSQL. None of these starts a server or the live
+//! harness.
+//!
+//! `groups service-generate` and `groups service-verify` run the pinned
+//! `GroupsServicePostHandler` behind a loopback listener and record or check
+//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
+//! `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -163,7 +179,10 @@
 //!
 //! `live` builds the pinned Tranquillity region into `.scratch/live/`,
 //! starts or stops it, and runs bot scenarios against it. It runs on Linux.
-//! The live CI job runs standalone and grid mode.
+//! The live CI job runs standalone and grid mode. `live experience` starts
+//! the pinned C# Robust with `ExperienceServiceConnector` enabled over a
+//! MySQL `Experience` store and replays the committed Pin10 capture of
+//! `POST /experience` against the live process; no Ferroan store is built.
 //!
 //! `docker build` builds the Ferroan and pinned Tranquillity images without
 //! pushing them. `docker smoke` logs in through that grid. Both run on Linux.
@@ -193,6 +212,7 @@ mod diag_fetch;
 mod docker;
 mod dotnet_ci;
 mod estate;
+mod experience_live;
 mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
@@ -293,6 +313,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask profiles cross sqlite
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
@@ -330,6 +351,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups cross sqlite
        cargo xtask groups cross mysql
        cargo xtask groups cross postgres
+       cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
@@ -347,6 +369,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
+       cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -366,6 +389,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
        cargo xtask take generate|verify
@@ -374,6 +398,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
+       cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
@@ -401,6 +426,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live griduser
        cargo xtask live presence [--db sqlite|mysql|pgsql]
        cargo xtask live agentprefs
+       cargo xtask live experience [--db mysql]
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -457,6 +483,12 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["object-media", "generate"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", true)
+        }
+        ["object-media", "verify"] => {
+            access_oracle::run("object-media", "ObjectMediaOracle", false)
+        }
         ["link", "generate"] => access_oracle::run("link", "LinkOracle", true),
         ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["object-sale", "generate"] => access_oracle::run("object-sale", "ObjectSaleOracle", true),
@@ -477,6 +509,12 @@ fn main() -> ExitCode {
         }
         ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
         ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
+        ["vector-render", "generate"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", true)
+        }
+        ["vector-render", "verify"] => {
+            access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -501,6 +539,8 @@ fn main() -> ExitCode {
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
+        ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
@@ -664,6 +704,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["estate", "service-generate"] => asset_oracle::estate_service(true),
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
@@ -714,6 +755,8 @@ fn main() -> ExitCode {
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["groups", "cross", "mysql"] => asset_oracle::groups_cross_mysql(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
+        ["groups", "service-generate"] => asset_oracle::groups_service(true),
+        ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
