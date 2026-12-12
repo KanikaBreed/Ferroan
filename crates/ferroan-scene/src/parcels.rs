@@ -40,6 +40,7 @@
 //! (`MySQLSimulationData.BuildLandData`, `PGSQLSimulationData.BuildLandData`).
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
+pub mod edit;
 pub mod oar;
 mod overlay;
 mod properties;
@@ -83,7 +84,7 @@ pub enum ParcelError {
     Size(#[from] crate::TerrainError),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct LandAccess {
     pub agent: Uuid,
@@ -91,7 +92,7 @@ pub struct LandAccess {
     pub expires: i32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct Parcel {
     pub id: Uuid,
@@ -206,6 +207,18 @@ struct StoredParcel {
 /// answers false. The region installs `StaffGate`'s god rule.
 pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 
+/// The three estate flags a parcel edit reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EstateFlags {
+    /// `EstateSettings.TaxFree`: the pass and access flags stay out of the
+    /// delta when it is set (`LandObject.cs` 661).
+    pub tax_free: bool,
+    /// `EstateSettings.DenyMinors`, forced onto the parcel's flags (688-693).
+    pub deny_minors: bool,
+    /// `EstateSettings.DenyAnonymous`, forced onto the parcel's flags (694-699).
+    pub deny_anonymous: bool,
+}
+
 struct EstateBan {
     /// `EstateSettings.EstateOwner`. Absent from the row keeps the INI owner.
     owner: Uuid,
@@ -213,6 +226,14 @@ struct EstateBan {
     managers: Vec<Uuid>,
     /// `EstateSettings.TaxFree`. Region access control is the only check then.
     tax_free: bool,
+    /// `EstateSettings.DenyMinors`, whose getter is `DoDenyMinors &&
+    /// m_DenyMinors` and `DoDenyMinors` is a public field defaulting to true
+    /// (`EstateSettings.cs` 236-239, 307). `LandObject.UpdateLandProperties`
+    /// forces it onto the parcel's flags (688-693).
+    deny_minors: bool,
+    /// `EstateSettings.DenyAnonymous`, the same shape (156-159, 308). Forced
+    /// onto the parcel's flags at 694-699.
+    deny_anonymous: bool,
     administrator: Administrator,
 }
 
@@ -222,6 +243,8 @@ impl EstateBan {
             owner,
             managers: Vec::new(),
             tax_free: false,
+            deny_minors: false,
+            deny_anonymous: false,
             administrator: Arc::new(|_| false),
         }
     }
@@ -229,7 +252,11 @@ impl EstateBan {
 
 pub struct ParcelMap {
     width: usize,
-    cells: Vec<u32>,
+    /// Shared between a map and every copy [`Self::replaced`] hands out, which
+    /// is why an edit costs a parcel vector and not the grid: no edit moves a
+    /// parcel's cells, and [`Self::insert`] — the only writer — runs while the
+    /// map is under construction and holds the grid alone.
+    cells: Arc<[u32]>,
     parcels: Vec<Parcel>,
     /// Shared so a later estate read updates every holder of this map.
     ban: Arc<Mutex<EstateBan>>,
@@ -303,6 +330,15 @@ impl ParcelMap {
         ))
     }
 
+    /// `m_landList.TryGetValue(localID)`: the stored parcel by its local id.
+    /// The UDP parcel packets address the map by this id
+    /// (`LandManagementModule.cs` 1687, 2379).
+    pub fn by_local_id(&self, local_id: i32) -> Option<&Parcel> {
+        self.parcels
+            .iter()
+            .find(|parcel| parcel.local_id == local_id)
+    }
+
     fn empty(size: [u32; 2]) -> Result<Self, ParcelError> {
         for side in size {
             crate::height::check_edge(i32::try_from(side).unwrap_or(i32::MAX))?;
@@ -312,7 +348,7 @@ impl ParcelMap {
         let cells_y = count.checked_div(width).unwrap_or(0);
         Ok(Self {
             width,
-            cells: vec![0; count],
+            cells: Arc::from(vec![0; count]),
             parcels: Vec::new(),
             ban: Arc::new(Mutex::new(EstateBan::fresh(Uuid::nil()))),
             text_limit: properties::empty_text_limit(width, cells_y),
@@ -366,6 +402,103 @@ impl ParcelMap {
             .tax_free = tax_free;
     }
 
+    /// `EstateSettings.DenyMinors` and `EstateSettings.DenyAnonymous`. The
+    /// region installs them from the estate row, as it installs the owner, the
+    /// managers and `TaxFree`.
+    pub fn set_estate_deny(&self, deny_minors: bool, deny_anonymous: bool) {
+        let mut ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        ban.deny_minors = deny_minors;
+        ban.deny_anonymous = deny_anonymous;
+    }
+
+    /// `EstateSettings.TaxFree`, `DenyMinors` and `DenyAnonymous`, the three
+    /// estate flags `LandObject.UpdateLandProperties` reads (661, 688-699).
+    pub fn estate_flags(&self) -> EstateFlags {
+        let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+        EstateFlags {
+            tax_free: ban.tax_free,
+            deny_minors: ban.deny_minors,
+            deny_anonymous: ban.deny_anonymous,
+        }
+    }
+
+    /// `EstateSettings.IsEstateManagerOrOwner` (`EstateSettings.cs` 376-379):
+    /// the estate owner or one of its managers. `PermissionsModule.IsEstateManager`
+    /// (674-681) and `LandObject.CanResell` (738-743) read it. `TaxFree` and
+    /// the parcel owner are not part of it; [`Self::exempts`] is the wider ban
+    /// exemption that includes them.
+    pub fn is_estate_staff(&self, agent: Uuid) -> bool {
+        let (owner, managers) = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            (ban.owner, ban.managers.clone())
+        };
+        agent == owner || managers.contains(&agent)
+    }
+
+    /// `LandObject.ContainsPoint` (399-409): the region bounds first, then the
+    /// 4 m cell. A cell another parcel holds is not this parcel's, which is
+    /// what the parcel's own bitmap says on a multi-parcel region.
+    pub fn contains_point(&self, local_id: i32, x: i32, y: i32) -> bool {
+        if self.width == 0 {
+            return false;
+        }
+        let height = self.cells.len() / self.width;
+        let size_x = (self.width * 4) as i32;
+        let size_y = (height * 4) as i32;
+        if x < 0 || y < 0 || x >= size_x || y >= size_y {
+            return false;
+        }
+        // The bounds above keep both coordinates non-negative, so neither
+        // conversion can fail; the fallible form is what the lints allow.
+        let (Ok(row), Ok(col)) = (usize::try_from(y / 4), usize::try_from(x / 4)) else {
+            return false;
+        };
+        let cell = row * self.width + col;
+        self.cells
+            .get(cell)
+            .is_some_and(|id| *id == u32::try_from(local_id).unwrap_or(u32::MAX))
+    }
+
+    /// `LandChannel.UpdateLandObject` (`LandObject.cs` 714), the one stored
+    /// parcel replaced.
+    ///
+    /// The frame holds the map behind an `Arc` and the region holds a reference
+    /// into it, so an edit is applied to a copy and the caller swaps the copy
+    /// in. The estate row stays shared, as [`Self::set_estate`] requires, and
+    /// the cell grid, the width and the text bound carry over unchanged: an
+    /// edit stores fields, it never moves a parcel, and the grid is therefore
+    /// shared with the copy rather than copied — a whole-region grid is 4 MiB
+    /// at the 4096 m edge [`crate::height::check_edge`] allows, and the pin's
+    /// `UpdateLandObject` replaces one dictionary entry. Nothing is stored for
+    /// an unknown local id.
+    ///
+    /// The lookup is by value, the way the pin's dictionary is keyed and the
+    /// way [`Self::by_local_id`] reads it, and not by position: the caller
+    /// found this parcel through that accessor and gated the edit on it, so a
+    /// positional index here could answer `None` for a parcel it had just
+    /// changed and drop both the edit and the send fan-out without a word.
+    /// The load path builds the vector in local-id order — `insert` and
+    /// `fill_unclaimed` each assign `parcels.len() + 1` and push — so the two
+    /// agree today; this is what keeps them from being able to disagree.
+    pub fn replaced(&self, local_id: i32, parcel: Parcel) -> Option<ParcelMap> {
+        if parcel.local_id != local_id {
+            return None;
+        }
+        let index = self
+            .parcels
+            .iter()
+            .position(|stored| stored.local_id == local_id)?;
+        let mut parcels = self.parcels.clone();
+        parcels[index] = parcel;
+        Some(Self {
+            width: self.width,
+            cells: Arc::clone(&self.cells),
+            parcels,
+            ban: Arc::clone(&self.ban),
+            text_limit: self.text_limit,
+        })
+    }
+
     /// `IsBannedFromLand`'s exemptions (`LandObject.cs` 873–885): `TaxFree`,
     /// `IsAdministrator`, `IsEstateManagerOrOwner`, then the parcel owner.
     pub(crate) fn exempts(&self, agent: Uuid, parcel_owner: Uuid) -> bool {
@@ -396,8 +529,12 @@ impl ParcelMap {
             data.group = data.owner;
         }
         data.area = 0;
+        // The map is under construction here and no replaced copy holds the
+        // grid, so `make_mut` writes in place; were one to hold it, the grid
+        // would be cloned once rather than written through under it.
+        let cells = Arc::make_mut(&mut self.cells);
         for i in indices {
-            self.cells[i] = data.local_id as u32;
+            cells[i] = data.local_id as u32;
             data.area += 16;
         }
         self.parcels.push(data);
@@ -418,7 +555,7 @@ impl ParcelMap {
                 self.parcels.push(parcel);
                 id
             };
-            for cell in &mut self.cells {
+            for cell in Arc::make_mut(&mut self.cells) {
                 if *cell == 0 {
                     *cell = id;
                 }
@@ -451,7 +588,7 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
     parcel.area = 256 * 256;
     parcel.simwide_area = parcel.area;
     map.parcels.push(parcel);
-    map.cells.fill(1);
+    Arc::make_mut(&mut map.cells).fill(1);
     map.set_estate(Some(owner), Vec::new(), false);
     map
 }
@@ -488,9 +625,10 @@ impl ParcelMap {
         map.parcels.push(east);
         let width = map.width;
         let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
         for y in 0..height {
             for x in 0..width {
-                map.cells[y * width + x] = if x < width / 2 { 1 } else { 2 };
+                cells[y * width + x] = if x < width / 2 { 1 } else { 2 };
             }
         }
         map.set_estate(Some(owner), Vec::new(), false);
@@ -1367,6 +1505,57 @@ mod tests {
 
     const SEED: &str = include_str!("../../../fixtures/regionstore/parcels.sql");
     const DUMP: &str = include_str!("../../../fixtures/regionstore/parcels.json");
+
+    /// A replacement resolves the parcel by its local id and not by its
+    /// position, the way [`ParcelMap::by_local_id`] reads the map and the way
+    /// the pin's dictionary is keyed. The load path builds the vector in
+    /// local-id order — `insert` and `fill_unclaimed` each assign
+    /// `parcels.len() + 1` and push — so no reachable state has it otherwise,
+    /// and reversing it is the state a positional lookup would miss: the
+    /// caller found the parcel through the scan and gated the edit on it, so
+    /// a `None` here drops both the edit and the send fan-out without a word.
+    #[test]
+    fn a_replacement_resolves_by_local_id_and_not_by_position() {
+        let mut map = ParcelMap::test_east_west(Uuid::from_u128(3), 0);
+        map.parcels.reverse();
+        assert_ne!(map.parcels[0].local_id, 1, "the fixture's order is broken");
+        let stored = map.by_local_id(1).cloned().expect("the scan finds it");
+        let mut updated = stored.clone();
+        updated.name = "Renamed out of order".to_string();
+        let next = map
+            .replaced(1, updated)
+            .expect("the replacement finds what the scan found");
+        assert_eq!(
+            next.by_local_id(1).expect("stored").name,
+            "Renamed out of order"
+        );
+        assert_eq!(next.parcels.len(), 2, "the other parcel is untouched");
+        assert_eq!(
+            next.by_local_id(2).expect("untouched").name,
+            map.by_local_id(2).expect("untouched").name
+        );
+    }
+
+    /// A replacement shares the cell grid with the map it came from instead of
+    /// copying it: an edit stores fields and never moves a parcel's cells, and
+    /// at the 4096 m edge [`crate::height::check_edge`] allows the grid is
+    /// 4 MiB, which the pin's one dictionary entry does not cost.
+    #[test]
+    fn a_replacement_shares_the_cell_grid() {
+        let map = ParcelMap::test_east_west(Uuid::from_u128(4), 0);
+        let stored = map.by_local_id(1).cloned().expect("the fixture holds it");
+        let mut updated = stored.clone();
+        updated.name = "Renamed".to_string();
+        let next = map.replaced(1, updated).expect("the replacement stores");
+        assert!(Arc::ptr_eq(&map.cells, &next.cells), "the grid is shared");
+        assert_eq!(next.cells.len(), map.cells.len());
+        assert_eq!(next.cells[0], 1, "the west half still reads as parcel 1");
+        assert_eq!(
+            next.parcels[0].name, "Renamed",
+            "and the edit wrote the copied vector"
+        );
+        assert_ne!(next.parcels[0].name, stored.name);
+    }
 
     #[tokio::test]
     async fn regionstore_parcels_match_pin8_load_and_access_entries() {

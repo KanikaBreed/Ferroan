@@ -282,6 +282,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
+/// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
+/// carry before the update is refused (Q647).
+pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";

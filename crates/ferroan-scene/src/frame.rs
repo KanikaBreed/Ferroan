@@ -1120,6 +1120,17 @@ enum Request {
         agent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
+    /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
+    /// live `LandData`, so an arrival after a parcel edit must see the edited
+    /// bits, which the load-time handle [`TerrainFrame::parcels`] cannot show.
+    ArrivalOverlay {
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: std::collections::BTreeSet<Uuid>,
+        reply: oneshot::Sender<Vec<crate::parcels::OverlayPacket>>,
+    },
     /// A hop away reached its destination.
     MovedAway {
         agent: Uuid,
@@ -1277,6 +1288,20 @@ enum Request {
         /// script-thread skip).
         caller: ThreadId,
         reply: oneshot::Sender<Option<DamageOutcome>>,
+    },
+    /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
+    /// A missing row leaves the pin's initializer, true. `Some` installs the
+    /// value and `None` reads the stored one back, as `AllowDamage` does.
+    AllowLandResell {
+        allow: Option<bool>,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region folds from `StaffPermissions`. `Some` installs the mode and
+    /// `None` reads the stored one back, as `AllowLandResell` does.
+    EditPermissions {
+        mode: Option<PermissionMode>,
+        reply: oneshot::Sender<PermissionMode>,
     },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
@@ -1556,6 +1581,21 @@ enum Inbound {
     ObjectName {
         agent: Uuid,
         edits: Vec<(u32, String)>,
+    },
+    /// `ParcelPropertiesUpdate` (Q647). The frame stores the edit's fields,
+    /// sends the parcel's properties to every presence and re-sends the
+    /// overlay when SoundLocal moved (`LandManagementModule.cs` 1648-1695).
+    ParcelPropertiesUpdate {
+        agent: Uuid,
+        local_id: i32,
+        args: crate::parcels::edit::LandUpdateArgs,
+    },
+    /// `ParcelSetOtherCleanTime` (Q647): the one field, behind the
+    /// LandOptions gate, with no send (`LandManagementModule.cs` 2375-2390).
+    ParcelCleanTime {
+        agent: Uuid,
+        local_id: i32,
+        seconds: i32,
     },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
@@ -1937,6 +1977,18 @@ struct Scene {
     interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     water_height: f32,
+    /// `RegionInfo.RegionSettings.AllowLandResell`, which
+    /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
+    /// a stored row is installed: the pin's field initializer is true
+    /// (`RegionSettings.cs` 162).
+    allow_land_resell: bool,
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region installs from `StaffPermissions`: enforcement keeps the
+    /// folded rules, bypass and no module answer through the edit's mode arms
+    /// (`PermissionsModule.cs` 1407-1408, 641-643; the handler-less
+    /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
+    /// as the module's own initializer is.
+    permission_mode: PermissionMode,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
@@ -2511,6 +2563,8 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2729,6 +2783,16 @@ impl TerrainFrame {
         self.request(Request::ChildKnown { agent, others })
     }
 
+    /// The **load-time** parcel map: the copy the frame started with. A parcel
+    /// edit replaces the frame's own map (`apply_parcel_properties`,
+    /// `apply_parcel_clean_time`), and this handle keeps the startup one, so a
+    /// reader here sees what an edit never moves — the parcel identities and
+    /// geometry (`default_parcel_identity`) — or writes the estate row, which
+    /// is shared with every copy through the map's `EstateBan` (the region's
+    /// estate installs). Anything that reads a field an edit stores, the
+    /// arrival overlay above all, goes through the frame thread instead
+    /// ([`arrival_overlay`](Self::arrival_overlay)), as the pin's
+    /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
     }
@@ -2953,6 +3017,56 @@ impl TerrainFrame {
             caller,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// `LandObject.CanResell` (737-742) reads
+    /// `RegionInfo.RegionSettings.AllowLandResell` on every sale edit. The
+    /// region calls this when a settings row was loaded; a missing row keeps
+    /// the pin's initializer, true.
+    pub fn set_allow_land_resell(&self, allow: bool) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandResell {
+            allow: Some(allow),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The `AllowLandResell` the scene holds, read back through the door
+    /// [`set_allow_land_resell`](Self::set_allow_land_resell) installs with,
+    /// as [`allow_damage`](Self::allow_damage) reads its own. The region's
+    /// stored-row install test reads the flag back through this.
+    pub fn allow_land_resell(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandResell { allow: None, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the permissions module's mode the parcel edit gate reads
+    /// (Q647). The region folds `StaffPermissions` into it: enforcement keeps
+    /// the folded rules, and bypass (`serverside_object_permissions = false`)
+    /// or no module answers through the edit's mode arms, as the pin's
+    /// `CanEditParcelProperties` (PermissionsModule.cs 1407-1408) and the
+    /// handler-less `Scene.Permissions` (942-953) do.
+    pub fn set_edit_permissions(
+        &self,
+        mode: PermissionMode,
+    ) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions {
+            mode: Some(mode),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The mode the scene holds, read back through the door
+    /// [`set_edit_permissions`](Self::set_edit_permissions) installs with, as
+    /// [`allow_land_resell`](Self::allow_land_resell) reads its own.
+    pub fn edit_permissions(&self) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions { mode: None, reply })?;
         Ok(answer)
     }
 
@@ -3357,6 +3471,34 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelPropertiesUpdate`. One inbound slot, no answer.
+    pub fn parcel_properties_update(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        args: crate::parcels::edit::LandUpdateArgs,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelPropertiesUpdate {
+            agent,
+            local_id,
+            args,
+        })
+    }
+
+    /// `ParcelSetOtherCleanTime`. One inbound slot, no answer.
+    pub fn parcel_clean_time(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        seconds: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelCleanTime {
+            agent,
+            local_id,
+            seconds,
+        })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -3676,6 +3818,32 @@ impl TerrainFrame {
     pub fn initial_land(&self, agent: Uuid) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InitialLand { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The overlay `sendClientInitialLandInfo` sends an arriving viewer
+    /// (`LandManagementModule.SendParcelOverlay`), built on the frame thread
+    /// from the map the frame holds **now**: a parcel edit replaces the
+    /// frame's map, and the pin's arrival reads the live `LandData`, so an
+    /// arrival after an edit sees the edited bits (Q647). A root with no
+    /// parcel under them gets nothing, and a child skips that lookup; the
+    /// frame answers before every request it has seen, so an edit posted
+    /// before this call is already stored.
+    pub fn arrival_overlay(
+        &self,
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: &std::collections::BTreeSet<Uuid>,
+    ) -> Result<Pending<Vec<crate::parcels::OverlayPacket>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members: members.clone(),
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -4409,6 +4577,16 @@ fn apply(post: Inbound, scene: &mut Scene) {
             category,
             blocks,
         } => scene.buy_object(agent, category, &blocks),
+        Inbound::ParcelPropertiesUpdate {
+            agent,
+            local_id,
+            args,
+        } => scene.apply_parcel_properties(agent, local_id, &args),
+        Inbound::ParcelCleanTime {
+            agent,
+            local_id,
+            seconds,
+        } => scene.apply_parcel_clean_time(agent, local_id, seconds),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -4826,6 +5004,23 @@ fn answer(
             scene.send_parcel_at(agent);
             let _ = reply.send(());
         }
+        Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members,
+            reply,
+        } => {
+            // The map the frame holds now, after every edit drained before
+            // this request (the loop drains the inbound channel first).
+            let packets = match scene.parcels.as_ref() {
+                Some(map) => {
+                    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
+                }
+                None => Vec::new(),
+            };
+            let _ = reply.send(packets);
+        }
         Request::MovedAway { agent, away, reply } => {
             // `MakeChildAgent` resets the animations.
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -5110,6 +5305,18 @@ fn answer(
         } => {
             let outcome = scene.apply_damage(agent, batch, announce, caller);
             let _ = reply.send(outcome);
+        }
+        Request::AllowLandResell { allow, reply } => {
+            if let Some(allow) = allow {
+                scene.allow_land_resell = allow;
+            }
+            let _ = reply.send(scene.allow_land_resell);
+        }
+        Request::EditPermissions { mode, reply } => {
+            if let Some(mode) = mode {
+                scene.permission_mode = mode;
+            }
+            let _ = reply.send(scene.permission_mode);
         }
         Request::ParcelProperties {
             agent,
@@ -7711,6 +7918,222 @@ impl Scene {
         if let Some(send) = &self.parcel_out {
             send(agent, element);
         }
+    }
+
+    /// The region's answers `EditContext` folds in: the staff gate, the
+    /// estate staff rule, the three estate flags and
+    /// `RegionSettings.AllowLandResell`.
+    fn edit_answers(
+        &self,
+        map: &crate::parcels::ParcelMap,
+        agent: Uuid,
+    ) -> (bool, bool, crate::parcels::EstateFlags, bool) {
+        (
+            self.is_administrator(agent),
+            map.is_estate_staff(agent),
+            map.estate_flags(),
+            self.allow_land_resell,
+        )
+    }
+
+    /// `ClientOnParcelPropertiesUpdateRequest` (LandManagementModule.cs
+    /// 1682-1695) into `LandObject.UpdateLandProperties` (528-722) and the
+    /// wrapper's sends (1648-1680). An unknown local id stores nothing and
+    /// triggers nothing, as `m_landList.TryGetValue`'s false branch does.
+    fn apply_parcel_properties(
+        &mut self,
+        agent: Uuid,
+        local_id: i32,
+        args: &crate::parcels::edit::LandUpdateArgs,
+    ) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        // Key presence is membership: `LandObject.IsMemberOf` (744-745) asks
+        // `GetMembershipData(group, user) is not null`, and the groups
+        // connector answers a record for every membership row whatever its
+        // powers (docs/found/Q647.md).
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let outcome = crate::parcels::edit::update_land_properties(
+            current,
+            args,
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+        );
+        if !outcome.stored {
+            return;
+        }
+        let Some(updated) = outcome.parcel.clone() else {
+            return;
+        };
+        let Some(next) = map.replaced(local_id, updated) else {
+            return;
+        };
+        self.parcels = Some(Arc::new(next));
+        self.send_land_update(local_id, outcome.need_overlay);
+    }
+
+    /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
+    /// LandOptions gate, then the one field, then the land object update. No
+    /// packet goes out on this path: the update only triggers
+    /// `TriggerLandObjectUpdated`, and the pin's only subscriber of the
+    /// property event is the optional DataSnapshot module.
+    fn apply_parcel_clean_time(&mut self, agent: Uuid, local_id: i32, seconds: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            crate::parcels::edit::powers::LAND_OPTIONS,
+            false,
+        );
+        if !allowed {
+            return;
+        }
+        let mut updated = current.clone();
+        updated.other_clean_time = seconds;
+        if let Some(next) = map.replaced(local_id, updated) {
+            self.parcels = Some(Arc::new(next));
+        }
+    }
+
+    /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
+    /// presence, the overlay first when SoundLocal or SeeAVs moved (1660),
+    /// then the edited parcel's properties. A child agent (1664) and a root
+    /// over another parcel (1672) get sequence -10000 with no snap; a root
+    /// over the edited parcel (1674) gets sequence 0 with the pin's
+    /// hardcoded snap flag, which reuses the parcel's stored sequence; a
+    /// root with no parcel under it gets nothing. The wrapper ignores the
+    /// edit's `snap_selection` out parameter: 1664, 1672 and 1674 pass
+    /// `false, false`, `false, false` and `0, true` whatever the edit
+    /// answered. The pin walks a dictionary whose order is unspecified;
+    /// Ferroan walks the viewers by local id so a replay is deterministic,
+    /// and the parcel's sequence clock (`parcel_seq`) absorbs the ordering
+    /// the same way it absorbs any later request.
+    fn send_land_update(&mut self, local_id: i32, need_overlay: bool) {
+        let order = self.viewer_order();
+        for (agent, _local) in order {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            let child = avatar.body.is_child();
+            let position = avatar.pose.position;
+            // The pin skips a deleted or NPC presence here and in
+            // `SendParcelOverlay` (1654-1655); the viewer walk needs no such
+            // test — a departure removes the viewer and the presence together,
+            // and an NPC (Q627) seats a presence with no viewer circuit, so
+            // neither kind is ever walked.
+            if need_overlay {
+                self.send_parcel_overlay(agent);
+            }
+            let send = if child {
+                Some((local_id, -10000, false))
+            } else {
+                let at = self
+                    .parcels
+                    .as_ref()
+                    .and_then(|map| map.at_metres(position[0], position[1]))
+                    .map(|parcel| parcel.local_id);
+                match at {
+                    None => None,
+                    // The pin's 1674 hardcodes the snap flag; the edit's own
+                    // snap_selection answers nothing on this path.
+                    Some(id) if id == local_id => Some((local_id, 0, true)),
+                    Some(_) => Some((local_id, -10000, false)),
+                }
+            };
+            let Some((id, sequence, snap)) = send else {
+                continue;
+            };
+            let seq = self.land_sequence(id, sequence, snap);
+            if let Some(element) = self.parcel_element_with(id, seq, snap) {
+                self.emit_parcel(agent, &element);
+            }
+        }
+    }
+
+    /// `SendParcelOverlay` (LandManagementModule.cs 1429+): the region's
+    /// whole cell map for this recipient, 1024 cells per packet, rebuilt from
+    /// the current map. A parcel edit never moves a parcel, so what changes
+    /// in the bytes is the per-recipient type and the SoundLocal and SeeAVs
+    /// bits of the edited parcel. A root with no parcel under it still
+    /// receives the overlay: the pin's loop calls this before any position
+    /// lookup; only the arrival path's `sendClientInitialLandInfo` has the
+    /// no-parcel-root rule.
+    fn send_parcel_overlay(&mut self, agent: Uuid) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let chunks: Vec<_> = map
+            .overlay(agent, |group| groups.contains_key(&group))
+            .collect();
+        for chunk in chunks {
+            self.send(
+                &agent,
+                AvatarPacket::ParcelOverlay {
+                    sequence_id: chunk.sequence_id,
+                    data: Box::new(chunk.data),
+                },
+            );
+        }
+    }
+
+    /// `LandObject.SendLandProperties` 509-519: a snap send at sequence 0
+    /// reuses the sequence the parcel holds and stores nothing; every other
+    /// send stores its own sequence. `parcel_seq` is `m_lastSeqId`.
+    fn land_sequence(&mut self, local_id: i32, sequence: i32, snap: bool) -> i32 {
+        if snap && sequence == 0 {
+            *self.parcel_seq.entry(local_id).or_insert(0)
+        } else {
+            self.parcel_seq.insert(local_id, sequence);
+            sequence
+        }
+    }
+
+    /// The element `SendLandProperties` builds at one sequence and snap.
+    /// `request_result` stays `LAND_RESULT_SINGLE` (0), the value every send
+    /// in 1648-1680 passes.
+    fn parcel_element_with(&self, local_id: i32, sequence: i32, snap: bool) -> Option<Vec<u8>> {
+        let parcels = Arc::clone(self.parcels.as_ref()?);
+        let parcel_id = parcels.by_local_id(local_id)?.id;
+        let counts = self.prim_tally();
+        let prims = counts.get(&parcel_id).copied().unwrap_or_default();
+        let mut send = self.parcel_region.element(prims);
+        send.sequence_id = sequence;
+        send.snap_selection = snap;
+        parcels.parcel_properties(local_id, &send)
     }
 
     /// `ClientOnParcelPropertiesRequest`. A child is not special: the packet
@@ -11292,6 +11715,8 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -17059,7 +17484,8 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update and region-info replies, in the order a feed holds them.
+    /// create-update and region-info replies, in the order a feed holds them. A
+    /// parcel overlay chunk reports its sequence number under `O`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -17073,6 +17499,9 @@ mod tests {
                 }
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
+                }
+                AvatarPacket::ParcelOverlay { sequence_id, .. } => {
+                    Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
@@ -17527,6 +17956,8 @@ mod tests {
             inertia_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
+            allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -18325,6 +18756,1008 @@ mod tests {
         assert!(
             !snap.contains("<key>SequenceID</key><integer>8</integer>"),
             "{snap}"
+        );
+    }
+
+    type ParcelRecords = Arc<std::sync::Mutex<Vec<(Uuid, Vec<u8>)>>>;
+
+    /// The parcel elements per recipient: what `record_parcels` keeps, with
+    /// the agent too, because the per-presence sends differ by it.
+    fn record_parcels_by_agent(scene: &mut Scene) -> ParcelRecords {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&sent);
+        scene.parcel_out = Some(Arc::new(move |agent, element| {
+            record.lock().unwrap().push((agent, element.to_vec()));
+        }));
+        sent
+    }
+
+    /// The packet's arguments echoing the stored parcel for every field the
+    /// edit does not move, as the viewer's cached copy does (LLClientView.cs
+    /// 10908-10930).
+    fn echo_args(
+        current: &crate::parcels::Parcel,
+        parcel_flags: u32,
+    ) -> crate::parcels::edit::LandUpdateArgs {
+        crate::parcels::edit::LandUpdateArgs {
+            name: current.name.clone(),
+            desc: current.description.clone(),
+            parcel_flags,
+            sale_price: current.sale_price,
+            auth_buyer: current.auth_buyer,
+            group: current.group,
+            category: current.category as u8,
+            user_location: current.location,
+            user_look_at: current.look_at,
+            landing_type: current.landing_type,
+            music_url: current.music_url.clone(),
+            media_url: current.media_url.clone(),
+            media_id: current.media_id,
+            media_auto_scale: current.media_auto_scale,
+            pass_price: current.pass_price,
+            pass_hours: current.pass_hours,
+            snapshot: current.snapshot,
+            without_media_details: true,
+            ..Default::default()
+        }
+    }
+
+    /// The parcel overlay chunks a feed holds, in arrival order.
+    fn overlays(feed: &ViewerFeed) -> Vec<(i32, [u8; 1024])> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelOverlay { sequence_id, data } => Some((sequence_id, *data)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chunk_sequences(chunks: &[(i32, [u8; 1024])]) -> Vec<i32> {
+        chunks.iter().map(|(sequence, _)| *sequence).collect()
+    }
+
+    /// The estate agent `region_parcel_map` installs, which is the default
+    /// parcel's owner.
+    fn default_parcel_owner() -> Uuid {
+        uuid::uuid!("4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55")
+    }
+
+    /// An owner's edit over UDP stores the parcel and sends it the way the
+    /// pin's wrapper does (LandManagementModule.cs 1648-1680): the root over
+    /// the edited parcel gets the stored sequence with the hardcoded snap
+    /// flag (1674), a root over another parcel (1672) and a child (1664) get
+    /// sequence -10000 with no snap, and a root over no parcel gets nothing.
+    #[tokio::test]
+    async fn an_owner_edit_stores_and_sends_the_pin_s_way() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(31);
+        let ghost = Uuid::from_u128(32);
+        let child = Uuid::from_u128(33);
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, child, true, 0);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        // Out of the region: `at_metres` answers nothing there.
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+
+        // A request first, so the parcel's sequence clock holds 8: the edit's
+        // same-parcel send is a snap send at sequence 0, which reuses the
+        // stored sequence instead of writing 0 (LandObject.cs 509-519).
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelProperties {
+                agent: owner,
+                query: crate::parcels::PropertiesRequest {
+                    west: 128.0,
+                    south: 128.0,
+                    east: 132.0,
+                    north: 132.0,
+                    sequence_id: 8,
+                    snap_selection: false,
+                },
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        sent.lock().unwrap().clear();
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Edited Name".into();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.name, "Edited Name");
+        assert_eq!(
+            stored.flags, current.flags,
+            "the echoed flags store unchanged"
+        );
+
+        let queued = sent.lock().unwrap();
+        let elements = |agent: Uuid| -> Vec<String> {
+            queued
+                .iter()
+                .filter(|(to, _)| *to == agent)
+                .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+                .collect()
+        };
+        let owner_elements = elements(owner);
+        assert_eq!(owner_elements.len(), 1, "the editor hears one send");
+        assert!(
+            owner_elements[0].contains("<key>Name</key><string>Edited Name</string>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(
+            owner_elements[0].contains("<key>SequenceID</key><integer>8</integer>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(
+            owner_elements[0].contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "{}",
+            owner_elements[0]
+        );
+        // The root over West hears the edited parcel at -10000, no snap.
+        let stranger_elements = elements(stranger);
+        assert_eq!(stranger_elements.len(), 1);
+        assert!(
+            stranger_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>")
+                && stranger_elements[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
+            "{}",
+            stranger_elements[0]
+        );
+        // The child hears it too, at -10000.
+        let child_elements = elements(child);
+        assert_eq!(child_elements.len(), 1);
+        assert!(
+            child_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>"),
+            "{}",
+            child_elements[0]
+        );
+        // The root over no parcel hears nothing.
+        assert!(elements(ghost).is_empty());
+    }
+
+    /// A SoundLocal edit resends the overlay to every presence — the pin's
+    /// 1660 runs before the child and position branches — and only a
+    /// SoundLocal or SeeAVs move does: a name-only edit sends no overlay.
+    #[tokio::test]
+    async fn a_sound_local_edit_resends_the_overlay_to_every_presence() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let _sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(34);
+        let child = Uuid::from_u128(35);
+        let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let sound = crate::parcels::edit::flags::SOUND_LOCAL;
+        let toggle_sound = |scene: &mut Scene| {
+            let current = scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap();
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args: echo_args(&current, current.flags ^ sound),
+                },
+                scene,
+            );
+        };
+
+        // The bit on: every feed holds the region's four 1024-cell chunks.
+        // The editor stands at (128, 128): cell (32, 32), the 2080th from the
+        // southwest, in the third chunk at offset 32.
+        toggle_sound(&mut scene);
+        let on = overlays(&owner_feed);
+        assert_eq!(
+            chunk_sequences(&on),
+            (0..4).collect::<Vec<_>>(),
+            "a 256 m region is four chunks"
+        );
+        assert_ne!(on[2].1[32] & 0x20, 0, "the editor's cell shows SoundLocal");
+        assert_eq!(
+            chunk_sequences(&overlays(&stranger_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the other root"
+        );
+        assert_eq!(
+            chunk_sequences(&overlays(&child_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the child"
+        );
+
+        // The bit off: the same cells, the SoundLocal bit cleared and nothing
+        // else moved.
+        toggle_sound(&mut scene);
+        let off = overlays(&owner_feed);
+        assert_eq!(off[2].1[32] & 0x20, 0, "the bit clears");
+        assert_eq!(
+            off[2].1[32] & !0x20_u8,
+            on[2].1[32] & !0x20_u8,
+            "nothing else in the editor's cell moved"
+        );
+        assert_eq!(
+            off[0].1[1], on[0].1[1],
+            "the byte over West is untouched by the edit"
+        );
+
+        // A name-only edit stores and sends the properties but no overlay.
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Named Again".into();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        assert!(
+            overlays(&owner_feed).is_empty(),
+            "no overlay without a SoundLocal move"
+        );
+    }
+
+    /// The pin's loop sends the overlay (1659-1660) before the child and
+    /// position branches, so a root over no parcel — the pin's `aland is
+    /// null` skip at 1669 — hears the overlay chunks and no
+    /// `ParcelProperties` element. The ghost stands outside the region at
+    /// (-56, 128), where `at_metres` answers nothing, as the owner-edit
+    /// test's ghost does.
+    #[tokio::test]
+    async fn a_root_over_no_parcel_hears_the_overlay_but_no_parcel_element() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let owner = default_parcel_owner();
+        let ghost = Uuid::from_u128(36);
+        let (_owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (ghost_feed, _) = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        arrive_in(&mut scene, owner, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let sound = crate::parcels::edit::flags::SOUND_LOCAL;
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        // A SoundLocal toggle answers needOverlay (713-717): the edit whose
+        // overlay the pin's 1659-1660 resends inside the walk.
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args: echo_args(&current, current.flags ^ sound),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            chunk_sequences(&overlays(&ghost_feed)),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the root over no parcel"
+        );
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(
+            count(ghost),
+            0,
+            "the root over no parcel hears no ParcelProperties element"
+        );
+        assert_eq!(count(owner), 1, "the editor hears one send");
+    }
+
+    /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
+    /// LandOptions gate, the one stored field, and no send. An estate manager
+    /// is refused — the gate drops the allow-manager argument (TB233) — and
+    /// so is a stranger, until the administrator rule answers yes.
+    #[tokio::test]
+    async fn the_clean_time_gate_stores_only_what_the_pin_stores() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let manager = Uuid::from_u128(41);
+        let stranger = Uuid::from_u128(42);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let clean_time = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .unwrap()
+                .other_clean_time
+        };
+
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id,
+                seconds: 45,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the owner's field stores");
+
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(None, vec![manager], false);
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: manager,
+                local_id,
+                seconds: 50,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the estate manager is refused");
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: stranger,
+                local_id,
+                seconds: 55,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 45, "the stranger is refused");
+
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_administrator(Arc::new(move |agent| agent == stranger));
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: stranger,
+                local_id,
+                seconds: 60,
+            },
+            &mut scene,
+        );
+        assert_eq!(clean_time(&scene), 60, "the administrator's field stores");
+        assert!(sent.lock().unwrap().is_empty(), "the path sends nothing");
+    }
+
+    /// An unknown local id stores and sends nothing, as
+    /// `m_landList.TryGetValue`'s false branch does (LandManagementModule.cs
+    /// 1685-1688 and 2377-2380).
+    #[tokio::test]
+    async fn an_unknown_local_id_stores_and_sends_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels(&mut scene);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: 9999,
+                args: echo_args(
+                    &current,
+                    current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+                ),
+            },
+            &mut scene,
+        );
+        apply(
+            Inbound::ParcelCleanTime {
+                agent: owner,
+                local_id: 9999,
+                seconds: 9,
+            },
+            &mut scene,
+        );
+        assert!(sent.lock().unwrap().is_empty());
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after.flags, current.flags);
+        assert_eq!(after.other_clean_time, current.other_clean_time);
+    }
+
+    /// The fixture replay answers `contains` from the case's own `cells`
+    /// string, so this drives the production `ParcelMap::contains_point`
+    /// through the real edit path — the closure `apply_parcel_properties`
+    /// builds — with a point inside the edited parcel, one inside the
+    /// neighbouring West parcel, one past the region and one negative. Only
+    /// the inside point moves the stored landing (LandObject.cs 619-632: a
+    /// landing point is a place on the parcel; one elsewhere or not a number
+    /// would send arriving visitors there).
+    #[tokio::test]
+    async fn a_landing_edit_stores_the_point_only_inside_the_edited_parcel() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let west = parcels.at_metres(6.0, 2.0).unwrap().local_id;
+        assert_ne!(local_id, west, "the fixture holds two parcels");
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let current = read(&scene);
+        let inside = [120.0f32, 128.0, 25.0];
+        assert_ne!(current.location, inside, "the stored landing must move");
+        let look = [9.0f32, 8.0, 7.0];
+        let landing_type = current.landing_type.wrapping_add(1);
+
+        // Inside the edited parcel: the point, the look-at and the type store.
+        let mut args = echo_args(&current, current.flags);
+        args.user_location = inside;
+        args.user_look_at = look;
+        args.landing_type = landing_type;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(stored.location, inside, "a point on the parcel stores");
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+        assert_eq!(stored.flags, current.flags, "an echo edit stores no flags");
+
+        // Inside West: the cell belongs to another parcel, so the production
+        // ContainsPoint is false and nothing about the landing moves.
+        let mut args = echo_args(&stored, stored.flags);
+        args.user_location = [6.0, 2.0, 30.0];
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = read(&scene);
+        assert_eq!(
+            stored.location, inside,
+            "a neighbouring parcel's point stores nothing"
+        );
+        assert_eq!(stored.look_at, look);
+        assert_eq!(stored.landing_type, landing_type);
+
+        // Past the region, and negative: both refuse the same way.
+        for outside in [[300.0f32, 300.0, 25.0], [-4.0, -4.0, 25.0]] {
+            let mut args = echo_args(&stored, stored.flags);
+            args.user_location = outside;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            assert_eq!(
+                stored.location, inside,
+                "the point {outside:?} is not on the parcel"
+            );
+        }
+    }
+
+    /// The estate row's production wiring, which the fixture replay answers
+    /// from hand-built context fields: the region installs `DenyMinors` and
+    /// `DenyAnonymous` through `set_estate_deny` and `AllowLandResell`
+    /// through the frame request, and this drives both setters and then a
+    /// real edit. The deny bits force onto whatever the edit stores
+    /// (LandObject.cs 688-699) for any actor; the sale fields stay out while
+    /// resell is off and the actor is not estate staff — the estate has moved
+    /// off the parcel's owner, so `can_resell` is the settings flag alone
+    /// (566-599, 738-743).
+    #[tokio::test]
+    async fn the_estate_wiring_forces_the_deny_bits_and_gates_the_sale() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        // Move the estate off the parcel's owner so the owner is not estate
+        // staff and the administrator gate is empty: can_resell then reads
+        // the settings flag alone.
+        parcels.set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        parcels.set_estate_deny(true, true);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: Some(false),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            current.flags & crate::parcels::edit::flags::DENY_AGE_UNVERIFIED == 0
+                || current.flags & crate::parcels::edit::flags::DENY_ANONYMOUS == 0,
+            "the fixture parcel must not already hold both deny bits, or the \
+             forcing assert proves nothing"
+        );
+        let mut args = echo_args(&current, current.flags);
+        let buyer = Uuid::from_u128(88);
+        let price = current.sale_price.wrapping_add(100);
+        assert_ne!(buyer, current.auth_buyer, "the fixture's buyer must differ");
+        assert_ne!(price, current.sale_price, "the fixture's price must differ");
+        args.auth_buyer = buyer;
+        args.sale_price = price;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.auth_buyer, current.auth_buyer,
+            "resell off keeps the buyer"
+        );
+        assert_eq!(
+            stored.sale_price, current.sale_price,
+            "resell off keeps the price"
+        );
+        assert_eq!(
+            stored.flags,
+            current.flags
+                | crate::parcels::edit::flags::DENY_AGE_UNVERIFIED
+                | crate::parcels::edit::flags::DENY_ANONYMOUS,
+            "the estate's deny row forces onto the stored flags"
+        );
+    }
+
+    /// The permissions mode the region installs reaches the edit gate:
+    /// `Scene.permission_mode` rides into every `EditContext`, and where the
+    /// pin answers before any rule a stranger stores. Under bypass
+    /// `CanEditParcelProperties` returns `m_bypassPermissionsValue`
+    /// (PermissionsModule.cs 1407-1408) and `IsGridAdministrator` answers the
+    /// same for a non-nil user (641-643); with no module registered the
+    /// handler-less `Scene.Permissions` answers true for both (911-923,
+    /// 942-953). Enforcement keeps the folded rules and stores nothing. The
+    /// fixture's `bypass-stranger-*` and `no-module-stranger-*` cases record
+    /// the pin's answers and `stranger-no-change` its refusal, but the replay
+    /// builds its own context fields, so this drives the frame's field into the
+    /// production edit. Resale stays off for every mode: only the mode's
+    /// `IsAdministrator` term can admit the sale under bypass and with no
+    /// module (LandObject.cs 742).
+    #[tokio::test]
+    async fn the_permissions_mode_admits_the_stranger_where_enforcement_refuses() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        scene.allow_land_resell = false;
+        let stranger = Uuid::from_u128(62);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        // Each mode asks for its own name and price, so a mode that refuses
+        // cannot pass on a value an earlier mode stored.
+        for (mode, name, price) in [
+            (PermissionMode::Enforce, "Enforce refuses", 700),
+            (PermissionMode::Bypass, "Bypass stores", 800),
+            (PermissionMode::NoModule, "No module stores", 900),
+        ] {
+            scene.permission_mode = mode;
+            let current = read(&scene);
+            let mut args = echo_args(
+                &current,
+                current.flags | crate::parcels::edit::flags::FOR_SALE,
+            );
+            args.name = name.to_owned();
+            args.sale_price = price;
+            args.auth_buyer = stranger;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: stranger,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            if mode == PermissionMode::Enforce {
+                assert_eq!(
+                    stored, current,
+                    "enforcement stores nothing for a stranger, resale off"
+                );
+            } else {
+                assert_eq!(
+                    stored.name, name,
+                    "{mode:?} admits the stranger's edit (CanEditParcelProperties)"
+                );
+                assert_eq!(
+                    stored.sale_price, price,
+                    "{mode:?} admits the resale (CanResell's IsAdministrator term)"
+                );
+                assert_eq!(
+                    stored.auth_buyer, stranger,
+                    "{mode:?} stores the buyer with the price"
+                );
+                assert!(
+                    stored.flags & crate::parcels::edit::flags::FOR_SALE != 0,
+                    "{mode:?} marks the parcel for sale"
+                );
+            }
+        }
+    }
+
+    /// The group-owned parcel's member edit rides the production membership
+    /// wiring: `login_groups` answers `EditContext::memberships`
+    /// (LandObject.cs's `IsMemberOf`, 745-746, is key presence), and the
+    /// fixture replay builds its own closure, so this is the only test that
+    /// drives the frame's map into the edit. A member holding
+    /// `LandChangeIdentity` stores the name on the fixture's group-owned East
+    /// parcel; a stranger whose viewer holds no membership stores nothing.
+    #[tokio::test]
+    async fn a_group_member_edits_the_group_owned_parcel_and_a_stranger_does_not() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let east = parcels.at_metres(10.0, 2.0).unwrap();
+        let east_id = east.local_id;
+        assert!(east.group_owned, "the fixture's East parcel is group-owned");
+        let group = east.group;
+        let member = Uuid::from_u128(61);
+        let stranger = Uuid::from_u128(62);
+        let _ = open_viewer_flags(&mut scene, member, true, 1 << 7);
+        let _ = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, member, [10.0, 2.0, 25.0]);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_CHANGE_IDENTITY);
+        apply(
+            Inbound::DeleteRights {
+                agent: member,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        let mut args = echo_args(&current, current.flags);
+        args.name = "Renamed by the role".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: member,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.name, "Renamed by the role",
+            "the member's identity edit stores"
+        );
+        assert!(stored.group_owned, "the parcel stays group-owned");
+
+        // The stranger's viewer holds no membership: every gate refuses and
+        // nothing stores, the name stays the member's.
+        let mut args = echo_args(&stored, stored.flags);
+        args.name = "The stranger's attempt".to_owned();
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: stranger,
+                local_id: east_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(east_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.name, "Renamed by the role",
+            "the stranger's edit stores nothing"
+        );
+    }
+
+    /// The group rule's member half (LandObject.cs 583-588) on the production
+    /// path: the owner sends a group the login membership map holds and the
+    /// stored group moves to it; a group the map does not hold stays out. The
+    /// replay drives `is_member_of` through its own closure — this is the
+    /// frame's `login_groups` wiring into `EditContext::memberships`.
+    #[tokio::test]
+    async fn the_group_rule_reads_the_login_groups_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let held = Uuid::from_u128(0x51);
+        let absent = Uuid::from_u128(0x52);
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(held, 1);
+        apply(
+            Inbound::DeleteRights {
+                agent: owner,
+                rights,
+            },
+            &mut scene,
+        );
+
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert!(
+            !current.group_owned,
+            "the rule sits inside the !group_owned guard"
+        );
+        assert_ne!(current.group, held);
+
+        let mut args = echo_args(&current, current.flags);
+        args.group = held;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.group, held,
+            "a group the login map holds is admitted (586-588)"
+        );
+
+        // A group the map does not hold is none of the four the rule admits.
+        let mut args = echo_args(&stored, stored.flags);
+        args.group = absent;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id,
+                args,
+            },
+            &mut scene,
+        );
+        let stored_again = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored_again.group, held,
+            "a group the login map does not hold stays out"
+        );
+    }
+
+    /// The `estate_staff` term of `can_resell` (LandObject.cs 738-743) on the
+    /// production path, with the region's resell flag off: the estate owner
+    /// stores the sale fields, so does a listed manager, and a non-staff
+    /// editor is refused. The wiring test moves the estate off the parcel
+    /// owner so its refusal reads the flag alone, and the clean-time test's
+    /// manager is refused at the edit gate first — nothing else ever makes
+    /// the term decide anything.
+    #[tokio::test]
+    async fn the_estate_staff_term_of_the_sale_gate_stores_on_the_production_path() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let _ = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandResell {
+                allow: Some(false),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let stored_of = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let send_sale = |scene: &mut Scene, price: i32| {
+            let current = stored_of(scene);
+            let mut args = echo_args(&current, current.flags);
+            args.sale_price = price;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: owner,
+                    local_id,
+                    args,
+                },
+                scene,
+            );
+        };
+
+        // The estate the region installed makes the parcel's owner its owner,
+        // so the staff term is already true for this editor.
+        let base = stored_of(&scene).sale_price;
+        let first = base.wrapping_add(100);
+        send_sale(&mut scene, first);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            first,
+            "the estate owner stores the sale with resell off"
+        );
+
+        // A listed manager rather than the owner: the managers term decides.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), vec![owner], false);
+        let second = first.wrapping_add(100);
+        send_sale(&mut scene, second);
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a listed manager stores the sale with resell off"
+        );
+
+        // The control: the estate off everyone, resell off, the refusal.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(Some(Uuid::from_u128(77)), Vec::new(), false);
+        send_sale(&mut scene, second.wrapping_add(100));
+        assert_eq!(
+            stored_of(&scene).sale_price,
+            second,
+            "a non-staff editor is refused with resell off"
         );
     }
 

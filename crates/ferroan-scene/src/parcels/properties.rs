@@ -1055,6 +1055,7 @@ mod tests {
     use crate::objects::ObjectGroup;
     use crate::parcels::open_parcels_at;
     use crate::test_store::CopiedStore;
+    use std::sync::Arc;
 
     const REGION: Uuid = uuid::uuid!("11111111-1111-1111-1111-111111111111");
     /// The harness estate owner. The capture's default parcel is claimed by it.
@@ -1802,7 +1803,7 @@ mod tests {
         // A scan that selects one parcel stays under the multi-parcel cap, even at zero.
         let only = narrow.parcels[0].local_id as u32;
         narrow.parcels.pop();
-        narrow.cells.fill(only);
+        Arc::make_mut(&mut narrow.cells).fill(only);
         let one = narrow.properties_request(ESTATE, span(32.0), 0, &mut last);
         assert_eq!(one.len(), 1);
         assert_eq!(hits("parcel.reply", "drop"), replies + 1);

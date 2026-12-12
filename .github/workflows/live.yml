@@ -97,6 +97,7 @@ jobs:
           cargo xtask vector-render verify
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
+          cargo xtask parcel-props verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
