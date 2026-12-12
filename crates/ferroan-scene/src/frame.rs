@@ -89,9 +89,9 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_SCALE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE,
+    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_WATER,
 };
 use ferroan_scripting::{
     EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
@@ -112,7 +112,7 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
-use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
+use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
 use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::link;
@@ -5414,8 +5414,10 @@ fn answer(
             // write applied to the stored scene here — the frame owns scene
             // state (D39), and the viewers see the change with the frame's
             // next offer, in frame order. The script thread blocks for the
-            // answer on its own wait; this loop is what answers it.
-            let answer = scene.scene_call(&call);
+            // answer on its own wait; this loop is what answers it. The
+            // heightmap rides along for the calls that sample it (Q457): the
+            // terrain the frame owns, as every other reader of it takes it.
+            let answer = scene.scene_call(&call, map);
             let _ = reply.send(answer);
         }
         #[cfg(test)]
@@ -9341,7 +9343,7 @@ impl Scene {
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
     /// order (D39: the frame owns the scene state).
-    fn scene_call(&self, call: &SceneCall) -> SceneAnswer {
+    fn scene_call(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
@@ -9353,6 +9355,11 @@ impl Scene {
             SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
             SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
             SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
+            SCENE_GROUND => self.scene_ground(call, map),
+            SCENE_WATER => self.scene_water(),
+            SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
+            SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
+            SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -9434,6 +9441,138 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGround` (Q457): `if (World == null || m_host == null) return 0f;
+    /// Vector3 pos = m_host.AbsolutePosition + offset; return
+    /// World.GetGroundHeight(pos.X, pos.Y);` (`LSLSystemAPI.cs`
+    /// 10130-10135 at Pin10). `Scene.GetGroundHeight` (6128-6131) is nothing
+    /// but `Heightmap.GetHeight`, and [`Heightmap::height_at`] is the port of
+    /// it, its edge arms included. The function clamps nothing: a past-edge
+    /// offset reaches `GetHeight` out of range and the arms answer the edge
+    /// column or row — `x <= 0` reads column 0, `ix >= SizeX - 1` reads the
+    /// last — which is what the recording's past-edge cases pin, against
+    /// implementations that answer zero, the default height or an
+    /// interior-interpolated clamped index instead. A gone part answers the
+    /// pin's null-host 0, and a frame with no terrain answers the same as
+    /// `World == null`, the counterpart `Request::Height` already gives.
+    fn scene_ground(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Float(0.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some((absolute, _world)) = self.objects.part_positions(local_id) else {
+            return gone;
+        };
+        let Some(map) = map else {
+            return gone;
+        };
+        let Some([ox, oy, _]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its vector is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llGround arrived without its vector".into());
+        };
+        let height = map.height_at(absolute[0] + ox, absolute[1] + oy);
+        SceneAnswer::Value(SceneValue::Float(height))
+    }
+
+    /// `llWater` (Q457): `(float)(World?.RegionInfo?.RegionSettings?
+    /// .WaterHeight ?? 20.0)` (`LSLSystemAPI.cs` 10253-10256 at Pin10). The
+    /// body never reads its offset argument and checks no host: the answer is
+    /// the region's water height at every position, past every edge and for a
+    /// gone part alike. The scene's own `water_height` field carries the
+    /// setting the region loaded (`set_water_height`, the pin's
+    /// `RegionSettings.WaterHeight`), with the pin's 20.0 default already in
+    /// it, so the `?? 20.0` fallback has nothing left to take.
+    fn scene_water(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(self.water_height))
+    }
+
+    /// `llGroundSlope` (Q457): `if (World == null || m_host == null) return
+    /// Vector3.Zero; Vector3 pos = GroundPoint(offset); return
+    /// NormalToSlope(TriangleNormalAt(World.Heightmap, pos.X, pos.Y));`
+    /// (`LSLSystemAPI.cs` 10185-10190 at Pin10). `GroundPoint` (10200-10207)
+    /// is the part's `GetWorldPosition` plus the offset, held on the
+    /// heightmap by `Math.Clamp` into `[0, Width - 0.01] × [0, Height -
+    /// 0.01]` — the clamp `llGround` does not have, and the reason the two
+    /// families answer different numbers past an edge. The triangle walk is
+    /// [`Heightmap::triangle_normal_at`] and the slope is
+    /// [`normal_to_slope`], both ports of the pin's helpers; the signed zeros
+    /// the division and the zero-delta arms answer ride through to the
+    /// script's exact text.
+    fn scene_ground_slope(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some((_absolute, world)) = self.objects.part_positions(local_id) else {
+            return gone;
+        };
+        let Some(map) = map else {
+            return gone;
+        };
+        let Some([ox, oy, _]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its vector is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llGroundSlope arrived without its vector".into());
+        };
+        // GroundPoint's clamp, .NET 10's `Math.Clamp` for a float: below the
+        // floor answers the floor, above the ceiling answers the ceiling, and
+        // a NaN passes through both comparisons to the value — where the
+        // pin's `(int)` cast is undefined and Rust's saturates to cell 0
+        // (docs/found/Q457.md records the divergence; the recording carries
+        // no NaN case).
+        let max_x = map.width() as f32 - 0.01;
+        let max_y = map.height() as f32 - 0.01;
+        let px = world[0] + ox;
+        let py = world[1] + oy;
+        let x = if px < 0.0 {
+            0.0
+        } else if px > max_x {
+            max_x
+        } else {
+            px
+        };
+        let y = if py < 0.0 {
+            0.0
+        } else if py > max_y {
+            max_y
+        } else {
+            py
+        };
+        let slope = normal_to_slope(map.triangle_normal_at(x, y));
+        SceneAnswer::Value(SceneValue::Vector(slope))
+    }
+
+    /// `llGroundNormal` (Q457): `Vector3 slope = llGroundSlope(offset);
+    /// return new Vector3(slope.X, slope.Y, 1f);` (`LSLSystemAPI.cs`
+    /// 10175-10179 at Pin10). The pin delegates to `llGroundSlope` and adds
+    /// no null check of its own, so the delegation is the handler's: a gone
+    /// part answers the slope's zero and this answers `<0, 0, 1>`, exactly as
+    /// the pin's chain does.
+    fn scene_ground_normal(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        match self.scene_ground_slope(call, map) {
+            SceneAnswer::Value(SceneValue::Vector(slope)) => {
+                SceneAnswer::Value(SceneValue::Vector([slope[0], slope[1], 1.0]))
+            }
+            other => other,
+        }
+    }
+
+    /// `llGroundContour` (Q457): `Vector3 slope = llGroundSlope(offset);
+    /// return new Vector3(-slope.Y, slope.X, 0f);` (`LSLSystemAPI.cs`
+    /// 10193-10197 at Pin10), over the same delegated slope. The negation is
+    /// the pin's: a flat ground's `+0` slope Y answers the contour's `-0`,
+    /// and the recording's exact text carries the sign.
+    fn scene_ground_contour(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        match self.scene_ground_slope(call, map) {
+            SceneAnswer::Value(SceneValue::Vector(slope)) => {
+                SceneAnswer::Value(SceneValue::Vector([-slope[1], slope[0], 0.0]))
+            }
+            other => other,
+        }
     }
 
     /// The local id a scene call's owner names: a region-start session's
@@ -11519,6 +11658,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod cache_states;
     mod gltf_replay;
+    mod ground_replay;
     mod health_damage;
     mod probes;
     mod scale_replay;
