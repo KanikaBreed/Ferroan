@@ -33,10 +33,11 @@
 //     (GetDatabaseBlob, ToCompressedTerrainSerializationV2DGzip)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
-//     (GroundPoint, TriangleNormal, NormalToSlope, CellCorners and
-//      TriangleNormalAt, 10200-10251: the helpers llGroundSlope's answer
-//      runs, ported from Halcyon's TerrainChannel.cs as the pin's own
-//      comments name them)
+//     (TriangleNormal, NormalToSlope, CellCorners and TriangleNormalAt,
+//      10210-10251: the four triangle helpers llGroundSlope's answer runs,
+//      ported from Halcyon's TerrainChannel.cs as the pin's own comments
+//      name them; GroundPoint's clamp is the frame handler's own, inline in
+//      frame.rs's scene_ground_slope)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //
 // Copyright (c) InWorldz Halcyon Developers
@@ -443,7 +444,7 @@ impl Heightmap {
     }
 }
 
-/// `TerrainChannel.TriangleNormal` (`LSLSystemAPI.cs` 10210-10219): the cross
+/// `TerrainChannel.TriangleNormal` (`LSLSystemAPI.cs` 10210-10218): the cross
 /// product of two edge deltas, with Halcyon's two zero-delta arms. An arm
 /// answers when a delta is exactly zero — the right and top edges' repeated
 /// corner columns and rows make that reachable there — and the first arm's Y
@@ -466,7 +467,7 @@ fn triangle_normal(d1: &[f32; 3], d2: &[f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// `TerrainChannel.NormalToSlope` (`LSLSystemAPI.cs` 10221-10227): the
+/// `TerrainChannel.NormalToSlope` (`LSLSystemAPI.cs` 10221-10226): the
 /// downhill vector of the normal, not normalised. A zero Z answers 1;
 /// otherwise Z is the squared horizontal length over `-Z` — the pin writes
 /// the divisor as `-1f * normal.Z`, and `-normal[2]` is that product bit for
@@ -796,7 +797,7 @@ mod tests {
     }
 
     /// The pin's own flat-ground answer (`TerrainWindMediaBoxTests.cs`
-    /// 85-92, `FlatGroundHasNoSlopeAnUpNormalAndNoContour`): flat ground has
+    /// 86-95, `FlatGroundHasNoSlopeAnUpNormalAndNoContour`): flat ground has
     /// no slope, an up normal and no contour. The normal is `(0, 0, 1)` and
     /// the slope's Z is `0.0 / -1.0` — negative zero, which the pin's test
     /// cannot see through its distance compare and the recording's exact text
@@ -812,7 +813,7 @@ mod tests {
         assert_eq!(slope[2].to_bits(), (-0.0f32).to_bits());
     }
 
-    /// The pin's one-in-one slope (`TerrainWindMediaBoxTests.cs` 95-105,
+    /// The pin's one-in-one slope (`TerrainWindMediaBoxTests.cs` 97-108,
     /// `AOneInOneSlopeGivesHalcyonsVectors`): ground rising one metre per
     /// metre east, the point at (128.3, 128.6) exactly as the pin's `At`
     /// places its prim, answers the NW triangle's normal `(-1, 0, 1)`, the
