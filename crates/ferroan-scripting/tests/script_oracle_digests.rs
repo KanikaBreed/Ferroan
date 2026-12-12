@@ -8,11 +8,10 @@
 //! never edit the same digest line. This test walks the fixtures directory
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
-//! input must have its `<set>.sha256`; and the count must not fall below the
-//! thirty the tool records. So neither a digest lost from those
-//! thirty nor a digest never written at all passes unseen, and no row has
-//! to keep a list here. `verify` adds the other half, failing on any file in
-//! the directory no set writes.
+//! input must have its `<set>.sha256`; and the count must not fall below a
+//! fixed floor. So neither a digest lost below that floor nor a digest never
+//! written at all passes unseen, and no row has to keep a list here. `verify`
+//! adds the other half, failing on any file in the directory no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
