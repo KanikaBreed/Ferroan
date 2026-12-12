@@ -116,6 +116,7 @@ pub const DB_TIMEZONE: &str = "db.timezone";
 pub const TEXTURE_BYTES: &str = "texture.bytes";
 pub const TEXTURE_FACES: &str = "texture.faces";
 pub const TEXTURE_BITFIELD: &str = "texture.bitfield";
+pub const MAPTILE_TEXTURE_SAMPLES: &str = "maptile.texture-samples";
 pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
