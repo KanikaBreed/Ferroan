@@ -1452,20 +1452,32 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
             "a glued nested marker refuses: NoPemFound on the pin, no candidate here"
         );
 
-        // The end-to-end answer, on a key inside the bit bound: the scan
-        // constant above is the 6,144-bit key the bound test trips,
-        // importable and not signable, so the sign comparison runs on the
-        // pkcs1 label test's own control. The nested block needs its
-        // newline: the constant carries no trailing one, and without it the
-        // wrapper's dashes would glue two characters behind the end marker,
-        // which the trailing rule refuses on both sides.
+        // The end-to-end answer, anchored to the reference rather than to
+        // the code under test: the literal is the pin's own - .NET 10.0.15
+        // signing "nested data" over this file's PKCS1_PRIV_PEM key with
+        // SHA256 and PKCS#1 v1.5, measured by the probe at
+        // `.scratch/sigprobe`, whose log also shows the same key answering
+        // the same bytes under the recording's PKCS#8 encoding and on a
+        // second PKCS#1 call: PKCS#1 v1.5 signing is deterministic, as the
+        // recording's repeat case already establishes. A shared extraction
+        // or signing bug on both port paths cannot answer the literal. The
+        // nested block needs its newline: the constant carries no trailing
+        // one, and without it the wrapper's dashes would glue two characters
+        // behind the end marker, which the trailing rule refuses on both
+        // sides. The scan constant above - the 6,144-bit key the bound test
+        // trips, importable and not signable - is why the sign comparison
+        // runs on the pkcs1 label test's control.
+        const NESTED_SIG: &[u8] = b"as8nzEP5Vs6ADlir+sfrc7UyVG1S48otapdcT24Nm1LPuBOHQ0GsQIsTRJRyWHqBqEZQHL4XYqtRaMOeoJ8nIcqNmxtZlUfQ8kY2BhfcPjTRKKdIe4MFcOCInpm6g3ihLIFFsime1JN1F0tCwKjb5QP7gb0Znef5AElLdfv3+Lp2tuiVqb9Qg5/jdT6N0dLZH3GwKQQc+XCm+8Ib8i2vGX9i7Q3lR0cTQf5tu1Hd10FmrXIfZJETgRFHQZhV8+sgDkud9BcRgk/ArBhSESyigge97yiXLEFqQK+ZSZLsVKZuzf5QWY05ev0qikflmD4aJWw/4NudBhJvdXwwsnSteQ==";
         let nested_pkcs1 = format!("{open}{PKCS1_PRIV_PEM}\n{close}");
-        let control = sign_rsa(b"nested data", PKCS1_PRIV_PEM.as_bytes(), b"SHA256");
-        assert!(!control.is_empty(), "the control key signs");
         assert_eq!(
-            sign_rsa(b"nested data", nested_pkcs1.as_bytes(), b"SHA256"),
-            control,
-            "the nested shape answers what the bare key answers"
+            sign_rsa(b"nested data", nested_pkcs1.as_bytes(), b"SHA256").as_slice(),
+            NESTED_SIG,
+            "the nested shape answers the pin's measured signature for this key and data"
+        );
+        assert_eq!(
+            sign_rsa(b"nested data", PKCS1_PRIV_PEM.as_bytes(), b"SHA256").as_slice(),
+            NESTED_SIG,
+            "the bare key answers the same literal"
         );
     }
 
