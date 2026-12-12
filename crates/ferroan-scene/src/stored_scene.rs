@@ -908,6 +908,14 @@ pub(crate) struct StoredScene {
     /// enforcement, false under bypass, true without the permissions module
     /// (Q71).
     propagate_permissions: AtomicBool,
+    /// `Permissions.BypassPermissions()` for the buy's `SetOwner` fold gate
+    /// (`SceneObjectGroup.cs` 3934): the module's `m_bypassPermissions`
+    /// (`PermissionsModule.cs` 158), true while server-side object
+    /// permissions are off, and true with no module at all, where
+    /// `Scene.Permissions.BypassPermissions` finds no handler and answers
+    /// true (`Scene.Permissions.cs` 221–233). The region resolves the config
+    /// and calls [`Self::set_bypass_permissions`] once at startup (Q711).
+    bypass_permissions: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -1165,6 +1173,7 @@ impl StoredScene {
             physical_prims_disabled: AtomicBool::new(false),
             linkset_capacity: AtomicU32::new(0),
             propagate_permissions: AtomicBool::new(true),
+            bypass_permissions: AtomicBool::new(true),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
@@ -1219,6 +1228,18 @@ impl StoredScene {
     /// The resolved `PropagatePermissions()` a duplicate plan reads.
     pub(crate) fn propagate_permissions(&self) -> bool {
         self.propagate_permissions.load(Ordering::Relaxed)
+    }
+
+    /// `Permissions.BypassPermissions()` for the buy's `SetOwner` fold gate
+    /// and the contents move's removal gate. The region resolves the config
+    /// and calls this once at startup, before logins (Q711).
+    pub(crate) fn set_bypass_permissions(&self, bypass: bool) {
+        self.bypass_permissions.store(bypass, Ordering::Relaxed);
+    }
+
+    /// The resolved `BypassPermissions()` the buy path reads.
+    pub(crate) fn bypass_permissions(&self) -> bool {
+        self.bypass_permissions.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {
@@ -1957,6 +1978,33 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some(part.shape.scale)
+    }
+
+    /// The part a scene call reads render materials and overrides from
+    /// (Q505): the live runtime part, the posed overlay over the admitted
+    /// snapshot, or the snapshot — the resolution [`Self::part_scale`] runs for
+    /// `llGetScale`, so a render material or override the part's own script
+    /// wrote reads back. A hidden or unknown part is absent, and the null host
+    /// answers for it.
+    pub(crate) fn script_part(&self, local_id: u32) -> Option<ObjectPart> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some((*part).clone())
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
@@ -2999,6 +3047,57 @@ impl StoredScene {
         effect
     }
 
+    /// Applies one render-material edit to a part (Q505): the entries and the
+    /// overrides [`crate::gltf`] moved, then the `MatOvrd` column re-serialized
+    /// from the override list the edit left, so the runtime part and the stored
+    /// column agree. A hidden or gone part is left alone, and an edit that
+    /// changed nothing leaves the part alone. `true` when the part changed, so
+    /// the caller offers the `MaterialOvr | FullUpdate` the pin's
+    /// `ScheduleOverrideUpdate` schedules. Render materials move no physics, so
+    /// this does not run the physical recount an appearance edit does.
+    pub(crate) fn apply_render_materials(
+        &self,
+        local_id: u32,
+        op: impl FnOnce(&mut ObjectPart) -> bool,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(view) = self.view(local_id) else {
+            return false;
+        };
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        if !op(&mut part) {
+            return false;
+        }
+        part.raw.mat_ovrd = crate::xml::materials_mat_ovrd(&part.shape.materials);
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return false;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.
     /// A missing part is left alone. A permission edit revises the root and
     /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
@@ -3071,6 +3170,231 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    /// `BuySellModule.BuyObject`'s original branch (123–156) over one
+    /// admitted or rezzed group: [`crate::buy::apply_set_owner`] for the
+    /// ownership and the fold, [`crate::buy::apply_propagate_inventory`] for
+    /// the propagate loop, the root's sale reset to Not, 10 and click action
+    /// 0, `HasGroupChanged`, and the two `ScheduleFullUpdate` steps the
+    /// branch leaves on the root — `SetOwner`'s and the branch's own, each
+    /// stepping the wire CRC once and taking the `FullUpdate` word when a
+    /// client is connected (the frame offers the full update per open
+    /// viewer, as the schedules do elsewhere). The sale overlay the
+    /// `ObjectSaleInfo` writes leaves the root here: the reset lands on the
+    /// part itself, and a stale overlay would reapply over it.
+    /// `cgroup` is the packet-less group id the module passes
+    /// (`remoteClient.ActiveGroupId`, zero by default). A hidden or unknown
+    /// root changes nothing and answers false.
+    pub(crate) fn buy_original(
+        &self,
+        root: u32,
+        buyer: Uuid,
+        cgroup: Uuid,
+        propagate: bool,
+        bypass: bool,
+    ) -> bool {
+        if root == 0 || self.hidden(root) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(root) else {
+            return false;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        crate::buy::apply_set_owner(&mut parts, buyer, cgroup, bypass);
+        if propagate {
+            crate::buy::apply_propagate_inventory(&mut parts, buyer);
+        }
+        // The root's sale reset (148–150).
+        if let Some(root_part) = parts.first_mut() {
+            root_part.sale_type = crate::buy::SALE_TYPE_NOT;
+            root_part.sale_price = 10;
+            root_part.click_action = 0;
+        }
+        // The two schedules both land on the root (154 and `SetOwner`'s
+        // 3941); no child part is scheduled.
+        let mut steps: Vec<(u32, u32)> = Vec::new();
+        if let Some(root_part) = parts.first() {
+            steps.push((root_part.local_id, 2));
+        }
+        let Some((root_part, children)) = parts.split_first() else {
+            return false;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            let taken = steps
+                .iter()
+                .find(|(id, _)| *id == part.local_id)
+                .map(|(_, steps)| *steps)
+                .unwrap_or(0);
+            if part == previous && taken == 0 {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => {
+                    block.revise_steps(part, &linkset, root, taken, self.is_attachment(root))
+                }
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+            if part.local_id == root {
+                // The reset owns the sale now.
+                runtime.sale.remove(&root);
+            }
+        }
+        // `HasGroupChanged = true` (152).
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        true
+    }
+
+    /// The group's live parts for the buy's readings: the root first, then the
+    /// children, each with the pending text and sale overlays applied — the
+    /// state `BuyObject` reads off the group it holds (`EffectiveOwnerPerms`
+    /// at `BuySellModule.cs` 124 and 159, the sale fields the module's checks
+    /// compare, and the task inventory the contents branch walks). A missing,
+    /// hidden or shadowed root is absent, as [`Self::parts_of`] is.
+    pub(crate) fn buy_parts(&self, root: u32) -> Option<(ObjectPart, Vec<ObjectPart>)> {
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let (root_part, children) = parts.split_first()?;
+        Some((root_part.clone(), children.to_vec()))
+    }
+
+    /// The copy branch's snapshot (`BuySellModule.cs` 176–188): the live group
+    /// with the sale reset the serializer sees already applied — the root's
+    /// sale type Not, price 10 and click action 0. The reset is not written
+    /// back: C# restores the sale fields before the branch ends, so the live
+    /// object keeps its sale and only the copy sees the reset.
+    pub(crate) fn buy_copy_snapshot(&self, root: u32) -> Option<crate::ObjectGroup> {
+        let mut group = self.snapshot_group(root)?;
+        if let Some(part) = group.parts.first_mut() {
+            part.sale_type = crate::buy::SALE_TYPE_NOT;
+            part.sale_price = 10;
+            part.click_action = 0;
+        }
+        Some(group)
+    }
+
+    /// `RemoveNonCopyTaskItemFromPrim`'s scene half (2028–2047), run once
+    /// the region's buy worker has the move queued: each id leaves the root
+    /// part's task inventory as `RemoveInventoryItem` (1472–1495) leaves it —
+    /// the item gone, the part's inventory serial stepped, the group's
+    /// changed flag stamped — and each removal's `ScheduleFullUpdate` steps
+    /// the part's wire CRC once and takes the `FullUpdate` word. The answer
+    /// is the number of items that left, which is the root's step count for
+    /// the frame's full-update offer. An id the part does not hold is
+    /// skipped, as the C# null-item return (2030–2031) is. `HasInventory-
+    /// Changed` is the pin's scene-side inventory dirty flag; Ferroan keeps
+    /// no counterpart, and the changed flag and schedules are the whole of
+    /// what the wire sees.
+    pub(crate) fn remove_task_items(&self, root: u32, item_ids: &[Uuid]) -> usize {
+        if root == 0 || self.hidden(root) || item_ids.is_empty() {
+            return 0;
+        }
+        // The root's block rebuilds with the group's linkset flags, as the
+        // flag edits do; only the root's block is revised and scheduled,
+        // the removals all landing on it.
+        let Some(ids) = self.group_local_ids(root) else {
+            return 0;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return 0;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let Some((part, children)) = parts.split_first_mut() else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for item_id in item_ids {
+            if let Some(position) = part.items.iter().position(|item| &item.item_id == item_id) {
+                part.items.remove(position);
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        // The serial steps once per removal (1490), and the wire reading of
+        // an unset serial over items is the 1 the C# counter reaches after
+        // its first step from zero.
+        part.inventory_serial = Some(
+            part.inventory_serial
+                .unwrap_or(0)
+                .wrapping_add(removed as u32),
+        );
+        let root = part.local_id;
+        let linkset = LinksetUpdateFlags::from_parts(part, children);
+        let revised = match views[0].update.as_ref() {
+            Ok(block) => block.revise_steps(
+                part,
+                &linkset,
+                root,
+                removed as u32,
+                self.is_attachment(root),
+            ),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let part = part.clone();
+        {
+            // The guard scopes to the write: `stamp_changed` takes the same
+            // lock below, and it is not reentrant.
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part = part;
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&root) {
+                runtime.posed.insert(
+                    root,
+                    PosedPart {
+                        part: Arc::new(part),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        removed
     }
 
     /// The `CopyBundleToInventory` preparation for one admitted group

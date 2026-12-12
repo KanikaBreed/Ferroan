@@ -1,0 +1,17 @@
+compute_pair_ctrl	llComputeHash(llGetSubString("😀", 0, 1), "md5")	0
+hash_pair_ctrl	llHash(llGetSubString("😀", 0, 1))	0
+md5_lone_high	llMD5String(llGetSubString("😀", 0, 0), 7)	0
+sha1_lone_high	llSHA1String(llGetSubString("😀", 0, 0))	0
+sha256_lone_high	llSHA256String(llGetSubString("😀", 0, 0))	0
+iw_sha256_lone_high	iwSHA256String(llGetSubString("😀", 0, 0))	0
+compute_md5_lone_high	llComputeHash(llGetSubString("😀", 0, 0), "md5")	0
+compute_md5_sha1_lone_high	llComputeHash(llGetSubString("😀", 0, 0), "md5_sha1")	0
+hmac_lone_msg	llHMAC(llGetSubString("😀", 0, 0), "key", "sha256")	0
+hmac_lone_key	llHMAC("abc", llGetSubString("😀", 0, 0), "sha256")	0
+hash_lone_high	llHash(llGetSubString("😀", 0, 0))	0
+compute_md5_lone_low	llComputeHash(llGetSubString("😀", 1, 1), "md5")	0
+hash_lone_low	llHash(llGetSubString("😀", 1, 1))	0
+md5_lone_mixed	llMD5String("a" + llGetSubString("😀", 0, 0) + "b", 0)	0
+sha256_lone_mixed	llSHA256String(llGetSubString("😀", 0, 0) + "z")	0
+compute_lone_algo	llComputeHash("abc", llGetSubString("😀", 0, 0))	1
+hmac_lone_algo	llHMAC("abc", "key", llGetSubString("😀", 0, 0))	1

@@ -8,6 +8,7 @@
 pub mod alias;
 pub mod appearance_save;
 pub mod avatar;
+pub mod buy_drive;
 pub mod caps_policy;
 pub mod child_drive;
 pub mod children;

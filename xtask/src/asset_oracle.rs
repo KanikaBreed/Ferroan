@@ -89,6 +89,15 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
+const PROFILES_CROSS: PluginCross = PluginCross {
+    label: "profiles",
+    artifacts: ".scratch/profiles-oracle/artifacts",
+    project: "tools/profiles-oracle/ProfilesOracle.csproj",
+    dll: "bin/ProfilesOracle/release/ProfilesOracle.dll",
+    oracle_env: "FERROAN_PROFILES_ORACLE",
+    ado_prefix: "FERROAN_PROFILES_ADO",
+};
+
 const ESTATE_SERVICE: PluginCross = PluginCross {
     label: "estate-service",
     artifacts: ".scratch/estate-experience-oracle/artifacts",
@@ -576,12 +585,148 @@ pub fn experience_service(writing: bool) -> ExitCode {
 pub fn groups_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &GROUPS_CROSS,
-        "groups_plugins_cross_read",
+        // The whole path, not the tail: `cargo test` matches a filter as a
+        // substring, and `groups_plugins_cross_read` is a substring of
+        // `mysql_groups_plugins_cross_read`, so the short name would also run
+        // the MySQL cross-read here — against a database this task does not
+        // set up.
+        "groups::tests::groups_plugins_cross_read",
         "FERROAN_GROUPS_CROSS",
         false,
     )
 }
 
+/// Rust writes `os_groups_*` rows and the pinned `MySQLGroupsData` plugin
+/// reads them, then the reverse, over the eight tables of `os_groups_Store`
+/// version 5 on MySQL.
+///
+/// The container is this task's own, on a port nothing else holds, so a run
+/// never shares a database with another lane and never touches the
+/// `ferroan-q20-mysql` schema server. The pinned plugin's constructor runs the
+/// migration that puts the database at version 5. No PostgreSQL, no HTTP and
+/// no live harness.
+pub fn groups_cross_mysql() -> ExitCode {
+    let (dll, _) = match build_plugin_oracle(&GROUPS_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let container = match crate::groups_mysql::start(GROUPS_CROSS.label) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{}: {error}", GROUPS_CROSS.label);
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{}: MySQL cross-read on 127.0.0.1:{} in {}",
+        GROUPS_CROSS.label,
+        container.port(),
+        container.name()
+    );
+    if let Err(error) = groups_migrate(&dll, &container.ado()) {
+        eprintln!("{}: {error}", GROUPS_CROSS.label);
+        return ExitCode::FAILURE;
+    }
+    let code = run_groups_mysql(&dll, &container);
+    drop(container);
+    code
+}
+
+/// Run the oracle's `migrate` operation until the server accepts a connection
+/// or the attempts run out. A server that accepts TCP before it accepts
+/// queries is retried; a statement error is not.
+fn groups_migrate(dll: &Path, ado: &str) -> Result<(), String> {
+    for attempt in 0..60 {
+        let output = groups_oracle(dll, ado, "migrate", "{}")?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        let lower = text.to_ascii_lowercase();
+        let retry = lower.contains("connect")
+            || lower.contains("starting up")
+            || lower.contains("timeout")
+            || lower.contains("temporarily");
+        if !retry || attempt == 59 {
+            return Err(format!("the migration did not run: {}", text.trim()));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Err("the migration did not run".to_owned())
+}
+
+/// One oracle operation, one JSON object on stdin, one on stdout. The
+/// connection string stays in the child environment and is never printed; the
+/// oracle scrubs it from its own failure text.
+fn groups_oracle(
+    dll: &Path,
+    ado: &str,
+    op: &str,
+    body: &str,
+) -> Result<std::process::Output, String> {
+    let mut command = crate::dotnet_ci::command("dotnet");
+    command
+        .arg(dll)
+        .arg(op)
+        .env("FERROAN_GROUPS_BACKEND", "mysql")
+        .env("FERROAN_GROUPS_ADO", ado)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not run the groups oracle: {error}"))?;
+    {
+        use std::io::Write;
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "the groups oracle has no stdin".to_string())?;
+        stdin
+            .write_all(body.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| format!("could not write the oracle's stdin: {error}"))?;
+    }
+    child
+        .wait_with_output()
+        .map_err(|error| format!("could not wait for the groups oracle: {error}"))
+}
+
+fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> ExitCode {
+    let root = crate::repo_root();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_GROUPS_CROSS", "1")
+        .env("FERROAN_GROUPS_ORACLE", dll)
+        .env("FERROAN_MYSQL_URL", container.url())
+        .env("FERROAN_GROUPS_ADO_MYSQL", container.ado());
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--lib",
+        // The whole path, not the tail, so the filter cannot also match
+        // `groups::tests::groups_plugins_cross_read`.
+        "groups::mysql_tests::mysql_groups_plugins_cross_read",
+        "--",
+        "--nocapture",
+    ]);
+    println!(
+        "$ cargo test -p ferroan-services --lib \
+         groups::mysql_tests::mysql_groups_plugins_cross_read"
+    );
+    // `cross_read_verdict`, as every other cross-read task takes its verdict;
+    // the test itself fails when `FERROAN_GROUPS_CROSS` is set and a
+    // precondition is missing.
+    match command.output() {
+        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, &output),
+        Err(error) => {
+            eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
+            ExitCode::FAILURE
+        }
+    }
+}
 /// Records or checks the pinned C#'s active-membership answers for the three
 /// seed agents (Q745): the `GroupsService` answers each one Local and over the
 /// real `GETMEMBERSHIP` wire, with a recording handler capturing the request
@@ -826,6 +971,46 @@ pub fn inventory_cross_mysql() -> ExitCode {
     )
 }
 
+/// Rust writes the six `UserProfiles` tables and the pinned plugin reads them,
+/// then the plugin writes and the Rust store reads. The SQLite leg runs both
+/// directions through `System.Data.SQLite` rather than through sqlx, on one
+/// file the run owns. The MySQL leg runs on the shared MySQL server the other
+/// database cross-reads use, through `MySqlConnector`, with the run's rows
+/// scoped to the ids it owns; its filter also runs the list bounds' refusal
+/// test, so the row and running-total refusals have an automated leg on that
+/// backend,
+/// and the profiles module's mutex serialises the pair inside the one cargo
+/// test process. No HTTP and no live harness.
+///
+/// PostgreSQL is P1.11c. This names it rather than running a cross-read the
+/// store does not have yet.
+pub fn profiles_cross(backend: &str) -> ExitCode {
+    match backend {
+        "sqlite" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_sqlite_cross_read",
+            "FERROAN_PROFILES_CROSS",
+            false,
+        ),
+        "mysql" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_mysql",
+            "FERROAN_PROFILES_MYSQL_CROSS",
+            true,
+        ),
+        "postgres" => {
+            eprintln!(
+                "profiles: postgres is P1.11c; `cargo xtask profiles cross sqlite` and `cross mysql` are the two that exist"
+            );
+            ExitCode::FAILURE
+        }
+        other => {
+            eprintln!("profiles: unknown backend {other}; expected sqlite or mysql");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Run each mode against `fixtures/<target.label>/<file>`.
 fn service_http(
     target: &PluginCross,
@@ -949,6 +1134,91 @@ pub(crate) fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, Stri
     Ok((dll, revision))
 }
 
+/// Why a cross-read child's output is not a verdict, or `None` when the harness
+/// reported exactly the one test as passed.
+///
+/// `cargo test <filter>` exits 0 when the filter matches nothing, and a
+/// cross-read test skips when its environment variable is missing, so the exit
+/// status alone would let a renamed module or test print SUCCESS without
+/// comparing one row against the pinned plugin. The second case is the one that
+/// matters: a child that ran, found nothing to run, and still exited 0.
+///
+/// The counts are read out of the harness's own `test result:` line
+/// ([`reported_counts`]) rather than matched as a substring of the whole output.
+/// A substring cannot tell the harness's line from one the test echoed under
+/// `--nocapture`, and cannot see a second binary's line, so either shape left
+/// this answering SUCCESS with more than the one test run or with the one test
+/// not run at all.
+fn cross_read_verdict_reason(succeeded: bool, text: &str) -> Option<&'static str> {
+    if !succeeded {
+        return Some("the cross-read child failed");
+    }
+    if reported_counts(text) != Some((1, 0)) {
+        return Some("the cross-read did not run; the harness did not report one passed test");
+    }
+    None
+}
+
+/// The `(passed, failed)` counts of the one `test result:` line the harness
+/// printed, or `None` when the output carries no such line, carries more than
+/// one, or carries one whose counts cannot be read.
+///
+/// Every cross-read command runs one test binary (`--lib`), so one line is what
+/// a verdict is made of. Two lines mean the command ran more than one binary or
+/// the output carries a copy of the harness's line, and the two cannot be told
+/// apart, so both are refused rather than guessed between. A line has to start
+/// at column 0, where the harness prints it.
+fn reported_counts(text: &str) -> Option<(u64, u64)> {
+    let mut counts: Option<(u64, u64)> = None;
+    for line in text
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: "))
+    {
+        if counts.is_some() {
+            return None;
+        }
+        counts = Some(parse_counts(line)?);
+    }
+    counts
+}
+
+/// Reads the `ok. 1 passed; 0 failed; …` remainder of one `test result:` line.
+///
+/// Anything else the harness could print answers `None`: a `FAILED.` line, a
+/// line with neither count, and a count that is not a number. A field is matched
+/// by its suffix, so the counts are read whole and `11 passed` cannot stand in
+/// for `1 passed`.
+fn parse_counts(rest: &str) -> Option<(u64, u64)> {
+    let rest = rest.strip_prefix("ok. ")?;
+    let mut passed = None;
+    let mut failed = None;
+    for field in rest.split(';') {
+        let field = field.trim();
+        if let Some(count) = field.strip_suffix(" passed") {
+            passed = Some(count.parse().ok()?);
+        } else if let Some(count) = field.strip_suffix(" failed") {
+            failed = Some(count.parse().ok()?);
+        }
+    }
+    Some((passed?, failed?))
+}
+
+/// The verdict of a cross-read child: it prints the child's output and then
+/// answers from [`cross_read_verdict_reason`].
+fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    eprint!("{errors}");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{text}");
+    match cross_read_verdict_reason(output.status.success(), &text) {
+        None => ExitCode::SUCCESS,
+        Some(reason) => {
+            eprintln!("{label}: {reason} (status {})", output.status);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_plugin_cross(
     target: &PluginCross,
     test_name: &str,
@@ -996,12 +1266,8 @@ fn run_plugin_cross(
         "--nocapture",
     ]);
     println!("$ cargo test -p ferroan-services --lib {test_name}");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("{}: cross-read exited with {status}", target.label);
-            ExitCode::FAILURE
-        }
+    match command.output() {
+        Ok(output) => cross_read_verdict(target.label, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", target.label);
             ExitCode::FAILURE
@@ -1296,6 +1562,102 @@ mod tests {
         assert_eq!(
             pinned_revision(markdown).unwrap(),
             "713857f10b8e91a639a967d4354a4682b080793c"
+        );
+    }
+
+    /// Every cross-read task takes its verdict from `cross_read_verdict`, which
+    /// decides here. A child that exits 0 having run nothing is not a verdict,
+    /// and neither is one that failed, so both branches have a case. Dropping
+    /// the exit-status branch, the count check, the one-line check, the `ok.`
+    /// prefix, or widening the count to "at least one passed", fails this; a
+    /// manually renamed filter is no longer the only thing that proves the
+    /// guard.
+    ///
+    /// The counts that begin with the digit the gate looks for are cases a
+    /// substring match also refuses, and stay as cases so that no later "fix"
+    /// can trade the parsed count for a substring. The last four are the shapes
+    /// a substring match for `test result: ok. 1 passed` answers SUCCESS on and
+    /// the parsed count does not: an echoed line over a run that answered none,
+    /// a second binary's line, a passing count beside a failing one, and a
+    /// count that is not a number.
+    #[test]
+    fn the_cross_read_verdict_needs_the_one_test_reported_passed() {
+        const DID_NOT_RUN: &str =
+            "the cross-read did not run; the harness did not report one passed test";
+        const RAN: &str =
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out";
+        const RAN_NONE: &str =
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out";
+        const RAN_TWO: &str =
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out";
+        const RAN_ELEVEN: &str =
+            "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 188 filtered out";
+        const RAN_TWENTY_ONE: &str =
+            "test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 178 filtered out";
+        const RAN_HUNDRED_TWENTY_ONE: &str =
+            "test result: ok. 121 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out";
+        const FAILED: &str = "test result: FAILED. 0 passed; 1 failed; 197 filtered out";
+        // A line the harness cannot print, because `ok.` is its verdict that
+        // nothing failed; the case pins that the gate reads the counts instead
+        // of the word.
+        const ONE_PASSED_ONE_FAILED: &str =
+            "test result: ok. 1 passed; 1 failed; 0 ignored; 0 measured; 197 filtered out";
+        // What a test echoes under `--nocapture` beside the line the harness
+        // really printed: the echo says one passed, the run says none did.
+        const ECHOED_OVER_RAN_NONE: &str = concat!(
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out\n",
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out"
+        );
+        // Two binaries, each reporting the one test this task means.
+        const TWO_BINARIES: &str = concat!(
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out"
+        );
+        const MALFORMED_COUNT: &str = "test result: ok. x passed; 0 failed; 0 ignored";
+
+        assert_eq!(cross_read_verdict_reason(true, RAN), None);
+        assert_eq!(cross_read_verdict_reason(true, RAN_NONE), Some(DID_NOT_RUN));
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO),
+            Some(DID_NOT_RUN),
+            "two tests matched, so the filter is not the one this task means"
+        );
+        for (label, text) in [
+            ("eleven", RAN_ELEVEN),
+            ("twenty-one", RAN_TWENTY_ONE),
+            ("one hundred twenty-one", RAN_HUNDRED_TWENTY_ONE),
+        ] {
+            assert_eq!(
+                cross_read_verdict_reason(true, text),
+                Some(DID_NOT_RUN),
+                "{label} passed is not the one test this task means"
+            );
+        }
+        assert_eq!(cross_read_verdict_reason(true, FAILED), Some(DID_NOT_RUN));
+        assert_eq!(cross_read_verdict_reason(true, ""), Some(DID_NOT_RUN));
+        assert_eq!(
+            cross_read_verdict_reason(true, ONE_PASSED_ONE_FAILED),
+            Some(DID_NOT_RUN),
+            "a failing test beside the passing one is not a verdict"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, ECHOED_OVER_RAN_NONE),
+            Some(DID_NOT_RUN),
+            "the echoed line is not the harness's, and the run it hides answered none"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, TWO_BINARIES),
+            Some(DID_NOT_RUN),
+            "two result lines are two binaries, not the one test"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(true, MALFORMED_COUNT),
+            Some(DID_NOT_RUN),
+            "a count that is not a number is not a verdict"
+        );
+        assert_eq!(
+            cross_read_verdict_reason(false, RAN),
+            Some("the cross-read child failed")
         );
     }
 }

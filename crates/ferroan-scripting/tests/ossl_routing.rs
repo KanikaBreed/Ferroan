@@ -21,7 +21,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ferroan_config::Config;
@@ -312,8 +312,11 @@ fn no_overload_of_the_pin_set_ties() {
     );
 }
 
-fn gate(ini: &str) -> OsslGate {
-    OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads")
+fn gate(ini: &str) -> Arc<OsslGate> {
+    Arc::new(
+        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
+            .expect("the gate reads"),
+    )
 }
 
 /// The notes one region start leaves, until the sink is quiet.
@@ -454,7 +457,7 @@ fn the_gate_stops_os_calls_and_not_iw_calls() {
     let source = b"default\n{\n    state_entry()\n    {\n        integer i = iwMatchString(\"a\", \"a\", 0);\n        llSay(0, \"iw \" + (string)i);\n        list l = osMatchString(\"a\", \"a\", 0);\n        llSay(0, \"os\");\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let asset = Uuid::from_u128(0x4180_00aa);
     let (result, notes) = start(&worker, 0x4180_0003, asset, source);
@@ -481,7 +484,7 @@ fn the_gate_stops_os_calls_and_not_iw_calls() {
 
     // The switch back on: the same thread's next start answers again.
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = true\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = true\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x4180_0004, asset, source);
     result.unwrap();
@@ -505,7 +508,7 @@ fn the_owner_prefix_reaches_the_stop() {
         b"default\n{\n    state_entry()\n    {\n        osSetRot(\"\", ZERO_ROTATION);\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate(
+        .set_ossl_gate(gate(
             "[OSSL]\nAllowOSFunctions = false\nPermissionErrorToOwner = true\n",
         ))
         .unwrap();
@@ -632,7 +635,7 @@ fn the_gate_stop_matches_the_phlox_recording() {
 
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let item = Uuid::from_u128(0x4180_0010);
     let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
@@ -671,7 +674,7 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
     // The start hands the pin's says and the events it ran, and nothing else.
     // The ran note is the timer row's: a region start that completed events
     // hands them as `RegionNote::Ran` (`hand_ran`,
-    // `crates/ferroan-scripting/src/thread.rs` 1113-1118), so the exclusion
+    // `crates/ferroan-scripting/src/thread.rs` 1126-1131), so the exclusion
     // below is that no `Fault` and no `Killed` accompanies them, which is what
     // the doc above means by the script going on and the start finishing. The
     // ran events are the state entry alone: the unimplemented call sits inside
