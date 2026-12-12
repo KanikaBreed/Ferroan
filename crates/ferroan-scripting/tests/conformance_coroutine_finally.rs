@@ -47,6 +47,7 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
     let probe = worker
         .run_conformance(
             b"return tostring(type(coroutine.finally))\n",
+            "coroutine_finally_probe.lua",
             ConformanceCase::Value,
         )
         .expect("the coroutine table probe runs");
@@ -65,7 +66,11 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
         .join("dangerouslyexecuterequiredmodule.lua");
     let script = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let run = worker
-        .run_conformance(&script, ConformanceCase::Value)
+        .run_conformance(
+            &script,
+            "dangerouslyexecuterequiredmodule.lua",
+            ConformanceCase::Value,
+        )
         .unwrap_or_else(|error| {
             panic!(
                 "dangerouslyexecuterequiredmodule.lua did not pass under \

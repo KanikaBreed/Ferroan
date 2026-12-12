@@ -456,6 +456,31 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
+ * The conformance cases of P4.28a1 to P4.28a5, each named by its TEST_CASE in
+ * tests/SLConformance.test.cpp at the pin. The case selects the test-only
+ * registrations the shim makes for it, mirroring what each pinned TEST_CASE's
+ * setup registers on the bare VM. The value covers the P4.28a1 to P4.28a3
+ * cases and memory hygiene, which need no registration beyond the test-only
+ * part's defaults; the two OoM cases run at the memory limits their pinned
+ * setups charged (200 and 48,000 bytes), not at the host's corpus limit.
+ */
+#ifdef FERROAN_CONFORMANCE
+#define FERROAN_CONFORMANCE_CASE_VALUE 0
+#define FERROAN_CONFORMANCE_CASE_LLEVENTS 1
+#define FERROAN_CONFORMANCE_CASE_LLTIMERS 2
+#define FERROAN_CONFORMANCE_CASE_LYIELDABLE 3
+#define FERROAN_CONFORMANCE_CASE_LLPRIM 4
+#define FERROAN_CONFORMANCE_CASE_LLPARTICLE 5
+#define FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE 6
+#define FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM 7
+#define FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM 8
+#define FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION 9
+/* The largest script name the entry accepts; the name bounds the chunk name
+ * the entry builds for luau_load. */
+#define FERROAN_CONFORMANCE_NAME_BYTES 256
+#endif
+
+/*
  * ── The permission-grant session (P4.12) ─────────────────────────────────
  *
  * One LSL script's grant flow, the engine's half of the pin's. The open
@@ -539,54 +564,100 @@ int ferroan_executor_perms_readout(FerroanPerms *session, uint8_t *out, size_t o
 void ferroan_executor_perms_close(FerroanPerms *session);
 
 /*
- * The pinned conformance case the entry runs (P4.28a1, P4.28a5). The case
- * selects the test-only registrations the shim makes for it, mirroring what
- * each pinned TEST_CASE's setup registers on the bare VM.
- */
-#ifdef FERROAN_CONFORMANCE
-#define FERROAN_CONFORMANCE_CASE_VALUE 0
-#define FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE 1
-#define FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM 2
-#define FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM 3
-#define FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION 4
-#endif
-
-/*
  * Runs one conformance script (P4.28a1) on the Executor host: the source is
  * compiled with luau_compile_asset, the image is built, the script is
- * instantiated and its staged main runs under the Resident policy. The
- * test-only part of the shim registers integer, collectgarbage, give_uuid and
- * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * instantiated, and its staged chunk — the named chunk described below — is
+ * resumed directly with lua_resume, the same loop the bare VM runs
+ * (SLConformance.test.cpp 331-338): resume, loop while LUA_BREAK, then read
+ * the last value off the completed thread's stack. No wrapper frame stands
+ * between the resume and the chunk, so the chunk is the outermost frame and
+ * the run carries no quanta window: the engine's interrupt callback returns
+ * early outside a handler scope, so the entry installs its own deadline
+ * interrupt callback around the resume loop and a script that never
+ * completes is cut at the next safepoint (return 3, the elapsed milliseconds
+ * in *result_len, refused on script.conformance-run-milliseconds); the
+ * engine's allocation callback is inert outside those scopes too, so the
+ * entry installs an allocation callback beside it that enforces the
+ * script's memory limit with the engine's own accounting against the public
+ * used-memory API (return 4, below). The Lyieldable and LLTimers cases
+ * restore ares strict mode to the engine's default (false) before the image
+ * is built, because both persist stacks that hold closures the serializer
+ * must write by value, which strict mode refuses. The test-only part of the
+ * shim registers integer, collectgarbage, give_uuid and give_quaternion, and
+ * the environment carries the constant globals and the luaopen_ll testing
+ * helpers. It also re-opens the base and ares libraries,
  * which the Executor's safe subset withholds (getfenv and setfenv, the
  * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
- * stay with the Executor. conformance_case (the FERROAN_CONFORMANCE_CASE_*
- * values above, P4.28a5) selects the case; a value outside that range is
- * refused without reading the source. The P4.28a5 cases add what their pinned
- * setups register: the two OoM cases register change_memcat, and
- * ruleset_builder_collection interns and fixes its descriptor names, then
- * registers ruleset_apply and ruleset_serialize_rel. Memory hygiene registers
- * nothing. The two OoM cases run at the memory limits their pinned setups
- * charged (200 and 48000 bytes); the other cases run at the host's corpus
- * limit. The script's last return value is recorded when it is a string or a
+ * stay with the Executor.
+ * conformance_case selects the pinned case (the FERROAN_CONFORMANCE_CASE_*
+ * values above). A case above its range is refused without reading the
+ * source. The LLEvents, LLTimers, Lyieldable, llprim and llparticle cases
+ * (P4.28a4) register what their pinned setups register: the breaker global,
+ * the event registration callback that refuses "disallowed", the
+ * SetLinkPrimitiveParamsFast and AdjustDamage stubs, the setclock, getclock
+ * and get_last_interval globals with the timer clock and callback, the
+ * yieldable closures, and serialize_particles. The LLEvents and LLTimers
+ * cases also re-open the sl library with the engine's public luaopen_sl and
+ * its expose_internal_funcs flag true, which is what the bare VM does and
+ * what exposes _handleEvent and _tick the scripts call.
+ * The P4.28a5 cases add what their pinned setups add and nothing else: memory
+ * hygiene runs the values environment as it stands, the ruleset collection
+ * case interns the descriptor names and registers ruleset_apply and
+ * ruleset_serialize_rel, and the two OoM cases add change_memcat beside the
+ * values environment. The two OoM cases run at the limit their pinned setup
+ * charged (200 and 48,000 bytes) rather than at the corpus limit, and their
+ * refusals land on the script as the engine's own memory error: see return 4
+ * below.
+ * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
- * full length, and the return is 2 when the value does not fit, in which case
- * nothing was written into result. Returns 0 when the script completed, and 1
- * when it faulted, did not finish, or the source or environment was refused,
- * with the text in err when err is non-null and err_cap is at least 1. A
- * fault's text is the engine's fault string, followed by the engine's extended
- * fault string — the script's own message and the traceback — when that adds
- * to it. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * full length, and the return is 2 when the value does not fit, in which
+ * case nothing was written into result. The return is 3 when the resume loop
+ * passed its time bound: the elapsed milliseconds are in *result_len,
+ * nothing was written into result, and the caller refuses the run on
+ * script.conformance-run-milliseconds. The return is 4 when the script's
+ * memory bound refused the run — its initial charge, measured before the
+ * first resume, or an allocation callback refusal during the run: the bytes
+ * that crossed the bound are in *result_len, nothing was written into
+ * result, and the caller refuses the run on script.conformance-memory-bytes.
+ * A breach reports even when the script caught the engine's memory error and
+ * completed. The two OoM cases are the exception to both halves of that:
+ * each runs at its pinned limit, its initial charge is not refused up front,
+ * and a breach during the run is not reported here — the refusal lands on the
+ * allocating growth as the engine's own memory error, which is the case's
+ * recorded result. Table Clone OoM's script catches the refused clone and
+ * returns OK; Weak Table OoM's second fill is refused with nothing to catch
+ * it, and the run faults "not enough memory". The return is 5 when the
+ * recursive yieldable helper refused a descent past the depth bound: a count
+ * past the bound before its first descent, or a nested chain whose level
+ * would push the run's live helper frames past one full in-limit chain. The
+ * refused count — or, on a nesting
+ * hit, the live-frame count that crossed the budget — is in *result_len,
+ * nothing was written into result, and the caller refuses the run on
+ * script.conformance-recursion-depth. A hit reports even when the script
+ * caught the helper's error and completed. Returns 0 when the script
+ * completed, and 1 when it faulted or the source or environment was refused,
+ * with the text in err when err is non-null and err_cap is at least 1. The
+ * source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * `name`/`name_len` is the case's script file name (the TEST_CASE's
+ * argument, e.g. "lltimers.lua"). The bare VM loads each chunk under
+ * "=" + that name (SLConformance.test.cpp), and the lltimers script reads
+ * the name back through debug.info; the Executor's image load hardcodes
+ * "=lua_script" (Executor.cpp 200), so the entry compiles the source a
+ * second time as raw bytecode, loads the chunk on the handler thread under
+ * the pinned name and stages it in place of the image main. A null, empty,
+ * overlong (above FERROAN_CONFORMANCE_NAME_BYTES) or NUL-containing name is
+ * refused without reading the source.
  *
  * This entry exists only under the crate's `conformance` feature (the build
  * defines FERROAN_CONFORMANCE for it); the default library has neither this
  * declaration nor the implementation.
  */
 #ifdef FERROAN_CONFORMANCE
-int ferroan_executor_conformance(const uint8_t *source, size_t len, int conformance_case,
-                                 uint8_t *result, size_t result_cap, size_t *result_len, char *err,
-                                 size_t err_cap);
+int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name, size_t name_len,
+                                 int conformance_case, uint8_t *result, size_t result_cap, size_t *result_len,
+                                 char *err, size_t err_cap);
 
 /*
  * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host

@@ -137,12 +137,13 @@ use crate::executor::{
     run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
-use crate::executor::{ConformanceCase, ConformanceRun, run_conformance};
+use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
 use crate::ossl_gate::{OsslError, OsslGate};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
+use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -509,6 +510,7 @@ enum Command {
     #[cfg(feature = "conformance")]
     Conformance {
         source: Receiver<Vec<u8>>,
+        name: String,
         case: ConformanceCase,
         reply: Sender<Result<ConformanceRun, ExecError>>,
     },
@@ -605,9 +607,21 @@ enum Command {
     },
     /// The OSSL gate's master switch for the scripts this thread runs from
     /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
-    /// whether the shim took it.
+    /// whether the shim took it. Since Q348 the command also carries the
+    /// gate itself: the bound `os*` bodies (`osFormatString`, P4.F1.13b) run
+    /// the whole [`OsslGate::check_call`], master switch and per-function
+    /// test, against it.
     Ossl {
         denial: Option<String>,
+        gate: Option<Arc<OsslGate>>,
+        reply: Sender<bool>,
+    },
+    /// The engine's two anti-abuse switches for the scripts this thread runs
+    /// from now on (Q348): `[InWorldz.Phlox] FormatStringThrottle` and
+    /// `ChatThrottle`. The reply is whether the thread took them; nothing in
+    /// the command can fail.
+    Throttles {
+        throttles: EngineThrottles,
         reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
@@ -1896,20 +1910,28 @@ impl ScriptThread {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
     }
 
-    /// Run one conformance script on this thread (P4.28a1, P4.28a5). The shim
-    /// runs it on the Executor host and records the script's last returned
-    /// value, as the pinned suite checks the last value on the stack. `case`
-    /// is the pinned case whose registrations the shim makes. This is the
-    /// test-only part of the shim: it exists only under the crate's
+    /// Run one conformance script on this thread (P4.28a1). The shim runs it
+    /// on the Executor host and records the script's last returned value, as
+    /// the pinned suite checks the last value on the stack. `name` is the
+    /// case's script file name, which the shim loads the chunk under
+    /// (P4.28a4); `case` carries the pinned case whose registrations the run
+    /// adds (P4.28a4, P4.28a5). An overlong name is refused on
+    /// `script.conformance-name` before the queued command copies it, as the
+    /// source is refused before `submit_source` copies it (P4.28a4
+    /// re-review); the worker refuses it again before the native call. This
+    /// is the test-only part of the shim: it exists only under the crate's
     /// `conformance` feature, and the default library does not carry it.
     #[cfg(feature = "conformance")]
     pub fn run_conformance(
         &self,
         source: &[u8],
+        name: &str,
         case: ConformanceCase,
     ) -> Result<ConformanceRun, ExecError> {
+        admit_conformance_name(name)?;
         self.submit_source(source, |source, reply| Command::Conformance {
             source,
+            name: name.to_owned(),
             case,
             reply,
         })
@@ -2492,20 +2514,29 @@ impl ScriptThread {
     /// an `os*` name that no row has bound yet kills the script with the
     /// gate's exact text, the pin's `TerminateWithError` stop, through the
     /// same path as any other kill. While it is true, that call answers as
-    /// Phlox answers a function it does not implement. The threat levels
-    /// and `Allow_` lines are each function's own row. A thread that never
+    /// Phlox answers a function it does not implement. Since Q348 the
+    /// command carries the gate itself as well: the bound `os*` bodies run
+    /// the whole [`OsslGate::check_call`], master switch and per-function
+    /// test, against it. A thread that never
     /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
     /// does. Commands run in order, so a script started after this returns
     /// sees it. The region frame (`ferroan-scene`) calls this with the gate
     /// read from the region ini as soon as it starts the thread.
-    pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
+    pub fn set_ossl_gate(&self, gate: Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
             Err(other) => return Err(ScheduleError::Engine(other.to_string())),
         };
         let (reply, rx) = mpsc::channel();
-        match self.send_reserved(Command::Ossl { denial, reply }, Slot::Command) {
+        match self.send_reserved(
+            Command::Ossl {
+                denial,
+                gate: Some(Arc::clone(&gate)),
+                reply,
+            },
+            Slot::Command,
+        ) {
             Ok(()) => {}
             Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
             Err(_) => return Err(ScheduleError::Closed),
@@ -2514,6 +2545,29 @@ impl ScriptThread {
             Ok(true) => Ok(()),
             Ok(false) => Err(ScheduleError::Engine(
                 "the OSSL gate's denial text is longer than the shim takes".to_owned(),
+            )),
+            Err(_) => Err(ScheduleError::Closed),
+        }
+    }
+
+    /// Puts the engine's two anti-abuse switches in front of the scripts on
+    /// this thread from now on (Q348): the `iwFormatString` throttle and the
+    /// chat pause, as the pin's `PhloxEngine.Initialise` reads them
+    /// (`PhloxEngine.cs` 304, 310). A thread that never gets them runs both
+    /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
+    /// in order, so a script started after this returns sees them. The
+    /// region frame calls this beside [`Self::set_ossl_gate`].
+    pub fn set_engine_throttles(&self, throttles: EngineThrottles) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::Throttles { throttles, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        match rx.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ScheduleError::Engine(
+                "the engine throttles did not reach the script thread".to_owned(),
             )),
             Err(_) => Err(ScheduleError::Closed),
         }
@@ -3394,9 +3448,22 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));
             }
-            Command::Ossl { denial, reply } => {
+            Command::Ossl {
+                denial,
+                gate,
+                reply,
+            } => {
                 note(&ran);
+                executor::set_ossl_gate_state(gate);
                 let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
+            }
+            Command::Throttles { throttles, reply } => {
+                note(&ran);
+                executor::set_engine_throttles(
+                    throttles.format_string_throttle,
+                    throttles.chat_throttle,
+                );
+                let _ = reply.send(true);
             }
             Command::SceneBridge { bridge, reply } => {
                 note(&ran);
@@ -3450,11 +3517,12 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             #[cfg(feature = "conformance")]
             Command::Conformance {
                 source,
+                name,
                 case,
                 reply,
             } => {
                 let value = match source.recv() {
-                    Ok(source) => run_conformance(&source, case),
+                    Ok(source) => run_conformance(&source, &name, case),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -5279,6 +5347,95 @@ print(ll.UnescapeURL(\"%FF%41\"))
         for join in joins {
             join.join().unwrap();
         }
+    }
+
+    /// The conformance name bound fires at the ownership boundary (P4.28a4
+    /// re-review): an overlong name is refused on the calling thread, before
+    /// the queued command exists and before any source copy. The test
+    /// observes the ordering, not just the message: the worker is held inside
+    /// `Hold`, and the refused call runs on a caller thread that counts the
+    /// source copies its call makes, the way the mailbox refusal test counts
+    /// them. A boundary refusal comes back inside the timeout with no copies;
+    /// a call that slipped past the boundary reaches the queue behind the
+    /// held worker and cannot come back before the hold ends, so the test
+    /// releases the hold, joins the caller and fails — removing the boundary
+    /// call from `ScriptThread::run_conformance` turns this test red without
+    /// hanging it.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn an_overlong_conformance_name_is_refused_before_the_command_is_built() {
+        let worker = std::sync::Arc::new(ScriptThread::start().unwrap());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        worker.park_until(entered_tx, release_rx).unwrap();
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+
+        let copies = Copies::default();
+        let (done_tx, done_rx) = mpsc::channel();
+        let caller = {
+            let worker = std::sync::Arc::clone(&worker);
+            let copies = std::sync::Arc::clone(&copies);
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let counted = std::sync::Arc::clone(&copies);
+                COUNT_SOURCE.with(|slot| *slot.borrow_mut() = Some(copies));
+                // 257 bytes: one past the 256-byte cap.
+                let long_name = "n".repeat(257);
+                let result =
+                    worker.run_conformance(b"return \"OK\"\n", &long_name, ConformanceCase::Value);
+                let count = counted.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = done_tx.send((result, count));
+            })
+        };
+
+        let (result, count) = match done_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(pair) => pair,
+            Err(_) => {
+                // The call did not come back while the worker was held: it
+                // reached the queue, which is the violation. Release the hold
+                // so the caller can finish, join it, and fail with what the
+                // queued call copied.
+                drop(release_tx);
+                let _ = caller.join();
+                let detail = match done_rx.try_recv() {
+                    Ok((_, count)) => format!("the queued call copied {count} source slice(s)"),
+                    Err(_) => "the queued call never answered".to_owned(),
+                };
+                panic!("the overlong name reached the script thread's queue: {detail}");
+            }
+        };
+        caller.join().unwrap();
+        match result {
+            Err(ExecError::Engine(message)) => assert!(
+                message.contains("name is too long"),
+                "the refusal is the name bound: {message}"
+            ),
+            Ok(_) => panic!("the overlong name must not run"),
+            Err(other) => panic!("the refusal must be the name bound, not the queue: {other:?}"),
+        }
+        assert_eq!(
+            count, 0,
+            "a caller refused at the boundary copies no source"
+        );
+
+        // The refusal took no slot and broke nothing: releasing the hold
+        // leaves the thread running a conformance call afterwards. The retry
+        // absorbs the moment between the hold's release and the worker's
+        // next command.
+        drop(release_tx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let run = loop {
+            match worker.run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value) {
+                Ok(run) => break run,
+                Err(ExecError::Mailbox) if std::time::Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                Err(other) => panic!("the thread runs after the refusal: {other:?}"),
+            }
+        };
+        assert_eq!(run.value(), b"OK");
     }
 
     #[test]
