@@ -170,7 +170,10 @@
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `profiles cross sqlite` runs the profiles store against the pinned SQLite
-//! plugin, reading both directions over the six `UserProfiles` tables. `groups
+//! plugin, reading both directions over the six `UserProfiles` tables.
+//! `profiles cross mysql` does the same against the shared MySQL server with
+//! the pinned `MySQLUserProfilesData`, and its filter also runs the list
+//! bounds' refusal test. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
 //! PostgreSQL. None of these starts a server or the live harness.
@@ -321,6 +324,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
        cargo xtask profiles cross sqlite
+       cargo xtask profiles cross mysql
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
