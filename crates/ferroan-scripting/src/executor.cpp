@@ -7367,7 +7367,11 @@ extern "C" void ferroan_executor_saved_close(FerroanSaved *handle) {
 // field through the engine's public lua_status (lua.h 363, whose body is
 // `return L->status;`, lapi.cpp 1348-1351). Every other line of the four
 // bodies is the pinned header's own. The closures copied below call the
-// macros by name and stay byte-identical to the pinned file.
+// macros by name and are the pinned bodies apart from the exceptions
+// each closure's own comment lists — the checked 32-bit arithmetic in the
+// accumulations, the loop increment and the range end, and, in the
+// recursive helper, the per-chain count check and the run-wide live-frame
+// guard.
 #undef YIELD_STATUS_CHECK
 #define YIELD_STATUS_CHECK(L)                                                       \
     if (lua_status(L) != LUA_YIELD && lua_status(L) != LUA_BREAK)                   \
@@ -7638,7 +7642,8 @@ thread_local uint8_t conformance_test_abi_version = 0;
 
 // Checked 32-bit arithmetic for the copied yieldable helpers (P4.28a4
 // third re-review). The pinned test code adds script values with plain `+=`
-// and `+` on int32_t (SLConformance.test.cpp 1378-1431 and 1433-1470):
+// and `+` on int32_t (SLConformance.test.cpp 1378-1431, 1433-1470,
+// 1472-1509 and 1511-1553):
 // lua_Integer is `int` at this pin (lua.h 188), so a callback result that
 // pushes the accumulator past the int32 range, or a start/count pair whose
 // sum leaves it, is undefined behavior in C++ — and the helpers run on
@@ -7771,7 +7776,8 @@ static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t
 // Calls callback(0) first (a yieldable call in the parent) before
 // delegating to the helper — this proves that slots.isInit() in the
 // helper returns true even when the parent has already yielded & resumed,
-// 1472-1509, copied as shipped.
+// 1472-1509, copied as shipped except the accumulation, which the checked
+// helper makes defined (P4.28a4 third re-review).
 DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
 {
     YIELDABLE_RETURNS_DEFAULT;
@@ -7885,11 +7891,11 @@ struct ConformanceRecursionFrame {
 
 // Recursive helper: calls callback(n), accumulates result, then recurses
 // with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
-// 1511-1553, copied as shipped except the depth bound the function above
-// adds: the per-chain count at the read, and the run-wide live-frame
-// guard the frame carries (P4.28a4 third re-review self-review; the
-// nested-chain budget and the per-frame release are the fix-check
-// review's).
+// 1511-1553, copied as shipped except the accumulation, which the checked
+// helper makes defined, and the depth bound the function above adds: the
+// per-chain count at the read, and the run-wide live-frame guard the
+// frame carries (P4.28a4 third re-review self-review; the nested-chain
+// budget and the per-frame release are the fix-check review's).
 static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
     YIELDABLE_RETURNS_VOID;
     enum class Phase : uint8_t {
