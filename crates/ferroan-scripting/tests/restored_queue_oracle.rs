@@ -54,20 +54,24 @@
 //!   `said` lines and `said-count`.
 //!
 //! The expectations the fixtures cannot falsify, and where each one comes from. Every one of them
-//! is a constant in this file, so no edit to a document can move it and no fixture can refute it;
-//! what the fixtures do is bound everything around it. This is the list a reader of P4.13b's
-//! compare should hold beside the bullets above, which describe what the fixtures do prove:
+//! is a literal written in this file rather than a read of one of the three, so no edit to a
+//! document can move it and no fixture can refute it; what the fixtures do is bound everything
+//! around it. This is the list a reader of P4.13b's compare should hold beside the bullets above,
+//! which describe what the fixtures do prove:
 //!
 //! - the pin revision `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, from `docs/REFERENCES.md` at
 //!   Pin10. The recording's first line names it and the test compares the two;
 //! - the engine the run asks `SceneObjectGroup.CreateScriptInstances` for, `InWorldz.Phlox`, which
 //!   is the pin's shipped default (`PhloxEngineHeader.cs` 69, `PhloxName`) and a value no document
 //!   carries;
-//! - the engine the run ends up on, `YEngine`, which is the name the region's own
-//!   `IScriptModule.HasScript` walk answers (`SceneBase.cs` 505, `Scene.Inventory.cs` 176-190).
-//!   Neither document names it — both say `Engine="XEngine"` — and the test asserts the recorded
-//!   `held` differs from the `requested` one, so those two lines are evidence about the scene's
-//!   walk and not about the document;
+//! - the engine the run ends up on, `YEngine`, the name the walk over the scene's `IScriptModule`
+//!   implementations reports for the item: `HasScript` at `IScriptModule.cs` 94, asked of every
+//!   module `SceneBase.cs` 505 returns. The region itself places the script on that engine by a
+//!   different question, `HasSavedScriptState` (`Scene.Inventory.cs` 176-190), which YEngine
+//!   answers because it holds the `.state` file the document wrote. Neither document names
+//!   YEngine — both say `Engine="XEngine"` — and the test asserts the recorded `held` differs
+//!   from the `requested` one, so those two lines are evidence about the scene and not about the
+//!   document;
 //! - `changed`, the event the engine posts itself at a region start
 //!   (`XMRInstCtor.cs` 393-423, the `RegionStart` case at 419-420). Neither document carries one,
 //!   and the test asserts that;
