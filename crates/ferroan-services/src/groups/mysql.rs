@@ -79,11 +79,29 @@
 //! (`MySQLGenericTableHandler.cs` 326), and a key that is not a column at all
 //! reaches MySQL as an unknown column, which `ExecuteNonQuery` swallows into
 //! `false`.
+//!
+//! The reads carry the two bounds the SQLite and PostgreSQL stores carry
+//! (Q577, `groups.store-rows` and `groups.store-row-bytes`): every read
+//! streams one row at a time, counts the rows it keeps and the text bytes the
+//! engine measures for it, and refuses past either with `StoreError::Limit`
+//! reported through its limit id. A batch read carries both counts across the
+//! chunks `GroupsBatch.Size` cuts it into, so a bound covers what the read
+//! keeps and not only what one statement answers. The measured cells are the
+//! `varchar` and `text` columns, the `char(36)`, `int`, `int unsigned`,
+//! `bigint unsigned` and `timestamp` columns being bounded by their types;
+//! each measured cell is projected under a `CASE WHEN` that answers NULL once
+//! the row's own measured total passes the bound, so a refused row's cells
+//! reach neither the driver nor a Rust `String`. The pin has no matching cap:
+//! `MySQLGenericTableHandler.DoQueryWithConnection` (212-280 at Pin10) builds
+//! a `List<T>` at 214, loops `while (reader.Read())` at 225 and
+//! `result.Add(row)` at 275, keeping every row a `select` matches with every
+//! cell decoded.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_db::{Backend, Pool};
+use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::mysql::MySqlRow;
 use uuid::Uuid;
@@ -95,7 +113,7 @@ use super::model::{
     MEMBERSHIP, MembershipData, NOTICES, NoticeData, OLD_ROWS_SECONDS, PRINCIPALS, PrincipalData,
     ROLEMEMBERSHIP, ROLES, RoleData, RoleMembershipData, Table, omv_uuid,
 };
-use super::store::StoreError;
+use super::store::{MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError, TEXT_BYTES};
 
 /// The `LIKE` escape character: `SqlLike.Escape` (`SqlLike.cs` 41). A query
 /// using the patterns below must say `ESCAPE '!'`; it is not the backslash,
@@ -868,8 +886,19 @@ impl MysqlGroupsStore {
     ) -> Result<Vec<GroupData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&GROUPS, "GroupID", chunk).await?;
+            // The batch is one logical read, so both bounds cover what it keeps
+            // across its chunks, not only what one statement answers (Q577,
+            // `groups.store-rows` and `groups.store-row-bytes`): the kept-row
+            // count and the text total go into the chunk's read and come back
+            // out of it, and the chunk's read refuses the row that would pass
+            // either across the two, so no chunk buffers past the counts the
+            // batch has kept.
+            let (rows, carried) = self
+                .get_in(&GROUPS, "GroupID", chunk, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(group_from_row(row)?);
             }
@@ -885,8 +914,15 @@ impl MysqlGroupsStore {
     ) -> Result<Vec<RoleData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&ROLES, "GroupID", chunk).await?;
+            // As `retrieve_groups_by_id`: both bounds cover the batch's kept
+            // rows and text across its chunks, carried into every chunk's read
+            // (Q577, `groups.store-rows` and `groups.store-row-bytes`).
+            let (rows, carried) = self
+                .get_in(&ROLES, "GroupID", chunk, found.len(), bytes)
+                .await?;
+            bytes = carried;
             for row in &rows {
                 found.push(role_from_row(row)?);
             }
@@ -931,7 +967,7 @@ impl MysqlGroupsStore {
             self.table(spec),
             where_sql
         );
-        let rows = self.query(&sql, binds).await?;
+        let rows = self.read_bounded(&sql, binds).await?;
         rows.iter().map(map).collect()
     }
 
@@ -956,22 +992,27 @@ impl MysqlGroupsStore {
             self.table(spec),
             terms
         );
-        self.query(&sql, keys).await
+        self.read_bounded(&sql, keys).await
     }
 
     /// `Get(field, keys)` (`MySQLGenericTableHandler.cs` 127-152): the rows
     /// whose column is any of these keys, one statement per chunk. The plugin
     /// answers an empty array for no keys without touching the database, and
     /// `in_marks` keeps that: an empty mark list would build `IN ()`, which
-    /// MySQL refuses.
+    /// MySQL refuses. The kept row count and the text byte total of the read so
+    /// far go in, so a batch read's chunks share one row bound and one byte
+    /// bound and the read refuses inside the chunk the row that would pass
+    /// either across both.
     async fn get_in(
         &self,
         spec: &Table,
         field: &str,
         keys: &[String],
-    ) -> Result<Vec<MySqlRow>, StoreError> {
+        kept: usize,
+        total: u64,
+    ) -> Result<(Vec<MySqlRow>, u64), StoreError> {
         let Some(marks) = in_marks(keys) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), total));
         };
         let sql = format!(
             "SELECT {} FROM `{}` WHERE `{field}` IN ({marks})",
@@ -979,7 +1020,7 @@ impl MysqlGroupsStore {
             self.table(spec)
         );
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        self.query(&sql, &refs).await
+        self.read_bounded_from(&sql, &refs, kept, total).await
     }
 
     /// `Store`: `REPLACE` of the declared fields and the `Data` keys that
@@ -1061,7 +1102,7 @@ impl MysqlGroupsStore {
             self.table(spec),
             where_sql
         );
-        let rows = self.query(&sql, binds).await?;
+        let rows = self.query_single(&sql, binds).await?;
         let row = rows
             .first()
             .ok_or_else(|| StoreError::Row("count(*) answered no row".to_string()))?;
@@ -1069,7 +1110,101 @@ impl MysqlGroupsStore {
             .map_err(|error| StoreError::Row(error.to_string()))
     }
 
-    async fn query(&self, sql: &str, binds: &[&str]) -> Result<Vec<MySqlRow>, StoreError> {
+    /// One projection statement, read one row at a time under both store
+    /// bounds (Q577): a row count past `MAX_STORE_ROWS` and a row's own, or
+    /// the read's running total of, text bytes past `MAX_STORE_ROW_BYTES`
+    /// refuse with `StoreError::Limit`, each reporting through its limit id
+    /// (`groups.store-rows`, `groups.store-row-bytes`). The statement comes
+    /// from [`projection`], which answers NULL for every measured cell of a
+    /// row past the byte bound, so a refused row's cells are never copied,
+    /// and the check runs before the row is decoded. The pin has no matching
+    /// bound: `MySQLGenericTableHandler.DoQueryWithConnection` (212-280) keeps
+    /// every row a `select` matches with every cell decoded, and a corrupt,
+    /// foreign or restored `os_groups_Store` database decides how much one
+    /// read materialises. The two `count(*)` statements answer one row and go
+    /// through [`Self::query_single`].
+    async fn read_bounded(&self, sql: &str, binds: &[&str]) -> Result<Vec<MySqlRow>, StoreError> {
+        let (rows, _) = self.read_bounded_from(sql, binds, 0, 0).await?;
+        Ok(rows)
+    }
+
+    /// [`Self::read_bounded`] carrying one read's kept-row count and text-byte
+    /// total in and out. A batch read is one logical read cut into chunks, so
+    /// the row bound covers every chunk it keeps and not only the rows of one
+    /// statement (Q577, `groups.store-rows`) and the byte bound covers every
+    /// chunk's text (Q577, `groups.store-row-bytes`): the caller threads the
+    /// counts it has kept, and the read refuses the row that would pass either
+    /// across both, ahead of reading that row's bytes — the order a single read
+    /// answers them in, which is what `docs/LIMITS.md`'s `groups.store-rows`
+    /// documents.
+    async fn read_bounded_from(
+        &self,
+        sql: &str,
+        binds: &[&str],
+        kept: usize,
+        mut total: u64,
+    ) -> Result<(Vec<MySqlRow>, u64), StoreError> {
+        let pool = self.mysql()?;
+        let mut query = sqlx::query(sql);
+        for value in binds {
+            query = query.bind(*value);
+        }
+        let mut stream = query.fetch(pool);
+        let mut rows = Vec::new();
+        while let Some(row) = stream.try_next().await? {
+            // The count is what this read keeps across all of a batch's chunks,
+            // so the row that would pass `MAX_STORE_ROWS` with the rows already
+            // kept is refused here, before its cells are measured or decoded,
+            // reporting one more than the cap as the limit row documents. The
+            // caller only ever passes a count at or below the cap, so the sum
+            // cannot overflow.
+            if kept + rows.len() >= MAX_STORE_ROWS {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROWS as u64,
+                    (MAX_STORE_ROWS + 1) as u64,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by MySQL. The projection has
+            // already answered NULL for every measured cell of a row past the
+            // bound, so refusing here loses nothing the read keeps.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .map_err(|error| StoreError::Row(error.to_string()))?;
+            if declared > MAX_STORE_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            total += u64::try_from(declared).unwrap_or(0);
+            if total > MAX_STORE_ROW_BYTES as u64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::GROUPS_STORE_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_STORE_ROW_BYTES as u64,
+                    total,
+                    "groups",
+                );
+                return Err(StoreError::Limit);
+            }
+            rows.push(row);
+        }
+        Ok((rows, total))
+    }
+
+    /// One statement that answers a single `count(*)` row: MySQL answers one
+    /// row whatever the table holds, so the read bounds do not apply and the
+    /// row is read as it is. The count statements never carry a projection, so
+    /// they cannot go through [`Self::read_bounded`].
+    async fn query_single(&self, sql: &str, binds: &[&str]) -> Result<Vec<MySqlRow>, StoreError> {
         let pool = self.mysql()?;
         let mut query = sqlx::query(sql);
         for value in binds {
@@ -1144,11 +1279,46 @@ fn first<T>(
 /// `retrieve_invitation` answers the stored text and the plugin answers a
 /// current-culture `DateTime`.
 fn projection(spec: &Table) -> String {
+    let total = measured_bytes(spec);
+    let columns = spec
+        .columns
+        .iter()
+        .map(|column| {
+            // The column's own MySQL type bounds every rendering except a
+            // `varchar` and a `text` one, so only those are measured and
+            // guarded (Q577): the `CASE WHEN` answers NULL once the row's own
+            // total passes `MAX_STORE_ROW_BYTES`, so a refused row's oversized
+            // cells reach neither the driver nor a Rust `String`, and the total
+            // column is the one `read_bounded_from` checks before it decodes
+            // the row. A kept row's values are the ones the plugin's reader
+            // answers.
+            if kind(spec, column) == Some(Kind::Text) {
+                format!(
+                    "CASE WHEN ({total}) <= {MAX_STORE_ROW_BYTES} THEN CAST(`{column}` AS CHAR) END AS `{column}`"
+                )
+            } else {
+                format!("CAST(`{column}` AS CHAR) AS `{column}`")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{columns}, ({total}) AS `{TEXT_BYTES}`")
+}
+
+/// The bytes of one row's text cells, as MySQL measures them: the sum of the
+/// octet lengths of every cell the projection answers from a `varchar` or
+/// `text` column. `LENGTH()` answers octets, not characters, which is the
+/// measurement the bound is in; the `char(36)`, `int`, `int unsigned`,
+/// `bigint unsigned` and `timestamp` renderings are bounded by their column
+/// types and are not measured. Every table has at least one text column, so
+/// the sum is never empty.
+fn measured_bytes(spec: &Table) -> String {
     spec.columns
         .iter()
-        .map(|column| format!("CAST(`{column}` AS CHAR) AS `{column}`"))
+        .filter(|column| kind(spec, column) == Some(Kind::Text))
+        .map(|column| format!("coalesce(length(CAST(`{column}` AS CHAR)), 0)"))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(" + ")
 }
 
 fn equality_terms(fields: &[&str]) -> String {
@@ -1511,18 +1681,93 @@ mod unit {
     }
 
     /// The projection names every column of the table, so a column the kind
-    /// map answers still reaches `cell` instead of failing the read.
+    /// map answers still reaches `cell` instead of failing the read. A text
+    /// column is named inside its `CASE WHEN` guard and the rest by a plain
+    /// cast, and both end in the same alias.
     #[test]
     fn the_projection_names_every_column() {
         for spec in TABLES {
             let sql = projection(&spec);
             for column in spec.columns {
                 assert!(
-                    sql.contains(&format!("CAST(`{column}` AS CHAR) AS `{column}`")),
+                    sql.contains(&format!("AS `{column}`"))
+                        && (sql.contains(&format!("CAST(`{column}` AS CHAR) AS `{column}`"))
+                            || sql.contains(&format!(
+                                "THEN CAST(`{column}` AS CHAR) END AS `{column}`"
+                            ))),
                     "{}.{column} is not projected",
                     spec.suffix
                 );
             }
+        }
+    }
+
+    /// Which columns the two bounds measure and guard, pinned as literals.
+    /// `docs/LIMITS.md`'s `groups.store-row-bytes` row names the measured
+    /// columns of all three stores, and this is the MySQL half of that claim:
+    /// the `varchar` and `text` columns the kind map answers `Text`, which are
+    /// the ones the version 5 migration's own declarations do not bound to a
+    /// length the engine enforces, carry the `CASE WHEN` and the measured
+    /// total; the `char(36)`, `int`, `int unsigned`, `bigint unsigned` and
+    /// `timestamp` renderings are bounded by their types, are a plain cast and
+    /// are not measured. A column moved between the two halves changes what a
+    /// read copies before it is refused, so the statement text is the assertion
+    /// and not a count.
+    #[test]
+    fn the_projection_measures_and_guards_only_the_text_columns() {
+        // `_bans` is the smallest of the eight: a `char(36)`, a `varchar(255)`
+        // and an `int`, in the model's column order.
+        assert_eq!(
+            projection(&BANS),
+            "CAST(`GroupID` AS CHAR) AS `GroupID`, CASE WHEN (coalesce(length(CAST(`PrincipalID` \
+             AS CHAR)), 0)) <= 67108864 THEN CAST(`PrincipalID` AS CHAR) END AS `PrincipalID`, \
+             CAST(`BanTime` AS CHAR) AS `BanTime`, \
+             (coalesce(length(CAST(`PrincipalID` AS CHAR)), 0)) AS `ferroan_text_bytes`"
+        );
+        for spec in TABLES {
+            let sql = projection(&spec);
+            // The guard compares against the documented bound, and the measured
+            // total is the last column, which is the one `read_bounded_from`
+            // reads before it decodes the row.
+            assert!(
+                sql.contains(&format!("<= {MAX_STORE_ROW_BYTES} THEN")),
+                "{} does not guard its text cells at the bound",
+                spec.suffix
+            );
+            assert!(
+                sql.ends_with(&format!("AS `{TEXT_BYTES}`")),
+                "{} does not carry the measured total last",
+                spec.suffix
+            );
+            // The measured sum is one expression the projection names once per
+            // guarded column and once as the trailing total, and every text
+            // column of the table is inside it while no other column is.
+            let measured = measured_bytes(&spec);
+            let mut count = 0usize;
+            for column in spec.columns {
+                let cell = format!("coalesce(length(CAST(`{column}` AS CHAR)), 0)");
+                if kind(&spec, column) == Some(Kind::Text) {
+                    count += 1;
+                    assert!(
+                        sql.contains(&cell),
+                        "{}.{column} is a text column and must be measured",
+                        spec.suffix
+                    );
+                } else {
+                    assert!(
+                        !sql.contains(&cell),
+                        "{}.{column} is bounded by its type and must not be measured",
+                        spec.suffix
+                    );
+                }
+            }
+            assert!(count >= 1, "{} measures no column at all", spec.suffix);
+            assert_eq!(
+                sql.matches(&measured).count(),
+                count + 1,
+                "{} names its measured sum once per guarded column and once as the total",
+                spec.suffix
+            );
         }
     }
 }
