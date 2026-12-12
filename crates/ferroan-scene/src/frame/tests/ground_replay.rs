@@ -24,11 +24,12 @@
 //! gone part's null-host answers, the frame without terrain's null-world
 //! answers, and the linkset child — whose own position the handlers must
 //! read — replayed against the terrain section's recorded text with the
-//! root placed where the root's own answers would differ. The child test
-//! that splits the pin's two positions (`AbsolutePosition` for `llGround`,
-//! `GetWorldPosition` for the slope family) anchors both halves to the
-//! recording's own text: the ground answer must be the recorded center
-//! value, and the slope answer must not be.
+//! root placed where the root's own answers would differ. The linked-child
+//! test goes through the real link path and anchors the whole section to
+//! the recording's own text: the absorbed part's world position is the
+//! recorded prim's, and the pin's `GroupPosition` getter makes both of the
+//! part's position reads the root's group position plus the turned offset,
+//! so every recorded answer is the absorbed part's answer.
 //!
 //! `ground.lsl` is the script the recording is of and `ground-cases.txt`
 //! the name and expression of every case, from the tool's one case list;
@@ -78,13 +79,13 @@ const GROUND_ROOT_AT: [f32; 3] = [50.0, 50.0, 0.0];
 const GROUND_CHILD_AT: [f32; 3] = [50.0, 50.0, 0.0];
 const GROUND_CHILD_OFFSET: [f32; 3] = [50.25, 50.75, 0.0];
 
-/// The split child's placement: the pin's two positions apart. Its own
-/// group position (52, 52) with the offset (48.25, 48.75) puts its
-/// `AbsolutePosition` — which `llGround` reads — on the recorded prim's
-/// (100.25, 100.75), and its `GetWorldPosition` — which `GroundPoint`
-/// reads for the slope family — on (98.25, 98.75), a different cell.
-const GROUND_SPLIT_CHILD_AT: [f32; 3] = [52.0, 52.0, 0.0];
-const GROUND_SPLIT_OFFSET: [f32; 3] = [48.25, 48.75, 0.0];
+/// The linked-child test's placements: the child group's root at (60, 60)
+/// and its non-root part's offset (40.25, 40.75), so the link leaves the
+/// absorbed part's own group position at its world position (100.25,
+/// 100.75) — the recorded prim's — and its offset at (50.25, 50.75) from
+/// the root at (50, 50), where the root-relative read lands the same spot.
+const GROUND_LINK_CHILD_ROOT_AT: [f32; 3] = [60.0, 60.0, 0.0];
+const GROUND_LINK_CHILD_OFFSET: [f32; 3] = [40.25, 40.75, 0.0];
 
 /// The filled terrain's cell height, as the oracle fills it (Ground.cs
 /// `TerrainHeight`): every term an exact multiple of 1/16 below 2^8, so
@@ -438,61 +439,6 @@ fn assert_vector_bits(answer: &SceneAnswer, want: [f32; 3]) {
     }
 }
 
-/// One recorded said line's text past its case name: the F or V text the
-/// pin's script said for that case, in the recording's own bytes.
-fn recorded_text(recording: &GroundRecording, section: &str, case: &str) -> String {
-    let section = recording.section(section);
-    let index = recording
-        .cases
-        .iter()
-        .position(|(name, _)| name == case)
-        .unwrap_or_else(|| panic!("the case list has no {case}"));
-    let message = String::from_utf8(section.says[index].clone())
-        .unwrap_or_else(|_| panic!("a recorded say is not UTF-8"));
-    message
-        .strip_prefix(&format!("{case} "))
-        .unwrap_or_else(|| {
-            panic!("the recorded {case} line does not start with its name: {message}")
-        })
-        .to_owned()
-}
-
-/// The F text decoded: the pin's spelling of a float is its sign, its
-/// 24-bit significand and its power of two (`+9912576p-17` is 75.625), and
-/// the value is the significand times two to the exponent — exact in the
-/// f64 the decode runs in, and exact in f32 because the significand holds
-/// 24 bits.
-fn decode_f(text: &str) -> f32 {
-    let (significand, exponent) = text
-        .split_once('p')
-        .unwrap_or_else(|| panic!("an F text has no exponent: {text}"));
-    let significand: f64 = significand
-        .parse()
-        .unwrap_or_else(|error| panic!("the significand is not a number: {text}: {error}"));
-    let exponent: i32 = exponent
-        .parse()
-        .unwrap_or_else(|error| panic!("the exponent is not a number: {text}: {error}"));
-    (significand * 2f64.powi(exponent)) as f32
-}
-
-/// The V text decoded: `<F,F,F>`, every component an F text.
-fn decode_v(text: &str) -> [f32; 3] {
-    let inner = text
-        .strip_prefix('<')
-        .and_then(|rest| rest.strip_suffix('>'))
-        .unwrap_or_else(|| panic!("a V text is not bracketed: {text}"));
-    let mut parts = inner.split(',');
-    let mut vector = [0f32; 3];
-    for (slot, part) in vector.iter_mut().zip(parts.by_ref()) {
-        *slot = decode_f(part);
-    }
-    assert!(
-        parts.next().is_none(),
-        "a V text has extra components: {text}"
-    );
-    vector
-}
-
 /// The terrain section: the prim on the filled heightmap, the non-default
 /// water, and all 24 cases — both interpolation branches, both triangle
 /// selections and the strict diagonal boundary, the four edges and the two
@@ -565,66 +511,70 @@ fn a_linkset_child_answers_its_own_position() {
     assert_says("child sink", &recording.cases, &notes, &section.says);
 }
 
-/// The pin's two positions for a child, split apart (Q457's second
-/// asymmetry): `llGround` reads the part's `AbsolutePosition` — its own
-/// group position plus the turned offset (`LSLSystemAPI.cs` 10130-10135) —
-/// while `GroundPoint` reads `GetWorldPosition` — the root's group position
-/// plus the same turned offset (10200-10207). The recording cannot carry
-/// the split: the oracle places a solo prim, whose two positions are one.
+/// The pin's child read, through the real link path: `LinkNonRootPart`
+/// leaves an absorbed non-root part's own group position at its world
+/// position (`merge_one`'s path in `crate::link`, the pin's
+/// `SceneObjectGroup.cs` 4802-4848), and the pin's `GroupPosition` getter
+/// overwrites that field with the root's on every read
+/// (`SceneObjectPart.cs` 873-897), so both `llGround`'s `AbsolutePosition`
+/// (1367-1374) and the slope family's `GroundPoint` (10200-10207 over
+/// `GetWorldPosition` 2747-2753) read the root's group position plus the
+/// root-turned offset for every child.
 ///
-/// The split child here has its own group position (52, 52) with the offset
-/// (48.25, 48.75): its absolute position lands on the recorded prim's
-/// (100.25, 100.75) and its world position on (98.25, 98.75), a different
-/// cell. Both halves are anchored to the recording's own text: the ground
-/// answer must be the recorded `ground_center` value (the pin's
-/// `GetGroundHeight` at that point — which the terrain replay proves
-/// Ferroan reproduces), and the slope answer must not be the recorded
-/// `slope_center_nw` value (which is what reading the absolute position
-/// would answer, cell (100, 100) instead of the world cell (98, 98)).
+/// The child group here puts the absorbed part's world position on the
+/// recorded prim's (100.25, 100.75): the parent root at (50, 50), the
+/// child group's root at (60, 60) and its non-root part offset
+/// (40.25, 40.75). The link leaves the absorbed part's own group position
+/// at (100.25, 100.75) and its offset at (50.25, 50.75) from the root, so
+/// the root-relative read — what the pin answers — lands on the recorded
+/// prim's position and the whole terrain section replays as the absorbed
+/// part's answers. A handler that read the absorbed part's own group
+/// position would sample (150.5, 151.5) and say a different line for every
+/// ground case; the root at (50, 50) still answers its own 38.0, so a
+/// handler that resolved the owner to the root fails here too.
 #[test]
-fn a_child_off_from_its_root_keeps_the_pins_two_positions_apart() {
+fn a_linked_child_replays_the_terrain_section() {
     let recording = ground_recording();
-    let root_uuid = Uuid::from_u128(GROUND_TERRAIN_UUID);
-    let child_uuid = Uuid::from_u128(GROUND_SPLIT_UUID);
-    let mut root = ground_part(root_uuid, GROUND_ROOT_AT, None);
-    root.link_num = 1;
-    let mut child = ground_part(child_uuid, GROUND_SPLIT_CHILD_AT, Some(GROUND_ITEM_SPLIT));
-    child.link_num = 2;
-    child.offset = GROUND_SPLIT_OFFSET;
-    let frame = ground_frame(Some(terrain_map()), vec![root, child], Some(GROUND_WATER));
-
-    // The ground reads the child's own absolute position: the recorded
-    // center value, bit for bit.
-    let answer = scene_call_answer(
+    let section = recording.section("terrain");
+    // One owner for the whole link: the deeded check refuses a root whose
+    // owner is its group, and the merge skips a child of another owner.
+    let owner = Uuid::from_u128(0x4570_00A1);
+    let mut parent = ground_part(Uuid::from_u128(GROUND_TERRAIN_UUID), GROUND_ROOT_AT, None);
+    parent.local_id = 1;
+    parent.owner_id = owner;
+    let mut child_root = ground_part(
+        Uuid::from_u128(GROUND_CHILD_UUID),
+        GROUND_LINK_CHILD_ROOT_AT,
+        None,
+    );
+    child_root.local_id = 2;
+    child_root.owner_id = owner;
+    child_root.link_num = 1;
+    let mut child_part = ground_part(
+        Uuid::from_u128(GROUND_SPLIT_UUID),
+        GROUND_LINK_CHILD_ROOT_AT,
+        Some(GROUND_ITEM_SPLIT),
+    );
+    child_part.local_id = 3;
+    child_part.owner_id = owner;
+    child_part.link_num = 2;
+    child_part.parent_id = 2;
+    child_part.offset = GROUND_LINK_CHILD_OFFSET;
+    let plan = crate::link::plan_link(vec![parent], vec![vec![child_root, child_part]], 0, true);
+    assert!(
+        plan.refused.is_empty(),
+        "the link was refused: {:?}",
+        plan.refused
+    );
+    let frame = ground_frame(Some(terrain_map()), plan.group.parts, Some(GROUND_WATER));
+    let (says, notes) = start_ground_script(
         &frame,
-        SceneCall {
-            func: SCENE_GROUND,
-            owner: SceneOwner::Part(child_uuid),
-            args: ground_args([0.0, 0.0, 0.0]),
-        },
+        Uuid::from_u128(GROUND_SPLIT_UUID),
+        GROUND_ITEM_SPLIT,
+        recording.script,
     );
-    let recorded_ground = decode_f(&recorded_text(&recording, "terrain", "ground_center"));
-    assert_float_bits(&answer, recorded_ground);
-
-    // The slope reads the root-relative world position: a different cell,
-    // so a different slope than the recorded center's. Reading the absolute
-    // position would answer exactly the recorded slope and fail here.
-    let answer = scene_call_answer(
-        &frame,
-        SceneCall {
-            func: SCENE_GROUND_SLOPE,
-            owner: SceneOwner::Part(child_uuid),
-            args: ground_args([0.0, 0.0, 0.0]),
-        },
-    );
-    let recorded_slope = decode_v(&recorded_text(&recording, "terrain", "slope_center_nw"));
-    let SceneAnswer::Value(SceneValue::Vector(got)) = &answer else {
-        panic!("the slope answer is not a vector: {answer:?}");
-    };
-    assert_ne!(
-        *got, recorded_slope,
-        "the slope read the child's absolute position: the pin's GroundPoint reads the world position"
-    );
+    assert_says("linked child", &recording.cases, &says, &section.says);
+    assert_says("linked child sink", &recording.cases, &notes, &section.says);
 }
 
 /// The pin's null-host rule (D181) that no recording can carry: a scene

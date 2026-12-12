@@ -1961,15 +1961,21 @@ impl StoredScene {
 
     /// `m_host.AbsolutePosition` and `m_host.GetWorldPosition()` of the
     /// addressed part, the two properties the ground functions read
-    /// (`SceneObjectPart.cs` 1367-1372 and 2747-2752 at Pin10, cited by
-    /// `llGround` at `LSLSystemAPI.cs` 10133 and by `GroundPoint` at 10202):
-    /// the root answers its group position for both, and a child answers its
-    /// own group position plus the root-turned offset for `AbsolutePosition`,
-    /// and the root's group position plus the same turned offset for
-    /// `GetWorldPosition`. The two agree on a root part and differ on a child
-    /// whose own group position is not the root's, so each function reads the
-    /// property its pin body names. A runtime part reports its live
-    /// state and a stored part the state the edit authority reads, as
+    /// (`SceneObjectPart.cs` 1367-1374 and 2747-2753 at Pin10, cited by
+    /// `llGround` at `LSLSystemAPI.cs` 10133 and by `GroundPoint` at 10202).
+    /// For a root and a linkset child the two are the same point. A root
+    /// answers its group position for both — its own offset is not read —
+    /// and a child's `GroupPosition` getter overwrites the part's own stored
+    /// value with the root's before returning it (`SceneObjectPart.cs`
+    /// 873-897: `m_groupPosition = ParentGroup.RootPart.GroupPosition`), so
+    /// `AbsolutePosition` (the root's group position plus the root-turned
+    /// offset) and `GetWorldPosition` (the group's absolute position,
+    /// `SceneObjectGroup.cs` 931-934, plus the same turned offset) agree. A
+    /// child whose own stored group position differs from the root's — the
+    /// link absorb's `LinkNonRootPart` path leaves one — still answers at
+    /// the root-relative position, as the pin does; the part's own field is
+    /// dead state for both reads. A runtime part reports its live state and
+    /// a stored part the state the edit authority reads, as
     /// [`Self::part_scale`] does, and a hidden part is absent.
     ///
     /// The pin's rotation for both is `ParentGroup.RootPart.RotationOffset`,
@@ -1977,25 +1983,20 @@ impl StoredScene {
     /// rotation this scene holds. No row of this family places a physical
     /// prim, and the recording carries none.
     ///
-    /// The pair is `(absolute, world)`.
+    /// The pair is `(absolute, world)`; the two entries are equal for every
+    /// part, and each handler reads the entry its pin body names.
     pub(crate) fn part_positions(&self, local_id: u32) -> Option<([f32; 3], [f32; 3])> {
         let (part, root) = self.parts_of(local_id)?;
         if part.local_id == root.local_id {
             return Some((root.group_position, root.group_position));
         }
         let turned = rotate_offset(root.rotation, part.offset);
-        Some((
-            [
-                part.group_position[0] + turned[0],
-                part.group_position[1] + turned[1],
-                part.group_position[2] + turned[2],
-            ],
-            [
-                root.group_position[0] + turned[0],
-                root.group_position[1] + turned[1],
-                root.group_position[2] + turned[2],
-            ],
-        ))
+        let position = [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ];
+        Some((position, position))
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
