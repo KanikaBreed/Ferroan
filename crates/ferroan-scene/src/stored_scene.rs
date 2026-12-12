@@ -1959,6 +1959,45 @@ impl StoredScene {
         Some(part.shape.scale)
     }
 
+    /// `m_host.AbsolutePosition` and `m_host.GetWorldPosition()` of the
+    /// addressed part, the two properties the ground functions read
+    /// (`SceneObjectPart.cs` 1367-1372 and 2747-2752 at Pin10, cited by
+    /// `llGround` at `LSLSystemAPI.cs` 10133 and by `GroundPoint` at 10202):
+    /// the root answers its group position for both, and a child answers its
+    /// own group position plus the root-turned offset for `AbsolutePosition`,
+    /// and the root's group position plus the same turned offset for
+    /// `GetWorldPosition`. The two agree on a root part and differ on a child
+    /// whose own group position is not the root's, so each function reads the
+    /// property its pin body names. A runtime part reports its live
+    /// state and a stored part the state the edit authority reads, as
+    /// [`Self::part_scale`] does, and a hidden part is absent.
+    ///
+    /// The pin's rotation for both is `ParentGroup.RootPart.RotationOffset`,
+    /// which for a root without a physics actor is its `GroupRotation` — the
+    /// rotation this scene holds. No row of this family places a physical
+    /// prim, and the recording carries none.
+    ///
+    /// The pair is `(absolute, world)`.
+    pub(crate) fn part_positions(&self, local_id: u32) -> Option<([f32; 3], [f32; 3])> {
+        let (part, root) = self.parts_of(local_id)?;
+        if part.local_id == root.local_id {
+            return Some((root.group_position, root.group_position));
+        }
+        let turned = rotate_offset(root.rotation, part.offset);
+        Some((
+            [
+                part.group_position[0] + turned[0],
+                part.group_position[1] + turned[1],
+                part.group_position[2] + turned[2],
+            ],
+            [
+                root.group_position[0] + turned[0],
+                root.group_position[1] + turned[1],
+                root.group_position[2] + turned[2],
+            ],
+        ))
+    }
+
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
     /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
     /// 510-514, cited by `llSetScale`'s physical-prim no-op,

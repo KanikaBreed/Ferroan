@@ -32,6 +32,50 @@
 //   Source/OpenSim.Framework/TerrainData.cs
 //     (GetDatabaseBlob, ToCompressedTerrainSerializationV2DGzip)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (GroundPoint, TriangleNormal, NormalToSlope, CellCorners and
+//      TriangleNormalAt, 10200-10251: the helpers llGroundSlope's answer
+//      runs, ported from Halcyon's TerrainChannel.cs as the pin's own
+//      comments name them)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1-7 and 9-37. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -359,6 +403,89 @@ impl Heightmap {
         let index = (y as usize) * (self.width as usize) + (x as usize);
         self.cells.get(index).copied().unwrap_or(0.0)
     }
+
+    /// `TerrainChannel.CalculateNormalAt`, as the pin's `TriangleNormalAt`
+    /// runs it (`LSLSystemAPI.cs` 10244-10251 at Pin10, from Halcyon's
+    /// `TerrainChannel.cs` as the pin's comments name it): the normal of the
+    /// triangle the point is in. Cells split like [/] — the upper-left
+    /// (NW) triangle when `xOffset + (1 - yOffset) < 1`, the lower-right
+    /// (SE) otherwise, the comparison strict, so a point exactly on the
+    /// diagonal takes the SE triangle. The cell's four corners are
+    /// `CellCorners` (10229-10238): the point's cell and its east and north
+    /// neighbours, the last column and row repeating themselves, which is
+    /// what makes `TriangleNormal`'s zero-delta arms reachable at the right
+    /// and top edges.
+    ///
+    /// The point must already be held on the map: `GroundPoint`
+    /// (`LSLSystemAPI.cs` 10200-10207) clamps it into
+    /// `[0, Width - 0.01] × [0, Height - 0.01]` before the call, and that
+    /// clamp is the frame handler's, not this one's. A NaN offset survives
+    /// the pin's `Math.Clamp` and reaches the `(int)` casts, where the
+    /// runtime's answer is undefined and Rust's cast saturates to 0 and reads
+    /// cell 0 — a divergence recorded in `docs/found/Q457.md`, and the
+    /// recording carries no NaN case.
+    pub(crate) fn triangle_normal_at(&self, x: f32, y: f32) -> [f32; 3] {
+        let cx = x as i32;
+        let cy = y as i32;
+        let x1 = (cx + 1).min(self.width - 1);
+        let y1 = (cy + 1).min(self.height - 1);
+        let p0 = [cx as f32, cy as f32, self.cell(cx, cy)];
+        let p1 = [x1 as f32, cy as f32, self.cell(x1, cy)];
+        let p2 = [cx as f32, y1 as f32, self.cell(cx, y1)];
+        let p3 = [x1 as f32, y1 as f32, self.cell(x1, y1)];
+        let x_offset = x - cx as f32;
+        let y_offset = y - cy as f32;
+        if x_offset + (1.0 - y_offset) < 1.0 {
+            triangle_normal(&sub(&p2, &p3), &sub(&p0, &p2))
+        } else {
+            triangle_normal(&sub(&p0, &p1), &sub(&p1, &p3))
+        }
+    }
+}
+
+/// `TerrainChannel.TriangleNormal` (`LSLSystemAPI.cs` 10210-10219): the cross
+/// product of two edge deltas, with Halcyon's two zero-delta arms. An arm
+/// answers when a delta is exactly zero — the right and top edges' repeated
+/// corner columns and rows make that reachable there — and the first arm's Y
+/// is `delta2.Y * -delta1.Z` over a zero `delta1.Z`, a signed zero the
+/// recording's exact text carries. The array equality is the pin's
+/// component-wise `Vector3` equality: a delta built by subtracting corner
+/// coordinates and heights is never `-0.0` in a component, so the two agree
+/// on every input the callers produce.
+fn triangle_normal(d1: &[f32; 3], d2: &[f32; 3]) -> [f32; 3] {
+    if *d1 == [0.0; 3] {
+        return [0.0, d2[1] * -d1[2], 1.0];
+    }
+    if *d2 == [0.0; 3] {
+        return [d1[0] * -d1[2], 0.0, 1.0];
+    }
+    [
+        d1[1] * d2[2] - d1[2] * d2[1],
+        d1[2] * d2[0] - d1[0] * d2[2],
+        d1[0] * d2[1] - d1[1] * d2[0],
+    ]
+}
+
+/// `TerrainChannel.NormalToSlope` (`LSLSystemAPI.cs` 10221-10227): the
+/// downhill vector of the normal, not normalised. A zero Z answers 1;
+/// otherwise Z is the squared horizontal length over `-Z`, so flat ground's
+/// `(0, 0, 1)` normal answers the slope `(0, 0, -0)` — `0.0 / -1.0` is
+/// negative zero in .NET and in Rust alike, and the recording's exact text
+/// carries the sign.
+pub(crate) fn normal_to_slope(normal: [f32; 3]) -> [f32; 3] {
+    let mut slope = normal;
+    slope[2] = if normal[2] == 0.0 {
+        1.0
+    } else {
+        (normal[0] * normal[0] + normal[1] * normal[1]) / (-1.0 * normal[2])
+    };
+    slope
+}
+
+/// One corner vector minus another, component by component: the pin's
+/// `Vector3 - Vector3`.
+fn sub(a: &[f32; 3], b: &[f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// `MakeRootAgent` with no appearance and no physics: half-height is 0.8.
@@ -665,5 +792,75 @@ mod tests {
             Err(TerrainError::Damaged)
         ));
         assert!(std::panic::catch_unwind(|| read_clipped(&bytes, 256, 256)).is_err());
+    }
+
+    /// The pin's own flat-ground answer (`TerrainWindMediaBoxTests.cs`
+    /// 85-92, `FlatGroundHasNoSlopeAnUpNormalAndNoContour`): flat ground has
+    /// no slope, an up normal and no contour. The normal is `(0, 0, 1)` and
+    /// the slope's Z is `0.0 / -1.0` — negative zero, which the pin's test
+    /// cannot see through its distance compare and the recording's exact text
+    /// can, so this asserts the sign by bits.
+    #[test]
+    fn a_flat_map_answers_the_pins_flat_ground_vectors() {
+        let map = flat(16, 21.0);
+        let normal = map.triangle_normal_at(4.5, 4.5);
+        assert_eq!(normal, [0.0, 0.0, 1.0]);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[2].to_bits(), (-0.0f32).to_bits());
+    }
+
+    /// The pin's one-in-one slope (`TerrainWindMediaBoxTests.cs` 95-105,
+    /// `AOneInOneSlopeGivesHalcyonsVectors`): ground rising one metre per
+    /// metre east, the point at (128.3, 128.6) exactly as the pin's `At`
+    /// places its prim, answers the NW triangle's normal `(-1, 0, 1)`, the
+    /// slope `(-1, 0, -1)`, the contour `(0, -1, 0)` and the normal function's
+    /// `(-1, 0, 1)`.
+    #[test]
+    fn a_one_in_one_slope_answers_the_pins_vectors() {
+        let mut cells = vec![0.0f32; 256 * 256];
+        for y in 0..256i32 {
+            for x in 0..256i32 {
+                cells[y as usize * 256 + x as usize] = x as f32;
+            }
+        }
+        let map = Heightmap::from_cells(256, 256, cells);
+        let normal = map.triangle_normal_at(128.3, 128.6);
+        assert_eq!(normal, [-1.0, 0.0, 1.0]);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope, [-1.0, 0.0, -1.0]);
+        // llGroundContour's `(-slope.y, slope.x, 0)`.
+        assert_eq!([-slope[1], slope[0], 0.0], [0.0, -1.0, 0.0]);
+        // llGroundNormal's `(slope.x, slope.y, 1)`.
+        assert_eq!([slope[0], slope[1], 1.0], [-1.0, 0.0, 1.0]);
+    }
+
+    /// The right edge's repeated corner column: at x = 255.99 the cell's two
+    /// east corners coincide, the first delta is exactly zero, and Halcyon's
+    /// first arm answers the normal `(0, ±0, 1)` — here `+0`, because the
+    /// arm's `delta2.Y * -delta1.Z` is `-1 * -0.0`. The slope is then
+    /// `(+0, +0, -0)`, and the sign bits are the point: a mutant that drops
+    /// the zero arm cross-products a zero delta and answers a different
+    /// vector, and a mutant that loses the signed zeros answers text the
+    /// recording refuses.
+    #[test]
+    fn the_right_edge_answers_the_pins_zero_delta_arm() {
+        let mut cells = vec![0.0f32; 256 * 256];
+        for y in 0..256i32 {
+            for x in 0..256i32 {
+                cells[y as usize * 256 + x as usize] = x as f32;
+            }
+        }
+        let map = Heightmap::from_cells(256, 256, cells);
+        // (255.99, 100.5): the SE triangle, the first delta zero.
+        let normal = map.triangle_normal_at(255.99, 100.5);
+        assert_eq!(normal[0], 0.0);
+        assert_eq!(normal[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(normal[2], 1.0);
+        let slope = normal_to_slope(normal);
+        assert_eq!(slope[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[1].to_bits(), 0.0f32.to_bits());
+        assert_eq!(slope[2].to_bits(), (-0.0f32).to_bits());
     }
 }
