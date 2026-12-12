@@ -108,7 +108,7 @@ const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
 /// `(uint)saleType * 0x07073096` term stays zero and is not carried.
 const CRC_CREATION_DATE: u32 = 1000;
 const CRC_SALE_PRICE: u32 = 100;
-/// `LLClientView.cs` 2905: `Flags = Item.Flags & 0x2000ff`.
+/// `LLClientView.cs` 2901: `Flags = Item.Flags & 0x2000ff`.
 const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
 /// `Util.StringToBytes256` (`Util.cs` 2880–2883): `Utils.StringToBytes` with
 /// a maximum that includes the terminator, so the text holds 254 bytes.
