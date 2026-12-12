@@ -867,10 +867,8 @@ pub(crate) fn run_update(
                 .media_entries
                 .as_ref()
                 .is_some_and(|list| list.get(face).is_some_and(Option::is_some));
-            if non_null {
-                if let Err(error) = set_media_flag(part, face, true) {
-                    return MediaRun::partial(error, wrote);
-                }
+            if non_null && let Err(error) = set_media_flag(part, face, true) {
+                return MediaRun::partial(error, wrote);
             }
         }
     } else {
