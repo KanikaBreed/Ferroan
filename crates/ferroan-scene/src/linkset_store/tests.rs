@@ -2528,3 +2528,65 @@ fn a_key_past_the_linkset_subject_cap_leaves_the_store_whole() {
     );
     assert_eq!(store.bytes_used(), 8_388_614);
 }
+
+/// The answer a list call gives is bounded by the store's own key count, on both
+/// paths that answer one, which is the row's third bound.
+///
+/// `FindLinksetDataKeys` 210–211 replaces a `count` below 1 with
+/// `all_keys.Count` and `GetLinksetDataSubList` 236–237 does the same with
+/// `Data.Count`, and neither clamps a `count` above it: the pin's `Take` answers
+/// what the sequence holds, and `i32::MAX` is a `count` an LSL `int` can carry.
+/// A clamp Ferroan added would answer fewer keys than the pin for such a call, so
+/// the bound is the store's content and not a figure of its own. `find_keys`
+/// collects `self.keys()` before it matches anything, so its answer cannot exceed
+/// the store's key count however large the `count` a caller passes, and
+/// `skip_take` takes and skips what it is handed.
+///
+/// No earlier test passes a count above the store's own key count to `find_keys`:
+/// `a_negative_start_keeps_every_key_and_does_not_throw` asks for `0` and for a
+/// negative start, and the one `sub_list` call above that count asks for 99 of
+/// five keys, which a clamp at 64 would answer whole. The store here is built
+/// from a list of two hundred keys and expected from the same list sorted
+/// ordinally the way a `BTreeMap` orders them, so the comparison is not the store
+/// against itself and a clamp below two hundred goes red.
+#[test]
+fn a_count_past_the_key_count_answers_the_whole_store() {
+    let expected: Vec<String> = (0..200).map(|index| format!("k{index}")).collect();
+    let mut store = LinksetStore::new();
+    for key in &expected {
+        assert_eq!(store.add_or_update_key(key, "v", ""), code::OK);
+    }
+    let mut ordered = expected.clone();
+    ordered.sort();
+    assert_eq!(store.keys().count(), 200, "every key was admitted");
+    assert_eq!(
+        store
+            .find_keys(".", 0, i32::MAX)
+            .expect("every key matches"),
+        ordered,
+        "the largest count answers the store's own keys"
+    );
+    assert_eq!(
+        store.sub_list(0, i32::MAX),
+        ordered,
+        "the same holds on the path that takes no pattern"
+    );
+    assert_eq!(
+        store.count_matches(".").expect("every key counts"),
+        200,
+        "the count is the store's own key count"
+    );
+    // A count below the key count still cuts, so the three above are not a list
+    // that happens to be as long as the store.
+    assert_eq!(
+        store.find_keys(".", 0, 2).expect("two keys"),
+        ordered.iter().take(2).cloned().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        store
+            .find_keys(".", 0, 201)
+            .expect("one past the key count"),
+        ordered,
+        "one past the key count still answers every key"
+    );
+}
