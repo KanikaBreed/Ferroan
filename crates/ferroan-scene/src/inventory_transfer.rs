@@ -981,6 +981,11 @@ mod tests {
     /// destination fails here as well as there.
     #[test]
     fn the_text_field_cuts_at_the_destination_and_terminates() {
+        // The cuts below raise `im.viewer-name-bytes` twice and
+        // `im.viewer-message-bytes` once. The lock keeps those raises out of
+        // `the_three_text_bounds_report_their_cuts`'s counting window, which
+        // reads the same two counters.
+        let _limits = crate::parcels::limits_lock();
         // 255 and 1024 are the destinations `LLClientView.cs` 1206 and 1211
         // pass, written as literals so the assertion does not read the constant
         // it is checking.
@@ -1133,6 +1138,159 @@ mod tests {
             crc_field(&refused),
             crc_field(&taken),
             "the CRC folds the creator id, so the two elements differ"
+        );
+    }
+
+    /// Q625: the three text bounds this row added report, read back out of
+    /// `ferroan_limit_hits_total`. The cuts themselves are pinned by recorded
+    /// bytes — `the_recorded_text_cuts_are_the_pinned_encoders` for the two
+    /// `text_field` destinations, and the fixture's `given-long-name`,
+    /// `given-wide-name` and `given-mixed-name` elements for `element_text` —
+    /// so deleting a `hit` call, or passing another id as its `limit`, would
+    /// leave every one of those green while the bound stops reporting. This is
+    /// the shape `the_give_queue_binds_at_sixteen_and_reports_the_bound` uses
+    /// for `region.give-jobs`: snapshot, cut, count the rise, and show a field
+    /// inside its bound leaves the three counters alone. The two `im.viewer-*`
+    /// ids are driven twice, once through `text_field` directly and once
+    /// through `instant_message`, whose two call sites are where the id is
+    /// chosen; `inventory.give-element-text` through `bulk_update_element`.
+    ///
+    /// The lock is what makes the equalities below this test's own.
+    /// `ferroan_limit_hits_total` is process-global and cargo runs one binary's
+    /// tests in parallel, so the three other tests in this crate that raise
+    /// these ids hold the same lock: `the_text_field_cuts_at_the_destination_and_terminates`
+    /// and `the_recorded_text_cuts_are_the_pinned_encoders`, which cut both
+    /// `im.viewer-*` fields, and `every_recorded_offer_replays`, whose long,
+    /// wide and mixed cases cut the element's text. Each assertion is an
+    /// equality and not a `>`, for the reason the `region.info-text` one in
+    /// `region_info.rs` gives: a second raiser arriving inside the window, or
+    /// one cut reported twice, fails here loudly instead of letting someone
+    /// else's count satisfy a lower bound.
+    #[test]
+    fn the_three_text_bounds_report_their_cuts() {
+        let _limits = crate::parcels::limits_lock();
+        let name = crate::parcels::limit_hits(IM_VIEWER_NAME_BYTES, "truncate");
+        let message = crate::parcels::limit_hits(IM_VIEWER_MESSAGE_BYTES, "truncate");
+        let element = crate::parcels::limit_hits(INVENTORY_GIVE_ELEMENT_TEXT, "truncate");
+
+        // One cut at each bound and one hit each: 300 bytes into the 255-byte
+        // name, 1,025 into the 1,024-byte message, and a 300-byte element name
+        // over an empty description, so the element raises once and not twice.
+        assert_eq!(
+            text_field(&"a".repeat(300), NAME_MAX, IM_VIEWER_NAME_BYTES).len(),
+            255
+        );
+        assert_eq!(
+            text_field(&"a".repeat(1025), MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES).len(),
+            1024
+        );
+        let mut copy = copy_item(&source(), &input()).expect("a copyable item is given");
+        copy.name = "n".repeat(300);
+        copy.description = String::new();
+        let cut = bulk_update_element(Uuid::from_u128(2), Uuid::from_u128(0x200), &copy);
+        assert!(
+            cut.contains(&format!(
+                "<key>Name</key><string>{}</string>",
+                "n".repeat(255)
+            )),
+            "the element carries the 255 bytes `new osUTF8(item.Name, 255)` leaves"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_NAME_BYTES, "truncate"),
+            name + 1,
+            "the name cut reports im.viewer-name-bytes once and once only"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_MESSAGE_BYTES, "truncate"),
+            message + 1,
+            "the message cut reports im.viewer-message-bytes once and once only"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(INVENTORY_GIVE_ELEMENT_TEXT, "truncate"),
+            element + 1,
+            "the element cut reports inventory.give-element-text once and once only"
+        );
+
+        // The same two fields through the packet's own call sites, which are
+        // where the two ids are chosen: a wrong `limit` argument at 756 or 757
+        // moves a count onto another id and fails here, where the direct calls
+        // above cannot see it.
+        let mut job = GiveJob {
+            offer: InventoryOffer {
+                sender: Uuid::from_u128(1),
+                recipient: Uuid::from_u128(2),
+                from_name: "a".repeat(300),
+                message: "a".repeat(1025),
+                position: [0.0, 0.0, 0.0],
+                from_group: false,
+            },
+            asset_type: 6,
+            item_id: input().id,
+            timestamp: 1_700_000_456,
+        };
+        let sent = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        assert_eq!(sent.message_block.from_agent_name.len(), 255);
+        assert_eq!(sent.message_block.message.len(), 1024);
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_NAME_BYTES, "truncate"),
+            name + 2,
+            "the packet's name cut reports im.viewer-name-bytes through 756"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_MESSAGE_BYTES, "truncate"),
+            message + 2,
+            "the packet's message cut reports im.viewer-message-bytes through 757"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(INVENTORY_GIVE_ELEMENT_TEXT, "truncate"),
+            element + 1,
+            "the packet carries no element text, so the element count stands"
+        );
+
+        // The same three fields at their bounds and not past them: 254 bytes
+        // plus the terminator, 1,023 plus the terminator, a 255-byte element
+        // name, which is the bound `element_text` returns early on, and a packet
+        // whose two texts fit. Nothing cuts, so nothing reports and the three
+        // counters stand where the cuts above left them.
+        assert_eq!(
+            text_field(&"a".repeat(254), NAME_MAX, IM_VIEWER_NAME_BYTES).len(),
+            255
+        );
+        assert_eq!(
+            text_field(&"a".repeat(1023), MESSAGE_MAX, IM_VIEWER_MESSAGE_BYTES).len(),
+            1024
+        );
+        copy.name = "n".repeat(255);
+        let whole = bulk_update_element(Uuid::from_u128(2), Uuid::from_u128(0x200), &copy);
+        assert!(
+            whole.contains(&format!(
+                "<key>Name</key><string>{}</string>",
+                "n".repeat(255)
+            )),
+            "the element carries all 255 bytes when the name fits"
+        );
+        job.offer.from_name = "Giver Resident".to_owned();
+        job.offer.message = "here you go".to_owned();
+        let whole_message = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        assert_eq!(
+            whole_message.message_block.from_agent_name,
+            b"Giver Resident\0"
+        );
+        assert_eq!(whole_message.message_block.message, b"here you go\0");
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_NAME_BYTES, "truncate"),
+            name + 2,
+            "a name inside its bound reports nothing"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(IM_VIEWER_MESSAGE_BYTES, "truncate"),
+            message + 2,
+            "a message inside its bound reports nothing"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(INVENTORY_GIVE_ELEMENT_TEXT, "truncate"),
+            element + 1,
+            "an element name at its bound reports nothing"
         );
     }
 }
@@ -1771,6 +1929,11 @@ mod replay {
     fn the_recorded_text_cuts_are_the_pinned_encoders() {
         use sha2::{Digest, Sha256};
 
+        // The recorded inputs cut, so this raises both `im.viewer-*` ids. The
+        // lock keeps those raises out of
+        // `the_three_text_bounds_report_their_cuts`'s counting window.
+        let _limits = crate::parcels::limits_lock();
+
         let text = fixture().text;
         // The two destinations are the call sites' own, so a change to either
         // constant fails here and not only in the bytes below.
@@ -1856,6 +2019,11 @@ mod replay {
 
     #[test]
     fn every_recorded_offer_replays() {
+        // `given-long-name`, `given-wide-name` and `given-mixed-name` carry item
+        // text past 255 bytes, so the element this test builds raises
+        // `inventory.give-element-text`. The lock keeps those raises out of
+        // `the_three_text_bounds_report_their_cuts`'s counting window.
+        let _limits = crate::parcels::limits_lock();
         let fixture = fixture();
         assert!(
             fixture.cases.len() >= 30,
