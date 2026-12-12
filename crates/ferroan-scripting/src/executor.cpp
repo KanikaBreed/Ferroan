@@ -497,10 +497,12 @@ struct SayRecord : HostRecord {
 // The pure string functions hand a lone unpaired UTF-16 unit on to the next
 // call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
 // the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
-// print records below — must not carry it: each such encoding becomes U+FFFD,
-// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
-// chat and print bytes match the pin's. The conversion is in place and
-// length-preserving (three bytes to three), so the caps above are unchanged.
+// print records below, the hash family's digest inputs and the shout text
+// (Q590) — must not carry it: each such encoding becomes U+FFFD, the byte
+// .NET's UTF-8 encoder writes for a lone surrogate, so the recorded chat,
+// print, digest and shout bytes match the pin's. The conversion is in place
+// and length-preserving (three bytes to three), so the caps above are
+// unchanged.
 std::string strict_utf8_text(const char *text, size_t len) {
     std::string out(text, len);
     for (size_t i = 0; i + 2 < out.size(); ++i) {
@@ -1685,7 +1687,13 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // reader takes the engine's key object as its text — `luaSL_checkuuid`
 // answers a UUID userdata's string, and the length it does not report is
 // the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises.
+// limit id before it raises. No binding carries a key argument today, and
+// this reader has no caller; note that `luaSL_checkuuid` answers a
+// compressed key's 16 binary bytes, which `strlen` truncates at the first
+// zero byte — the walk's LST_KEY arm below renders those as the canonical
+// UUID text instead, and the first binding to carry a key argument owes
+// it the same rendering (a nil or leading-zero key must not cross as the
+// empty key `(key)""` is).
 const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
@@ -1742,44 +1750,135 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // its own depth too (`script.scene-list-depth`). A nested list's element is
 // a placeholder until its children's span is known; the children are the
 // slots that follow it, and the array is index-addressed, so the growth the
-// recursion causes cannot move an element under it. The element text stays
-// the VM's for the call, as the JSON marshalling's does.
+// recursion causes cannot move an element under it. An uncompressed element
+// text stays the VM's for the call, as the JSON marshalling's does; a
+// compressed key's rendered UUID text is the arena's own (the LST_KEY arm
+// below).
 //
-// The vector `out` belongs to the trampoline and to its argument only: a
-// second argument's walk would move the first's array if they shared one,
-// and the block points into it.
+// The arena belongs to the trampoline and to its argument only: a second
+// argument's walk would move the first's array if they shared one, and the
+// block points into it.
+
+// ── The per-call arena registry (D181's Notes, settled by Q505) ──────────
+//
+// The list argument's walk arena is the trampoline's own, and a longjmp
+// crosses it without running its destructor. D181 named the two surfaces
+// that cross a live arena — a later argument's refusal, and the raises
+// inside `scene_invoke` after a successful walk — and the guard that closes
+// them: a per-call arena registry drained before every raise and cleared at
+// the call's entry. Q505 is the first row whose bindings carry a list, so
+// this is where the discipline lands.
+//
+// Every arena is heap-owned and registered here, which is what makes the
+// guard safe on both sides:
+//
+// - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
+//   push-refusal re-raise and its throw/internal raise — drain the registry
+//   before raising, freeing every registered arena's buffer. A later
+//   argument's refusal therefore frees an earlier argument's built arena
+//   too (D181's first surface).
+// - the raises the shim cannot intercept — an engine reader's raise
+//   mid-walk, the VM's refusal of the closure push — leave the arena
+//   registered and alive. A heap arena outlives its dead frame, so the next
+//   list call's entry drain frees it safely, and the clear is what keeps a
+//   dead entry from being freed twice (D181's note on the clear). The entry
+//   drain is the trampoline's first act, before its first `scene_arena_new`:
+//   a trampoline carrying two list arguments registers two arenas and
+//   neither frees the other, because the drain runs once, at the entry, and
+//   `scene_arena_new` only registers.
+//
+// The registry is thread-local: the script thread is the only thread that
+// drives scripts (D6), and one call is in flight per script thread (D181),
+// so the registry holds one call's arenas at a time.
+//
+// The arena carries the walk's elements and the bytes the walk renders for
+// them: a compressed key's canonical UUID text, whose pointer an element
+// carries and the Rust side reads during `scene_invoke`, so it must outlive
+// the walk. The deque keeps every rendered byte's address stable across
+// later renders — a vector's reallocation would move the buffer out from
+// under an element already written.
+struct SceneArena {
+    std::vector<FerroanSceneElement> elements;
+    std::deque<uint8_t> texts;
+};
+
+thread_local std::vector<SceneArena *> scene_arenas;
+
+// Frees every registered arena and clears the registry. Run at every list
+// call's entry, before the first arena is registered, and before every
+// raise the shim controls.
+void scene_arena_drain() {
+    for (SceneArena *arena : scene_arenas) {
+        delete arena;
+    }
+    scene_arenas.clear();
+}
+
+// Registers one fresh arena for a list argument. The trampoline drains the
+// registry at its entry and calls this once per list argument, so a binding
+// carrying two lists registers two arenas and the entry drain — run once,
+// before both — frees neither.
+SceneArena *scene_arena_new() {
+    SceneArena *arena = new SceneArena();
+    scene_arenas.push_back(arena);
+    return arena;
+}
+
+// Frees the call's arena on the normal path, after `scene_invoke` returned.
+// An arena a raise already drained is not in the registry: the search fails
+// and the dangling pointer is never touched, so a path that reaches here
+// after a raise cannot free the same buffer twice.
+void scene_arena_free(SceneArena *arena) {
+    for (auto it = scene_arenas.begin(); it != scene_arenas.end(); ++it) {
+        if (*it == arena) {
+            scene_arenas.erase(it);
+            delete arena;
+            return;
+        }
+    }
+}
+
 // Refuses a scene list and stops the script with the refusal's text. The
-// arena is released before the raise: `luaL_error` longjmps, and a longjmp
-// across a live `std::vector` skips its destructor, so a refusal that
-// raised over the walked arena would leak it once per refused call. The
-// JSON marshalling's budget refusals answer instead of raising and so never
-// cross a live arena; this walk's refusals stop the script, the way a pin's
-// kill does, so the release stands here instead. The engine's own readers'
-// raises — a wrong-typed element, a key that will not render — are the
-// exception neither the walk nor the JSON marshalling covers. This release
-// covers the refusing argument's arena alone: a later argument's refusal
-// would cross an earlier argument's built arena, and the raises inside
-// `scene_invoke` after a successful walk — the closure's refused push, a
-// throw, an internal error, the push refusal's re-raise — cross the
-// trampoline's own live arenas. Both stay open until a binding carries a
-// list, and D181's Notes name them and the guard that closes them: a
-// per-call arena registry drained before every raise and cleared at the
-// call's entry, so an engine reader's raise cannot leave a dead vector for
-// a later drain to free.
-void scene_list_refuse(lua_State *L, std::vector<FerroanSceneElement> &out,
-                       const char *msg) {
-    std::vector<FerroanSceneElement>().swap(out);
+// registry is drained before the raise: `luaL_error` longjmps, and a longjmp
+// across a live arena skips its destructor, so the drain frees the refusing
+// argument's arena — and any earlier argument's built arena — before the
+// raise fires. The engine's own readers' raises — a wrong-typed element, a
+// key that will not render — are the exception neither this drain nor the
+// JSON marshalling covers; the arena they cross stays registered and alive
+// for the next list call's entry drain to free (the registry's note above).
+void scene_list_refuse(lua_State *L, const char *msg) {
+    scene_arena_drain();
     luaL_error(L, "%s", msg);
 }
 
-size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &out,
+// Renders 16 compressed key bytes as the engine's canonical UUID text:
+// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
+// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
+// static there and not exported. The caller's buffer is 37 bytes and the
+// format always writes 36 characters, so the NUL always fits.
+void render_uuid_text(const char *uuid, char *out) {
+    std::snprintf(
+        out, 37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
+        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
+        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
+        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
+        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
+        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
+        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
+        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
+size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
+    std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+        scene_list_refuse(L, "scene function: the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, out, "scene function: the list argument is past the stack");
+        scene_list_refuse(L, "scene function: the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -1788,7 +1887,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+            scene_list_refuse(L, "scene function: the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -1812,7 +1911,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -1822,15 +1921,42 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         case static_cast<uint8_t>(LSLIType::LST_KEY): {
             bool compressed = false;
             const char *str = luaSL_checkuuid(L, -1, &compressed);
-            size_t str_len = std::strlen(str);
-            *text += str_len;
+            // A compressed key holds its 16 binary bytes, and `strlen` on
+            // them stops at the first zero byte: a nil or leading-zero UUID
+            // would cross as the empty text `(key)""` is, and a reader's
+            // empty-key test would take it for the clear the pin answers 0
+            // to (a non-empty key is a non-empty string and fails the type
+            // test, LSLSystemAPI.cs 16126-16129 and GltfVector). The bytes
+            // are not NUL-terminated text either, so no `strlen` runs over
+            // them at all — the branch measures the uncompressed path only.
+            // A compressed key crosses as its canonical UUID text, rendered
+            // into the arena whose deque keeps the address stable; an
+            // uncompressed key crosses as its own string, the VM's for the
+            // call — `(key)""` is that empty string, the clear.
+            char rendered[37];
+            const uint8_t *crossed;
+            size_t crossed_len;
+            if (compressed) {
+                render_uuid_text(str, rendered);
+                crossed_len = 36;
+                crossed = nullptr; // set once the charge has passed
+            } else {
+                crossed = reinterpret_cast<const uint8_t *>(str);
+                crossed_len = std::strlen(str);
+            }
+            *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
+            }
+            if (compressed) {
+                size_t first = arena.texts.size();
+                arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
+                crossed = &arena.texts[first];
             }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
-            out[at].text = reinterpret_cast<const uint8_t *>(str);
-            out[at].text_len = str_len;
+            out[at].text = crossed;
+            out[at].text_len = crossed_len;
             break;
         }
         case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
@@ -1854,15 +1980,15 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past its budget");
+                scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, out, "scene function: the list argument is past the index cap");
+                scene_list_refuse(L, "scene function: the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, out, entries, text, depth + 1));
+            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -1873,7 +1999,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, out, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -1881,8 +2007,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
     return span;
 }
 
-void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
-                std::vector<FerroanSceneElement> &out) {
+void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
@@ -1892,13 +2017,13 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, out, &entries, &text, 0);
-    if (slots != out.size()) {
+    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
-        scene_list_refuse(L, out, "scene function: the list argument is malformed");
+        scene_list_refuse(L, "scene function: the list argument is malformed");
     }
-    args.lists[slot] = out.data();
+    args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;
     args.list_tops[slot] = tops;
     args.list_count = slot + 1;
@@ -2038,9 +2163,13 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
-    // The closure goes on before the Rust call, as `pure_invoke`'s does: a
-    // refused closure push is a longjmp, and nothing Rust-owned may exist
-    // when it fires.
+    // The closure goes on before the Rust call, as `pure_invoke`'s does. A
+    // refused closure push is a longjmp that crosses a list argument's
+    // arena, and the arena cannot be drained here: the Rust call below reads
+    // its buffer. The registry is what makes this safe — the arena is
+    // heap-owned, so it outlives the dead frame, and the next list call's
+    // `scene_arena_new` frees it. Nothing else Rust-owned exists when the
+    // push fires: the block is not allocated until the answer arrives.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
     int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
@@ -2094,14 +2223,19 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
             }
         }
         lua_settop(L, top);
+        // The re-raise crosses a list argument's arena: drain before the
+        // longjmp, as the walk's refusals do.
+        scene_arena_drain();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene result push failed");
         return 0;
     }
     default:
         // THROW and INTERNAL: the script dies with the text. The slot
         // carries no block on these statuses; the free is the shape's
-        // defense, as it is a no-op there.
+        // defense, as it is a no-op there. The drain covers a list
+        // argument's arena the raise would otherwise cross.
         ferroan_scene_free_result(&result);
+        scene_arena_drain();
         luaL_error(L, "%s", err[0] != '\0' ? err : "scene function failed");
         return 0;
     }
@@ -5466,7 +5600,7 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // 796-801, 1008 and 1019 and implements them at LSLSystemAPI.cs 12436-12439
 // (osSHA256), 15923-15928 (llMD5String), 15931-15935 (llSHA1String),
 // 15937-15941 (iwSHA256String), 15943-15984 (llComputeHash), 15985-15988
-// (llSHA256String with a nonce), 15990-16022 (llHMAC), 21408-21419 (llHash)
+// (llSHA256String with a nonce), 15990-16023 (llHMAC), 21408-21419 (llHash)
 // and 21560-21564 (llSHA256String, one argument). Every hex form is the
 // pin's `BitConverter.ToString(hash).Replace("-", "").ToLower()` or
 // `Convert.ToHexString(...).ToLowerInvariant()`: lowercase ASCII hex.
@@ -5485,14 +5619,26 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // committed evidence is the Phlox recording (fixtures/script-oracle/hash.txt,
 // hash.lsl and hash-cases.txt), not that cross-check.
 //
-// The three divergences that cannot be closed here are recorded in
-// docs/found/Q343.md: the raw VM bytes versus a .NET string's re-encoding
-// (identical for every string the pin can hold), the two-argument
-// `llSHA256String` being unreachable from an LSL compile (builtins.txt 396
-// declares one argument, and a second equal declaration in the compiler's
-// unordered symbol multimap would make the lookup order platform-dependent)
-// while remaining reachable from an SLua-level script, and the ASCII-only
-// algorithm lowercasing proven equivalent to `ToLowerInvariant` below.
+// The pin UTF-8-encodes its .NET string before every digest and every chat
+// byte, and a string can carry a lone unpaired unit: the pin's own
+// `llGetSubString` (15588-15601, over UTF-16 units) slices one half out of
+// a pair, and the engine's pure functions hold that unit as its three-byte
+// encoding. Every entry below converts the engine's bytes with
+// `strict_utf8_text` first, so a lone half digests as U+FFFD's EF BF BD and
+// the shout carries the same, the way the pin's recording holds them
+// (fixtures/script-oracle/hash-lone-surrogate.txt). Q590 closes the
+// divergence Q343 filed under "cannot be closed here" as "the raw VM bytes
+// versus a .NET string's re-encoding (identical for every string the pin
+// can hold)": the parenthetical missed the sliced lone half, which both
+// sides can hold.
+//
+// The two divergences that cannot be closed here are recorded in
+// docs/found/Q343.md: the two-argument `llSHA256String` being unreachable
+// from an LSL compile (builtins.txt 396 declares one argument, and a second
+// equal declaration in the compiler's unordered symbol multimap would make
+// the lookup order platform-dependent) while remaining reachable from an
+// SLua-level script, and the ASCII-only algorithm lowercasing proven
+// equivalent to `ToLowerInvariant` below.
 
 // ── The digest cores ──
 
@@ -5928,7 +6074,7 @@ void hex_lower(const uint8_t *data, size_t len, char *out) {
 }
 
 // RFC 4648 base64 with padding — `Convert.ToBase64String` (LSLSystemAPI.cs
-// 16021) — into the caller's fixed buffer, and the length written back. The
+// 16022) — into the caller's fixed buffer, and the length written back. The
 // only caller HMACs a digest, at most SHA-512's 64 bytes, which encode to 88
 // characters; a std::string here would be heap-owning at the push the entry
 // makes, and the VM can refuse that push through its own longjmp (see
@@ -5962,11 +6108,13 @@ size_t base64_into(const uint8_t *data, size_t len, char *out) {
 }
 
 // The UTF-16 code units `llHash` walks: the units a .NET string holds for
-// these bytes, surrogate pairs for the supplementary ones. Invalid runs take
-// one U+FFFD per maximal subpart, the rule .NET's UTF-8 decoder replaces
-// with; the digests never see invalid bytes from the pin, which cannot hold
-// them, but a VM string can, and this is the closest rule to it (found
-// file).
+// these bytes, surrogate pairs for the supplementary ones, and the engine's
+// own three-byte encoding of a lone unpaired unit (ED [A0-BF] [80-BF], what
+// functions/strings.rs `bytes` writes and `surrogate_at` reads) as the one
+// unit the pin's string holds for it (Q590). Invalid runs take one U+FFFD
+// per maximal subpart, the rule .NET's UTF-8 decoder replaces with; the
+// digests never see invalid bytes from the pin, which cannot hold them, but
+// a VM string can, and this is the closest rule to it (found file).
 struct Utf16Walk {
     const uint8_t *data;
     size_t len;
@@ -6003,6 +6151,23 @@ struct Utf16Walk {
                 return true;
             }
             uint8_t b1 = data[pos + 1];
+            // The engine's own three-byte encoding of a lone unpaired unit
+            // (ED [A0-BF] [80-BF], what functions/strings.rs `bytes` writes
+            // and `surrogate_at` reads): the pin's .NET string holds that
+            // one char, and llHash walks it as one unit (21408-21419), so
+            // the walk takes the triple as the unit here (Q590). The
+            // remaining 0xED forms stay invalid: .NET's decoder rejects
+            // them, and the maximal-subpart rule below replaces each with
+            // U+FFFD.
+            if (b == 0xed && b1 >= 0xa0 && b1 <= 0xbf && pos + 2 < len) {
+                uint8_t b2 = data[pos + 2];
+                if ((b2 & 0xc0) == 0x80) {
+                    pos += 3;
+                    unit = static_cast<uint16_t>(
+                        0xd000u | ((static_cast<uint32_t>(b1 & 0x3f)) << 6) | (b2 & 0x3f));
+                    return true;
+                }
+            }
             bool ok1 = b == 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf)
                      : b == 0xed ? (b1 >= 0x80 && b1 <= 0x9f)
                                  : (b1 >= 0x80 && b1 <= 0xbf);
@@ -6107,7 +6272,13 @@ void host_shout(lua_State *L, const std::string &detail) {
     if (record == nullptr) {
         return;
     }
-    std::string text = cap_chat_bytes("Script error: " + detail);
+    // The pin shouts its .NET string's chat encoding: ShoutError's
+    // CapChatBytes UTF-8-encodes the detail (1573-1582), so a lone half it
+    // carries leaves as U+FFFD's EF BF BD here too, the way the say and
+    // print records do (Q590). The conversion is length-preserving, so the
+    // cap below cuts the same bytes at the same place.
+    std::string text =
+        cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size()));
     switch (record->chat_sink) {
     case ChatSink::FirstSay: {
         auto *say = static_cast<SayRecord *>(record);
@@ -6206,10 +6377,14 @@ bool algo_is(const char *text, size_t len, const char *name) {
 }
 
 // `src + ":" + nonce.ToString()` — the input both nonce forms hash
-// (LSLSystemAPI.cs 15925 and 15987). std::to_string writes the decimal
-// `int.ToString()` writes for every int32, the '-' included.
+// (LSLSystemAPI.cs 15925 and 15988). std::to_string writes the decimal
+// `int.ToString()` writes for every int32, the '-' included. The pin
+// assembles the .NET string and UTF-8-encodes it (15925 and 15927), so a lone
+// unpaired unit `src` carries leaves as U+FFFD's EF BF BD here too (Q590):
+// the conversion is the say path's, length-preserving, and the appended
+// ':' and decimal are ASCII it never touches.
 std::string with_nonce(const char *src, size_t src_len, int32_t nonce) {
-    std::string input(src, src_len);
+    std::string input = strict_utf8_text(src, src_len);
     input += ':';
     input += std::to_string(nonce);
     return input;
@@ -6285,11 +6460,22 @@ int ll_md5_string(lua_State *L) {
 }
 
 int ll_sha1_string(lua_State *L) {
-    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`.
+    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`. The
+    // pin's encoder leaves a lone unpaired unit as U+FFFD, so the entry
+    // digests the converted bytes (Q590).
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha1, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The conversion copy ends its scope before the push, as
+        // ll_md5_string's nonce copy does: a script at its memory limit
+        // gets the push refused through the VM's longjmp, and the copy
+        // must not be alive to be skipped and leak.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha1, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -6318,7 +6504,14 @@ int ll_sha256_string(lua_State *L) {
             hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
         }
     } else {
-        hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+        {
+            // The converted copy ends its scope before the push, as the
+            // nonce branch's does (Q590): the pin UTF-8-encodes the .NET
+            // string, leaving a lone half as U+FFFD's EF BF BD.
+            HashStringScope scope;
+            std::string input = strict_utf8_text(src, src_len);
+            hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
@@ -6341,7 +6534,15 @@ int ll_sha256_string(lua_State *L) {
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The converted copy, scoped and guarded as the installed entries'
+        // are (Q590): the body answers the pin's UTF-8 encoding (12439)
+        // from the day the OSSL row binds it.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -6389,22 +6590,32 @@ int ll_compute_hash(lua_State *L) {
         return 1;
     }
     char hex[2 * 64 + 1];
-    size_t hex_len;
-    if (md5_sha1) {
-        uint8_t md5[16];
-        digest(Digest::Md5, reinterpret_cast<const uint8_t *>(src), src_len, md5);
-        char md5_hex[33];
-        hex_lower(md5, 16, md5_hex);
-        hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
-    } else {
-        hex_len = digest_hex(algo_digest, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The pin UTF-8-encodes the .NET string before either digest step
+        // (15946, 15970-15978), so the conversion runs once over the input
+        // and the copy ends its scope before the push, as the nonce
+        // entries' do (Q590). The md5_sha1 second step hashes the
+        // 32-character lowercase hex the first step wrote — ASCII the
+        // conversion never touches — and takes it directly.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        if (md5_sha1) {
+            uint8_t md5[16];
+            digest(Digest::Md5, reinterpret_cast<const uint8_t *>(input.data()), input.size(), md5);
+            char md5_hex[33];
+            hex_lower(md5, 16, md5_hex);
+            hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
+        } else {
+            hex_len = digest_hex(algo_digest, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
 int ll_hmac(lua_State *L) {
-    // LSLSystemAPI.cs 15990-16022: RFC 2104 HMAC over the UTF-8 of the
+    // LSLSystemAPI.cs 15990-16023: RFC 2104 HMAC over the UTF-8 of the
     // message with the UTF-8 of the private key, base64. builtins.txt 241
     // names the first two parameters (private_key, msg) in the opposite
     // order; names are positional decoration and the compiled script passes
@@ -6442,8 +6653,17 @@ int ll_hmac(lua_State *L) {
         return 1;
     }
     uint8_t out[64];
-    hmac(algo_digest, reinterpret_cast<const uint8_t *>(key), key_len, reinterpret_cast<const uint8_t *>(msg), msg_len,
-         out);
+    {
+        // The pin UTF-8-encodes the message and the key before the RFC
+        // 2104 construction (15993-15994), so each conversion copy ends
+        // its scope before the base64 push below, as the nonce entries'
+        // do (Q590).
+        HashStringScope scope;
+        std::string msg_in = strict_utf8_text(msg, msg_len);
+        std::string key_in = strict_utf8_text(key, key_len);
+        hmac(algo_digest, reinterpret_cast<const uint8_t *>(key_in.data()), key_in.size(),
+             reinterpret_cast<const uint8_t *>(msg_in.data()), msg_in.size(), out);
+    }
     char b64[88];
     size_t b64_len = base64_into(out, digest_bytes(algo_digest), b64);
     lua_pushlstring(L, b64, b64_len);
