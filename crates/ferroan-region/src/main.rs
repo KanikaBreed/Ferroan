@@ -3057,6 +3057,97 @@ mod tests {
         ));
     }
 
+    /// The (260) write's production routing: a `setregioninfo` packet on an
+    /// admitted circuit reaches the write queue through the login-scene
+    /// closure `dispatch_circuits` installs, and a stranger's packet reaches
+    /// the same closure and queues nothing behind the gate. The helper test
+    /// above calls `set_region_info_write` directly, and the client's
+    /// `estate_owner_message_set_region_info_posts_converted_arguments` posts
+    /// the converted call into a recording scene, so neither covers the arm
+    /// that joins them: deleting that arm would leave both green while
+    /// production fell through to `scene_call`'s refusal and stored nothing.
+    ///
+    /// The nine parameters are the helper test's message read backwards, and
+    /// every step of the pair is pinned: the bool words by the fixture's
+    /// `param260 bool` rows, the two decimal runs by its `convert260` rows,
+    /// the conversion by the client's own test, and the write by the pin's
+    /// handler (`EstateManagementModule.cs` 543-563) at the capacity the
+    /// configuration's default gives (100, `RegionInfo.cs` 698).
+    #[tokio::test]
+    async fn a_260_setregioninfo_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::WriteStage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregioninfo".to_vec();
+        for parameter in ["1", "0", "0", "1", "60", "1.25", "20", "0", "1"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let job = tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+            .await
+            .expect("the routed write arrives on the queue")
+            .expect("the harness holds the receiver open");
+        assert_eq!(job.stage, WriteStage::Full);
+        assert!(job.reply.is_none(), "the (260) path has no answer channel");
+        assert_eq!(
+            job.write,
+            ferroan_scene::RegionInfoWrite {
+                block_terraform: Some(true),
+                block_fly: Some(false),
+                allow_damage: Some(false),
+                allow_land_resell: Some(true),
+                restrict_pushing: Some(false),
+                allow_land_join_divide: Some(true),
+                block_show_in_search: None,
+                agent_limit: Some(60),
+                object_bonus: Some(1.25),
+                maturity: Some(1),
+            }
+        );
+
+        // The same closure for an agent the gate refuses: the packet posts,
+        // the helper returns its silent Applied, and nothing reaches the
+        // queue. The window is the same path the write above took, so a
+        // misrouted job would arrive well inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        assert!(
+            matches!(
+                tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv()).await,
+                Err(_)
+            ),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The circuit's login callback keeps the frame, and therefore a backup
     /// sender, for the whole call. Deregistration has already failed. The
     /// writer still stores the edited linkset and then exits.
@@ -4168,6 +4259,10 @@ mod tests {
         started: Arc<StartGate>,
         users: Arc<Mutex<std::collections::HashMap<String, String>>>,
         account_hits: Arc<std::sync::atomic::AtomicUsize>,
+        // The (260) write queue's receiver, kept so the routing test can read
+        // the job the dispatch closure queued. No other test sends a write, so
+        // every other harness's queue stays empty and never fills.
+        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionInfoWriteJob>,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -4347,10 +4442,10 @@ mod tests {
             let (stop, stopped) = watch::channel(false);
             let udp = circuit.local_addr().unwrap();
             let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(state.clone()));
-            // The harness runs no write worker: the receiver drops with this
-            // constructor, so a setregioninfo write would find the queue
-            // closed and be dropped, as the pin's full queue drops one.
-            let (region_writes, _region_inbox) =
+            // The harness runs no write worker: the receiver stays in the
+            // harness, unread, so a setregioninfo write finds a queue that is
+            // open and never drained. The routing test reads it.
+            let (region_writes, region_inbox) =
                 mpsc::channel(ferroan_region::region_info_write::WRITE_QUEUE);
             let running = tokio::spawn(dispatch_circuits(
                 circuit,
@@ -4384,6 +4479,7 @@ mod tests {
                 started,
                 users,
                 account_hits,
+                region_inbox,
             }
         }
 
