@@ -20620,6 +20620,8 @@ mod tests {
             // pin's steady numbers are NaN and there is nothing to measure
             // against.
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -20771,6 +20773,8 @@ mod tests {
             jump_beat: Some(JUMP_AIR_BEAT),
             ledge: false,
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
