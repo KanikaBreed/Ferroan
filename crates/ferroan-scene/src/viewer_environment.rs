@@ -2067,21 +2067,51 @@ mod tests {
     /// outside `[0, 1]` with no early out, the cancellation pair that showed the
     /// `sin` route was wrong, and the NaN dot that reaches the pin's third arm.
     ///
-    /// Every row is asserted against the pin's bits and none carries a
-    /// tolerance. The ninth did, while the port ran its `sin` in f64 and rounded
-    /// down: the recorded bound was 1, 0, 512 and 4 ulps, and the f32 route the
-    /// pin's `MathF.Sin` actually is reproduces it exactly, so the bound is gone
-    /// rather than kept at a number the implementation now meets inside. A bound
-    /// already met cannot fail, which is the shape `docs/found/Q569b.md` records
-    /// twice before. The literals this test carried before came from a scratch
-    /// probe that is not committed — the gap the same file records for the item's
-    /// scratch harnesses — and the fixture's `want` rows are the recording, so the
-    /// whole section is re-runnable from the committed oracle.
+    /// No row carries a tolerance. The ninth did, while the port ran its `sin` in
+    /// f64 and rounded down: the recorded bound was 1, 0, 512 and 4 ulps, and the
+    /// f32 route the pin's `MathF.Sin` actually is reproduces it exactly, so the
+    /// bound is gone rather than kept at a number the implementation now meets
+    /// inside. A bound already met cannot fail, which is the shape
+    /// `docs/found/Q569b.md` records twice before. The literals this test carried
+    /// before came from a scratch probe that is not committed — the gap the same
+    /// file records for the item's scratch harnesses — and the fixture's `want`
+    /// rows are the recording, so the whole section is re-runnable from the
+    /// committed oracle.
+    ///
+    /// Those bits are linux-x64's, so the bit-for-bit claim is gated to that host
+    /// the way [D150](../../../docs/DECISIONS.md) gates the physics recordings,
+    /// and the gate is not a tolerance. `MathF.Sin` and `MathF.Acos` are
+    /// `InternalCall` and not managed IL, and on linux-x64 they answer as the
+    /// platform libm does: measured in one process against
+    /// `DllImport("libm.so.6")`, `MathF.Sin` differs from libm's `sinf` on none
+    /// of 2,153,946 arguments spanning `[-8, 8]` and `MathF.Acos` on none of
+    /// 200,001 over `[-1, 1]`, while the first differs from the double route on
+    /// 14,777 of the same arguments. Rust's `f32::sin` is that same libm call,
+    /// which is why the port and the pin agree on the host the oracle ran on —
+    /// one function and not two that happen to match — and why neither can answer
+    /// a recording made on another host. At this row's `t * theta` (`0xbe25fdf7`)
+    /// libm answers `0xbe25441c` where the correctly rounded value is
+    /// `0xbe25441b` and `MathF.Sin` answers `0xbe25441c` with the error, while
+    /// the CRT's `sinf` on Windows answers `0xbe25441b`; the row then lands 1, 0,
+    /// 512 and 4 ulps from the recording, the same four numbers the deleted bound
+    /// carried, which is this row's cancellation amplifying one ulp of `sin` and
+    /// not a second defect.
+    ///
+    /// Two rows reach the lerp arm and carry no transcendental at all: the
+    /// antipode's `dot` of `-1`, which the sign flip turns into `1`, and the
+    /// 18 degree pair's `0.9511`. Their weights are `1 - t` and `t` and their dot
+    /// is plain f32 multiplication and addition, which IEEE-754 fixes, so their
+    /// bits are every host's and they are compared on every host. The other
+    /// eight are compared everywhere for the one property no libm can change —
+    /// finite exactly where the pin's is finite — which still catches the port
+    /// entering its slerp arm on a NaN dot and answering `acos(NaN)`.
     #[test]
     fn the_recorded_slerp_vectors_come_out_bit_for_bit() {
         let dump = cell_fixture();
         let rows = dump["slerp"].as_array().expect("the slerp rows");
         assert_eq!(rows.len(), 10, "the ten recorded vectors");
+        let exact_host = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        let mut compared = 0;
         for row in rows {
             let label = recorded_str(&row["label"], "the vector label");
             let from = recorded_vec4(&row["from"], "from");
@@ -2089,11 +2119,38 @@ mod tests {
             let t = f32::from_bits(recorded(&row["t"], "t"));
             let want = recorded_vec4(&row["want"], "want").map(f32::to_bits);
             let got = slerp(from, to, t).map(f32::to_bits);
-            assert_eq!(
-                got, want,
-                "{label}: the pin's bits, recorded from OpenMetaverse.Types 1.2.9"
-            );
+            // The arm this row takes, read the way `slerp` reads it: the sign
+            // flip first, then the pin's `num + 1f > 0.05f` and the lerp test.
+            // A NaN dot fails `>` and answers `false` here as it takes the
+            // third arm there.
+            let mut dot = (from[0] * to[0] + from[1] * to[1]) + (from[2] * to[2] + from[3] * to[3]);
+            if dot < 0.0 {
+                dot = -dot;
+            }
+            let lerp_arm = dot + 1.0 > 0.05 && dot > LERP_DOT_MIN;
+            if exact_host || lerp_arm {
+                assert_eq!(
+                    got, want,
+                    "{label}: the pin's bits, recorded from OpenMetaverse.Types 1.2.9"
+                );
+                compared += 1;
+            } else {
+                for (index, (got_part, want_part)) in got.iter().zip(want.iter()).enumerate() {
+                    let got_finite = f32::from_bits(*got_part).is_finite();
+                    let want_finite = f32::from_bits(*want_part).is_finite();
+                    assert_eq!(
+                        got_finite, want_finite,
+                        "{label}: component {index} answers finite {got_finite} where the pin's recording holds finite {want_finite}, and a host's own `sinf` turns neither into the other"
+                    );
+                }
+            }
         }
+        // Both lerp-arm rows are in the recording, so a gate that compared
+        // neither would leave this host proving nothing bit for bit.
+        assert!(
+            compared >= 2,
+            "{compared} rows compared bit for bit; the recording's two lerp-arm rows must be among them"
+        );
     }
 
     /// The pin's third arm, and the only way to reach it. `Slerp` 1.2.9 tests
