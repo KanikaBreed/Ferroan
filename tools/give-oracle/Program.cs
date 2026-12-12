@@ -184,7 +184,7 @@ static class Program
         // `AddInventoryItem`'s answer (Scene.Inventory.cs 1431) and removes the
         // source anyway (1433-1440), so the sender's item is deleted, the
         // recipient holds no copy, and the bulk update and the offer still name
-        // an id that was never stored. TB325 records it; this case is the
+        // an id that was never stored. TB341 records it; this case is the
         // recording's evidence for it.
         new("folder-add-fails-no-copy") { AddItemFails = true, ItemCurrent = NoCopy },
         new("given-sale") { SalePrice = 75, SaleType = 2 },

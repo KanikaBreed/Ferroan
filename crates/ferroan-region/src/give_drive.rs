@@ -689,7 +689,7 @@ mod tests {
     /// removal at 1433-1440 whatever the store answered, so gating the removal
     /// on a successful store would diverge from it and would keep an item the
     /// pin destroys. `fixtures/give/cases.json` now carries the combination as
-    /// `folder-add-fails-no-copy` (TB325), which records the pin deleting the
+    /// `folder-add-fails-no-copy` (TB341), which records the pin deleting the
     /// source over a store that refused twice; this test drives the same
     /// combination through the worker's own HTTP path.
     #[tokio::test]
