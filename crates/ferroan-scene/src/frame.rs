@@ -80,15 +80,22 @@ use ferroan_diag::{
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_SCENE_INBOUND,
     REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
+use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::scene_ids::{SCENE_GET_SCALE, SCENE_SET_SCALE};
+use ferroan_scripting::scene_ids::{
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_RENDER_MATERIAL,
+    SCENE_GET_SCALE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_RENDER_MATERIAL,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE,
+};
 use ferroan_scripting::{
-    EngineLayout, EngineThrottles, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, OsslGate, RegionClock,
+    RegionSink, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -102,6 +109,7 @@ use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::inventory_rez;
@@ -110,6 +118,7 @@ use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::prim_appearance::number_of_sides;
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide_async, stored_item};
@@ -123,6 +132,203 @@ use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+
+// The face and link selectors the Q505 render-material bindings answer with
+// (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
+// the pin). The handlers cite them where the pin's bodies do.
+const ALL_SIDES: i32 = -1;
+const LINK_SET: i32 = -1;
+const LINK_ROOT: i32 = 1;
+const LINK_ALL_OTHERS: i32 = -2;
+const LINK_ALL_CHILDREN: i32 = -3;
+const LINK_THIS: i32 = -4;
+
+// ── The Q505 override value readers and the readable override output ───────
+//
+// `GltfColor`, `GltfUnit`, `GltfInt` and `GltfAlphaMode` (`LSLSystemAPI.cs`
+// 20078-20115) read one list value for `llSetLinkGLTFOverrides`: the unset —
+// the empty string — clears the override, a value of the right type is the
+// override, and any other type is the wrong type — the pin's `when` guard
+// fails, the call falls to its `default`, shouts on DEBUG_CHANNEL and answers
+// 0 without a write. The bridge has no shout channel, so `Err` here is the
+// handler's "answer 0, write nothing" (docs/found/Q505.md). `Ok(None)` is the
+// clear, `Ok(Some(v))` the value.
+//
+// The pin's unset test is `GltfUnset`, `v is string s && s.Length == 0`
+// (LSLSystemAPI.cs 20050), and Phlox's lists hold keys as strings
+// (`llGetListEntryType` 16126-16129): a `(key)""` element is the empty
+// string, the unset, and clears that override. The shim carries a key
+// element as `ListValue::Key` holding the key's text: an uncompressed key
+// its own string — `(key)""` is the empty string and clears here exactly as
+// the empty text does — and a compressed one its canonical UUID text
+// (executor.cpp's walk renders the 16 bytes, whose `strlen` would truncate
+// a nil or leading-zero key to the empty text the clear is). So every
+// non-empty key is the non-empty string the pin sees, which fails every
+// reader's type test as the wrong type — `(key)NULL_KEY` included, answering
+// 0 without a write exactly as the pin does.
+
+/// `GltfColor`: a vector clamped into [0, 1], the unset (empty text or key)
+/// clears, else wrong type.
+fn read_gltf_color(value: &ListValue) -> Result<Option<[f32; 3]>, ()> {
+    match value {
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Vector(c) => Ok(Some([
+            c[0].clamp(0.0, 1.0),
+            c[1].clamp(0.0, 1.0),
+            c[2].clamp(0.0, 1.0),
+        ])),
+        _ => Err(()),
+    }
+}
+
+/// `GltfUnit`: a float or int clamped into [0, 1] (`PrimFloat` takes both),
+/// the unset (empty text or key) clears, else wrong type.
+fn read_gltf_unit(value: &ListValue) -> Result<Option<f32>, ()> {
+    match value {
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Float(f) => Ok(Some(f.clamp(0.0, 1.0))),
+        ListValue::Int(i) => Ok(Some((*i as f32).clamp(0.0, 1.0))),
+        _ => Err(()),
+    }
+}
+
+/// `GltfInt`: an integer only, the unset (empty text or key) clears, else
+/// wrong type.
+fn read_gltf_int(value: &ListValue) -> Result<Option<i32>, ()> {
+    match value {
+        ListValue::Text(bytes) | ListValue::Key(bytes) if bytes.is_empty() => Ok(None),
+        ListValue::Int(i) => Ok(Some(*i)),
+        _ => Err(()),
+    }
+}
+
+/// `GltfAlphaMode`: `GltfInt` in [OPAQUE, MASK], the unset (empty text or key)
+/// clears, else wrong type.
+fn read_gltf_alpha_mode(value: &ListValue) -> Result<Option<i32>, ()> {
+    match read_gltf_int(value)? {
+        None => Ok(None),
+        Some(mode) if (gltf::ALPHA_MODE_OPAQUE..=gltf::ALPHA_MODE_MASK).contains(&mode) => {
+            Ok(Some(mode))
+        }
+        Some(_) => Err(()),
+    }
+}
+
+/// `OSD.ToString()` for the value `llGetLinkGLTFOverrides` answers: a boolean
+/// as `1`/`0`, an integer, a real as the pin's `g` text, a string or key as
+/// itself, a map or array as the compact JSON `SerializeJsonString` writes, and
+/// anything else as `undef`.
+fn osd_to_string(value: &Llsd) -> String {
+    match value {
+        Llsd::Undef => "undef".to_owned(),
+        Llsd::Boolean(b) => u8::from(*b).to_string(),
+        Llsd::Integer(n) => n.to_string(),
+        Llsd::Real(r) => format_real(*r),
+        Llsd::String(s) | Llsd::Uri(s) => s.clone(),
+        Llsd::Uuid(u) => u.to_string(),
+        Llsd::Binary(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        // Dates do not occur in override data; the tick text is the defensive
+        // answer rather than a panic on a value the codec never writes.
+        Llsd::Date(ticks) => ticks.to_string(),
+        Llsd::Array(_) | Llsd::Map(_) => osd_to_json(value),
+    }
+}
+
+/// `OSDParser.SerializeJsonString(osd, true)`: the compact JSON the pin's
+/// `ToJson` writes — `null`, `true`/`false`, numbers, quoted strings, arrays
+/// and objects, comma-separated with no whitespace.
+fn osd_to_json(value: &Llsd) -> String {
+    let mut out = String::new();
+    write_osd_json(value, &mut out);
+    out
+}
+
+fn write_osd_json(value: &Llsd, out: &mut String) {
+    match value {
+        Llsd::Undef => out.push_str("null"),
+        Llsd::Boolean(b) => out.push_str(if *b { "true" } else { "false" }),
+        Llsd::Integer(n) => out.push_str(&n.to_string()),
+        // SimpleJSON's JsonWriter.Write(double) appends ".0" to a double whose
+        // text carries no '.', 'e' or 'E' (JsonWriter.cs 310-322), so a real
+        // of 1.0 writes "1.0" in the pin's JSON — the recording's own
+        // base_color array carries it.
+        Llsd::Real(r) => {
+            let text = format_real(*r);
+            out.push_str(&text);
+            if !text.contains(['.', 'e', 'E']) {
+                out.push_str(".0");
+            }
+        }
+        Llsd::String(s) | Llsd::Uri(s) => push_json_string(s, out),
+        Llsd::Uuid(u) => push_json_string(&u.to_string(), out),
+        Llsd::Date(ticks) => push_json_string(&ticks.to_string(), out),
+        Llsd::Binary(bytes) => {
+            out.push('[');
+            for (index, byte) in bytes.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&byte.to_string());
+            }
+            out.push(']');
+        }
+        Llsd::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_osd_json(item, out);
+            }
+            out.push(']');
+        }
+        Llsd::Map(map) => {
+            out.push('{');
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                push_json_string(key, out);
+                out.push(':');
+                write_osd_json(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// A JSON string, escaping the quote, the backslash and the control characters
+/// the way the pin's `PutString` does.
+fn push_json_string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// The readable key `llGetLinkGLTFOverrides` renames a stored override member
+/// to (`LSLSystemAPI.cs` 22380-22390); any other key is its own.
+fn readable_override_key(key: &str) -> &str {
+    match key {
+        "bc" => "base_color",
+        "mf" => "metallic_factor",
+        "rf" => "roughness_factor",
+        "ec" => "emissive_factor",
+        "am" => "alpha_mode",
+        "ac" => "alpha_cutoff",
+        "ds" => "double_sided",
+        other => other,
+    }
+}
 
 /// `Constants.MinSimulationHeight`.
 const MIN_HEIGHT: f32 = -100.0;
@@ -1230,6 +1436,13 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
     },
+    /// The stored render-material state of one part, for the scene-call
+    /// replay test (Q505). Test-only.
+    #[cfg(test)]
+    PartMaterials {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartMaterialsState>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -1249,6 +1462,23 @@ enum Request {
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
     },
+}
+
+/// One part's render-material state as the recording's state lines carry it
+/// (Q505): whether the part carries a materials object at all — the
+/// `MatOvrd` column's presence, the pin's `RenderMaterials ??= new` — the
+/// per-face entries of the `0x80` block, the stored overrides in order, and
+/// the `MatOvrd` column bytes themselves (`part.raw.mat_ovrd`, the column
+/// `persist` binds), so a write's column sync is asserted and not assumed.
+/// Tests only: the scene-call replay reads it back through the frame after
+/// the writes the script made landed.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PartMaterialsState {
+    pub materials: bool,
+    pub entries: Vec<(u8, Uuid)>,
+    pub overrides: Option<Vec<(u8, String)>>,
+    pub mat_ovrd: Option<Vec<u8>>,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -3948,6 +4178,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One part's render-material state, read the way the recording's state
+    /// lines carry it (Q505). Tests only: the scene-call replay drives the
+    /// script through the real path and reads the part's materials back
+    /// through the frame, on the frame thread, after the writes the script
+    /// made landed in frame order.
+    #[cfg(test)]
+    pub(crate) fn part_materials(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<PartMaterialsState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartMaterials { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -4955,6 +5200,29 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartMaterials { local_id, reply } => {
+            let materials = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartMaterialsState {
+                    materials: part.shape.materials.is_some(),
+                    entries: crate::xml::material_entries(&part.shape.extra_params),
+                    overrides: part
+                        .shape
+                        .materials
+                        .as_ref()
+                        .and_then(|materials| materials.overrides.as_ref())
+                        .map(|overrides| {
+                            overrides
+                                .iter()
+                                .map(|entry| (entry.te_index, entry.data.clone()))
+                                .collect()
+                        }),
+                    mat_ovrd: part.raw.mat_ovrd.clone(),
+                });
+            let _ = reply.send(materials);
         }
         Request::RezScript {
             id,
@@ -8772,6 +9040,14 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
+            SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
+            SCENE_IS_LINK_GLTF_MATERIAL => self.scene_is_link_gltf_material(call),
+            SCENE_SET_LINK_GLTF_OVERRIDES => self.scene_set_link_gltf_overrides(call),
+            SCENE_RENDER_MATERIAL => self.scene_render_material(call),
+            SCENE_GET_MATERIAL_OVERRIDE => self.scene_get_material_override(call),
+            SCENE_SET_LINK_RENDER_MATERIAL => self.scene_set_link_render_material(call),
+            SCENE_GET_LINK_GLTF_OVERRIDES => self.scene_get_link_gltf_overrides(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -8865,6 +9141,412 @@ impl Scene {
             SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
             SceneOwner::Local(id) => u32::try_from(*id).ok(),
         }
+    }
+
+    // ── The Q505 render-material and GLTF-override bindings ───────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 19764-19858, 20117-20120,
+    // 21383-21401, 21753-21763 and 22356-22407 at Pin10 7dbaf74dd6, and the
+    // override storage is `GltfMaterialOverride.cs` (ported in
+    // [`crate::gltf`]). A gone part answers the null host as every scene read
+    // and write does (Q432c): a read answers the empty or zero value, a write
+    // runs nothing. The pin's `ShoutError` on DEBUG_CHANNEL, its
+    // `TriggerScriptChangedEvent(Changed.MATERIAL)` and its `ScriptSleep(200)`
+    // have no counterpart in the bridge — the recordings carry no shout, no
+    // changed handler and no delay — and docs/found/Q505.md records each.
+
+    /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
+    /// names, in `LinkNum` order. The host is the script's own part; a link
+    /// that names several prims, one past the last prim, or a gone host names
+    /// none.
+    fn get_link_parts(&self, owner_local: u32, link: i32) -> Vec<ObjectPart> {
+        let Some(root_id) = self.objects.root_local(owner_local) else {
+            return Vec::new();
+        };
+        // `group.Parts`: the live group walk, root first, as the pin's group
+        // method sees it (Q71). A hidden member fails the view, as a gone part
+        // does.
+        let Some(mut all) = self.live_group_parts(root_id) else {
+            return Vec::new();
+        };
+        // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is admission
+        // order, and the sort is the pin's for a group whose numbers do not
+        // follow its order.
+        all.sort_by_key(|part| part.link_num);
+        match link {
+            LINK_SET => all,
+            LINK_ALL_OTHERS => all
+                .into_iter()
+                .filter(|p| p.local_id != owner_local)
+                .collect(),
+            LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
+            LINK_THIS => all
+                .into_iter()
+                .filter(|p| p.local_id == owner_local)
+                .collect(),
+            0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
+            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
+                // `GetLinkNumPart`: the part at the link position when its
+                // number matches, else the one whose number is n.
+                let at = (n - 1) as usize;
+                let found = if all[at].link_num == n {
+                    Some(all[at].clone())
+                } else {
+                    all.iter().find(|p| p.link_num == n).cloned()
+                };
+                found.into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// `ScheduleOverrideUpdate`'s viewer send
+    /// (`GltfMaterialOverride.cs` 537-542): the `MaterialOvr | FullUpdate`
+    /// word, to every open viewer that can see the part.
+    fn offer_material(&self, local_id: u32) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                continue;
+            };
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            viewer.link.feed.offer_material(priority, local_id);
+        }
+    }
+
+    /// The shared body of `llSetRenderMaterial` and `llRenderMaterial`:
+    /// resolve the material from the host's inventory or as a key, then set it
+    /// on the face (`ALL_SIDES` for `llRenderMaterial`), offering the viewers
+    /// when anything changed.
+    fn apply_render_material(&self, local_id: u32, host: &ObjectPart, name: &str, face: i32) {
+        let Some(material) = gltf::resolve_render_material(host, name) else {
+            // The pin shouts `material "<name>" not found` and sets nothing.
+            return;
+        };
+        if face < 0 && face != ALL_SIDES {
+            // `SetPartRenderMaterial` 19885: a face that is neither a real
+            // face nor ALL_SIDES changes nothing.
+            return;
+        }
+        let changed = self.objects.apply_render_materials(local_id, |part| {
+            gltf::set_render_material(part, face, material)
+        });
+        if changed {
+            self.offer_material(local_id);
+        }
+    }
+
+    /// `llGetRenderMaterial` (`LSLSystemAPI.cs` 19764-19771): ALL_SIDES reads
+    /// face zero; a face that does not exist reads NULL_KEY; the face's render
+    /// material reads as its inventory name, its key on a full-perm object, or
+    /// NULL_KEY.
+    fn scene_get_render_material(&self, call: &SceneCall) -> SceneAnswer {
+        let none = SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return none;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return none;
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetRenderMaterial arrived without its face".into());
+        };
+        let face = if face == ALL_SIDES { 0 } else { face };
+        if face < 0 || face >= number_of_sides(&part.shape) {
+            return none;
+        }
+        SceneAnswer::Value(SceneValue::Text(
+            gltf::render_material_as_seen(&part, face).into_bytes(),
+        ))
+    }
+
+    /// `llSetRenderMaterial` (`LSLSystemAPI.cs` 19773-19780).
+    fn scene_set_render_material(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let Some(material) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetRenderMaterial arrived without its material".into());
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetRenderMaterial arrived without its face".into());
+        };
+        self.apply_render_material(local_id, &host, &String::from_utf8_lossy(material), face);
+        gone
+    }
+
+    /// `llRenderMaterial` (`LSLSystemAPI.cs` 20117-20120):
+    /// `llSetRenderMaterial(materialId, ALL_SIDES)`.
+    fn scene_render_material(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let Some(material) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llRenderMaterial arrived without its material".into());
+        };
+        self.apply_render_material(
+            local_id,
+            &host,
+            &String::from_utf8_lossy(material),
+            ALL_SIDES,
+        );
+        gone
+    }
+
+    /// `llIsLinkGLTFMaterial` (`LSLSystemAPI.cs` 19782-19802): TRUE when the
+    /// face has a glTF render material; ALL_SIDES only when every face has
+    /// one. FALSE for a face or link that does not exist, and for a link that
+    /// names several prims.
+    fn scene_is_link_gltf_material(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llIsLinkGLTFMaterial arrived without its link".into());
+        };
+        let Some(&face) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llIsLinkGLTFMaterial arrived without its face".into());
+        };
+        if link == LINK_SET || link == LINK_ALL_OTHERS || link == LINK_ALL_CHILDREN {
+            return zero;
+        }
+        let Some(part) = self.get_link_parts(local_id, link).into_iter().next() else {
+            return zero;
+        };
+        let sides = number_of_sides(&part.shape);
+        if face == ALL_SIDES {
+            if sides == 0 {
+                return zero;
+            }
+            let every = (0..sides).all(|f| !gltf::get_render_material(&part, f).is_nil());
+            return SceneAnswer::Value(SceneValue::Int(i32::from(every)));
+        }
+        if face < 0 || face >= sides {
+            return zero;
+        }
+        SceneAnswer::Value(SceneValue::Int(i32::from(
+            !gltf::get_render_material(&part, face).is_nil(),
+        )))
+    }
+
+    /// `llSetLinkGLTFOverrides` (`LSLSystemAPI.cs` 19809-19858): pairs of an
+    /// OVERRIDE_GLTF_* constant and its value, `""` clearing that override. A
+    /// face that does not exist changes nothing; the answer is TRUE when a
+    /// face changed.
+    fn scene_set_link_gltf_overrides(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkGLTFOverrides arrived without its link".into());
+        };
+        let Some(&face) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkGLTFOverrides arrived without its face".into());
+        };
+        let Some(overrides) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llSetLinkGLTFOverrides arrived without its list".into());
+        };
+        let mut edits: Vec<gltf::OverrideEdit> = Vec::new();
+        let mut index = 0;
+        while index + 1 < overrides.len() {
+            let value = &overrides[index + 1];
+            let param = match &overrides[index] {
+                ListValue::Int(param) => *param,
+                // The pin shouts "parameter {i} must be an OVERRIDE_GLTF_*
+                // constant." and answers 0; the bridge has no shout channel.
+                _ => return zero,
+            };
+            let edit: Result<gltf::OverrideEdit, ()> = match param {
+                gltf::OVERRIDE_GLTF_BASE_COLOR_FACTOR => {
+                    read_gltf_color(value).map(gltf::OverrideEdit::BaseColor)
+                }
+                gltf::OVERRIDE_GLTF_BASE_ALPHA => {
+                    read_gltf_unit(value).map(gltf::OverrideEdit::BaseAlpha)
+                }
+                gltf::OVERRIDE_GLTF_BASE_ALPHA_MODE => {
+                    read_gltf_alpha_mode(value).map(gltf::OverrideEdit::AlphaMode)
+                }
+                gltf::OVERRIDE_GLTF_BASE_ALPHA_MASK => {
+                    read_gltf_unit(value).map(gltf::OverrideEdit::AlphaCutoff)
+                }
+                gltf::OVERRIDE_GLTF_BASE_DOUBLE_SIDED => read_gltf_int(value).map(|double_sided| {
+                    gltf::OverrideEdit::DoubleSided(double_sided.map(|d| d != 0))
+                }),
+                gltf::OVERRIDE_GLTF_METALLIC_FACTOR => {
+                    read_gltf_unit(value).map(gltf::OverrideEdit::MetallicFactor)
+                }
+                gltf::OVERRIDE_GLTF_ROUGHNESS_FACTOR => {
+                    read_gltf_unit(value).map(gltf::OverrideEdit::RoughnessFactor)
+                }
+                gltf::OVERRIDE_GLTF_EMISSIVE_FACTOR => {
+                    read_gltf_color(value).map(gltf::OverrideEdit::EmissiveColor)
+                }
+                // The pin shouts "invalid value for parameter {param}." and
+                // answers 0.
+                _ => Err(()),
+            };
+            match edit {
+                Ok(edit) => edits.push(edit),
+                Err(()) => return zero,
+            }
+            index += 2;
+        }
+        if edits.is_empty() || (face < 0 && face != ALL_SIDES) {
+            return zero;
+        }
+        let mut changed = false;
+        for part in self.get_link_parts(local_id, link) {
+            let part_local = part.local_id;
+            let part_changed = self
+                .objects
+                .apply_render_materials(part_local, |part| gltf::edit(part, face, &edits));
+            changed |= part_changed;
+            if part_changed {
+                self.offer_material(part_local);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(i32::from(changed)))
+    }
+
+    /// `llGetMaterialOverride` (`LSLSystemAPI.cs` 21383-21401): the face's
+    /// stored GLTF override data verbatim, or the empty string. The parameter
+    /// list is declared but the body never reads it.
+    fn scene_get_material_override(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return empty;
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return empty;
+        };
+        let Some(&face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetMaterialOverride arrived without its face".into());
+        };
+        let Some(overrides) = part
+            .shape
+            .materials
+            .as_ref()
+            .and_then(|materials| materials.overrides.as_ref())
+        else {
+            return empty;
+        };
+        for entry in overrides {
+            if (face == ALL_SIDES || entry.te_index == face as u8) && !entry.data.is_empty() {
+                return SceneAnswer::Value(SceneValue::Text(entry.data.clone().into_bytes()));
+            }
+        }
+        empty
+    }
+
+    /// `llSetLinkRenderMaterial` (`LSLSystemAPI.cs` 21753-21763):
+    /// `llSetRenderMaterial` on the link's prims, the material resolved from
+    /// the host's inventory or as a key.
+    fn scene_set_link_render_material(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(host) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkRenderMaterial arrived without its link".into());
+        };
+        let Some(material) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "llSetLinkRenderMaterial arrived without its material".into(),
+            );
+        };
+        let Some(&face) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkRenderMaterial arrived without its face".into());
+        };
+        let Some(material) =
+            gltf::resolve_render_material(&host, &String::from_utf8_lossy(material))
+        else {
+            return gone;
+        };
+        if face < 0 && face != ALL_SIDES {
+            return gone;
+        }
+        for part in self.get_link_parts(local_id, link) {
+            let part_local = part.local_id;
+            let changed = self.objects.apply_render_materials(part_local, |part| {
+                gltf::set_render_material(part, face, material)
+            });
+            if changed {
+                self.offer_material(part_local);
+            }
+        }
+        gone
+    }
+
+    /// `llGetLinkGLTFOverrides` (`LSLSystemAPI.cs` 22356-22407): the first
+    /// matching link part's stored override data, parsed and answered one
+    /// readable key and its `OSD.ToString()` value per stored member — or
+    /// `raw` and the text when the data does not parse. Only the first part
+    /// with overrides is read.
+    fn scene_get_link_gltf_overrides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkGLTFOverrides arrived without its link".into());
+        };
+        let Some(&face) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llGetLinkGLTFOverrides arrived without its face".into());
+        };
+        let mut result: Vec<ListValue> = Vec::new();
+        for part in self.get_link_parts(local_id, link) {
+            let Some(overrides) = part
+                .shape
+                .materials
+                .as_ref()
+                .and_then(|materials| materials.overrides.as_ref())
+            else {
+                continue;
+            };
+            for entry in overrides {
+                if face != ALL_SIDES && entry.te_index != face as u8 {
+                    continue;
+                }
+                if entry.data.is_empty() {
+                    continue;
+                }
+                match ferroan_llsd::from_notation(entry.data.as_bytes()) {
+                    Ok(Llsd::Map(map)) => {
+                        for (key, value) in map.iter() {
+                            result.push(ListValue::Text(
+                                readable_override_key(key).as_bytes().to_vec(),
+                            ));
+                            result.push(ListValue::Text(osd_to_string(value).into_bytes()));
+                        }
+                    }
+                    // A value that parses to anything but a map adds nothing;
+                    // one that does not parse adds `raw` and the text.
+                    Ok(_) => {}
+                    Err(_) => {
+                        result.push(ListValue::Text(b"raw".to_vec()));
+                        result.push(ListValue::Text(entry.data.clone().into_bytes()));
+                    }
+                }
+            }
+            break;
+        }
+        SceneAnswer::Value(SceneValue::List(result))
     }
 
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
@@ -10531,6 +11213,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 #[cfg(test)]
 mod tests {
     mod cache_states;
+    mod gltf_replay;
     mod health_damage;
     mod probes;
     mod scale_replay;
@@ -26323,7 +27006,7 @@ mod tests {
     /// the offered block, and the flag is read from it rather than from the
     /// part the write produced — where the flag reads as the input's, because
     /// the completed walk's put-back (434) erased the bits the writes ran
-    /// (TB324). The offer still carries the written entries' texture block;
+    /// (TB336). The offer still carries the written entries' texture block;
     /// the entries themselves reach the viewer through the get.
     #[test]
     fn an_update_write_offers_the_full_update_with_the_wiped_texture() {
@@ -26368,7 +27051,7 @@ mod tests {
         // The offered texture is the stored one, byte for byte, and the
         // media bits read back off the offered bytes are the input's: the
         // walk's flag writes for faces 0 and 2 were erased by the put-back
-        // (434, TB324), and face 1's null write never ran one (417–419).
+        // (434, TB336), and face 1's null write never ran one (417–419).
         let stored = frame.objects.view(local_id).expect("the part").part;
         assert_eq!(offered[0].2, stored.shape.texture, "the offered texture");
         let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
@@ -26457,7 +27140,7 @@ mod tests {
         let entry = crate::prim_appearance::parsed_entry(&stored.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
         // Face 1's write ran the flag, and the completed walk's put-back
-        // erased it like every other (TB324) — the entry stands, the bit
+        // erased it like every other (TB336) — the entry stands, the bit
         // does not.
         assert!(!crate::prim_appearance::face_media_flags(&entry, 1));
     }

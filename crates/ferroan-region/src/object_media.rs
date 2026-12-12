@@ -1777,7 +1777,7 @@ mod tests {
     /// with no body and the version still bumps, under the stranger's id.
     ///
     /// The created entry is read back through the frame's media read, not the
-    /// get's reply: the completed walk's put-back (434, TB324) erased the
+    /// get's reply: the completed walk's put-back (434, TB336) erased the
     /// flag the write ran, so face 1 holds an entry the reply renders
     /// `<undef />` for — the same classification a face the flags never
     /// marked takes (307–314). Face 0 keeps its entry and its input flag.

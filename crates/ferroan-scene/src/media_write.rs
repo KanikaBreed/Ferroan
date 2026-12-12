@@ -834,7 +834,7 @@ fn bump_version(part: &mut ObjectPart, update_id: Uuid) -> Result<(), MediaError
 /// over it — a null included — and calling the flag write for the non-null
 /// ones, because the pin clears a face through the texture update and never
 /// through the flag (417–419); but the branch's put-back at 434 then
-/// restores the texture the walk started from, erasing those flags (TB324),
+/// restores the texture the walk started from, erasing those flags (TB336),
 /// so a completed walk keeps its entries and none of its bits. A stored list
 /// longer than the request's throws at the first face the gate admits; a
 /// stored list longer than the side count throws in the gate's own
@@ -898,7 +898,7 @@ pub(crate) fn run_update(
         // setter re-encodes on every write (`PrimitiveBaseShape.cs` 287–300
         // at Pin10), so each flag the loop writes lands on a copy the next
         // read never sees, and 434 restores the input texture: a completed
-        // existing-list update keeps no media bit it wrote (TB324). The
+        // existing-list update keeps no media bit it wrote (TB336). The
         // capture is the pin's `te`; the put-back runs only when the loop
         // completes — a throw at the gate (413) or the index (415) jumps to
         // the handler's catch and 434 never runs, so the flags written
@@ -1697,7 +1697,7 @@ mod tests {
         assert!(part.media_url.ends_with(&agent.to_string()));
         // The completed walk's put-back (434) restored the input texture:
         // no face carries a media bit, not even the one whose non-null
-        // write ran the flag (TB324). The walk's flag write is observable
+        // write ran the flag (TB336). The walk's flag write is observable
         // only where a throw skips the put-back — the two partial rows
         // below.
         let textures = parsed_entry(&part.shape.texture);
@@ -1731,7 +1731,7 @@ mod tests {
             Some("https://w.example/1")
         );
         // Both faces took entries, and the put-back restored the input
-        // texture over the flags the walk wrote (TB324).
+        // texture over the flags the walk wrote (TB336).
         let textures = parsed_entry(&part.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&textures, 0));
         assert!(!crate::prim_appearance::face_media_flags(&textures, 1));
@@ -1829,7 +1829,7 @@ mod tests {
             Some("https://one.example/a")
         );
         // The throw skipped the put-back (434), so the flag face 0's write
-        // ran stands (TB324).
+        // ran stands (TB336).
         let textures = parsed_entry(&part.shape.texture);
         assert!(crate::prim_appearance::face_media_flags(&textures, 0));
         // The version never ran.
@@ -1871,7 +1871,7 @@ mod tests {
             Some("https://cut.example")
         );
         // The gate's throw at face 4 skipped the put-back, so the flags the
-        // walk wrote for faces 0..3 stand (TB324).
+        // walk wrote for faces 0..3 stand (TB336).
         let textures = parsed_entry(&part.shape.texture);
         assert!(crate::prim_appearance::face_media_flags(&textures, 0));
         assert!(crate::prim_appearance::face_media_flags(&textures, 3));
@@ -1902,12 +1902,12 @@ mod tests {
         );
         assert_eq!(part.media_url, "garbage");
         // The put-back (434) runs before the version (440), so the walk
-        // completed and its flag is erased like any completed walk's (TB324).
+        // completed and its flag is erased like any completed walk's (TB336).
         let textures = parsed_entry(&part.shape.texture);
         assert!(!crate::prim_appearance::face_media_flags(&textures, 0));
     }
 
-    /// The put-back's two halves in one row (TB324): the input texture's own
+    /// The put-back's two halves in one row (TB336): the input texture's own
     /// bit stands, and the bit the completed walk wrote does not. The pin's
     /// recording shows both — `owner-writes-stored-and-null` in
     /// `fixtures/object-media` writes face 1 and reads its flag back off —

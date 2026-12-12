@@ -88,6 +88,9 @@
 // setter in a real linkset - a NONE root re-cooked on its own body, a NONE
 // child whose actor leaves and comes back re-welded to the group's mass,
 // and the same root deliveries on a welded root (ShapeTypeOracle.cs).
+// It also writes push-box.txt: the harness push-box scenario on the backend
+// itself - an impulse push, the same push as a force, a rotation-locked box
+// and a watched step-listener attach, wake and detach (ForcesOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -275,6 +278,7 @@ static partial class RecordOracle
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
+        manifest.Append("push-box").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -465,6 +469,9 @@ static partial class RecordOracle
         string shapeType = ShapeTypeText();
         RejectMachinePaths(shapeType, reference);
         File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
+        string pushBox = PushBoxText();
+        RejectMachinePaths(pushBox, reference);
+        File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
     }
 
 
