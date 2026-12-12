@@ -1714,6 +1714,72 @@ mod tests {
         assert!(!crate::prim_appearance::face_media_flags(&textures, 1));
     }
 
+    /// A malformed texture never refuses the flag write, on either branch
+    /// (docs/found/Q609.md): `parsed_entry` substitutes the zero entry for
+    /// any decode failure — as the pin's getter
+    /// (`PrimitiveBaseShape.cs` 289–297) falls back to
+    /// `new TextureEntry(UUID.Zero)` — and `apply_face`'s only failure is
+    /// the face-index bound at 45, which the side count cannot reach, so no
+    /// partial 400 exists on this path. The two branches then diverge only
+    /// at the put-back: the listless branch's flag write re-encodes the
+    /// zero decode over the malformed bytes and stands, as the pin's
+    /// `SetPartMediaFlags` does, while the existing-list branch's put-back
+    /// restores the input bytes where the pin re-encodes its zero decode
+    /// and destroys the malformed bytes.
+    #[test]
+    fn a_malformed_texture_never_refuses_the_flag_write() {
+        // Sixteen zero bytes: the uuid reads, then the rgba attribute runs
+        // short — a decode failure, not the short buffer `parsed_entry`'s
+        // first arm answers.
+        let malformed = [0u8; 16];
+        assert!(ferroan_types::TextureEntry::from_bytes(&malformed).is_err());
+        // The substitution: the zero entry, with its default face.
+        let substituted = parsed_entry(&malformed);
+        assert!(substituted.default_view().is_some());
+
+        // The existing-list branch: the walk completes — no `FaceInvalid` —
+        // the entry and the version stand, and the put-back (434) restored
+        // the input bytes.
+        let mut part = media_part();
+        part.shape.texture = malformed.to_vec();
+        part.shape.media_entries = Some(vec![Some(face())]);
+        let run = run_update(
+            &mut part,
+            Some(vec![Some(face_with_url("https://new.example/0"))]),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
+        assert_eq!(run.outcome, Ok(()), "the flag write cannot refuse");
+        assert!(run.wrote);
+        assert_eq!(part.shape.texture, malformed.to_vec());
+        assert_eq!(
+            part.shape.media_entries.as_ref().unwrap()[0]
+                .as_ref()
+                .unwrap()
+                .current_url
+                .as_deref(),
+            Some("https://new.example/0")
+        );
+        assert!(part.media_url.starts_with("x-mv:0000000001/"));
+
+        // The listless branch: the flag write landed on the zero decode and
+        // re-encoded over the malformed bytes, as at the pin — the face
+        // carries the media bit and the malformed bytes are gone.
+        let mut part = media_part();
+        part.shape.texture = malformed.to_vec();
+        let run = run_update(
+            &mut part,
+            Some(vec![Some(face_with_url("https://new.example/0"))]),
+            &gates(true, false, false),
+            Uuid::nil(),
+        );
+        assert_eq!(run.outcome, Ok(()));
+        assert!(run.wrote);
+        assert_ne!(part.shape.texture, malformed.to_vec());
+        let textures = parsed_entry(&part.shape.texture);
+        assert!(crate::prim_appearance::face_media_flags(&textures, 0));
+    }
+
     #[test]
     fn a_stored_list_past_the_request_throws_and_keeps_what_was_written() {
         let mut part = media_part();
@@ -2221,3 +2287,4 @@ mod tests {
         }
     }
 }
+
