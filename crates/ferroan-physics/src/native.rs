@@ -5262,6 +5262,15 @@ impl RegionScene {
                     };
                     if let Some(held) = self.prims.get_mut(&local) {
                         held.id = id;
+                        // The new body's record starts as `CreateBodyInternal`
+                        // gives it: no rotation locks (`JoltPhysicsBackend.cs`
+                        // 2150, field 5504, Pin9). The prim re-applies its
+                        // locks through `SetBodyRotationLocks` after the
+                        // recreate (`JoltPrim.cs` ApplyRotationLocks 2157-2177,
+                        // called at 650-651); a toggle does not carry the old
+                        // record's locks over, as the C# record's do not, and
+                        // the rebuild's reset is the same rule.
+                        held.rotation_locks = 0;
                         held.shape = shape;
                         // `RegisterPendingActivation` for the dynamic body; a
                         // static one is never woken (`JoltPrim.cs` 632–640).
@@ -17585,6 +17594,117 @@ mod tests {
                 0,
                 "the removal did not retire the count"
             );
+            Ok(())
+        });
+    }
+
+    /// The toggle's recreate gives the prim a fresh record, as
+    /// `CreateBodyInternal` gives the body one: the C# record's
+    /// `RotationLocks` starts at zero (`JoltPhysicsBackend.cs` 2150, field
+    /// 5504, Pin9), and the prim re-applies its script's locks through
+    /// `SetBodyRotationLocks` after the recreate (`JoltPrim.cs` 649–651,
+    /// ApplyRotationLocks 2157–2177). The setter skips an unchanged set
+    /// (2498–2499), so a record that carried the old body's locks would
+    /// swallow the re-lock, and the new body would turn freely about an axis
+    /// the script locked. The row's rebuild path resets the record the same
+    /// way; the toggle now does too.
+    #[test]
+    fn the_rotation_locks_do_not_survive_the_body_the_toggle_recreates() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let dynamics = || crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 0.0,
+            };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[ScenePrim {
+                        local: 7305,
+                        shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [0.5; 3],
+                        }),
+                        position: [64.5, 64.5, 40.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        dynamics: Some(dynamics()),
+                        link_root: 7305,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    }]
+                ),
+                1
+            );
+            let old_id = scene.prims[&7305].id;
+            // The lock the script sets before the toggle: the surgery zeroes
+            // the locked axis's inverse on the old body.
+            scene.set_body_rotation_locks(old_id, true, false, false)?;
+            // The toggle twice: off to a static body, back on to a dynamic
+            // one. Each leg destroys the body the entry holds and creates a
+            // new one under a fresh record.
+            let off = scene.set_prim_physical(7305, false, None)?;
+            assert!(off.applied, "the toggle off was refused");
+            let on = scene.set_prim_physical(7305, true, Some(dynamics()))?;
+            assert!(on.applied, "the toggle on was refused");
+            let new_id = scene.prims[&7305].id;
+            assert_ne!(new_id, old_id, "the toggle did not recreate the body");
+            // The re-lock the prim layer makes after the recreate
+            // (`JoltPrim.cs` 650–651). The new record starts free, so the
+            // setter sees a change, records the locks and runs the surgery on
+            // the new body.
+            scene.set_body_rotation_locks(new_id, true, false, false)?;
+            // The new body's inverse inertia diagonal, read under the body's
+            // read lock: the locked x axis is exactly zero — the surgery cuts
+            // what `LOCKED_INERTIA_SCALE` pushes under the cut — and the two
+            // free axes keep their positive inverses. A record that carried
+            // the old body's locks would skip the surgery here and leave x
+            // free.
+            let inverse = {
+                let _guard = system_lock();
+                // SAFETY:
+                // Ownership: the read lock neither takes nor frees the body;
+                // the unlock below is the one release.
+                // Lifetime: `held_lock` is a local the lock interface fills
+                // and the unlock consumes; the vector is a stack local Jolt
+                // writes into.
+                // Threading: the physics thread holds `system_lock`, outside
+                // `Update2`; the body's own mutex is Jolt's, taken by the
+                // read lock.
+                // Bounds: `new_id` is one this system issued; one lock, one
+                // body. The cast reads through a non-const joltc entry point
+                // without writing.
+                unsafe {
+                    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(scene.system);
+                    assert!(!lock_iface.is_null(), "the system has no lock interface");
+                    let mut held_lock = JPH_BodyLockRead {
+                        lockInterface: std::ptr::null(),
+                        mutex: std::ptr::null_mut(),
+                        body: std::ptr::null(),
+                    };
+                    JPH_BodyLockInterface_LockRead(lock_iface, new_id, &mut held_lock);
+                    let mut inverse = zero_vec();
+                    if !held_lock.body.is_null() {
+                        let properties = JPH_Body_GetMotionProperties(held_lock.body.cast_mut());
+                        assert!(
+                            !properties.is_null(),
+                            "a dynamic body has motion properties"
+                        );
+                        JPH_MotionProperties_GetInverseInertiaDiagonal(properties, &mut inverse);
+                    }
+                    JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held_lock);
+                    [inverse.x, inverse.y, inverse.z]
+                }
+            };
+            assert_eq!(
+                inverse[0], 0.0,
+                "the recreated body turns freely about the locked x axis"
+            );
+            assert!(inverse[1] > 0.0, "the free y axis lost its inverse");
+            assert!(inverse[2] > 0.0, "the free z axis lost its inverse");
             Ok(())
         });
     }
