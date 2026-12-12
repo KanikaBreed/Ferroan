@@ -438,6 +438,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut buy_drive = None;
     let mut appearance_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
@@ -502,6 +503,46 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the take queue was already taken");
+            }
+        }
+        // The buy worker (Q711). The frame holds the sender, so a missing
+        // worker closes the channel and admitted copy and contents jobs drop
+        // with their own log line rather than pile up; only a full queue
+        // reports `region.buy-jobs`. The bypass flag is the same resolution
+        // the rez worker reads: the module's `m_bypassPermissions`
+        // (`PermissionsModule.cs` 158), true while server-side object
+        // permissions are off, and true with no module at all.
+        match frame.buy_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        buy_drive = Some(ferroan_region::buy_drive::spawn(
+                            inbox,
+                            inventory,
+                            assets,
+                            Arc::clone(frame),
+                            config.propagate_permissions,
+                            bypass,
+                            config.handle(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: object buys will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the buy queue was already taken");
             }
         }
         // The appearance save worker (Q52). The frame's appearance timer fills
@@ -784,6 +825,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = buy_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = appearance_save.as_mut() {
             task.abort();
             let _ = task.await;
@@ -883,8 +928,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
     }
     // The copy worker goes with it: a copy in flight is abandoned the way the
-    // pin's worker thread dies with the process. The rez worker too.
+    // pin's worker thread dies with the process. The buy worker too, and the
+    // rez worker.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = buy_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1263,6 +1313,13 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     frame.set_physical_prims(config.physical_prims);
     frame.set_linkset_capacity(config.linkset_prims);
     frame.set_propagate_permissions(config.propagate_permissions);
+    // `BypassPermissions` is the module's `m_bypassPermissions`
+    // (`PermissionsModule.cs` 158): true while server-side object permissions
+    // are off, and true with no module at all, where
+    // `Scene.Permissions.BypassPermissions` finds no handler and answers true
+    // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
+    // the contents move's removal gate read it (Q711).
+    frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -1787,6 +1844,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
+        SceneCall::ObjectBuy { category, blocks } => {
+            queued(frame.object_buy(agent, category, blocks))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -2723,6 +2783,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
+                }
+                ferroan_scene::AvatarPacket::BlueBox(text) => {
+                    out.push(ferroan_client::AvatarPacket::BlueBox(
+                        ferroan_client::blue_box_message(self.viewer, &text),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::Descendents(packet) => {
+                    out.push(ferroan_client::AvatarPacket::Descendents(packet));
                 }
             }
         }
