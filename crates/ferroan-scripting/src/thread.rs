@@ -5890,12 +5890,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// coalescing and the sweep's rouse both reverted.
     ///
     /// It drives the real path. 64 sessions park in a service call whose body
-    /// holds it, the injected clock passes the deadline, and one lane step
-    /// answers every one of them. Each resumed script says one message and the
-    /// sink is a one-place channel the test does not read yet, so the script
-    /// thread stops inside the drive with the wakes still queued — the state the
-    /// first caller meets. Three reserved commands then go in at once and all
-    /// three must be accepted.
+    /// holds it, the injected clock passes the deadline, and a sweep answers
+    /// every one of them — the thread's own loop pass may run it before the
+    /// test's step command is taken, which is the shape that used to hang. Each
+    /// resumed script says one message and the sink is a one-place channel the
+    /// test does not read yet, so the script thread stops inside the drive with
+    /// the wakes still queued — the state the first caller meets. The step and
+    /// three reserved commands go in at once under one budget, and all four
+    /// must come back.
     #[test]
     fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
         use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
@@ -5988,40 +5990,37 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // (`ServiceCallTimeoutMs` 199), as a literal so a constant moved on both
         // sides at once does not move the test with it.
         cell.store(35_000, Ordering::SeqCst);
-        let swept = thread.lane_step().expect("the lane steps");
-        assert_eq!(swept.service_timeout_ms, 35_000);
-        assert_eq!(
-            swept.sweep_posts,
-            u64::try_from(held).expect("the held count fits a u64"),
-            "the sweep did not answer every expired call"
-        );
-        assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
-
-        // Three reserved commands go in while the script thread is stopped inside
-        // the drive. The wait is not a race window: the thread cannot leave the
-        // blocked note send until the test receives, so all three senders reach
-        // `try_send` against the wakes the sweep queued, and three is one more
-        // than the channel has room for beside 64 uncoalesced wakes.
-        //
-        // A sender comes back only once the script thread has finished the drive
-        // and reached its command queue, so a sender still running is the signal
-        // that notes are still to come. The drain keeps the idle-gap shape this
-        // test has always used and then carries on while any sender is still
-        // waiting: an idle gap can fall while the thread still has a note to
-        // send, and a thread parked in a one-place `send` never reaches the
-        // command that answers a `lane_stats`, so the senders block in `rx.recv`
-        // and the `join` has no timeout to fail on. The test then hangs instead
-        // of reporting, and a host busy enough to open a 50 ms gap between two
-        // notes is busy enough to hang it - that is the thirteen-minute stall on
-        // this test which the round's own record charged to the machine. The
-        // budget fails the test with its counts instead, and drops the receiver
-        // first so the scope cannot hang on the very deadlock it is reporting.
-        let answered = Arc::new(AtomicUsize::new(0));
-        let (stalled, drained, wanted, accepted) = std::thread::scope(|scope| {
+        // The step and the three stats commands go in under one budget, and
+        // the step is not unconditional. The thread's loop pass reads the
+        // injected clock every pass - the pin's `WorkLoop` steps the deadlines
+        // every pass (`PhloxMasterScheduler.cs` `WorkLoop`). A thread already
+        // parked in its wait is woken by the step command itself, and the
+        // command arm sweeps before it drives, which is safe; the hang needs
+        // the thread caught mid-pass: preempted after the 64th start's reply
+        // and before its next loop-top clock read, a store landing in that gap
+        // lets the loop-top sweep run first - the resumes drive, the thread
+        // stops inside a resume drive's note send, and every queued command
+        // waits behind that send. A wait outside the budget then never reports:
+        // the receiver is never dropped, the thread never returns, and CI times
+        // out instead of failing - the hang every run carried after the sweep
+        // test landed, and the loaded-runner shape of the thirteen-minute stall
+        // the round's own record first charged to the machine. The drain is
+        // what carries the resumes through; the budget reports instead of
+        // hanging if a command does not come back, and drops the receiver first
+        // so the scope cannot hang on the very deadlock it is reporting.
+        let (drained, wanted, accepted, step, answered_count) = std::thread::scope(|scope| {
             let mut senders = Vec::new();
             // A shared reference, so each `move` closure below takes its own copy
             // of the borrow rather than moving the thread into the first one.
             let held = &thread;
+            let answered = Arc::new(AtomicUsize::new(0));
+            let (step_tx, step_rx) = mpsc::channel();
+            let step_answered = Arc::clone(&answered);
+            let step_thread = scope.spawn(move || {
+                let result = held.lane_step();
+                step_answered.fetch_add(1, Ordering::SeqCst);
+                let _ = step_tx.send(result);
+            });
             for _ in 0..3 {
                 let answered = Arc::clone(&answered);
                 senders.push(scope.spawn(move || {
@@ -6030,18 +6029,23 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     ok
                 }));
             }
-            let wanted = senders.len();
+            // The step plus the three reserved commands: four waits the budget
+            // carries. A command comes back with its answer only once the
+            // script thread has finished the drive and reached its command
+            // queue - a refused submit returns at once - so a command still
+            // running is the signal that notes are still to come.
+            let wanted = senders.len() + 1;
             std::thread::sleep(Duration::from_millis(200));
             let rx = note_rx.take().expect("the scope holds the note receiver");
             // Let the drive finish, so an accepted command can be answered. This
             // is the drain the test has always used - receive until the channel
             // goes quiet - and in the normal case it is the whole of the wait:
-            // the senders are through by then and the loop below does not run.
+            // the commands are through by then and the loop below does not run.
             let mut drained = 0usize;
             while rx.recv_timeout(Duration::from_millis(50)).is_ok() {
                 drained += 1;
             }
-            // The quiet gap is also the hole, so carry on while any sender is
+            // The quiet gap is also the hole, so carry on while any command is
             // still waiting, under a budget that reports instead of hanging.
             let budget = Duration::from_secs(30);
             let start = Instant::now();
@@ -6058,22 +6062,33 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 // the scope open on the deadlock this is reporting.
                 drop(rx);
             }
+            step_thread.join().expect("the step thread panicked");
             let accepted = senders
                 .into_iter()
                 .map(|sender| sender.join().expect("the sender thread panicked"))
                 .collect::<Vec<bool>>();
-            (stalled, drained, wanted, accepted)
+            let step = step_rx
+                .recv()
+                .expect("the step thread handed its result over");
+            let answered_count = answered.load(Ordering::SeqCst);
+            (drained, wanted, accepted, step, answered_count)
         });
-        if stalled {
+        if answered_count != wanted {
             panic!(
                 "only {} of the {} reserved commands were answered after {} drained \
                  notes and the 30 s budget: the script thread never reached its \
                  command queue",
-                answered.load(Ordering::SeqCst),
-                wanted,
-                drained
+                answered_count, wanted, drained
             );
         }
+        let swept = step.expect("the lane steps");
+        assert_eq!(swept.service_timeout_ms, 35_000);
+        assert_eq!(
+            swept.sweep_posts,
+            u64::try_from(held).expect("the held count fits a u64"),
+            "the sweep did not answer every expired call"
+        );
+        assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
         assert_eq!(
             accepted,
             vec![true, true, true],
