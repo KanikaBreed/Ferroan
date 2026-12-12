@@ -10,17 +10,19 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Character-class sets and en-US case equivalences.
+//! Character-class sets and case equivalences.
 //!
 //! `ToStringClass` is the set `RegexNode` stores. A singleton set is still
 //! stored here as a set; the cover folds it the way `Reduce` folds it into
-//! `One` or `Notone`. Case equivalences follow the non-Turkish `i` mapping,
-//! which is what `CultureInfo.CurrentCulture` is on the machine that wrote
-//! the atom fixture. The single-hole category fold in `Canonicalize` is not
-//! ported: the parser does not build that synthesized set.
+//! `One` or `Notone`. The Unicode equivalences below are the pin's own table
+//! and are culture-independent; the `i` family is not, so [`equivalences`]
+//! takes the [`CaseMapping`] the pattern was built with. The single-hole
+//! category fold in `Canonicalize` is not ported: the parser does not build
+//! that synthesized set.
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+use crate::CaseMapping;
 use crate::case_data::{CASING_FIRST, CASING_MAP, CASING_VALUES};
 use crate::props::{PROP_RANGES, PROP_UNITS};
 
@@ -129,7 +131,7 @@ impl CharClass {
         self.add_property(name, invert)
     }
 
-    pub(crate) fn add_case_equivalences(&mut self) {
+    pub(crate) fn add_case_equivalences(&mut self, mapping: CaseMapping) {
         // A repeated range is one span. Walking every copy is the same set
         // and costs a pass per copy. `canonical_units` merges again.
         merge_ranges(&mut self.ranges);
@@ -140,7 +142,7 @@ impl CharClass {
             };
             let mut ch = first;
             loop {
-                if let Some(eq) = equivalences(ch) {
+                if let Some(eq) = equivalences(ch, mapping) {
                     for unit in eq {
                         self.ranges.push((unit, unit));
                     }
@@ -357,13 +359,35 @@ fn category_units(name: &str) -> Option<&'static [u16]> {
     ROWS.get(index).map(|(_, units)| *units)
 }
 
-/// Non-Turkish case equivalences, including the character itself.
-pub(crate) fn equivalences(ch: u16) -> Option<Vec<u16>> {
+/// The case equivalences `mapping` folds `ch` with, including the character
+/// itself.
+///
+/// The Unicode table below is the pin's own and does not depend on a culture.
+/// The `i` family does: the generated table stops at U+012F and picks up again
+/// at U+0132, which leaves U+0130 and U+0131 to the caller's [`CaseMapping`].
+/// Under [`CaseMapping::CurrentCulture`] the non-Turkish mapping folds U+0130
+/// with `i` and `I`; under [`CaseMapping::Invariant`], which
+/// `RegexOptions.CultureInvariant` selects, it folds with nothing, and `i` and
+/// `I` fold only to each other. Measured on .NET 10, the two differ for that
+/// one pair and for no other; see [`crate::CaseMapping`].
+pub(crate) fn equivalences(ch: u16, mapping: CaseMapping) -> Option<Vec<u16>> {
     if (ch | 0x20) == u16::from(b'i') || (ch | 0x01) == 0x0131 {
-        if ch == u16::from(b'i') || ch == u16::from(b'I') || ch == 0x0130 {
-            return Some(vec![0x0049, 0x0069, 0x0130]);
-        }
-        return None;
+        return match mapping {
+            CaseMapping::CurrentCulture => {
+                if ch == u16::from(b'i') || ch == u16::from(b'I') || ch == 0x0130 {
+                    Some(vec![0x0049, 0x0069, 0x0130])
+                } else {
+                    None
+                }
+            }
+            CaseMapping::Invariant => {
+                if ch == u16::from(b'i') || ch == u16::from(b'I') {
+                    Some(vec![0x0049, 0x0069])
+                } else {
+                    None
+                }
+            }
+        };
     }
     let index = usize::from(ch) / 1024;
     let first = *CASING_FIRST.get(index)?;
