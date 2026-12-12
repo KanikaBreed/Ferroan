@@ -3147,10 +3147,9 @@ mod tests {
         message.agent_data.session_id = stranger.session_id;
         send(&other, &message, 3).await;
         assert!(
-            matches!(
-                tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv()).await,
-                Err(_)
-            ),
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
