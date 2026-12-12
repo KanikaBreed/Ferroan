@@ -54,6 +54,7 @@ default
         string data = "Ferroan Q344 RSA test data";
         string wide = "Ferroan " + llChar(233) + llChar(255) + " " + llChar(26085);
         string lone = iwInt2Char(55296);
+        string pair = iwInt2Char(55296) + iwInt2Char(56832);
         llSay(0, "sign_sha1 " + (string)(llSignRSA(data, privKey, "SHA1")));
         llSay(0, "sign_sha256 " + (string)(llSignRSA(data, privKey, "SHA256")));
         llSay(0, "sign_sha384 " + (string)(llSignRSA(data, privKey, "SHA384")));
@@ -70,6 +71,7 @@ default
         llSay(0, "sign_wide_sha256 " + (string)(llSignRSA(wide, privKey, "SHA256")));
         llSay(0, "sign_lone_surrogate " + (string)(llSignRSA(lone, privKey, "SHA256")));
         llSay(0, "sign_lone_surrogate_then_text " + (string)(llSignRSA(lone + "x", privKey, "SHA256")));
+        llSay(0, "sign_surrogate_pair " + (string)(llSignRSA(pair, privKey, "SHA256")));
         llSay(0, "sign_empty_data " + (string)(llSignRSA("", privKey, "SHA256")));
         llSay(0, "sign_sha256_repeat " + (string)(llSignRSA(data, privKey, "SHA256")));
         llSay(0, "sign_one_line_body " + (string)(llSignRSA(data, privKeyOneLine, "SHA256")));

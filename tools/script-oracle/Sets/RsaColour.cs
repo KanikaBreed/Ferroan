@@ -48,15 +48,25 @@
 // from the same two body arrays, the one-line bodies chunked at 512 characters
 // so no literal passes the measured limit; the run-time string is one line
 // either way, and the trailing-text and two-keys cases concatenate at run time.
-// The three data strings are a fixed ASCII one, a non-ASCII one
-// built with `llChar` the way the strings run builds them, and a lone surrogate
-// built with `iwInt2Char(55296)`, the call the strings run already records, so
-// the source stays ASCII. The first two hash the same bytes on both sides. The
-// third does not unless `functions/rsa.rs` maps the unit: the pin hashes
-// `Encoding.UTF8.GetBytes(data)` (20764) and .NET's encoder writes U+FFFD for an
-// unpaired surrogate, while the engine hands a pure result's three-byte encoding
-// of that unit over unchanged - `strings.txt`'s `i2c.surro` line is the pin's
-// own `efbfbd` for `iwInt2Char(55296)` on the chat path, recorded by P4.F1.7.
+// The four data strings are a fixed ASCII one, a non-ASCII one
+// built with `llChar` the way the strings run builds them, a lone surrogate
+// built with `iwInt2Char(55296)`, and a high-low pair built with
+// `iwInt2Char(55296) + iwInt2Char(56832)`, the calls the strings run already
+// records, so the source stays ASCII. The first two hash the same bytes on
+// both sides. The last two do not unless `functions/rsa.rs` maps them: the
+// pin hashes `Encoding.UTF8.GetBytes(data)` (20764) and .NET's encoder writes
+// U+FFFD for an unpaired surrogate, while the engine hands a pure result's
+// three-byte encoding of that unit over unchanged - `strings.txt`'s
+// `i2c.surro` line is the pin's own `efbfbd` for `iwInt2Char(55296)` on the
+// chat path, recorded by P4.F1.7. The pair is the second departure and the
+// seventh self-review round's find: the pin's VM is a C# interpreter that
+// holds the LSL string as a .NET string and concatenates with .NET's `+`
+// (`Op_Concat`, `Interpreter.Actions.cs` 1747-1756), so the two units are one
+// valid pair inside it and the encoder writes the four bytes of U+10200, while
+// the engine hands the two units' three-byte encodings over - six bytes where
+// the pin hashes four. The mapping joins the pair before it hashes; the probe
+// at `.scratch/pairprobe` measured both answers on .NET 10.0.15 and the
+// recording's `sign_surrogate_pair` pins the pair's signature end to end.
 //
 // The verify cases chain a sign into the verify they test, because the signature a
 // real script verifies is one it made. That is not a round trip through Ferroan: the
@@ -296,15 +306,17 @@ internal static partial class Program
         sb.Append("        string data = \"Ferroan Q344 RSA test data\";\n");
         sb.Append("        string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n");
         sb.Append("        string lone = iwInt2Char(55296);\n");
+        sb.Append("        string pair = iwInt2Char(55296) + iwInt2Char(56832);\n");
         return sb.ToString();
     }
 
     /// <summary>
-    /// The 181 cases, in the order the script says them: 67 for the two RSA functions (35 sign, 32
+    /// The 182 cases, in the order the script says them: 68 for the two RSA functions (36 sign, 32
     /// verify - the ten the PEM-layout FIX added are five on each side, the four the
-    /// PKCS#1-label round added are two on each side, and the eighteen the
+    /// PKCS#1-label round added are two on each side, the eighteen the
     /// marker-and-count FIX of 11 December added are ten on the sign side and
-    /// eight on the verify side), 23 for the sRGB conversions
+    /// eight on the verify side, and the one the seventh self-review round of
+    /// 11 December added is on the sign side), 23 for the sRGB conversions
     /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
     /// 36 for the colour-space conversions and 44 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
@@ -344,6 +356,17 @@ internal static partial class Program
         // end of the argument cannot pass it.
         ("sign_lone_surrogate", "llSignRSA(lone, privKey, \"SHA256\")"),
         ("sign_lone_surrogate_then_text", "llSignRSA(lone + \"x\", privKey, \"SHA256\")"),
+        // The pair is the pin's own joined form and the seventh self-review
+        // round's find: the pin's VM holds the LSL string as a .NET string,
+        // the two units are one valid pair inside it, and `GetBytes` writes
+        // the four bytes of U+10200 while the engine hands the two units'
+        // three-byte encodings over - six bytes where the pin hashes four.
+        // The probe at `.scratch/pairprobe` measured the pin's signature for
+        // this exact shape, its own lone control answering the recording's
+        // `sign_lone_surrogate` line as the probe's self-check, and a
+        // per-unit mapping answers two replacements' signature and fails
+        // here, which is the case's whole work.
+        ("sign_surrogate_pair", "llSignRSA(pair, privKey, \"SHA256\")"),
         ("sign_empty_data", "llSignRSA(\"\", privKey, \"SHA256\")"),
         ("sign_sha256_repeat", "llSignRSA(data, privKey, \"SHA256\")"),
         // The five PEM-layout cases the independent review of 10 Dec asked
