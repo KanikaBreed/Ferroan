@@ -325,7 +325,7 @@ fn assert_survived(name: &str, held: &Section, worker: &ScriptThread, item: u128
 fn the_answers_match_the_phlox_recording() {
     let held = section("answers");
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
+    worker.set_ossl_gate(gate(SHIPPED)).unwrap();
     assert_survived("answers", &held, &worker, 0x4347_0001);
     // The recording is not a wall of one answer: the two ignorable positions
     // and the two culture comparisons each answer differently, so a walk that
@@ -370,7 +370,7 @@ fn the_allowed_low_call_matches_the_phlox_recording() {
     let held = section("is-match");
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllow_osRegexIsMatch = true\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllow_osRegexIsMatch = true\n"))
         .unwrap();
     let source = script_of("is-match");
     let (result, notes) = replay(&worker, 0x4347_0002, Uuid::nil(), source, None);
@@ -415,7 +415,7 @@ fn the_allowed_low_call_matches_the_phlox_recording() {
 fn the_denied_low_call_stops_the_script() {
     let held = section("is-match-denied");
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
+    worker.set_ossl_gate(gate(SHIPPED)).unwrap();
     let source = script_of("is-match-denied");
     let asset = Uuid::parse_str(held.asset.as_deref().expect("an asset line")).unwrap();
     let terminated = held.terminated();
@@ -449,7 +449,7 @@ fn the_disabled_call_stops_with_the_configuration_text() {
     let held = section("is-match-off");
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllow_osRegexIsMatch = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllow_osRegexIsMatch = false\n"))
         .unwrap();
     let source = script_of("is-match-denied");
     let asset = Uuid::parse_str(held.asset.as_deref().expect("an asset line")).unwrap();
@@ -481,7 +481,7 @@ fn the_disabled_call_stops_with_the_configuration_text() {
 fn the_uncaught_pattern_stops_the_script() {
     let held = section("match-kill");
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
+    worker.set_ossl_gate(gate(SHIPPED)).unwrap();
     let source = script_of("match-kill");
     let asset = Uuid::parse_str(held.asset.as_deref().expect("an asset line")).unwrap();
     let terminated = held.terminated();
@@ -510,7 +510,7 @@ fn the_uncaught_pattern_stops_the_script() {
 fn the_count_refusal_stops_the_script() {
     let held = section("replace-kill");
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
+    worker.set_ossl_gate(gate(SHIPPED)).unwrap();
     let source = script_of("replace-kill");
     let asset = Uuid::parse_str(held.asset.as_deref().expect("an asset line")).unwrap();
     let terminated = held.terminated();
@@ -538,7 +538,7 @@ fn the_count_refusal_stops_the_script() {
 fn the_iw_pattern_stops_the_script() {
     let held = section("iw-kill");
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(SHIPPED)).unwrap();
+    worker.set_ossl_gate(gate(SHIPPED)).unwrap();
     let source = script_of("iw-kill");
     let asset = Uuid::parse_str(held.asset.as_deref().expect("an asset line")).unwrap();
     let terminated = held.terminated();
@@ -576,7 +576,7 @@ fn the_timeouts_match_the_phlox_recording() {
     let held = section("timeouts");
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllow_osRegexIsMatch = true\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllow_osRegexIsMatch = true\n"))
         .unwrap();
     let source = script_of("timeouts");
     let (result, notes) = replay(&worker, 0x4347_0008, Uuid::nil(), source, None);
@@ -647,7 +647,7 @@ fn the_owner_grant_reads_the_facts() {
     };
 
     let mut worker = ScriptThread::start().unwrap();
-    worker.set_ossl_gate(&gate(&ini)).unwrap();
+    worker.set_ossl_gate(gate(&ini)).unwrap();
     let (result, notes) = replay(&worker, 0x4347_0011, Uuid::nil(), source, Some(facts));
     result.unwrap_or_else(|error| panic!("the granted start stopped: {error}"));
     // A ran-event trace (P4.6) rides after the says on a drive that completed,

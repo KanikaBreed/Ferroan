@@ -59,6 +59,25 @@
 //! here (below), so the pin's `!hovering` terms are inert in this port and the
 //! scale cannot reach a hovering avatar.
 //!
+//! Q146 (P3.13c) adds four more. `avatar-fly-up.txt` and
+//! `avatar-fly-down.txt` are the harness's straight-up and straight-down
+//! flights at the fly request: `JoltCharacter.DesiredVelocity`
+//! (`JoltCharacter.cs` 254-265) scales the whole intent by the fly factor and
+//! the downward part by the fly-down factor, the flying branch (4148-4164)
+//! reads no gravity, and the runs report Second Life's 16.00 and 22.87 m/s
+//! with no horizontal leak (`AvatarSpeedTests.cs` 63-68).
+//! `avatar-fly-to-walk.txt` is the fly scenario with ScenePresence's fly-off
+//! mid-run (`ScenePresence.cs` 2917-2921): `Flying` goes false and the walk
+//! request takes over at the first input at or after 1 s, the recording
+//! carries the beat as `walk_at`, and the avatar falls to the course and
+//! walks. `avatar-mass.txt` is a backend-direct probe of the controller mass
+//! switch (4256-4262): while the avatar flies the controller carries
+//! `FlyingCharacterMass` (4379, 0.001 kg) so it presses nothing it touches
+//! with its weight, and the record's own `Mass` — the real avatar mass the
+//! strike spends (`Strike` 3426, reached from `StrikeAvatarInTheWay` 3693;
+//! the strike path 3630-3645 is a later row's) — stays untouched by every
+//! step.
+//!
 //! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
@@ -222,6 +241,12 @@ pub(crate) struct CharacterEntry {
     /// `set_character_buoyancy`, and the gravity scale at 4118 reads it. Zero
     /// until a worn attachment sets one (Q145).
     pub(crate) buoyancy: f32,
+    /// `JoltCharacter.StandHalf` (90): the descriptor's capsule half-height
+    /// plus its radius, the seat geometry the terrain-edit lift reads
+    /// (`ReGroundAvatarsOnTerrainChange`, `JoltScene.cs` 3672-3689). The
+    /// descriptor the lift's law produces carries `CapsuleFromSize`'s own
+    /// floors, as the C# instance's capsule does.
+    pub(crate) stand_half: f32,
     pub(crate) user_data: u32,
     /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
     /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
@@ -418,6 +443,7 @@ impl RegionScene {
                 step_height: desc.step_height,
                 loose_at_side: false,
                 buoyancy: 0.0,
+                stand_half: desc.half_height + desc.radius,
                 user_data: desc.user_data,
                 #[cfg(test)]
                 last_extended: None,
@@ -491,6 +517,97 @@ impl RegionScene {
         Ok(())
     }
 
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819-3838): snap the
+    /// capsule to `position` and clear what the step carries, so a just-lifted
+    /// avatar does not bring its accumulated fall speed into the next step.
+    /// C#'s gate is the one `StepCharacter` runs under, so the write is atomic
+    /// against the per-step controller update; this port takes `system_lock`
+    /// for the same reason, and its callers must not hold it (the terrain
+    /// pass below runs after `set_height_map`'s swap lock is released, as the
+    /// backend's own gate is taken per write there too). C# checks the
+    /// position before the table and counts a non-finite one; this port
+    /// refuses it and leaves the character, and does not move that counter,
+    /// as the character setters' refusals do not either (docs/found/Q145.md).
+    /// The hover carry and rise C# zeroes here have no writer in this port
+    /// (Q145), so there is nothing to zero.
+    pub(crate) fn re_ground_character(
+        &mut self,
+        handle: u32,
+        position: [f32; 3],
+    ) -> Result<(), NativeError> {
+        if !position.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        let ch = entry.character;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the setters write its position and
+        // velocity.
+        // Lifetime: `vec3(position)` and `zero_vec()` are temporaries Jolt
+        // copies from.
+        // Threading: this call holds `system_lock`, so no `Update2` or
+        // destroy runs during the writes; callers must not hold it
+        // themselves (the mutex is not reentrant).
+        // Bounds: one controller and two finite vectors.
+        unsafe {
+            JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
+            JPH_CharacterVirtual_SetLinearVelocity(ch, &zero_vec());
+        }
+        entry.moved_velocity = [0.0; 3];
+        entry.placed = true;
+        Ok(())
+    }
+
+    /// `ReGroundAvatarsOnTerrainChange` (`JoltScene.cs` 3672-3689): after a
+    /// terrain edit, lift every avatar now below the new surface onto it.
+    /// The decision is `TryComputeUnbury`'s (3629-3633) over the just-cooked
+    /// field, and the write is `ReGroundCharacter`'s. Flying avatars are
+    /// lifted too — a buried flyer cannot rise through the solid heightfield
+    /// above it (3669-3670) — and the pass only lifts: a lowered terrain
+    /// leaves an avatar above the surface, to settle by normal gravity
+    /// (3605-3607). Callers must not hold `system_lock`: the pose snapshot
+    /// takes it, and each write takes it again through
+    /// [`Self::re_ground_character`], as the backend's gate does per write.
+    pub(crate) fn re_ground_on_terrain_change(&mut self) {
+        // The snapshot C# takes under `_avatars` before it writes any of
+        // them (3674-3675), with the seat each buried avatar would take:
+        // the pose is a native read, so it runs under the lock, and the
+        // field the seat reads is retained scene state.
+        let seats: Vec<(u32, [f32; 3])> = {
+            let _guard = system_lock();
+            self.characters
+                .iter()
+                .filter_map(|entry| {
+                    let position = position_of(entry.character);
+                    let terrain_z = self.terrain_height_at(position[0], position[1]);
+                    // The feet offset: the `AddAvatar` parameter
+                    // (`JoltScene.cs` 1053) has no writer in this port. The
+                    // harness's own avatars carry zero (Harness.cs 614),
+                    // which is what the seat formula here uses; the
+                    // production seam carries the real gap when the region
+                    // path to a character is wired (docs/found/Q147.md).
+                    crate::character::try_compute_unbury(
+                        position[2],
+                        terrain_z,
+                        entry.stand_half,
+                        0.0,
+                        crate::character::TERRAIN_UNBURY_EPS,
+                    )
+                    .map(|seat| (entry.handle, [position[0], position[1], seat]))
+                })
+                .collect()
+        };
+        for (handle, seat) in seats {
+            // The write cannot refuse on a seat this port computed: the
+            // field is finite (the swap cooked it), the stand half is finite
+            // (`add_character` refused a non-finite descriptor) and the pose
+            // came from the controller.
+            let _ = self.re_ground_character(handle, seat);
+        }
+    }
+
     /// `RemoveCharacter` (3760): the list entry leaves, then the marker body
     /// (it native-refs the shared wrapper), then the controller (it holds a
     /// ref to the system), then the two shapes. The avatar-vs-avatar registry
@@ -547,6 +664,48 @@ impl RegionScene {
             .iter()
             .find(|entry| entry.handle == handle)
             .and_then(|entry| entry.last_extended)
+    }
+
+    /// Test read-out: the movement intent the record holds for this character
+    /// and the two flags that went with it (5550-5554), or `None` when the
+    /// scene holds no such character. Q574's guard recording compares the three
+    /// fields `SetCharacterMovement` (3954-3966) writes against this, so a
+    /// refusal is met by what the port really stored and not by a second copy
+    /// of the check inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_desired(&self, handle: u32) -> Option<([f32; 3], bool, bool)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| (entry.desired, entry.jump_requested, entry.flying))
+    }
+
+    /// Test read-out: the controller's mass (4260-4262's `ch.Mass`), the
+    /// record's own `Mass` and its `Flying` flag, or `None` when the scene
+    /// holds no such character. The pin's probe reflects the same three off
+    /// the record and the controller (`avatar-mass.txt`), so this is the only
+    /// way the recording's `mass_after`, `rec_mass` and `rec_flying` lines can
+    /// be met by what the port really carries instead of by a second
+    /// derivation of 4260 inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_mass(&self, handle: u32) -> Option<(f32, f32, bool)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // and is destroyed by `remove_character` or `Drop`; nothing
+                // else touches it between two steps.
+                // Lifetime: the getter copies a float out; no pointer escapes.
+                // Threading: the caller holds `system_lock`, so no step runs
+                // during the read.
+                // Bounds: one controller of this scene.
+                let mass = unsafe { JPH_CharacterVirtual_GetMass(entry.character) };
+                (mass, entry.mass, entry.flying)
+            })
     }
 
     /// The drain's readout (4079) for every character, in step order.
@@ -1433,6 +1592,7 @@ mod tests {
                     step_height: 0.0,
                     loose_at_side: false,
                     buoyancy: 0.0,
+                    stand_half: 0.0,
                     user_data: 0,
                     #[cfg(test)]
                     last_extended: None,
@@ -1596,5 +1756,56 @@ mod tests {
             "innerBodyIDOverride"
         );
         assert_eq!(direct.innerBodyLayer, init.innerBodyLayer, "innerBodyLayer");
+    }
+
+    /// Q146: the stick-to-floor sweep's floor and the step-up's clamp, the
+    /// two constants no scenario recording can reach. Every recorded avatar
+    /// carries the descriptor's `StepHeight` of 0.45 (`IPhysicsBackend.cs`
+    /// 346-357), so the pin's `-MathF.Max(0.05f, rec.StepHeight)` (4253) and
+    /// `MathF.Max(0f, rec.StepHeight)` (4252) both answer the step height
+    /// there and the 0.05 floor never binds: a port that dropped it, or the
+    /// step-up's clamp, would match every recorded bit. The expected values
+    /// below are the C# formula's at heights the recordings never take — the
+    /// floor's 0.05, the clamp's zero — not this port's `at_least` reads.
+    #[test]
+    fn the_stick_floor_and_the_step_clamp_are_the_pins() {
+        // (step height, stick-down, step-up) as 4252 and 4253 compute them.
+        let cases = [
+            (0.45f32, -0.45f32, 0.45f32),
+            (0.05, -0.05, 0.05),
+            (0.049, -0.05, 0.049),
+            (0.0, -0.05, 0.0),
+            (-0.2, -0.05, 0.0),
+        ];
+        for (step_height, down, up) in cases {
+            let ext = extended_update(step_height, true, true);
+            assert_same_bits("stick-to-floor step-down", ext.stickToFloorStepDown.z, down);
+            assert_same_bits(
+                "stick-to-floor step-down x",
+                ext.stickToFloorStepDown.x,
+                0.0,
+            );
+            assert_same_bits(
+                "stick-to-floor step-down y",
+                ext.stickToFloorStepDown.y,
+                0.0,
+            );
+            assert_same_bits("walk stairs step-up", ext.walkStairsStepUp.z, up);
+            assert_same_bits("walk stairs step-up x", ext.walkStairsStepUp.x, 0.0);
+            assert_same_bits("walk stairs step-up y", ext.walkStairsStepUp.y, 0.0);
+        }
+        // No stick, no pull (4249's false side); no step-up, no climb.
+        let ext = extended_update(0.45, true, false);
+        assert_eq!(
+            arr3(ext.stickToFloorStepDown),
+            [0.0f32; 3],
+            "an unstuck step pulls down"
+        );
+        let ext = extended_update(0.45, false, true);
+        assert_eq!(
+            arr3(ext.walkStairsStepUp),
+            [0.0f32; 3],
+            "a loose side steps up"
+        );
     }
 }

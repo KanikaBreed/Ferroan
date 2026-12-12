@@ -79,8 +79,10 @@
 const POSITION: u8 = 0x01;
 /// `ObjectChangeType.Rotation`.
 const ROTATION: u8 = 0x02;
-/// `ObjectChangeType.Scale`.
-const SCALE: u8 = 0x04;
+/// `ObjectChangeType.Scale`. Crate-visible: the scene-call write path
+/// (Q432c's `llSetScale`) builds the scale change directly, the one kind a
+/// script's own call can name.
+pub(crate) const SCALE: u8 = 0x04;
 /// `ObjectChangeType.Group`.
 const GROUP: u8 = 0x08;
 

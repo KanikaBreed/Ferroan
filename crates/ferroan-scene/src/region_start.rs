@@ -229,12 +229,21 @@ impl RegionScriptOutcome {
     }
 }
 
-/// Run one item's fresh region start on the region's script thread. The
-/// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
-/// answer: false runs nothing, then or later, and keeps the events queued,
-/// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
-/// the script thread; it must not wait on the frame, which waits here for
-/// the reply.
+/// Run one item's fresh region start on the region's script thread without
+/// waiting for it: `done` receives the outcome on the script thread when the
+/// start ran or was refused (Q432c). The change is `CHANGED_REGION_START`,
+/// and `parcel_allows` is the parcel's answer: false runs nothing, then or
+/// later, and keeps the events queued, as `PauseForParcel` does at the pin.
+/// `sink` takes every drive's says on the script thread; it must not wait on
+/// the frame.
+///
+/// The frame answers its own request loop while a start runs, so a
+/// `state_entry` that makes a scene call is answered instead of the frame
+/// waiting here for the reply it would need to answer with (D39: the frame
+/// owns scene state, and the scene call waits on the frame). The caller
+/// answers its own hold when this call is `Err`: the admission was refused
+/// before the command was queued (an oversize source, a full queue, a
+/// stopped thread), `done` does not run, and the refusal is the outcome.
 ///
 /// `flags` are the stored item's flags and `layout` the region's engine
 /// layout: the pin resolves the engine for each item it starts
@@ -244,10 +253,11 @@ impl RegionScriptOutcome {
 ///
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts`], Q347), which the script thread holds for every drive.
-/// Eight arguments: the gate facts are the eighth, and every one of them
-/// names a different part of the frame's view of one item's start.
+/// Nine arguments: the gate facts are the eighth and the completion the
+/// ninth, and every one of them names a different part of the frame's view
+/// of one item's start.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn decide(
+pub(crate) fn decide_async(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
@@ -256,13 +266,14 @@ pub(crate) fn decide(
     flags: u32,
     layout: EngineLayout,
     facts: Option<GateFacts>,
-) -> RegionScriptOutcome {
+    done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
+) -> Result<(), ScheduleError> {
     let routing = StartRouting {
         object: item.part_id,
         flags,
         layout,
     };
-    match thread.region_start_with(
+    thread.region_start_async(
         item.item_id,
         item.asset_id,
         source,
@@ -271,11 +282,15 @@ pub(crate) fn decide(
         sink,
         routing,
         facts,
-    ) {
-        Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
-        Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
-        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-    }
+        Box::new(move |start| {
+            let outcome = match start {
+                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
+                Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+            };
+            done(outcome);
+        }),
+    )
 }
 
 /// The stored item, as the frame sees it now: `Some` when the part and the
@@ -380,6 +395,7 @@ mod tests {
             sleep: 0.0,
             finished: false,
             paused: true,
+            lane_parked: false,
             ran: Vec::new(),
             head_outcome: ferroan_scripting::HeadOutcome::Stays,
             timer_request: None,
@@ -510,7 +526,7 @@ mod tests {
     }
 
     /// The frame's wiring end to end: [`gate_facts`] off a stored part and
-    /// item, [`decide`] into a script thread holding the region's gate, and the
+    /// item, [`decide_async`] into a script thread holding the region's gate, and the
     /// gated call reading the owner those facts carry. The gate allows
     /// `osRegexIsMatch` to one owner and no one else, so the answer is 1 with
     /// the facts and the gate's denial without them. That is the difference the
@@ -543,7 +559,7 @@ mod tests {
                 .expect("the [OSSL] text parses"),
         )
         .expect("the gate reads");
-        thread.set_ossl_gate(&std::sync::Arc::new(gate)).unwrap();
+        thread.set_ossl_gate(std::sync::Arc::new(gate)).unwrap();
 
         let source =
             b"default { state_entry() { llSay(0, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
@@ -561,17 +577,29 @@ mod tests {
                 let _ = tx.send(note);
             })
         };
+        // [`decide_async`] hands the outcome to `done` on the script thread;
+        // this test waits for each start through the channel, one at a time,
+        // as the synchronous start it was written against answered.
+        let decide = |item_id: Uuid, facts: Option<GateFacts>| -> RegionScriptOutcome {
+            let (tx, rx) = std::sync::mpsc::channel();
+            decide_async(
+                &thread,
+                item(item_id),
+                source,
+                true,
+                sink(),
+                0,
+                layout(),
+                facts,
+                Box::new(move |outcome| {
+                    let _ = tx.send(outcome);
+                }),
+            )
+            .expect("the start schedules");
+            rx.recv().expect("the start answers")
+        };
 
-        let outcome = decide(
-            &thread,
-            item(item_id),
-            source,
-            true,
-            sink(),
-            0,
-            layout(),
-            Some(facts),
-        );
+        let outcome = decide(item_id, Some(facts));
         match outcome {
             RegionScriptOutcome::Started { says, .. } => assert_eq!(
                 says,
@@ -586,16 +614,7 @@ mod tests {
 
         // The same start with the facts gone: the nil host owns nothing, so the
         // gate refuses the call and the script stops with the gate's own text.
-        let outcome = decide(
-            &thread,
-            item(Uuid::from_u128(63)),
-            source,
-            true,
-            sink(),
-            0,
-            layout(),
-            None,
-        );
+        let outcome = decide(Uuid::from_u128(63), None);
         match outcome {
             RegionScriptOutcome::Refused(reason) => assert!(
                 reason.contains("osRegexIsMatch permission denied"),

@@ -793,7 +793,7 @@ fn is_null_or_whitespace(text: &str) -> bool {
 /// .NET `bool.TryParse` on a stored value: trim, then `true` or `false`,
 /// case-insensitive. Anything else is `None`, and the pin's list branch
 /// takes it.
-fn dotnet_bool(text: &str) -> Option<bool> {
+pub(crate) fn dotnet_bool(text: &str) -> Option<bool> {
     let trimmed = text.trim();
     if trimmed.eq_ignore_ascii_case("true") {
         Some(true)

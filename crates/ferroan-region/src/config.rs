@@ -261,6 +261,22 @@ pub struct RegionConfig {
     /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
     /// out of `Initialise` does.
     pub money: ferroan_scene::money::MoneyModuleConfig,
+    /// `RegionInfo.AgentCapacity` (`RegionInfo.cs` 293, 698). The region's own
+    /// section reads `MaxAgents`, default 100 — the same section and the same
+    /// `GetInt` as `MaxPrims`, so this is not a `[Startup]` key. The
+    /// `RegionInfo` packet sends it as `RegionInfo2.HardMaxAgents`
+    /// (`LLClientView.cs` 6660). A value that is not a signed 32-bit integer
+    /// stops startup, as `MaxPrims` does.
+    pub agent_capacity: i32,
+    /// `[NPC]`: the region's NPC module and its per-scene creation cap (Q627).
+    /// The default is the shipped region — the master ini's `[NPC]` section
+    /// exists with every key commented (2829–2850), so the module is enabled
+    /// with the Nini defaults and the cap at its field initial, 40. A missing
+    /// section leaves the module off, as it leaves `BotManager` off
+    /// (`BotManager.cs` 184–189). A value that is not a signed 32-bit integer
+    /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
+    /// throwing out of `Initialise` does.
+    pub npc: ferroan_scene::npc::NpcModuleConfig,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -381,9 +397,41 @@ impl RegionConfig {
             return Err(value(
                 "Map",
                 "GenerateMaptiles",
-                "P2.0d requires false; map generation is not implemented",
+                "P5.58 (Q674) generates, encodes and stores the tiles; set false until it lands",
             ));
         }
+        // `Scene.cs` 1105–1118, the `GenerateMaptiles` false branch. The pin
+        // installs the resolved value on `RegionSettings.TerrainImageID`: the
+        // `[Map]`/`[Startup]` `MaptileStaticUUID` when its text is not the zero
+        // UUID and parses, and the region section's own `MaptileStaticUUID`
+        // otherwise (`RegionInfo.cs` 686–691). It logs only the fallback, and
+        // logs it even when that reads zero.
+        //
+        // **Nothing in Ferroan serves that asset**, so a region that names one is
+        // refused rather than started advertising a map texture the store does
+        // not hold. This is the refusal `origin/main` carried before P5.57 read
+        // the key, and the alternative the review offered: installing the value
+        // needs both halves of the pin's chain, the settings row's id — which
+        // P5.58 (Q674) writes — and the grid region record's `regionMapTexture`,
+        // which `grid.rs` sends as the zero UUID for every region and which the
+        // pin fills from the *stored* `TerrainImageID` when no config key names
+        // one (`IGridService.cs` 295 and 428). Sending the config value alone
+        // would fix the configured region and leave the migrated one wrong, so
+        // it is not a half of this row's. P5.57's "installs `MaptileStaticUUID`"
+        // clause therefore stays open, recorded as D196, and
+        // `docs/found/Q672.md` records what the full install needs.
+        //
+        // Refusing either key is the refusal the pin's install would produce:
+        // the installed value is non-nil exactly when the global key is non-nil
+        // or, with it nil, the region section's is. The precedence between the
+        // two keys decides *which* asset a later row installs and has no
+        // observable effect while none does, so it is recorded here and not
+        // carried as code.
+        //
+        // A key that does not parse stops startup here rather than falling back
+        // as the pin does, because Ferroan reports a malformed configuration
+        // value instead of ignoring it (AGENTS.md 6). D196 records the
+        // divergence and `docs/found/Q672.md` its measurement.
         let map_section = if server.get("Startup", "MaptileStaticUUID").is_some() {
             "Startup"
         } else {
@@ -395,7 +443,7 @@ impl RegionConfig {
             return Err(value(
                 name,
                 "MaptileStaticUUID",
-                "P2.0d does not serve static map assets",
+                "P5.57 (Q672) reads the key and nothing serves the asset; P5.58 (Q674) writes the settings row's map tile id",
             ));
         }
         let mut size = [256, 256];
@@ -564,7 +612,7 @@ impl RegionConfig {
             library_enabled,
             library_name,
             library_file: None,
-            cap_grants: crate::caps_policy::cap_grants(server),
+            cap_grants: crate::caps_policy::cap_grants(server)?,
             monitoring: monitoring_settings(server)?,
             logs: ferroan_log::Settings::from_config(
                 "ferroan-region",
@@ -587,6 +635,8 @@ impl RegionConfig {
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
             money: money_config(server)?,
+            agent_capacity: agent_capacity(regions, name)?,
+            npc: npc_config(server)?,
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -944,6 +994,17 @@ fn object_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigErro
     }
 }
 
+/// `RegionInfo.AgentCapacity` reads `MaxAgents` from the same region section,
+/// two lines below `MaxPrims` (`RegionInfo.cs` 677 and 698). Absent keeps 100.
+/// `JoltConfig.cs` 419 names both as region-section keys.
+fn agent_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigError> {
+    match regions.get(name, "MaxAgents") {
+        None => Ok(100),
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value(name, "MaxAgents", "expected a signed 32-bit integer")),
+    }
+}
+
 /// Nini `GetInt`: `Convert.ToInt32` of the text, surrounding white space and
 /// a sign allowed.
 fn csharp_int(text: &str) -> Option<i32> {
@@ -1033,6 +1094,66 @@ fn economy_float(
             .parse::<f32>()
             .ok()
             .ok_or_else(|| value("Economy", key, "expected a number")),
+    }
+}
+
+/// `[NPC]`: `NPCModule.Initialise` (54–76) at Pin10, and the same test
+/// `BotManager.Initialise` takes before it starts its navigation poll
+/// (`BotManager.cs` 184–197).
+///
+/// The module is enabled only when the section exists and `Enabled` is true,
+/// and that key defaults to true (58). A missing `[NPC]` leaves both modules
+/// off; the shipped section — every key commented,
+/// `RegionServerDefaults.ini` 2829–2850 — leaves both on with the Nini
+/// defaults. The four option flags and the cap are read only inside
+/// `if (Enabled)` (60–75), so a disabled module keeps `NPCOptionsFlags.None`
+/// (59) and the cap field's initial 40 (48) whatever the section sets; the
+/// oracle's `disabled-keeps-initial-cap` variant records that. Nini's section
+/// and key names are case-sensitive, so a lowercase `enabled` or flag key
+/// misses its read (`lower-key-miss`, `lower-flag-miss`) and a section spelled
+/// `[npc]` is not the one `Configs["NPC"]` finds: `section-lower-miss` records
+/// `enabled false` for it, so the exact-case test at the section is recorded
+/// too and not only at the keys.
+///
+/// A value that is not `true`/`false`, or not a signed 32-bit integer, stops
+/// startup, as Nini's `GetBoolean` throwing `ArgumentException` and `GetInt`
+/// throwing `FormatException` — or `OverflowException` past the i32 range —
+/// out of `Initialise` does. The oracle records both throw types; Ferroan
+/// names one reason for either and neither changes the outcome.
+fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, RegionConfigError> {
+    if !server.section_names().any(|name| name == "NPC") {
+        return Ok(ferroan_scene::npc::NpcModuleConfig::disabled());
+    }
+    let mut config = ferroan_scene::npc::NpcModuleConfig::disabled();
+    config.enabled = boolean_or(server, "NPC", "Enabled", true)?;
+    if config.enabled {
+        config.allow_not_owned = boolean_or(server, "NPC", "AllowNotOwned", true)?;
+        config.allow_sense_as_avatar = boolean_or(server, "NPC", "AllowSenseAsAvatar", true)?;
+        config.allow_clone_other_avatars =
+            boolean_or(server, "NPC", "AllowCloneOtherAvatars", true)?;
+        config.no_npc_group = boolean_or(server, "NPC", "NoNPCGroup", true)?;
+        config.max_npcs_per_scene = npc_int(server)?;
+    }
+    Ok(config)
+}
+
+/// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
+/// initial 40 (`NPCModule.cs` 48, 74). [`csharp_int`] is the `trim` and `i32`
+/// parse the region already applies to a region's `MaxPrims`, and the oracle
+/// records both ends of its rule from the pin: `+12` answers 12 and `007`
+/// answers 7, while `seven` throws `FormatException` and `2147483648` throws
+/// `OverflowException` out of `Initialise`. Ferroan stops startup for all four
+/// the same way, and `npc_verdicts_match_the_npc_oracle` compares them.
+fn npc_int(config: &Config) -> Result<i32, RegionConfigError> {
+    match config.get("NPC", "MaxNumberNPCsPerScene") {
+        None => Ok(ferroan_scene::npc::DEFAULT_MAX_NPCS_PER_SCENE),
+        Some(text) => csharp_int(text).ok_or_else(|| {
+            value(
+                "NPC",
+                "MaxNumberNPCsPerScene",
+                "expected a signed 32-bit integer",
+            )
+        }),
     }
 }
 
@@ -1981,6 +2102,7 @@ mod tests {
     fn money_verdicts_match_the_money_oracle() {
         use ferroan_protocol::msgs::{AlertMessage, EconomyData, MoneyBalanceReply};
         use ferroan_protocol::{Msg, MsgId};
+        use ferroan_scene::money::{MoneyModule, UploadMoney};
         use std::collections::HashMap;
 
         let table = include_str!("../../../fixtures/money/config.txt");
@@ -2096,6 +2218,35 @@ mod tests {
                     "{name}: {key}"
                 );
             }
+            // Q708: the upload members the cap reads — the charge the offer
+            // prices with, the covered answer both upload stages run, and
+            // the charge the inventory applies once the bytes are stored —
+            // against the module the resolver built from the same section,
+            // and the balance that charge leaves in place: the row carries
+            // the pin's `GetBalance` answer (780–783), recorded before the
+            // pin's own before/after probe, whose equality the `silent` row
+            // above records.
+            let module = MoneyModule::new(money);
+            assert_eq!(
+                rows[name]["upload_charge"].parse::<i32>().unwrap(),
+                module.upload_charge(),
+                "{name}: upload_charge"
+            );
+            assert_eq!(
+                rows[name]["upload_covered"].parse::<bool>().unwrap(),
+                module.upload_covered(Uuid::nil(), 100),
+                "{name}: upload_covered"
+            );
+            assert_eq!(
+                rows[name]["apply_upload_charge"], "silent true",
+                "{name}: apply_upload_charge"
+            );
+            module.apply_upload_charge(Uuid::nil(), 100, "Asset upload");
+            assert_eq!(
+                rows[name]["get_balance"].parse::<i32>().unwrap(),
+                module.get_balance(),
+                "{name}: get_balance"
+            );
         }
 
         // The identities the oracle probed from the loaded OpenMetaverse
@@ -2112,6 +2263,225 @@ mod tests {
         const { assert!(<MoneyBalanceReply as Msg>::ZEROCODED) };
         const { assert!(<EconomyData as Msg>::ZEROCODED) };
         const { assert!(!<AlertMessage as Msg>::ZEROCODED) };
+    }
+
+    /// Q627: every recorded variant of the NPC oracle runs through the
+    /// resolver, and the resolved section matches the pin's module field for
+    /// field — `Enabled`, the four option flags and the cap the oracle read
+    /// back by reflection. A variant the pin threw on must stop startup here.
+    ///
+    /// `shipped-master` carries no section text (the oracle ran the whole
+    /// embedded ini), so the resolver compares on `shipped-section`, the
+    /// `[NPC]` block extracted from that same file, and the two agreeing is
+    /// what proves the stock region: enabled, the four flags at their Nini
+    /// defaults, and the cap at the field initial 40.
+    ///
+    /// The six `gate-` variants go past `Initialise`: the oracle runs the pinned
+    /// `CreateNPC` and records how many circuits it registered, which the cap
+    /// test at 162–166 returns before. This test then requires `cap_allows` to
+    /// answer what the pin's gate answered for the same count, so the `> 0` test
+    /// and the `>=` comparison are evidence and not a reading.
+    #[test]
+    fn npc_verdicts_match_the_npc_oracle() {
+        use std::collections::HashMap;
+
+        /// The oracle's marker for the variant that ran the whole embedded ini
+        /// and therefore recorded no section text.
+        const WHOLE_FILE: &str = "<the pin's RegionServerDefaults.ini, embedded>";
+
+        let table = include_str!("../../../fixtures/npc/config.txt");
+        let mut sections: HashMap<String, String> = HashMap::new();
+        let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut block: Option<String> = None;
+        for line in table.lines() {
+            if let Some(name) = line.strip_prefix("variant ") {
+                block = Some(name.to_owned());
+                rows.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            if key == "section" {
+                sections.insert(name.to_owned(), unescape_oracle(value));
+            } else {
+                rows.get_mut(name)
+                    .unwrap()
+                    .insert(key.to_owned(), value.to_owned());
+            }
+        }
+        // The variants the row's claims rest on must all be present.
+        for required in [
+            "shipped-section",
+            "shipped-master",
+            "missing",
+            "bare",
+            "enabled-false",
+            "enabled-true",
+            "enabled-garbage",
+            "enabled-empty",
+            "enabled-padded-case",
+            "lower-key-miss",
+            "section-lower-miss",
+            "cap-default",
+            "cap-zero",
+            "cap-negative",
+            "cap-seven",
+            "cap-plus-sign",
+            "cap-leading-zero",
+            "cap-garbage",
+            "cap-overflow",
+            "flags-false",
+            "flags-not-owned-false",
+            "flags-sense-false",
+            "flags-clone-false",
+            "flags-group-false",
+            "disabled-keeps-initial-cap",
+            "lower-flag-miss",
+            "gate-cap40-at-40",
+            "gate-cap40-below-40",
+            "gate-cap7-at-7",
+            "gate-cap7-below-7",
+            "gate-cap0-unlimited",
+            "gate-cap-negative-unlimited",
+        ] {
+            assert!(rows.contains_key(required), "the fixture lost {required}");
+        }
+
+        let resolve = |section: &str| {
+            let mut cfg = server();
+            // `merge`, not the `entries` loop: the shipped `[NPC]` section has
+            // every key commented, so it parses to a section with no keys at
+            // all, and `entries` would drop it. Nini keeps an empty section and
+            // answers `Configs["NPC"] != null` for it, which is what turns the
+            // module on; the resolver's presence test needs the same section to
+            // survive into the merged config.
+            cfg.merge(&Config::parse(section).unwrap()).unwrap();
+            RegionConfig::from_configs(&cfg, &regions()).map(|config| config.npc)
+        };
+
+        let mut compared = 0;
+        let mut skipped = Vec::new();
+        for (name, row) in &rows {
+            let Some(section) = sections.get(name) else {
+                skipped.push(name.as_str());
+                continue;
+            };
+            // `shipped-master` runs the whole embedded ini and so has no
+            // section text to resolve: `WHOLE_FILE` is the oracle's marker for
+            // it. The resolver compares on `shipped-section`, that same file's
+            // `[NPC]` block, so nothing the pin recorded goes unchecked.
+            if section == WHOLE_FILE {
+                skipped.push(name.as_str());
+                continue;
+            }
+            if row.contains_key("threw") {
+                assert!(
+                    resolve(section).is_err(),
+                    "{name}: the resolver must stop startup where the module throws {}",
+                    row["threw"]
+                );
+                compared += 1;
+                continue;
+            }
+            let npc = resolve(section).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (key, value) in [
+                ("enabled", npc.enabled),
+                ("allow_not_owned", npc.allow_not_owned),
+                ("allow_sense_as_avatar", npc.allow_sense_as_avatar),
+                ("allow_clone_other_avatars", npc.allow_clone_other_avatars),
+                ("no_npc_group", npc.no_npc_group),
+            ] {
+                assert_eq!(row[key].parse::<bool>().unwrap(), value, "{name}: {key}");
+            }
+            // The flag int as well as the four booleans, because the booleans
+            // do not cover every bit: `NPCOptionsFlags` (`INPCModule.cs`
+            // 35–43) is `None` 0x00, `AllowNotOwned` 0x01, `AllowSenseAsAvatar`
+            // 0x02, `AllowCloneOtherAvatars` 0x04, `NoNPCGroup` 0x08 and
+            // `objectGroup` 0x10, and `Initialise` sets none of the last. The
+            // recorded 15 is therefore the proof that the four booleans are the
+            // whole of what the module read, and a resolver that answered a
+            // fifth bit would not pass on the booleans alone.
+            let flags = u32::from(npc.allow_not_owned)
+                | u32::from(npc.allow_sense_as_avatar) << 1
+                | u32::from(npc.allow_clone_other_avatars) << 2
+                | u32::from(npc.no_npc_group) << 3;
+            assert_eq!(row["flags"].parse::<u32>().unwrap(), flags, "{name}: flags");
+            assert_eq!(
+                row["max"].parse::<i32>().unwrap(),
+                npc.max_npcs_per_scene,
+                "{name}: max"
+            );
+            // The cap gate, recorded from the pinned `CreateNPC` rather than read
+            // off its five lines: `circuits` counts the circuits the create
+            // registered (`NPCModule.cs` 227), which the cap test at 162–166
+            // returns before, so 0 is a refusal at the gate and 1 is a create it
+            // admitted. `cap_allows` must answer what the pin's gate answered for
+            // the same count — which is what tells a `>` from a `>=`, and a cap
+            // of 0 that refuses everything from one the gate widens to unlimited.
+            if let (Some(count), Some(circuits)) = (row.get("create_count"), row.get("circuits")) {
+                let gate =
+                    ferroan_scene::npc::NpcModule::new(ferroan_scene::npc::NpcModuleConfig {
+                        enabled: row["enabled"].parse().unwrap(),
+                        allow_not_owned: row["allow_not_owned"].parse().unwrap(),
+                        allow_sense_as_avatar: row["allow_sense_as_avatar"].parse().unwrap(),
+                        allow_clone_other_avatars: row["allow_clone_other_avatars"]
+                            .parse()
+                            .unwrap(),
+                        no_npc_group: row["no_npc_group"].parse().unwrap(),
+                        max_npcs_per_scene: row["max"].parse().unwrap(),
+                    });
+                let admitted = circuits.parse::<i32>().unwrap() == 1;
+                assert_eq!(
+                    row.get("avatar_exception"),
+                    Some(&"false".to_owned()),
+                    "{name}: a create that failed after the gate proves nothing about it"
+                );
+                assert_eq!(
+                    admitted,
+                    gate.cap_allows(count.parse::<usize>().unwrap()),
+                    "{name}: the cap gate at count {count}"
+                );
+            }
+            compared += 1;
+        }
+        assert_eq!(
+            compared + skipped.len(),
+            rows.len(),
+            "every variant accounted for"
+        );
+        assert_eq!(
+            skipped,
+            ["shipped-master"],
+            "only the whole-file run is skipped"
+        );
+
+        // The stock region, and the two claims the row states outright.
+        let shipped = resolve(&sections["shipped-section"]).unwrap();
+        assert!(shipped.enabled, "the shipped section leaves the module on");
+        assert_eq!(shipped.max_npcs_per_scene, 40);
+        let missing = resolve(&sections["missing"]).unwrap();
+        assert!(!missing.enabled, "a missing section leaves the module off");
+        assert_eq!(missing.max_npcs_per_scene, 40);
+        // The section name is exact-case the way the keys are, so `[npc]` is not
+        // the section `Configs["NPC"]` finds and the module stays off. The
+        // spelling matters: a lowercase section carrying `Enabled = false`
+        // answers false either way, and only the keyless `[npc]` tells a case
+        // fold from an exact match (`section-lower-miss`).
+        let lower = resolve(&sections["section-lower-miss"]).unwrap();
+        assert!(
+            !lower.enabled,
+            "a lowercase section name misses the exact-case test"
+        );
+        assert_eq!(lower.max_npcs_per_scene, 40);
+        // A disabled module reads neither the flags nor the cap: the section
+        // sets 7 and false everywhere and the field keeps its initial.
+        let disabled = resolve(&sections["disabled-keeps-initial-cap"]).unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.max_npcs_per_scene, 40);
     }
 
     /// The money oracle's escape, reversed: `\n`, `\r`, `\t` and `\\` become
@@ -2137,6 +2507,50 @@ mod tests {
             }
         }
         out
+    }
+
+    /// `RegionInfo.cs` 698 reads `MaxAgents` from the region's own section,
+    /// the same `config` object and the same `GetInt` as `MaxPrims` at 677,
+    /// and `JoltConfig.cs` 419 names both as region-section keys. A
+    /// `[Startup]` section does not carry it, so a `[Startup] MaxAgents`
+    /// beside a region one reads the region's.
+    #[test]
+    fn max_agents_is_the_region_agent_capacity() {
+        let loaded = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert_eq!(loaded.agent_capacity, 100, "the RegionInfo.cs 698 default");
+        let mut section = regions();
+        section.set("Ferroan Test", "MaxAgents", "250");
+        assert_eq!(
+            RegionConfig::from_configs(&server(), &section)
+                .unwrap()
+                .agent_capacity,
+            250
+        );
+        section.set("Ferroan Test", "MaxAgents", "-1");
+        assert_eq!(
+            RegionConfig::from_configs(&server(), &section)
+                .unwrap()
+                .agent_capacity,
+            -1,
+            "GetInt keeps a negative; the packet's unchecked uint cast does not"
+        );
+        section.set("Ferroan Test", "MaxAgents", "not agents");
+        assert!(RegionConfig::from_configs(&server(), &section).is_err());
+        // A `[Startup] MaxAgents` beside a region one does not reach this
+        // reader: `from_configs` reads the region section only, and the region
+        // config holds exactly one section, so the startup key lives in the
+        // server config here. `MaxPrims` is untouched by either.
+        let mut with_startup = server();
+        with_startup.set("Startup", "MaxAgents", "7");
+        let mut section = regions();
+        section.set("Ferroan Test", "MaxAgents", "250");
+        let loaded = RegionConfig::from_configs(&with_startup, &section).unwrap();
+        assert_eq!(loaded.agent_capacity, 250, "the region section wins");
+        assert_eq!(loaded.object_capacity, 15_000);
+        // And with no region key, the default stands even when `[Startup]`
+        // carries one.
+        let bare = RegionConfig::from_configs(&with_startup, &regions()).unwrap();
+        assert_eq!(bare.agent_capacity, 100);
     }
 
     #[test]
@@ -3103,7 +3517,13 @@ mod tests {
             ("InternalAddress", "host.example.invalid"),
             ("ExternalHostName", "host.example.invalid/path"),
             ("SizeX", "512"),
-            ("MaptileStaticUUID", "00000000-0000-0000-0000-000000000002"),
+            // A value that does not parse stops startup, as every other
+            // configuration UUID does. This key is in the region section, so a
+            // *parsed* non-zero value is refused there too; the two refusals are
+            // different lines and
+            // `the_region_section_is_read_and_a_named_static_tile_is_refused`
+            // covers the second one.
+            ("MaptileStaticUUID", "not-a-uuid"),
         ] {
             let mut regions = regions();
             regions
@@ -3173,22 +3593,43 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    const ZERO_TILE: &str = "00000000-0000-0000-0000-000000000000";
+    const FIRST_TILE: &str = "00000000-0000-0000-0000-000000000001";
+    const SECOND_TILE: &str = "00000000-0000-0000-0000-000000000002";
+
+    fn regions_with_static_tile(tile: &str) -> Config {
+        let mut regions = regions();
+        regions.set("Ferroan Test", "MaptileStaticUUID", tile);
+        regions
+    }
+
+    /// `Scene.cs` 1092 and 1105–1118: `GenerateMaptiles` that is not false stops
+    /// startup, and the false branch's `MaptileStaticUUID` is refused while
+    /// nothing serves the asset.
+    ///
+    /// The pin's precedence between the `[Map]`/`[Startup]` key and the region
+    /// section's own is **not** observable here, and the test does not claim it
+    /// is: both keys are read, either being non-nil is the refusal, and
+    /// `RegionConfigError::Value` carries a `&'static str` reason that cannot
+    /// name which UUID was resolved. Which of two non-nil values the pin would
+    /// have installed is therefore indistinguishable, and `docs/found/Q672.md`
+    /// records the precedence for P5.58 (Q674), the row that installs it.
     #[test]
-    fn startup_overrides_map_section_for_generation_and_static_tile() {
+    fn startup_overrides_map_section_for_generation_and_refuses_a_static_tile() {
+        // The local `server` shadows the helper of that name, so the config with
+        // no map key at all is taken first.
+        let only_map = server();
         let mut server = server();
         server.set("Map", "GenerateMaptiles", "true");
         server.set("Startup", "GenerateMaptiles", "false");
-        server.set(
-            "Map",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000001",
-        );
-        server.set(
-            "Startup",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000000",
-        );
-        assert!(RegionConfig::from_configs(&server, &regions()).is_ok());
+        server.set("Map", "MaptileStaticUUID", FIRST_TILE);
+        server.set("Startup", "MaptileStaticUUID", ZERO_TILE);
+        // Startup's key is present, so it is the section read, and its zero names
+        // no asset. The region section names none either, so the region starts:
+        // this is the half a refusal widened to every region would fail.
+        RegionConfig::from_configs(&server, &regions())
+            .expect("a region that names no static tile starts");
+
         server.set("Map", "GenerateMaptiles", "false");
         server.set("Startup", "GenerateMaptiles", "true");
         assert!(matches!(
@@ -3198,24 +3639,75 @@ mod tests {
                 ..
             })
         ));
+
+        // Startup's non-zero key is the one the pin would install, and the
+        // refusal names the region's own section.
         server.set("Startup", "GenerateMaptiles", "false");
-        server.set(
-            "Map",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000000",
-        );
-        server.set(
-            "Startup",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000001",
-        );
+        server.set("Map", "MaptileStaticUUID", ZERO_TILE);
+        server.set("Startup", "MaptileStaticUUID", FIRST_TILE);
         assert!(matches!(
             RegionConfig::from_configs(&server, &regions()),
+            Err(RegionConfigError::Value {
+                section,
+                key: "MaptileStaticUUID",
+                ..
+            }) if section == "Ferroan Test"
+        ));
+
+        // With no Startup key at all the read falls to Map, and Map's non-zero
+        // key is refused the same way. `server` above still carries one, and
+        // Startup would win.
+        let mut without_startup = only_map;
+        without_startup.set("Map", "MaptileStaticUUID", SECOND_TILE);
+        assert!(matches!(
+            RegionConfig::from_configs(&without_startup, &regions()),
             Err(RegionConfigError::Value {
                 key: "MaptileStaticUUID",
                 ..
             })
         ));
+    }
+
+    /// `Scene.cs` 1113–1116: a `[Map]`/`[Startup]` key that is absent or zero
+    /// falls back to `RegionInfo.MaptileStaticUUID`, the region's own section,
+    /// and a region section that names none leaves the zero UUID. Ferroan starts
+    /// on the two combinations that name no asset and refuses the two that name
+    /// one, from either section.
+    #[test]
+    fn the_region_section_is_read_and_a_named_static_tile_is_refused() {
+        // The local `server` in the other test shadows the helper of that name,
+        // and a closure over one config cannot outlive a write to it, so each
+        // config here is its own binding.
+        let no_key = server();
+        let mut with_zero = server();
+        with_zero.set("Map", "MaptileStaticUUID", ZERO_TILE);
+        let mut with_first = server();
+        with_first.set("Map", "MaptileStaticUUID", FIRST_TILE);
+        let refused = |config: &Config, regions: &Config| {
+            matches!(
+                RegionConfig::from_configs(config, regions),
+                Err(RegionConfigError::Value {
+                    key: "MaptileStaticUUID",
+                    ..
+                })
+            )
+        };
+        let accepted = |config: &Config, regions: &Config| {
+            RegionConfig::from_configs(config, regions)
+                .expect("a region that names no static tile starts");
+        };
+        // A zero `[Map]` key and no region key name no asset.
+        accepted(&with_zero, &regions());
+        // …but the region section's own key is read, and a non-zero one is
+        // refused even though `[Map]` is zero. Without that read this line and
+        // the last would both be accepted and the test would not notice.
+        assert!(refused(&with_zero, &regions_with_static_tile(SECOND_TILE)));
+        // A non-zero `[Map]` key is refused over the region section's.
+        assert!(refused(&with_first, &regions_with_static_tile(SECOND_TILE)));
+        // With no key at all in either section the default holds, and the region
+        // section alone still decides.
+        accepted(&no_key, &regions_with_static_tile(ZERO_TILE));
+        assert!(refused(&no_key, &regions_with_static_tile(FIRST_TILE)));
     }
 
     #[test]

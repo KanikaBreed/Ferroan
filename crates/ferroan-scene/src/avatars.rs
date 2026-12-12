@@ -63,8 +63,22 @@
 //! - Every 50th frame each viewer whose circuit is open gets the minimap
 //!   dots ([`crate::coarse`]), behind whatever is already waiting.
 //!
-//! Attachments are a later row (P2.4). Nothing hides an avatar by parcel
-//! yet (`ParcelHideThisAvatar`).
+//! A presence wears its groups in an attachment list — the analogue of
+//! `ScenePresence.m_attachments` (`ScenePresence.cs` 300) behind its
+//! `AttachmentsSyncLock` (302) — which P2.13c's attach path writes and P2.13b's
+//! `GetAttachmentsReport` (`AttachmentsModule.cs` 223, reading the list at 231)
+//! reads, beside the pin's own three: `LLClientView.cs` 5126, which drops an
+//! update for a group the presence does not list, `BunchOfCaps.cs` 1590, and
+//! `CameraOnlyModeModule.cs` 141 (Q571a). The group-side half the readers query
+//! is `SceneObjectGroup.IsAttachment` (`SceneObjectGroup.cs` 319–331), and the
+//! point it carries is the root's one-byte `Shape.State` (445–458). The
+//! module's config section, disable gate and console commands are P2.13b, the
+//! attach path P2.13c and the packet compare P2.13g.
+//!
+//! An avatar is hidden by parcel through `ParcelHideThisAvatar`, which
+//! `Scene::hides_from` in `frame.rs` already implements: the hide bit stored
+//! with the subject's parcel, a differing viewer parcel, and the receiver's own
+//! god exception.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -149,6 +163,37 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, written
     /// on the task category (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendPayPrice` (Q615): the money module's pay price reply, written
+    /// on the task category (`LLClientView.cs` 2339–2371). The packet class
+    /// defaults the reliable flag on and the template leaves it unencoded,
+    /// so the circuit writes it reliable and not zero-coded.
+    PayPriceReply(ferroan_protocol::msgs::PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for one client, built by
+    /// [`crate::region_info::RegionInfoModel::packet`]. C# writes it with
+    /// `OutPacket` on the `Task` category (`LLClientView.cs` 6676), so the
+    /// circuit carries it reliable and zero-coded like the other task
+    /// packets.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer, as a `HealthMessage` on
+    /// the task throttle (`LLClientView.cs` 3439–3445).
+    Health(f32),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
+    /// message text from `UUID.Zero` and the empty name
+    /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not
+    /// being a child (3408); the region's mapping builds the instant message
+    /// (`LLClientView.SendInstantMessage` 1167–1256), which the pin hand-builds
+    /// without spec zero coding (1160–1165), and the circuit sends plain.
+    BlueBox(String),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packets (Q711): the buy
+    /// worker builds them from the folder read-back after a copy or a contents
+    /// move, and the frame delivers them to the buyer. C# writes them on the
+    /// `Asset` throttle category without automatic splitting
+    /// (`LLClientView.cs` 2432–2495); Ferroan's circuit carries them with the
+    /// other avatar packets on the task outbox, as the create-update reply
+    /// does (docs/found/Q213.md).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

@@ -55,13 +55,13 @@
 //! The circuit queues them, in order, on every pass.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
-    CoarseLocationUpdate, EconomyData, ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply,
-    ObjectUpdate, avatar_animation, kill_object,
+    CoarseLocationUpdate, EconomyData, ImprovedInstantMessage, ImprovedTerseObjectUpdate,
+    KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -122,6 +122,31 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
     /// and reliable (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendPayPrice` (Q615): the money module's pay price reply. The packet
+    /// class defaults the reliable flag on and the template leaves it
+    /// unencoded, so the circuit writes it reliable and not zero-coded
+    /// (`LLClientView.cs` 2339–2371).
+    PayPriceReply(PayPriceReply),
+    /// `SendRegionInfoToEstateMenu` (Q616a): the region's live estate and
+    /// region-settings state for this client. C# writes it with `OutPacket` on
+    /// the `Task` category (`LLClientView.cs` 6676), so it is reliable and, as
+    /// the template marks 142, zero-coded. The frame builds the packet and
+    /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
+    /// session, which is what `SessionId` is.
+    RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
+    /// the damage door hand the presence's own viewer. Reliable, and zero-coded
+    /// as the template declares it (`LLClientView.cs` 3439–3445).
+    Health(f32),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal. The pin
+    /// hand-builds the packet with a header that sets the reliable flag only —
+    /// "not doing spec zeroencode on this" (`LLClientView.cs` 1160–1165) — so
+    /// the circuit overrides the template's zerocoding to plain.
+    BlueBox(ImprovedInstantMessage),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packet (Q711): the buy
+    /// worker's folder read-back, addressed to the buyer. Reliable and
+    /// zero-coded as the template declares it (`LLClientView.cs` 2432–2495).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
@@ -150,6 +175,31 @@ pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
     message.agent_data.agent_id = agent;
     message.alert_data.modal = false;
     message.alert_data.message = crate::arrival::string_to_bytes(&shown, 255);
+    message
+}
+
+/// `SendBlueBoxMessage` (Q711): the money module's buy refusal as an
+/// `ImprovedInstantMessage`, addressed to the refusing client's viewer.
+/// `SendInstantMessage` (`LLClientView.cs` 1167–1256) hand-builds the packet
+/// from the `GridInstantMessage` the module constructs (`SampleMoneyModule.cs`
+/// 805, 811 through `SendBlueBoxMessage` 3409): the from and session ids zero,
+/// the recipient, dialog 1, the im session the zero from xors to the
+/// recipient, the wall timestamp the constructor stamps
+/// (`GridInstantMessage.cs` 105–112), and the message NUL-terminated —
+/// `osUTF8Getbytes` appends the terminator and counts it (`Util.cs`
+/// 3063–3067), the shape [`string_to_bytes`] keeps at the same 1024 limit.
+/// The empty name and bucket, the zero region, position and estate the
+/// constructors leave are the defaults.
+pub fn blue_box_message(to: uuid::Uuid, text: &str) -> ImprovedInstantMessage {
+    let mut message = ImprovedInstantMessage::default();
+    message.message_block.to_agent_id = to;
+    message.message_block.dialog = 1;
+    message.message_block.id = to;
+    message.message_block.timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32;
+    message.message_block.message = crate::arrival::string_to_bytes(text, 1024);
     message
 }
 
@@ -267,6 +317,13 @@ pub trait EntityUpdates: Send + Sync {
     /// A feed that never reaches that gate leaves this false.
     fn take_land_pass(&self) -> bool {
         false
+    }
+    /// The wind `LayerData` the frame produced for this viewer since the last
+    /// take. `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded. A feed that never reaches the wind
+    /// gate leaves this `None`.
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        None
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {

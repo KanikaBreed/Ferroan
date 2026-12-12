@@ -91,9 +91,14 @@
 //! case against it.
 
 mod dotnet_tables;
+mod formatstrings;
 mod lists;
+mod local_time;
 mod net;
 mod omv;
+// The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
+// read the engine's bytes through.
+mod ossl_aes;
 // The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
 // engine; the module doc carries the pin's bodies, the shouts and the stops.
 mod regex;
@@ -108,10 +113,24 @@ mod regex;
 // body here and re-exports it, and nothing else.
 mod strings;
 
+/// The walk's throttle sleep, re-exported for the binding's unit test (the
+/// port's own tests name it directly).
+#[cfg(test)]
+pub(crate) use formatstrings::THROTTLE_SLEEP_MS;
+pub use formatstrings::{
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
+};
+pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+pub(crate) use ossl_aes::{
+    ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
+    ossl_aes_encrypt_to_entry,
+};
 pub(crate) use strings::{
-    char_from_code_point, char_to_int, delete_sub_string, get_sub_string, insert_string,
-    int_to_char, ordinal_at, replace_sub_string_entry, reverse_string, string_length, string_trim,
-    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper,
+    base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
+    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
+    xor_base64_strings_correct_entry, xor_base64_strings_entry,
 };
 
 pub use lists::{
@@ -119,6 +138,9 @@ pub use lists::{
     iw_list_remove_elements, iw_match_list, iw_reverse_list,
 };
 
+// The three local-time bodies of P4.G27.11 (Q567), re-exported for the
+// generated dispatch as every binding row's body is.
+pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 pub(crate) use regex::{
     RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
     os_replace_string,

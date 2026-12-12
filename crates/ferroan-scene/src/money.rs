@@ -27,13 +27,20 @@
 //   Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
 //     (the module `Name` 238–241, `ReadConfigAndPopulate` 248–284, the charge
 //      properties `UploadCharge`/`GroupCreationCharge` 110–118,
-//      `EconomyDataRequestHandler` 698–706, `SendMoneyBalance` 327–348,
+//      `ApplyUploadCharge` 208–210, `EconomyDataRequestHandler` 698–706, `SendMoneyBalance` 327–348,
 //      `GetFundsForAgentID` 579–584, `GetBalance` 780–783,
-//      `UploadCovered`/`AmountCovered` 788–795 and `doMoneyTransfer`
-//      314–317)
+//      `UploadCovered`/`AmountCovered` 788–795, `doMoneyTransfer` 314–317,
+//      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
+//      615–627, `requestPayPrice` 667–680 and `ObjectBuy`'s two gates
+//      799–813)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (`SendMoneyBalance` 2320–2338 and `SendEconomyData` 3062–3088, the
-//      packet writes this module's reply and economy data carry)
+//     (`SendMoneyBalance` 2320–2338, `SendEconomyData` 3062–3088,
+//      `HandleRequestPayPrice` 11437–11441 and `SendPayPrice` 2339–2371, the
+//      packet writes this module's reply, economy data and pay price carry,
+//      and `SendBlueBoxMessage` 3406–3412, the child gate the buy blue box
+//      passes through)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (`PayPrice` 237, the five-value field the reply carries)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The ini key reads (`economymodule` then `EconomyModule`, the sixteen price
 // keys and their Nini defaults) live in `ferroan-region`'s `RegionConfig`,
@@ -45,35 +52,57 @@
 // a state no real region reaches, because the region process always merges
 // the master `RegionServerDefaults.ini` (`ConfigurationLoader.cs` 82), whose
 // `[Economy]` section exists with every key commented out (2384–2402). The
-// shipped defaults are therefore the code defaults here. `ObjectBuy` 799–862,
-// `requestPayPrice` 667–680, the currency endpoints and `RegionLoaded`
-// 176–190, `ValidateLandBuy`/`processLandBuy` 708–728 and
-// `MoneyTransferAction` 736–738 belong to P5.36b, P5.37, P5.39, P5.10 and
-// P5.38 and are not ported. `BalanceUpdate`/`ObjectGiveMoney` 212–222 and
-// 396–413 wait on the give row (P5.47a); `doMoneyTransfer` is the `true`
-// those rows call, kept here as [`MoneyModule::do_money_transfer`].
+// shipped defaults are therefore the code defaults here. `ObjectBuy`'s two
+// gates (799–813) are Q711's, ported as [`MoneyModule::object_buy`]; the rest
+// of `ObjectBuy` (815–862, the scene lookup and the `BuyObject` walk) is the
+// frame's buy path. The currency endpoints and `RegionLoaded` 176–190,
+// `ValidateLandBuy`/`processLandBuy` 708–728 and `MoneyTransferAction`
+// 736–738 belong to P5.39, P5.10 and P5.38 and are not ported;
+// `requestPayPrice` 667–680 is P5.36b, ported as [`MoneyModule::request_pay_price`].
+// `BalanceUpdate`/`ObjectGiveMoney` 212–222 and 396–413 wait on the give
+// row (P5.47a); `doMoneyTransfer` is the `true` those rows call, kept here
+// as [`MoneyModule::do_money_transfer`].
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region's money module: which one a stock region registers, the
-//! economy data it advertises and the balance reply it sends (Q614).
+//! economy data it advertises, the balance reply it sends (Q614), the pay
+//! price reply it answers with (Q615) and the two gates every `ObjectBuy`
+//! block passes through before the frame buys (Q711).
 //!
 //! Tranquillity ships [`NAME`] (`SampleMoneyModule`): a module that keeps no
 //! money. It is registered when the `[Economy]` section names it or names
-//! nothing, and registers nothing — no economy packet, no balance reply —
-//! when the section names any other module, `None` included. The reply to a
-//! `MoneyBalanceRequest` carries balance 0 and success; a request whose agent
-//! or session does not match the client alerts
-//! [`BALANCE_MISMATCH_ALERT`]. The mismatch branch is not reachable from the
-//! wire: `MoneyBalanceRequestPacket` sets `NeedValidateIDs`, and
+//! nothing, and registers nothing — no economy packet, no balance reply, no
+//! pay price reply — when the section names any other module, `None`
+//! included. The reply to a `MoneyBalanceRequest` carries balance 0 and
+//! success; a request whose agent or session does not match the client
+//! alerts [`BALANCE_MISMATCH_ALERT`]. The mismatch branch is not reachable
+//! from the wire: `MoneyBalanceRequestPacket` sets `NeedValidateIDs`, and
 //! `LLUDPServer` drops a packet whose `AgentData` ids disagree with the
 //! circuit's before the event fires (`LLUDPServer.cs` 1327–1330). Ferroan's
 //! circuit drops those packets the same way, and the branch stays here as
 //! the module's own behaviour, driven directly as the oracle drives the C#.
+//!
+//! `requestPayPrice` (667–680) answers a `RequestPayPrice` with the root
+//! part's `PayPrice`: the frame resolves the scene and the part and hands
+//! the five values here, and [`MoneyModule::request_pay_price`] builds the
+//! reply — or nothing, when the module is not registered or the price is the
+//! all-zero one `SendPayPrice` skips (LLClientView 2341–2346).
+//!
+//! The upload cap reads three members through [`UploadMoney`] (Q708): the
+//! charge an upload is priced with (`UploadCharge`), the covered check both
+//! upload stages run (`UploadCovered`), and the charge the scene applies once
+//! the bytes are stored (`ApplyUploadCharge`, `Scene.Inventory.cs` 591). The
+//! shipped module answers 0, true and does nothing. A region that registers
+//! no module holds none, and the cap prices the upload at 0 and runs neither
+//! check, as the pin's null-module paths do.
 
 use uuid::Uuid;
 
-use ferroan_protocol::msgs::{EconomyData, MoneyBalanceReply, economy_data, money_balance_reply};
+use ferroan_protocol::msgs::{
+    EconomyData, MoneyBalanceReply, PayPriceReply, economy_data, money_balance_reply,
+    pay_price_reply,
+};
 
 /// The module `Name` the shipped region registers
 /// (`SampleMoneyModule.cs` 238–241).
@@ -83,6 +112,12 @@ pub const NAME: &str = "BetaGridLikeMoneyModule";
 /// (`SampleMoneyModule.cs` 346, through `LLClientView.SendAlertMessage`
 /// 3186–3193 as an `AlertMessage`).
 pub const BALANCE_MISMATCH_ALERT: &str = "Unable to send your money balance to you!";
+
+/// The blue box the sell-disabled gate sends (`SampleMoneyModule.cs` 805).
+pub const BUY_NOT_IMPLEMENTED: &str = "Buying is not implemented in this version";
+/// The blue box the priced gate sends (`SampleMoneyModule.cs` 811).
+pub const BUY_PRICE_NOT_IMPLEMENTED: &str =
+    "Buying anything for a price other than zero is not implemented";
 
 /// The resolved `[Economy]` section: the shipped region's values when the
 /// operator names no other module. `Default` is what a real C# region reads —
@@ -171,6 +206,37 @@ pub enum MoneyAction {
     None,
 }
 
+/// What a `RequestPayPrice` answer does: the reply, or nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PayPriceAction {
+    /// `SendPayPrice`'s packet (LLClientView 2339–2371): the requested
+    /// object's id, `DefaultPayPrice` and the four buttons.
+    Reply(PayPriceReply),
+    /// Nothing is sent. A disabled module's `OnNewClient` never subscribed
+    /// (the gate is `AddRegion`'s `if (m_enabled)` wiring, 130–171, so its
+    /// `m_scenes` stays empty and even a direct call finds no scene), or
+    /// `SendPayPrice`'s all-zero guard (2341–2346) held the packet back.
+    None,
+}
+
+/// What `ObjectBuy` (799–813) does before it touches the object: one of the
+/// two blue-box refusals, the silent disabled module, or the walk on to
+/// `BuySellModule.BuyObject`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuyAction {
+    /// `SendBlueBoxMessage`'s text (805, 811). The frame gates the box on the
+    /// buyer not being a child (`LLClientView.SendBlueBoxMessage` 3408) and
+    /// builds the instant message (`SendInstantMessage` 1167–1256).
+    BlueBox(&'static str),
+    /// A module named elsewhere registered nothing: `OnNewClient`'s
+    /// `OnObjectBuy` subscription never ran (`AddRegion`'s `if (m_enabled)`
+    /// guard, 130–171), so the packet met no handler and nothing is sent.
+    Disabled,
+    /// Both gates passed: the module looks the scene up and walks on to
+    /// `BuyObject` (815–862, the frame's buy path).
+    Proceed,
+}
+
 /// The shipped money module's state: the resolved `[Economy]` section and the
 /// calls its handlers answer with. The module keeps no balances
 /// (`GetFundsForAgentID` 579–584 returns 0 and `doMoneyTransfer` 314–317
@@ -213,22 +279,10 @@ impl MoneyModule {
         0
     }
 
-    /// `UploadCharge` (110–113): always 0, whatever `PriceUpload` advertises.
-    pub fn upload_charge(&self) -> i32 {
-        0
-    }
-
     /// `GroupCreationCharge` (115–118): always 0, whatever `PriceGroupCreate`
     /// advertises.
     pub fn group_creation_charge(&self) -> i32 {
         0
-    }
-
-    /// `UploadCovered` (788–791): always true. The upload path
-    /// (`AssetTransactionModule.cs` 261–271) refuses only a false answer, so
-    /// the shipped module never blocks an upload.
-    pub fn upload_covered(&self) -> bool {
-        true
     }
 
     /// `AmountCovered` (792–795): always true. Group create
@@ -327,6 +381,106 @@ impl MoneyModule {
             },
         })
     }
+
+    /// `requestPayPrice` (667–680) over `SendPayPrice` (LLClientView
+    /// 2339–2371). The frame resolves the two lookups the C# makes here —
+    /// `LocateSceneClientIn`'s live-root-presence check (615–627) and
+    /// `GetSceneObjectPart(objectID)`'s full-id match with the deleted-group
+    /// filter (Scene.cs 5894 over SceneGraph.cs 1316–1334) — and hands the
+    /// root part's `PayPrice` (`SceneObjectPart.cs` 237, the five-value
+    /// field whose initial is the five −2s) as `pay_price`.
+    ///
+    /// The reply carries the requested object's id back and the price:
+    /// `DefaultPayPrice` is `pay_price[0]`, and the four `ButtonData` blocks
+    /// are `pay_price[1]` through `pay_price[4]` in order (2352–2367). An
+    /// all-zero price sends nothing — `SendPayPrice` returns before the
+    /// packet when all five values are 0 (2341–2346) — and a module named
+    /// elsewhere registered nothing, so its arrival never subscribed the
+    /// handler (302) and nothing is sent either.
+    pub fn request_pay_price(&self, object_id: Uuid, pay_price: [i32; 5]) -> PayPriceAction {
+        if !self.config.enabled {
+            return PayPriceAction::None;
+        }
+        if pay_price == [0; 5] {
+            return PayPriceAction::None;
+        }
+        PayPriceAction::Reply(PayPriceReply {
+            object_data: pay_price_reply::ObjectData {
+                object_id,
+                default_pay_price: pay_price[0],
+            },
+            button_data: pay_price[1..]
+                .iter()
+                .map(|&pay_button| pay_price_reply::ButtonData { pay_button })
+                .collect(),
+            omitted_trailing_blocks: 0,
+        })
+    }
+
+    /// `ObjectBuy`'s two gates (799–813), before the scene lookup: the
+    /// sell-enabled switch and the zero-price check. Either refusal answers
+    /// with a blue box and returns, so a priced block never touches the
+    /// object. A module named elsewhere never subscribed the handler, so its
+    /// blocks are silent — [`BuyAction::Disabled`]. The frame gates the blue
+    /// box on the buyer's presence (`SendBlueBoxMessage` 3408); the module
+    /// itself sends to the client whatever its child state is.
+    pub fn object_buy(&self, sale_price: i32) -> BuyAction {
+        if !self.config.enabled {
+            return BuyAction::Disabled;
+        }
+        if !self.config.sell_enabled {
+            return BuyAction::BlueBox(BUY_NOT_IMPLEMENTED);
+        }
+        if sale_price != 0 {
+            return BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED);
+        }
+        BuyAction::Proceed
+    }
+}
+
+/// The `IMoneyModule` members the upload cap reads (`IMoneyModule.cs` 39,
+/// 42 and 46): the charge an upload is priced with, the covered check both
+/// upload stages run, and the charge the scene applies once the bytes are
+/// stored. The cap (`ferroan-region`'s `fetch_caps.rs`) holds this as its
+/// money-module dependency, as `BunchOfCaps` takes `IMoneyModule` from the
+/// scene (`BunchOfCaps.cs` 510 and 688, `Scene.Inventory.cs` 590); a region
+/// that registers no module holds none, and the cap prices at 0 and runs
+/// neither check, as the pin's null-module paths do.
+pub trait UploadMoney: Send + Sync {
+    /// `UploadCharge` (`SampleMoneyModule.cs` 110–113).
+    fn upload_charge(&self) -> i32;
+
+    /// `UploadCovered` (`SampleMoneyModule.cs` 788–791).
+    fn upload_covered(&self, agent: Uuid, amount: i32) -> bool;
+
+    /// `ApplyUploadCharge` (`SampleMoneyModule.cs` 208–210), which
+    /// `Scene.AddUploadedInventoryItem` (`Scene.Inventory.cs` 591) calls with
+    /// the upload's cost and the text `"Asset upload"` before it adds the
+    /// inventory item (593).
+    fn apply_upload_charge(&self, agent: Uuid, amount: i32, text: &str);
+}
+
+impl UploadMoney for MoneyModule {
+    /// `UploadCharge` (110–113): always 0, whatever `PriceUpload` advertises.
+    fn upload_charge(&self) -> i32 {
+        0
+    }
+
+    /// `UploadCovered` (788–791): always true. The upload paths
+    /// (`AssetTransactionModule.cs` 261–271, `BunchOfCaps.cs` 570 and 692)
+    /// refuse only a false answer, so the shipped module never blocks an
+    /// upload. The pin's module ignores both arguments; so does this.
+    fn upload_covered(&self, _agent: Uuid, _amount: i32) -> bool {
+        true
+    }
+
+    /// `ApplyUploadCharge` (208–210): empty. The shipped module keeps no
+    /// ledger, so the charge the upload cap applies moves nothing; the call
+    /// stays so a module that debits charges through the same path. The cap
+    /// holds the instance built from the same resolved `[Economy]` section
+    /// as the frame's registered module (D189): a module that debits with
+    /// local state must share one instance before this path charges.
+    fn apply_upload_charge(&self, _agent: Uuid, _amount: i32, _text: &str) {}
 }
 
 #[cfg(test)]
@@ -432,12 +586,146 @@ mod tests {
         });
         assert_eq!(module.upload_charge(), 0);
         assert_eq!(module.group_creation_charge(), 0);
-        assert!(module.upload_covered());
+        assert!(module.upload_covered(Uuid::nil(), 0));
         assert!(module.amount_covered());
+        // `ApplyUploadCharge` 208–210 is empty: the charge moves nothing and
+        // leaves the balance where it was.
+        module.apply_upload_charge(Uuid::nil(), 100, "Asset upload");
         assert_eq!(module.get_balance(), 0);
         assert!(module.do_money_transfer(Uuid::nil(), Uuid::nil(), 100, 2, "gift",));
         let data = module.economy_data(0).expect("enabled");
         assert_eq!(data.info.price_upload, 7);
         assert_eq!(data.info.price_group_create, 3);
+    }
+
+    /// Q615: the shipped field initial is the five −2s
+    /// (`SceneObjectPart.cs` 237), and the all-zero guard (2341–2346) skips
+    /// only an all-zero price — so a part that never set one still answers,
+    /// with the requested object's id echoed back.
+    #[test]
+    fn a_default_pay_price_answers() {
+        let module = MoneyModule::default();
+        let object = Uuid::from_u128(0xAA);
+        let PayPriceAction::Reply(reply) = module.request_pay_price(object, [-2; 5]) else {
+            panic!("the default price answers");
+        };
+        assert_eq!(reply.object_data.object_id, object);
+        assert_eq!(reply.object_data.default_pay_price, -2);
+        assert_eq!(reply.button_data.len(), 4);
+        for button in &reply.button_data {
+            assert_eq!(button.pay_button, -2);
+        }
+        assert_eq!(reply.omitted_trailing_blocks, 0);
+    }
+
+    /// A priced part: `DefaultPayPrice` is the first value and the four
+    /// buttons follow in order, whichever part's id was requested — the C#
+    /// passes the requested `objectID` through to `SendPayPrice` (679).
+    #[test]
+    fn a_priced_part_answers_with_its_price() {
+        let module = MoneyModule::default();
+        let object = Uuid::from_u128(0xBB);
+        let PayPriceAction::Reply(reply) = module.request_pay_price(object, [7, 8, 9, 10, 11])
+        else {
+            panic!("a priced part answers");
+        };
+        assert_eq!(reply.object_data.object_id, object);
+        assert_eq!(reply.object_data.default_pay_price, 7);
+        let buttons: Vec<i32> = reply.button_data.iter().map(|b| b.pay_button).collect();
+        assert_eq!(buttons, [8, 9, 10, 11]);
+    }
+
+    /// The all-zero guard: `SendPayPrice` returns before the packet when all
+    /// five values are 0 (2341–2346). One non-zero value answers.
+    #[test]
+    fn an_all_zero_pay_price_sends_nothing() {
+        let module = MoneyModule::default();
+        assert_eq!(
+            module.request_pay_price(Uuid::from_u128(0xCC), [0; 5]),
+            PayPriceAction::None
+        );
+        assert!(matches!(
+            module.request_pay_price(Uuid::from_u128(0xCC), [0, 0, 0, 0, 1]),
+            PayPriceAction::Reply(_)
+        ));
+    }
+
+    /// A module named elsewhere registered nothing: its arrival never
+    /// subscribed the handler (302), so nothing is sent whatever the price.
+    #[test]
+    fn a_disabled_module_answers_nothing() {
+        let module = MoneyModule::new(MoneyModuleConfig {
+            enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(
+            module.request_pay_price(Uuid::from_u128(0xDD), [-2; 5]),
+            PayPriceAction::None
+        );
+        assert_eq!(
+            module.request_pay_price(Uuid::from_u128(0xDD), [1, 2, 3, 4, 5]),
+            PayPriceAction::None
+        );
+    }
+
+    /// Q711: the shipped module walks a zero-price block on to the buy.
+    #[test]
+    fn a_zero_price_block_proceeds() {
+        let module = MoneyModule::default();
+        assert_eq!(module.object_buy(0), BuyAction::Proceed);
+    }
+
+    /// Q711: a priced block — positive or negative — takes the price blue
+    /// box (811).
+    #[test]
+    fn a_priced_block_takes_the_price_blue_box() {
+        let module = MoneyModule::default();
+        assert_eq!(
+            module.object_buy(1),
+            BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED)
+        );
+        assert_eq!(
+            module.object_buy(-5),
+            BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED)
+        );
+    }
+
+    /// Q711: `SellEnabled = false` takes the sell blue box (805), and its
+    /// gate runs before the price gate — a priced block in a sell-disabled
+    /// module still answers "not implemented" (the fixture's
+    /// sell-disabled-and-priced case, beside sell-disabled-refused and
+    /// price-nonzero-refused).
+    #[test]
+    fn the_sell_gate_runs_before_the_price_gate() {
+        let module = MoneyModule::new(MoneyModuleConfig {
+            sell_enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(
+            module.object_buy(0),
+            BuyAction::BlueBox(BUY_NOT_IMPLEMENTED)
+        );
+        assert_eq!(
+            module.object_buy(7),
+            BuyAction::BlueBox(BUY_NOT_IMPLEMENTED)
+        );
+    }
+
+    /// Q711: a module named elsewhere never subscribed the handler, so the
+    /// buy is silent whatever the price and the sell switch.
+    #[test]
+    fn a_disabled_module_silences_the_buy() {
+        let module = MoneyModule::new(MoneyModuleConfig {
+            enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(module.object_buy(0), BuyAction::Disabled);
+        assert_eq!(module.object_buy(7), BuyAction::Disabled);
+        let disabled_and_unsellable = MoneyModule::new(MoneyModuleConfig {
+            enabled: false,
+            sell_enabled: false,
+            ..MoneyModuleConfig::default()
+        });
+        assert_eq!(disabled_and_unsellable.object_buy(0), BuyAction::Disabled);
     }
 }

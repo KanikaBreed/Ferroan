@@ -8,10 +8,17 @@ use std::path::PathBuf;
 use ferroan_protocol::msgs::SimStats;
 use ferroan_protocol::parse_packet;
 use ferroan_scripting::{
-    EngineLayout, FrameTicks, RegionClock, RezError, RezRouting, ScriptInputs, ScriptThread,
-    VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks, script_stats,
+    EngineLayout, FrameTicks, RegionClock, RegionReport, RezError, RezRouting, ScriptInputs,
+    ScriptThread, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, script_sim_stats_packet,
+    script_stat_blocks, script_stats,
 };
 use sha2::{Digest, Sha256};
+
+/// The revision `docs/REFERENCES.md` records for the `OpenSim-Tranquillity`
+/// row, which P5.78 cites and D157 puts at every oracle but the Jolt ones.
+/// `tools/script-stats-oracle` reads the pin from that table, so this is the
+/// revision the recording names.
+const REFERENCE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +64,7 @@ fn inputs(case: &serde_json::Value) -> ScriptInputs {
 /// frame window (one second unless specified). The update window is `1 / update_factor`.
 fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f32) {
     use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
-    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionInputs, RegionReport};
+    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionInputs};
 
     let frames = u32::try_from(case["frames"].as_array().unwrap().len()).unwrap();
     let update = bits(case["update_bits"].as_str().unwrap());
@@ -97,13 +104,45 @@ fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f3
     (region, stats.last_reported_sim_fps)
 }
 
-fn canonical(cases: &[serde_json::Value]) -> String {
+/// `StatsIndex.AgentMS`, the slot immediately after `VIEWER_SLOT_UNACKED_BYTES`.
+const SLOT_AGENT_MS: usize = 16;
+
+/// The values the case does not carry and the recorded row does, placed so the
+/// encoder sees what the pinned reporter and sender produced.
+///
+/// Slot 15, `StatsIndex.UnAckedBytes`, holds `m_unAckedBytes` in bytes
+/// (`SimStatsReporter.cs` 383 at Pin10 `7dbaf74dd6`), and `SendSimStats` writes
+/// that one slot as kilobytes (`LLClientView.cs` 6144–6152). The case names the
+/// count and the row carries what the reporter's own `AddunAckedBytes` clamped
+/// it to (517–521). Slot 16, `StatsIndex.AgentMS`, is the stat immediately
+/// after it and goes out raw, so a division applied to a window of slots cannot
+/// match the recording.
+///
+/// `region_flags` is the word the pinned report sent at offset 18: the
+/// `EstateManagementModule.GetRegionFlags` value for the case's settings pair,
+/// 0 for the cases whose short scene has no estate module. Ferroan's own
+/// computation of that word is compared against the same recording in
+/// ferroan-scene's estate tests; what this test proves is that the encoder
+/// carries the word it is given into the datagram.
+///
+/// The authority for all three is the recorded packet, not these values.
+fn with_reporter_slots(region: RegionReport, row: &serde_json::Value) -> RegionReport {
+    let mut region = region;
+    let bytes = i32::try_from(row["unacked_bytes"].as_i64().unwrap()).unwrap();
+    region.viewer_stats[VIEWER_SLOT_UNACKED_BYTES] = bytes as f32;
+    region.viewer_stats[SLOT_AGENT_MS] = bits(row["agent_ms_slot"].as_str().unwrap());
+    region.region_flags = u32::from_str_radix(row["region_flags"].as_str().unwrap(), 16).unwrap();
+    region
+}
+
+fn canonical(cases: &[serde_json::Value], rows: &[serde_json::Value]) -> String {
     let mut out = String::new();
     out.push_str("ids active=15 eps=31 ms=10 slots active=19 eps=28 ms=37\n");
-    for case in cases {
+    for (case, row) in cases.iter().zip(rows) {
         let wire = script_stats(&inputs(case));
         let block = script_stat_blocks(&wire);
-        let packet = script_sim_stats_packet(&short_scene(case).0, &wire);
+        let region = with_reporter_slots(short_scene(case).0, row);
+        let packet = script_sim_stats_packet(&region, &wire);
         out.push_str(&format!(
             "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
             case["name"].as_str().unwrap(),
@@ -121,19 +160,22 @@ fn canonical(cases: &[serde_json::Value]) -> String {
 fn script_stats_match_dotnet_digest_and_literals() {
     let cases: Vec<serde_json::Value> =
         serde_json::from_str(&std::fs::read_to_string(fixture("cases.json")).unwrap()).unwrap();
-    let text = canonical(&cases);
-    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-    let recorded: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture("digest.json")).unwrap()).unwrap();
-    assert_eq!(recorded["runtime"], "10.0.14");
-    assert_eq!(recorded["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
-    assert_eq!(recorded["cases"], cases.len());
-    assert_eq!(digest, recorded["digest"].as_str().unwrap());
-
     let literals: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
     assert_eq!(literals["order"], "active,eps,ms");
     let rows = literals["cases"].as_array().unwrap();
+    let text = canonical(&cases, rows);
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("digest.json")).unwrap()).unwrap();
+    assert_eq!(recorded["runtime"], "10.0.14");
+    // P5.78 cites Pin10, and REFERENCES.md with D157 put everything but the Jolt
+    // oracles there. The oracle takes the pin from that table, so both recorded
+    // files name the revision it was built and checked at.
+    assert_eq!(recorded["pin"], REFERENCE_PIN);
+    assert_eq!(literals["pin"], REFERENCE_PIN);
+    assert_eq!(recorded["cases"], cases.len());
+    assert_eq!(digest, recorded["digest"].as_str().unwrap());
     assert_eq!(rows.len(), cases.len());
     for (case, row) in cases.iter().zip(rows) {
         let wire = script_stats(&inputs(case));
@@ -154,7 +196,8 @@ fn script_stats_match_dotnet_digest_and_literals() {
             row["block"].as_str().unwrap(),
             hex(&script_stat_blocks(&wire))
         );
-        let (region, raw_fps) = short_scene(case);
+        let (short, raw_fps) = short_scene(case);
+        let region = with_reporter_slots(short, row);
         assert_eq!(
             row["last_reported_sim_fps"],
             format!("{:08x}", raw_fps.to_bits())
@@ -173,7 +216,14 @@ fn script_stats_match_dotnet_digest_and_literals() {
         assert_eq!(message.region.object_capacity, region.object_capacity);
         assert_eq!(message.region.region_x, region.region_x);
         assert_eq!(message.region.region_y, region.region_y);
-        assert_eq!(message.region.region_flags, 0);
+        // The estate module's word the pinned report sent, decoded back out of
+        // the datagram Ferroan encoded.
+        assert_eq!(
+            message.region.region_flags,
+            u32::from_str_radix(row["region_flags"].as_str().unwrap(), 16).unwrap(),
+            "{} region flags",
+            case["name"].as_str().unwrap()
+        );
         assert_eq!(stat_value(&message, 13), region.viewer_stats[4]);
         assert_eq!(stat_value(&message, 14), region.viewer_stats[5]);
         assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
@@ -199,6 +249,33 @@ fn script_stats_match_dotnet_digest_and_literals() {
         );
         assert_eq!(stat_value(&message, 10).to_bits(), wire.script_ms.to_bits());
         assert_eq!(stat_value(&message, 27).to_bits(), 20.0_f32.to_bits());
+        // The unacked-byte stat, `StatsID.UnAckedBytes` 24 at slot 15. The
+        // reporter's array holds bytes and only the sender divides, so the
+        // datagram's stat 24 is compared with the kilobyte figure the pinned
+        // `SendSimStats` recorded for that slot. The expectation is the
+        // recording's, and the value is the one Ferroan's encoder produced, so a
+        // sender that skipped the division, divided another slot, or divided by
+        // 1000 fails here rather than in prose. Recomputing the divisor in the
+        // test instead would prove nothing: it reads the byte count placed above
+        // and never reaches `sim_stats_message`.
+        let unacked_kb = row["unacked_kb"].as_str().unwrap();
+        assert_eq!(
+            stat_value(&message, 24).to_bits(),
+            u32::from_str_radix(unacked_kb, 16).unwrap(),
+            "{} unacked bytes on the wire",
+            case["name"].as_str().unwrap()
+        );
+        // Slot 16, `StatsID.AgentMS` 8, is the stat immediately after the
+        // unacked byte and goes out raw. `unacked-neighbour` sets it to 2048.0
+        // beside an unacked total of 200.0, so a division applied to a window
+        // of slots rather than to slot 15 alone changes this figure and the
+        // datagram hex above.
+        assert_eq!(
+            stat_value(&message, 8).to_bits(),
+            bits(row["agent_ms_slot"].as_str().unwrap()).to_bits(),
+            "{} agent milliseconds raw",
+            case["name"].as_str().unwrap()
+        );
     }
 }
 

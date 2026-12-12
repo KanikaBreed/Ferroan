@@ -11,6 +11,26 @@ using OpenSim.Data;
 
 const int MaxPayload = 1024 * 1024;
 
+// The service and memberships modes drive the real connector handler over a
+// loopback HTTP server; the store modes below drive one IGroupsData call per
+// process.
+if (args.Length == 5 && args[1] is "generate" or "verify"
+    && ushort.TryParse(args[3], out var servicePort) && servicePort != 0
+    && args[0] is "service" or "memberships")
+{
+    try
+    {
+        return args[0] == "service"
+            ? GroupsServiceCases.Run(args[1], args[2], servicePort, args[4])
+            : GroupsServiceCases.RunMemberships(args[1], args[2], servicePort, args[4]);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 // The membership recording mode (Q745) takes its own arguments and never
 // reads stdin; the operation contract below is unchanged.
 if (args.Length >= 1 && args[0] == "membership")
@@ -19,6 +39,8 @@ if (args.Length >= 1 && args[0] == "membership")
 if (args.Length != 1 || !IsOperation(args[0]))
 {
     Console.Error.WriteLine("usage: GroupsOracle <operation> (one JSON object on stdin, one JSON object on stdout)");
+    Console.Error.WriteLine("       GroupsOracle service generate|verify <pin> <port> <fixture>");
+    Console.Error.WriteLine("       GroupsOracle memberships generate|verify <pin> <port> <directory>");
     return 2;
 }
 
@@ -26,16 +48,16 @@ string ado = Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO") ?? "";
 string realm = Environment.GetEnvironmentVariable("FERROAN_GROUPS_REALM");
 if (string.IsNullOrEmpty(realm))
     realm = "os_groups";
-// The plugin the calls run against: the SQLite store (Q33a) or the
-// PostgreSQL store (Q33c). Unset answers SQLite, as before the PostgreSQL
-// reference existed; anything else is a configuration mistake, not a
-// silent default.
+// The plugin the calls run against: the SQLite store (Q33a), the MySQL store
+// (Q33b) or the PostgreSQL store (Q33c). Unset answers SQLite, as before the
+// MySQL and PostgreSQL references existed; anything else is a configuration
+// mistake, not a silent default.
 string backend = Environment.GetEnvironmentVariable("FERROAN_GROUPS_BACKEND") ?? "";
 if (backend.Length == 0)
     backend = "sqlite";
-if (backend != "sqlite" && backend != "postgres")
+if (backend != "sqlite" && backend != "mysql" && backend != "postgres")
 {
-    Console.Error.WriteLine("FERROAN_GROUPS_BACKEND must be sqlite or postgres");
+    Console.Error.WriteLine("FERROAN_GROUPS_BACKEND must be sqlite, mysql or postgres");
     return 2;
 }
 if (ado.Length == 0)
@@ -65,11 +87,15 @@ try
         throw new InvalidOperationException("json is larger than 1 MiB");
     string text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
-    IGroupsData plugin = backend == "postgres"
-        ? new OpenSim.Data.PGSQL.PGSQLGroupsData(ado, realm)
-        : new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
+    IGroupsData plugin = OpenPlugin(ado, realm);
     switch (args[0])
     {
+        case "migrate":
+            // Constructing the groups handler runs the os_groups_Store
+            // migration, so this operation only proves the database accepts
+            // it. The connection string stays in the environment.
+            Write(new JsonObject { ["done"] = true });
+            break;
         case "store-group":
             Write(new JsonObject { ["stored"] = plugin.StoreGroup(ToGroup(body)) });
             break;
@@ -227,7 +253,8 @@ catch (Exception error)
 return 0;
 
 static bool IsOperation(string name) => name is
-    "store-group" or "retrieve-group" or "retrieve-group-name" or "retrieve-groups"
+    "migrate"
+    or "store-group" or "retrieve-group" or "retrieve-group-name" or "retrieve-groups"
     or "delete-group" or "groups-count"
     or "store-member" or "retrieve-member" or "retrieve-members" or "retrieve-memberships"
     or "delete-member" or "member-count"
@@ -243,6 +270,25 @@ static bool IsOperation(string name) => name is
     or "retrieve-principal-group-membership" or "retrieve-principal-group-memberships"
     or "retrieve-bans" or "retrieve-ban" or "store-ban" or "delete-ban"
     or "retrieve-groups-by-id" or "retrieve-roles-of-groups" or "retrieve-principal-roles";
+
+// The store the connection string belongs to. `FERROAN_GROUPS_BACKEND` names
+// it and defaults to SQLite, so an unset variable keeps the Q33a behavior.
+// The three plugins read the same eight tables with different statements, so
+// every case below drives the method of the store it names.
+
+static IGroupsData OpenPlugin(string ado, string realm) => Backend() switch
+{
+    "sqlite" => new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm),
+    "mysql" => new OpenSim.Data.MySQL.MySQLGroupsData(ado, realm),
+    "postgres" => new OpenSim.Data.PGSQL.PGSQLGroupsData(ado, realm),
+    _ => throw new InvalidOperationException($"unknown FERROAN_GROUPS_BACKEND '{Backend()}'"),
+};
+
+static string Backend()
+{
+    string value = Environment.GetEnvironmentVariable("FERROAN_GROUPS_BACKEND") ?? "";
+    return value.Length == 0 ? "sqlite" : value;
+}
 
 // The row printers. A null row answers JSON null, as the plugin does, and a
 // null array (the two combination lookups on the SQLite store) answers null
