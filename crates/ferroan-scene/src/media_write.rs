@@ -489,7 +489,13 @@ struct ParsedUrl {
 ///   `Authority` omits it only at the scheme's default — 80, 443, 21 or
 ///   mailto's 25.
 /// * The path is the rest up to the first `?` or `#`, empty becoming `/` for
-///   a hierarchical scheme. .NET re-escapes it — a space reads `%20` and a
+///   a hierarchical scheme — but the rooted form is the exception and does
+///   not cut: .NET reads `new Uri("/relative?x=1#frag")` as an absolute URI
+///   with empty host and authority whose `AbsolutePath` is
+///   `/relative%3Fx=1%23frag` (probe), keeping the `?` and `#` as escaped
+///   path text, and the pin's `Authority + AbsolutePath` match reads the
+///   escaped whole, so the rooted branch below returns the text uncut.
+///   .NET re-escapes the hierarchical path too — a space reads `%20` and a
 ///   non-ASCII byte its UTF-8 escapes — and this port keeps the text as it
 ///   arrived; a whitelist pattern that depends on that escaping diverges,
 ///   and docs/found/Q609.md records it.
@@ -520,6 +526,12 @@ fn parse_uri(text: &str) -> Option<ParsedUrl> {
         });
     }
     if text.starts_with('/') {
+        // The rooted form does not cut: .NET keeps the `?` and `#` as
+        // escaped path text (probe: `new Uri("/relative?x=1#frag")` reads
+        // `AbsolutePath` `/relative%3Fx=1%23frag`), so the pin's
+        // `Authority + AbsolutePath` match reads the escaped whole. Cutting
+        // here, as the hierarchical siblings do, would introduce the
+        // divergence the uncut form avoids.
         return Some(ParsedUrl {
             host: String::new(),
             authority: String::new(),
