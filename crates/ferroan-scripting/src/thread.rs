@@ -147,6 +147,7 @@ use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::scene::{SceneBridge, SceneOwner, drive_context};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
+use crate::throttles::EngineThrottles;
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -616,9 +617,21 @@ enum Command {
     },
     /// The OSSL gate's master switch for the scripts this thread runs from
     /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
-    /// whether the shim took it.
+    /// whether the shim took it. Since Q348 the command also carries the
+    /// gate itself: the bound `os*` bodies (`osFormatString`, P4.F1.13b) run
+    /// the whole [`OsslGate::check_call`], master switch and per-function
+    /// test, against it.
     Ossl {
         denial: Option<String>,
+        gate: Option<Arc<OsslGate>>,
+        reply: Sender<bool>,
+    },
+    /// The engine's two anti-abuse switches for the scripts this thread runs
+    /// from now on (Q348): `[InWorldz.Phlox] FormatStringThrottle` and
+    /// `ChatThrottle`. The reply is whether the thread took them; nothing in
+    /// the command can fail.
+    Throttles {
+        throttles: EngineThrottles,
         reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
@@ -2748,20 +2761,29 @@ impl ScriptThread {
     /// an `os*` name that no row has bound yet kills the script with the
     /// gate's exact text, the pin's `TerminateWithError` stop, through the
     /// same path as any other kill. While it is true, that call answers as
-    /// Phlox answers a function it does not implement. The threat levels
-    /// and `Allow_` lines are each function's own row. A thread that never
+    /// Phlox answers a function it does not implement. Since Q348 the
+    /// command carries the gate itself as well: the bound `os*` bodies run
+    /// the whole [`OsslGate::check_call`], master switch and per-function
+    /// test, against it. A thread that never
     /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
     /// does. Commands run in order, so a script started after this returns
     /// sees it. The region frame (`ferroan-scene`) calls this with the gate
     /// read from the region ini as soon as it starts the thread.
-    pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
+    pub fn set_ossl_gate(&self, gate: Arc<OsslGate>) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,
             Err(OsslError::Denied { message }) => Some(message),
             Err(other) => return Err(ScheduleError::Engine(other.to_string())),
         };
         let (reply, rx) = mpsc::channel();
-        match self.send_reserved(Command::Ossl { denial, reply }, Slot::Command) {
+        match self.send_reserved(
+            Command::Ossl {
+                denial,
+                gate: Some(Arc::clone(&gate)),
+                reply,
+            },
+            Slot::Command,
+        ) {
             Ok(()) => {}
             Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
             Err(_) => return Err(ScheduleError::Closed),
@@ -2770,6 +2792,29 @@ impl ScriptThread {
             Ok(true) => Ok(()),
             Ok(false) => Err(ScheduleError::Engine(
                 "the OSSL gate's denial text is longer than the shim takes".to_owned(),
+            )),
+            Err(_) => Err(ScheduleError::Closed),
+        }
+    }
+
+    /// Puts the engine's two anti-abuse switches in front of the scripts on
+    /// this thread from now on (Q348): the `iwFormatString` throttle and the
+    /// chat pause, as the pin's `PhloxEngine.Initialise` reads them
+    /// (`PhloxEngine.cs` 304, 310). A thread that never gets them runs both
+    /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
+    /// in order, so a script started after this returns sees them. The
+    /// region frame calls this beside [`Self::set_ossl_gate`].
+    pub fn set_engine_throttles(&self, throttles: EngineThrottles) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::Throttles { throttles, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        match rx.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ScheduleError::Engine(
+                "the engine throttles did not reach the script thread".to_owned(),
             )),
             Err(_) => Err(ScheduleError::Closed),
         }
@@ -3757,9 +3802,22 @@ fn script_main(
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));
             }
-            Command::Ossl { denial, reply } => {
+            Command::Ossl {
+                denial,
+                gate,
+                reply,
+            } => {
                 note(&ran);
+                executor::set_ossl_gate_state(gate);
                 let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
+            }
+            Command::Throttles { throttles, reply } => {
+                note(&ran);
+                executor::set_engine_throttles(
+                    throttles.format_string_throttle,
+                    throttles.chat_throttle,
+                );
+                let _ = reply.send(true);
             }
             Command::SceneBridge { bridge, reply } => {
                 note(&ran);
