@@ -100,6 +100,7 @@ mod error;
 mod estate;
 mod estate_store;
 mod frame;
+mod gltf;
 pub mod health;
 mod height;
 pub mod iar;
