@@ -858,6 +858,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: shape.local,
                 friction: 18.0,

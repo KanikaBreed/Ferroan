@@ -1369,6 +1369,11 @@ impl Physics {
     /// rules; the body is built from the actor either way — `None` rebuilds
     /// at the actor's stored density, gravity modifier and buoyancy, as
     /// `CreateBodyInternal` reads them off the part (`JoltPrim.cs` 585, 592).
+    /// A toggle to physical also runs the complexity check the pin's setter runs
+    /// after its recreate (`JoltPrim.cs` 1183–1185), so a part made physical
+    /// whose group total crosses `[Jolt] MaxPhysicalComplexity` raises its owner
+    /// alert through [`RegionScene::drain_complexity_refusals`]; a toggle to
+    /// non-physical is not checked, as the pin's `if (value)` leaves it.
     /// Returns what the new body reports and what the recreate carried, or
     /// `applied: false` when the part is not placed, its flag did not change,
     /// or it is a welded root, whose compound is P3.12b.
@@ -1427,6 +1432,53 @@ impl Physics {
     /// Pin9): the counter the `fast-body` recording reads per beat.
     pub fn scene_sensor_crossings(&self) -> Result<u64, NativeError> {
         self.with_scene(|scene| Ok(scene.sensor_crossings()))
+    }
+
+    /// The complexity refusals `CheckComplexityLimit` (`JoltPrim.cs`
+    /// 318–332) has raised since the last drain: the objects whose compound
+    /// hull count crossed `[Jolt] MaxPhysicalComplexity`, each with the
+    /// count, the configured limit and the detail `RaiseComplexityError`
+    /// carries (`JoltPrim.cs` 330). The frame drains them after every sync
+    /// that can raise one. A refusal past the ring cap is counted as
+    /// `physics.complexity-refusals` and not held.
+    ///
+    /// Unlike the other scene reads, this one does not create the region
+    /// scene: a worker that holds none has raised nothing, and the frame's
+    /// first hand-off must not initialise Jolt for a region that places no
+    /// prim. The startup sync of restored groups raises refusals the dirty
+    /// sync that follows does not, so the frame cannot gate the drain on
+    /// having synced something.
+    pub fn scene_complexity_refusals(&self) -> Result<Vec<crate::ComplexityRefusal>, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let refusals = engine
+                    .scene
+                    .as_mut()
+                    .map(RegionScene::drain_complexity_refusals)
+                    .unwrap_or_default();
+                let _ = tx.send(refusals);
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
+    }
+
+    /// Test-only: whether this worker's engine already holds a region scene.
+    ///
+    /// [`Self::scene_complexity_refusals`] must not create one while every
+    /// other scene read creates it lazily, and `Engine.scene` is private, so
+    /// this is the only observable of that contract.
+    #[cfg(test)]
+    pub(crate) fn scene_exists(&self) -> Result<bool, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let _ = tx.send(engine.scene.is_some());
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
@@ -1565,6 +1617,9 @@ impl Engine {
                     settings
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        // `[Jolt] MaxPhysicalComplexity` (`JoltConfig.cs`
+                        // 110–113, read by `JoltScene.cs` 92): 0 is no limit.
+                        .with_max_physical_complexity(loaded.config.max_physical_complexity)
                         .with_avatar(
                             loaded.config.avatar_enhanced_edge_removal,
                             loaded.config.avatar_push_max_speed,

@@ -708,6 +708,7 @@ fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3], rotation: [f32; 4]
         phantom: false,
         physical: true,
         convex: false,
+        shape_none: false,
         dynamics: Some(PrimDynamics {
             density: 1000.0,
             gravity_modifier: 1.0,

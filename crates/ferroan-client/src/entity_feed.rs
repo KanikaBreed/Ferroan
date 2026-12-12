@@ -104,8 +104,9 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
-    /// `SendAgentAlertMessage`: `OutPacket` on the task category, reliable
-    /// and not zero-coded (`LLClientView.cs` 3232–3244).
+    /// `SendAgentAlertMessage`: reliable, not zero-coded, queued on the task
+    /// category (`LLClientView.cs` 3232–3243). The message carries the
+    /// receiving viewer's own agent id.
     AgentAlert(AgentAlertMessage),
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
@@ -157,25 +158,49 @@ pub fn alert_message(text: &str) -> AlertMessage {
     message
 }
 
-/// `SendAgentAlertMessage(text, false)` (`LLClientView.cs` 3232–3244): a
-/// non-modal alert gains a leading slash unless it already starts with
-/// `ALERT: ` or `NOTIFY: ` or is one of the two home messages, and the text is
-/// `Util.StringToBytes256`, 255 bytes with the terminator.
-pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
-    let plain = text.starts_with("ALERT: ")
-        || text.starts_with("NOTIFY: ")
-        || text == "Home position set."
-        || text == "You died and have been teleported to your home location";
-    let shown = if plain {
-        text.to_owned()
+/// `SendAgentAlertMessage` (`LLClientView.cs` 3232–3243): the "/" that puts
+/// the message in the viewer's top-right box, unless it is modal or already
+/// carries one of the special formats the aware modules send. The agent id is
+/// the receiving viewer's own. `StringToBytes256` hands the text to
+/// `Utils.StringToBytes` with a 255 length (`Util.cs` 2851–2868), and the
+/// pin's own assembly (UtopiaSkye.OpenMetaverse.Types 1.2.9, the version the
+/// pin's `Directory.Build.props` references) was probed with the boundary
+/// inputs: the text stops at its first NUL, the content is cut at 254 bytes
+/// on a character boundary, the terminator NUL is appended only when content
+/// was produced, and empty content is an empty field — so the whole field is
+/// at most 255 bytes, and a message of 255 or more characters loses its tail.
+pub fn agent_alert(agent: uuid::Uuid, message: &str, modal: bool) -> AgentAlertMessage {
+    let special = message.starts_with("ALERT: ")
+        || message.starts_with("NOTIFY: ")
+        || message == "Home position set."
+        || message == "You died and have been teleported to your home location";
+    let text = if !modal && !special {
+        format!("/{message}")
     } else {
-        format!("/{text}")
+        message.to_owned()
     };
-    let mut message = AgentAlertMessage::default();
-    message.agent_data.agent_id = agent;
-    message.alert_data.modal = false;
-    message.alert_data.message = crate::arrival::string_to_bytes(&shown, 255);
-    message
+    let mut alert = AgentAlertMessage::default();
+    alert.agent_data.agent_id = agent;
+    alert.alert_data.modal = modal;
+    // The stop the probe read off the pin: the first NUL, else the content
+    // bound; `floor_char_boundary` then never cuts a character, and empty
+    // content is the empty field the pin emits, not a lone terminator.
+    let end = text.floor_char_boundary(text.find('\0').unwrap_or(text.len()).min(254));
+    alert.alert_data.message = if end == 0 {
+        Vec::new()
+    } else {
+        str_field(&text[..end])
+    };
+    alert
+}
+
+/// `SendAgentAlertMessage(text, false)` (Q73) — the same rule under the
+/// name the rez path landed with (`LLClientView.cs` 3232–3244). It
+/// delegates to [`agent_alert`] with `modal` false, so the slash rule, the
+/// receiving viewer's agent id and the 255-byte field are written once and
+/// the two rows cannot drift apart.
+pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
+    agent_alert(agent, text, false)
 }
 
 /// `SendBlueBoxMessage` (Q711): the money module's buy refusal as an
@@ -655,6 +680,207 @@ mod tests {
         expect.extend_from_slice(&body);
         expect.push(0);
         assert_eq!(writer.buf, expect);
+    }
+
+    /// The recorded byte rule: `fixtures/alert-bytes/str2bytes.txt`, written by
+    /// `tools/alert-bytes-oracle` from the OpenMetaverse 1.2.9 assembly (1.2.0.0)
+    /// the pin references. Each case is its input's UTF-8 hex and the exact
+    /// bytes the assembly returned for it; `-` is the empty field.
+    fn alert_bytes_recording() -> Vec<(String, String, Vec<u8>)> {
+        let recording = include_str!("../../../fixtures/alert-bytes/str2bytes.txt");
+        assert!(
+            recording.starts_with("env openmetaverse=1.2.0.0\n"),
+            "the recording is not the 1.2.9 assembly's"
+        );
+        recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("case "))
+            .map(|rest| {
+                let (name, fields) = rest
+                    .split_once(" in=")
+                    .expect("case line without an input field");
+                let (in_hex, out_hex) = fields
+                    .split_once(" out=")
+                    .unwrap_or_else(|| panic!("case {name} without an output field: {fields}"));
+                let input = String::from_utf8(alert_bytes_hex(in_hex)).unwrap_or_else(|error| {
+                    panic!("case {name}'s recorded input is not UTF-8: {error}")
+                });
+                let out = if out_hex == "-" {
+                    Vec::new()
+                } else {
+                    alert_bytes_hex(out_hex)
+                };
+                (name.to_owned(), input, out)
+            })
+            .collect()
+    }
+
+    fn alert_bytes_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&hex[i..i + 2], 16)
+                    .unwrap_or_else(|error| panic!("bad hex {hex}: {error}"))
+            })
+            .collect()
+    }
+
+    /// The recorded bytes for one case, with the case's recorded input checked
+    /// against the text the caller feeds, so no case can answer for a
+    /// different one.
+    fn alert_bytes_case(name: &str, input: &str) -> Vec<u8> {
+        let (_, recorded_input, out) = alert_bytes_recording()
+            .into_iter()
+            .find(|(case, _, _)| case == name)
+            .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+        assert_eq!(
+            recorded_input, input,
+            "case {name}'s recorded input is not the test's"
+        );
+        out
+    }
+
+    /// P3.61 (Q181): `SendAgentAlertMessage` (LLClientView.cs 3232–3243) —
+    /// the "/" that shows the message in the viewer's top-right box unless it
+    /// is modal or already carries one of the special formats; the receiving
+    /// viewer's own agent id; and the byte rule as the recording carries it
+    /// (`fixtures/alert-bytes/str2bytes.txt`, written by
+    /// `tools/alert-bytes-oracle` from the pin's OpenMetaverse 1.2.9
+    /// assembly): the field's exact bytes for the row's own alert and for the
+    /// two long forms whose content cuts at the bound.
+    #[test]
+    fn the_agent_alert_applies_the_slash_rule_the_agent_id_and_the_bound() {
+        let agent = uuid::Uuid::from_u128(7);
+        let text = "Object was too complex to be made physical: (4 of 3 convex hulls)";
+        let alert = agent_alert(agent, text, false);
+        assert_eq!(alert.agent_data.agent_id, agent);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("row-alert", &format!("/{text}"))
+        );
+        // The formats the aware modules send ride as they are.
+        for special in [
+            "ALERT: look",
+            "NOTIFY: look",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let alert = agent_alert(agent, special, false);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                special
+            );
+        }
+        // A modal message takes no slash.
+        let alert = agent_alert(agent, text, true);
+        assert!(alert.alert_data.modal);
+        assert_eq!(ferroan_protocol::field_str(&alert.alert_data.message), text);
+        // The bound at the two long forms the recording carries: "/" plus 300
+        // two-byte characters keeps 126 of them — the 127th straddles byte 254
+        // and is dropped whole — and "/" plus 300 ASCII characters keeps 253,
+        // every byte of the run being a cut point.
+        let long = format!("/{}", "é".repeat(300));
+        let alert = agent_alert(agent, &long, true);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("slash-mb-long", &long)
+        );
+        let ascii = format!("/{}", "a".repeat(300));
+        let alert = agent_alert(agent, &ascii, true);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("slash-a-long", &ascii)
+        );
+    }
+
+    /// P3.61 (Q181): the byte rule at every edge the recording carries
+    /// (`fixtures/alert-bytes/str2bytes.txt`, written by
+    /// `tools/alert-bytes-oracle` from the pin's OpenMetaverse 1.2.9
+    /// assembly): the first NUL stops the text, a character straddling the
+    /// 254-byte content bound is dropped whole, and empty content is the
+    /// empty field — not a lone terminator, against the wrapper's own doc
+    /// comments, which claim both.
+    #[test]
+    fn the_agent_alert_byte_rule_holds_at_every_edge_of_the_recording() {
+        let agent = uuid::Uuid::from_u128(7);
+        // Empty content is an empty field; non-modal empty text still gains
+        // its slash and is one byte plus the terminator.
+        let alert = agent_alert(agent, "", true);
+        assert_eq!(alert.alert_data.message, alert_bytes_case("empty", ""));
+        let alert = agent_alert(agent, "", false);
+        assert_eq!(alert.alert_data.message, alert_bytes_case("slash", "/"));
+        // A NUL stops the text: what follows it never reaches the wire, in
+        // either mode — the modal text as it is, the non-modal with its
+        // slash in front.
+        let alert = agent_alert(agent, "a\0b", true);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("embedded-nul-short", "a\0b")
+        );
+        let alert = agent_alert(agent, "a\0b", false);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("slash-embedded-nul-short", "/a\0b")
+        );
+        // A two-byte character straddling the bound is dropped whole: 127
+        // a's and 63 of the 65 é's — 253 content bytes, a 254-byte field.
+        let straddle = format!("{}{}", "a".repeat(127), "é".repeat(65));
+        let alert = agent_alert(agent, &straddle, true);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("mb-straddle", &straddle)
+        );
+        // A four-byte character starting at byte 253 is dropped whole too:
+        // the 253 a's and the terminator.
+        let emoji = format!("{}😀", "a".repeat(253));
+        let alert = agent_alert(agent, &emoji, true);
+        assert_eq!(
+            alert.alert_data.message,
+            alert_bytes_case("emoji-straddle", &emoji)
+        );
+        // The special formats exactly as the pin spells them (LLClientView.cs
+        // 3237): each near-miss gains the slash, each exact format does not.
+        for near_miss in [
+            "ALERT:x",
+            "NOTIFY:x",
+            "Home position set",
+            "You died and have been teleported to your home location.",
+        ] {
+            let alert = agent_alert(agent, near_miss, false);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                format!("/{near_miss}")
+            );
+        }
+        for exact in [
+            "ALERT: x",
+            "NOTIFY: x",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let alert = agent_alert(agent, exact, false);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                exact
+            );
+        }
+    }
+
+    /// P3.61 (Q181): every case the recording carries — the ASCII saturation
+    /// at and past the bound, the lone NUL, the exact-255 two-byte input,
+    /// the leading two-byte character, the long NUL tail and every slash
+    /// form — fed through the port's modal path, where the text goes to the
+    /// byte rule as it is, must come back with the recorded bytes exactly.
+    #[test]
+    fn the_agent_alert_matches_the_recording_at_every_case_it_carries() {
+        let agent = uuid::Uuid::from_u128(7);
+        let recording = alert_bytes_recording();
+        assert_eq!(recording.len(), 19, "the recording's case count");
+        for (name, input, out) in &recording {
+            let alert = agent_alert(agent, input, true);
+            assert_eq!(&alert.alert_data.message, out, "case {name}");
+        }
     }
 
     /// Q73: `SendAgentAlertMessage(text, false)` (`LLClientView.cs`

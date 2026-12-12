@@ -656,6 +656,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 42,
             friction: 0.6,
@@ -674,6 +675,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 43,
             friction: 0.6,
@@ -688,6 +690,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 44,
             friction: 0.6,
@@ -773,6 +776,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 0,
             friction: 0.6,
@@ -1024,6 +1028,7 @@ mod tests {
                 phantom: false,
                 physical: field("physical") == "1",
                 convex: field("convex") == "1",
+                shape_none: false,
                 // The harness's `AddPart` sets density 1000.
                 dynamics: (field("physical") == "1").then(|| crate::PrimDynamics {
                     density: 1000.0,
@@ -1275,6 +1280,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: bits(shape[at("density")]),
                     gravity_modifier: 1.0,

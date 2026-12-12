@@ -374,6 +374,11 @@ fn scene_prim(
         phantom: root.flags & PHANTOM != 0,
         physical,
         convex: part.physics_shape_type == PHYS_SHAPE_CONVEX,
+        // `PRIM_PHYSICS_SHAPE_NONE`: the part counts nothing toward the
+        // object's complexity (`JoltPrim.ComplexityCount`, `JoltPrim.cs`
+        // 269–277). What a NONE part's body is stays with the shape-type
+        // row (P3.51).
+        shape_none: part.physics_shape_type == PHYS_SHAPE_NONE,
         // Every part of a physical group is a dynamic body: a lone part its
         // own, a linkset's parts welded into their root's compound. The
         // region scene steps it, so a camera ray meets it where it has
@@ -3170,6 +3175,53 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    /// P3.61 (Q181): the `PhysicsTooComplex` guard (`SceneObjectGroup.cs`
+    /// 3462–3465) for one complexity refusal: a deleted group (`hidden`) or
+    /// a group that is already non-physical (`!UsesPhysics`, 510–514) carries
+    /// nothing out, and the frame alerts nobody for it. `Some` is the owner
+    /// the alert goes to; `None` is the guard and an id that names no group.
+    pub(crate) fn refusal_target(&self, root: u32) -> Option<Uuid> {
+        if root == 0 || self.hidden(root) {
+            return None;
+        }
+        self.group_local_ids(root)?;
+        let view = self.view(root)?;
+        (view.part.flags & PHYSICS != 0).then_some(view.part.owner_id)
+    }
+
+    /// P3.61 (Q181): the engine-driven non-physical result —
+    /// `CarryOutPhysicsRefusal`'s `ScriptSetPhysicsStatus(false)`
+    /// (`SceneObjectGroup.cs` 3528–3534, 3536–3544), which is
+    /// `UpdateFlags(false, IsTemporary, IsPhantom, IsVolumeDetect)`: the
+    /// PHYSICS bit clears through the same stored path a viewer's flag edit
+    /// takes, so the changed parts advance their wire CRC and the frame
+    /// offers their full updates, and the root is marked physics dirty so
+    /// the frame's sync gives every part its static body. The temporary and
+    /// phantom bits ride along as the group holds them (498–502, 523–527),
+    /// as C# passes `IsTemporary` and `IsPhantom` unchanged.
+    ///
+    /// The guard is [`Self::refusal_target`]: a group it refuses is left
+    /// alone, so a second refusal for the same object raises nothing.
+    pub(crate) fn clear_physics_refusal(&self, root: u32) -> Option<crate::prim_flags::FlagEffect> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        self.refusal_target(root)?;
+        let view = self.view(root)?;
+        let edit = crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: view.part.flags & TEMPORARY_ON_REZ != 0,
+            phantom: view.part.flags & PHANTOM != 0,
+            extra: None,
+        };
+        let effect = self.apply_flag_edit(&edit);
+        // `DoPhysicsPropertyUpdate` takes the parts out of physics
+        // (`SceneObjectPart.cs` 2494+). The frame's sync is this port's
+        // actor path, and it re-syncs the roots marked dirty; the frame
+        // calls it again in the same tick, so the static bodies land there.
+        self.runtime().physics_dirty.insert(root);
+        Some(effect)
     }
 
     /// `BuySellModule.BuyObject`'s original branch (123–156) over one
@@ -6110,6 +6162,39 @@ mod backup_tests {
         let scene = admit(vec![floating]);
         let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
         assert!(prims[0].physical && prims[0].phantom);
+    }
+
+    /// P3.61 (Q181): the stored part's shape type becomes the two flags the
+    /// worker's complexity count reads: `PRIM_PHYSICS_SHAPE_NONE` is
+    /// `shape_none` — the part counts nothing toward the object's complexity
+    /// (`JoltPrim.ComplexityCount`, `JoltPrim.cs` 269–277; the recorded
+    /// NONE part keeps its flags and its group stays physical) — and
+    /// `PhysShapeType.convex` is `convex`, with neither for a plain part.
+    /// This is the one production path from storage to a `ScenePrim`; the
+    /// worker's own cases build the prim by hand and would not see an
+    /// inverted comparison or a wrong constant here. A NONE part stored as
+    /// the root keeps a body under the default shape; a NONE child gets no
+    /// body at all, which is P3.51's and not asserted here.
+    #[test]
+    fn the_stored_parts_shape_type_becomes_the_workers_convex_and_shape_none_flags() {
+        let mut plain = box_part(1, [1.0; 3]);
+        plain.flags = super::PHYSICS;
+        let mut convex = box_part(2, [1.0; 3]);
+        convex.physics_shape_type = super::PHYS_SHAPE_CONVEX;
+        let scene = admit(vec![plain, convex]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 2);
+        assert!(prims.iter().all(|prim| prim.physical));
+        assert!(!prims[0].convex && !prims[0].shape_none);
+        assert!(prims[1].convex && !prims[1].shape_none);
+        let mut none = box_part(3, [1.0; 3]);
+        none.flags = super::PHYSICS;
+        none.physics_shape_type = super::PHYS_SHAPE_NONE;
+        let scene = admit(vec![none]);
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert_eq!(prims.len(), 1);
+        assert!(prims[0].physical && prims[0].shape_none && !prims[0].convex);
     }
 
     /// A deleted group is marked for the frame's next physics sync, and then

@@ -42,6 +42,7 @@ resize-cells
 landing-ray
 rez-ray
 hull-fallback
+complexity
 float-on-water
 ray-budgets
 avatar-stand

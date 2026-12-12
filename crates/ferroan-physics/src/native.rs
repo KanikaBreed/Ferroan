@@ -618,6 +618,12 @@ pub(crate) struct SceneSettings {
     /// `JoltPrim.MaterialTableFor` (`JoltPrim.cs` 113–114) selects the
     /// preset table with. InWorldz is the default.
     pub(crate) basic_forces: BasicForces,
+    /// `[Jolt] MaxPhysicalComplexity`: the most collision shapes one physical
+    /// object (the whole linkset) may have. 0, the default, is no limit
+    /// (`JoltConfig.cs` 110–113). The scene reads it in
+    /// [`RegionScene::check_complexity`], as `JoltScene.MaxPhysicalComplexity`
+    /// (`JoltScene.cs` 92) feeds `JoltPrim.CheckComplexityLimit`.
+    pub(crate) max_physical_complexity: i32,
     /// `[Jolt] AvatarInternalEdgeRemoval`: the character settings'
     /// `EnhancedInternalEdgeRemoval` (`JoltPhysicsBackend.cs` 3044).
     pub(crate) avatar_enhanced_edge_removal: bool,
@@ -637,6 +643,7 @@ impl SceneSettings {
         max_bodies: REGION_MAX_BODIES,
         two_sided_meshes: false,
         basic_forces: BasicForces::InWorldz,
+        max_physical_complexity: 0,
         avatar_enhanced_edge_removal: false,
         avatar_push_max_speed: 100.0,
         avatar_push_recovery: 5.0,
@@ -658,6 +665,7 @@ impl SceneSettings {
             max_bodies,
             two_sided_meshes: false,
             basic_forces: BasicForces::InWorldz,
+            max_physical_complexity: 0,
             avatar_enhanced_edge_removal: false,
             avatar_push_max_speed: 100.0,
             avatar_push_recovery: 5.0,
@@ -676,6 +684,16 @@ impl SceneSettings {
     pub(crate) fn with_basic_forces(self, basic_forces: BasicForces) -> Self {
         Self {
             basic_forces,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] MaxPhysicalComplexity` as given. A
+    /// value at or below 0 is no limit, as `CheckComplexityLimit` reads it
+    /// (`JoltPrim.cs` 321–323).
+    pub(crate) fn with_max_physical_complexity(self, max_physical_complexity: i32) -> Self {
+        Self {
+            max_physical_complexity,
             ..self
         }
     }
@@ -822,6 +840,23 @@ struct HeldPrim {
     /// and rotation from the carried pose, so the box is the live pose when
     /// a static part's material setter reads it.
     place: PlacedBox,
+    /// `ScenePrim::shape_none`: a part of physics shape type NONE counts
+    /// nothing (`ComplexityCount`, `JoltPrim.cs` 269–277).
+    shape_none: bool,
+}
+
+impl HeldPrim {
+    /// `JoltPrim.ComplexityCount` (`JoltPrim.cs` 269–277): 0 for a part of
+    /// shape type NONE, its hull count for every other part.
+    fn complexity_count(&self) -> u32 {
+        complexity_count(self.cook.hulls, self.shape_none)
+    }
+}
+
+/// The `ComplexityCount` rule, shared with a welded child, whose entry keeps
+/// its [`CookFacts`] and NONE flag after the part leaves `prims`.
+fn complexity_count(hull_count: u32, shape_none: bool) -> u32 {
+    if shape_none { 0 } else { hull_count }
 }
 
 /// The motion the actor keeps between bodies: the pin's `_velocity` and
@@ -927,6 +962,11 @@ struct WeldedChild {
     place: PlacedBox,
     offset: [f32; 3],
     relative: [f32; 4],
+    /// The NONE flag of the part. `ObjectComplexity` keeps counting every
+    /// `_linkChildren` actor whether or not the drain has welded it
+    /// (`JoltPrim.cs` 294–304), so it rides with the child beside its
+    /// [`CookFacts`], which carries the child's `_hullCount`.
+    shape_none: bool,
 }
 
 /// A root a link or a delink marked since the last drain, with the children
@@ -1226,6 +1266,11 @@ pub struct ScenePrim {
     pub physical: bool,
     /// `PRIM_PHYSICS_SHAPE_CONVEX`: one hull for a mesher shape.
     pub convex: bool,
+    /// `PRIM_PHYSICS_SHAPE_NONE`: the part counts nothing toward the
+    /// object's complexity (`JoltPrim.ComplexityCount`, `JoltPrim.cs`
+    /// 269–277). The count reads it; what a NONE part's body is stays with
+    /// the shape-type row (P3.51), which removes the actor.
+    pub shape_none: bool,
     /// A dynamic body the scene steps (`JoltPrim.cs` 581–602): set for
     /// every part of a physical group. A lone part is its own body. The parts
     /// of a linkset that share `link_root` are welded into one compound body
@@ -2179,6 +2224,17 @@ pub(crate) struct RegionScene {
     /// The roots a link or a delink marked since the last
     /// [`Self::drain_dirty_links`], in the order each was first marked.
     dirty_links: Vec<DirtyLink>,
+    /// The complexity refusals since the last
+    /// [`Self::drain_complexity_refusals`], in the order they were raised.
+    /// Bounded by [`Self::refusal_cap`] — the body table's bound plus
+    /// [`COMPLEXITY_REFUSAL_HEADROOM`], so one sync's whole batch fits; a
+    /// push past the cap is counted and not held, as the contact ring counts
+    /// its drops. The refusals themselves are not counted anywhere
+    /// (`JoltPrim.CheckComplexityLimit` keeps no counter; the row says
+    /// nothing counts the refusal).
+    refusals: Vec<ComplexityRefusal>,
+    /// Pushes the cap refused since the last drain.
+    refusal_dropped: u64,
     /// The characters in creation order (`_characterList`, stepped before
     /// every `Update2`).
     characters: Vec<avatar::CharacterEntry>,
@@ -2208,6 +2264,39 @@ pub(crate) struct RegionScene {
     settings: SceneSettings,
     deterministic: bool,
     calls: Vec<String>,
+}
+
+/// How many complexity refusals the ring retains beyond the body table's
+/// bound on top of [`RegionScene::refusal_cap`]. The sync batch always fits
+/// inside the bound itself: one placement sync places at most one prim per
+/// table slot (`admit_body`) and checks each touched root once, and the
+/// region-load sync places every restored group's root in a single batch, so
+/// a region whose physical groups all cross `[Jolt] MaxPhysicalComplexity`
+/// raises up to the table's bound refusals at once. C# answers every crossing
+/// as it rises, with no ring to lose one from (`JoltPrim.CheckComplexityLimit`
+/// 319–332; the load path clears `Building` per group,
+/// `SceneObjectGroup.ApplyPhysicsToParts` 3121), so the ring must retain a
+/// whole batch for the frame to carry it out. The headroom is what the
+/// per-call sources — `link_prim`'s check after the mark (`JoltPrim.cs`
+/// 2040–2041) — retain beside the batch between two drains. A push past the
+/// cap is dropped and counted as `physics.complexity-refusals`.
+const COMPLEXITY_REFUSAL_HEADROOM: usize = 256;
+
+/// One complexity refusal waiting for the frame: the object whose compound
+/// hull count crossed the configured limit, and what `RaiseComplexityError`
+/// carries (`JoltPrim.cs` 330).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComplexityRefusal {
+    /// The root's local id (`root.LocalID`): the object the refusal names.
+    pub root: u32,
+    /// `ObjectComplexity()` at the refusal (the `N` of the detail).
+    pub total: i64,
+    /// The configured `[Jolt] MaxPhysicalComplexity` (the `M` of the detail).
+    pub limit: i32,
+    /// The detail `RaiseComplexityError` raises: `(N of M convex hulls)`,
+    /// formatted as `string.Format(InvariantCulture, ...)` at `JoltPrim.cs`
+    /// 330 does.
+    pub detail: String,
 }
 
 impl RegionScene {
@@ -2252,6 +2341,8 @@ impl RegionScene {
             dirty_roots: Vec::new(),
             dirty_seen: std::collections::BTreeSet::new(),
             dirty_links: Vec::new(),
+            refusals: Vec::new(),
+            refusal_dropped: 0,
             characters: Vec::new(),
             char_slots: HandleSlots::default(),
             removed_ids: std::collections::HashSet::new(),
@@ -3048,6 +3139,16 @@ impl RegionScene {
             self.remove_prim(*local, &mut dirty);
         }
         let mut placed = 0;
+        // The roots the batch touched, in first-touched order: every placed
+        // part names its group root, itself for a part that stands alone.
+        // `touched` keeps the dedup linear in the batch: a full startup sync
+        // places up to the body table's 65,536 prims, and a `contains` scan
+        // of the order-carrying `roots` per prim would make that one
+        // placement quadratic on the physics thread. The set holds no order
+        // of its own; `roots` carries the first-touched order the checks
+        // below run in, as `MarkLinksetDirty`'s list does.
+        let mut roots: Vec<u32> = Vec::new();
+        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         for prim in place {
             self.remove_prim(prim.local, &mut dirty);
             if self.admit_body().is_err() {
@@ -3058,6 +3159,9 @@ impl RegionScene {
                 // `SceneObjectPart.AddToPhysics` links a physical child's new
                 // actor to its root's (`SceneObjectPart.cs` 5123–5133).
                 let root = prim.link_root;
+                if touched.insert(root) {
+                    roots.push(root);
+                }
                 if prim.dynamics.is_some()
                     && root != prim.local
                     && self
@@ -3078,6 +3182,18 @@ impl RegionScene {
         // here as a child of a welded root is still a part with its own body
         // until then.
         self.mark_dirty_links(&dirty, place);
+        // `CheckComplexity` where a count can grow (`JoltPrim.cs` 306–309):
+        // a part made physical, a part linked in, a shape or size changed, a
+        // mesh arriving, the end of building. A re-place is this scene's
+        // analog of all of them, so every root the batch touched is checked
+        // once, after the marks, as `LinkChild` marks and then checks
+        // (2040–2041). A shape-only edit is no longer the one route that is
+        // not a re-place: the frame hands it to [`Self::recook_prims`]
+        // (`recook_scene_prims`, Q137's port of `JoltPrim.Size`/`Shape`,
+        // 1141–1168), which checks the roots its batch touched through the
+        // same [`Self::check_touched_roots`], so a crossing that arrives by
+        // re-cook is refused where it happens and not at the next sync.
+        self.check_touched_roots(&roots);
         placed
     }
 
@@ -3289,6 +3405,7 @@ impl RegionScene {
                 place: held.place,
                 offset,
                 relative,
+                shape_none: held.shape_none,
             });
         }
         // `MakeShapePrivate` for the root (`JoltPrim.cs` 2092), before the
@@ -3910,6 +4027,7 @@ impl RegionScene {
                             rotation_locks: 0,
                             actor,
                             place,
+                            shape_none: prim.shape_none,
                         },
                     );
                     id
@@ -3949,10 +4067,23 @@ impl RegionScene {
     /// steps.
     pub(crate) fn recook_prims(&mut self, place: &[ScenePrim]) -> usize {
         let mut dirty: Vec<u32> = Vec::new();
+        // The roots the batch touched, in first-touched order and deduped
+        // through `touched` exactly as [`Self::sync_prims`] dedups them: every
+        // part re-cooked or re-placed names its group root, itself for a part
+        // that stands alone. A refused part is not in it — the pin's `Size`
+        // setter returns before the assignment, so it runs neither `Rebuild`
+        // nor `CheckComplexity` (`JoltPrim.cs` 1141–1153).
+        let mut roots: Vec<u32> = Vec::new();
+        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let mut applied = 0;
         for prim in place {
             match self.recook_prim(prim, &mut dirty) {
-                Ok(true) => applied += 1,
+                Ok(true) => {
+                    applied += 1;
+                    if touched.insert(prim.link_root) {
+                        roots.push(prim.link_root);
+                    }
+                }
                 // `NonFiniteGuard.Rejected` returns before the assignment, so a
                 // refused part keeps its body, its shape and its pose. The
                 // refusal is noted as the placement refusals are and left out of
@@ -3974,6 +4105,9 @@ impl RegionScene {
                     if self.admit_body().is_ok() && self.place_prim(prim).is_ok() {
                         applied += 1;
                         let root = prim.link_root;
+                        if touched.insert(root) {
+                            roots.push(root);
+                        }
                         // `SceneObjectPart.AddToPhysics` links a physical
                         // child's new actor to its root's
                         // (`SceneObjectPart.cs` 5123–5133).
@@ -3992,7 +4126,55 @@ impl RegionScene {
             }
         }
         self.mark_dirty_links(&dirty, place);
+        // `CheckComplexity` where a count can grow (`JoltPrim.cs` 306–309),
+        // which names "a shape or size changed" among its moments, and this is
+        // the route a shape or size change takes: the frame hands it here
+        // through `recook_scene_prims` instead of a remove and a place. The
+        // pin's `Size` and `Shape` setters run `Rebuild` and then
+        // `CheckComplexity` when the part is physical (1141–1168), so the
+        // check runs after the marks here as it does after [`Self::sync_prims`]'s,
+        // through the same call. The counts it reads are the ones the re-cook
+        // just wrote: every branch's `_hullCount` follows the cook (422) before
+        // this runs.
+        self.check_touched_roots(&roots);
         applied
+    }
+
+    /// `CheckComplexity` once per root a batch touched, in first-touched order,
+    /// after the marks — [`Self::sync_prims`] for a re-place and
+    /// [`Self::recook_prims`] for a resize or reshape, the two routes the frame
+    /// takes. One source for both, so the bucketing below cannot drift from the
+    /// walk it stands in for.
+    ///
+    /// The count reads the placed state before the weld: a part that is still in
+    /// `prims` and one already in `children` both count (`ObjectComplexity`,
+    /// 294–304).
+    ///
+    /// With a limit set and more than one root to check, the linked members are
+    /// bucketed in one pass over `prims` so the checks read every held entry
+    /// once per batch instead of once per root: a full startup placement would
+    /// otherwise visit the whole body table for every distinct root. A single
+    /// root pays the walk either way, and with no limit there is nothing to
+    /// check, so neither builds.
+    fn check_touched_roots(&mut self, roots: &[u32]) {
+        let members = if self.settings.max_physical_complexity > 0 && roots.len() > 1 {
+            let mut members: std::collections::BTreeMap<u32, Vec<u32>> =
+                std::collections::BTreeMap::new();
+            for (local, held) in &self.prims {
+                if held.link_root != *local {
+                    members
+                        .entry(held.link_root)
+                        .or_default()
+                        .push(held.complexity_count());
+                }
+            }
+            Some(members)
+        } else {
+            None
+        };
+        for root in roots {
+            self.check_complexity_with(*root, members.as_ref());
+        }
     }
 
     /// `JoltPrim.Size` and `Shape` on one part the scene holds
@@ -4919,6 +5101,21 @@ impl RegionScene {
     /// is the body's one store, and a recreate leaves nothing of the removed
     /// body's record behind (`JoltPrim.cs` 585 and 1291–1311).
     ///
+    /// The toggle also runs the complexity check the pin's setter runs after its
+    /// recreate: `IsPhysical` is `RecreateBody();` and then
+    /// `if (value) CheckComplexity();` (`JoltPrim.cs` 1183–1185), and the
+    /// moments `CheckComplexity`'s doc comment names include "a prim made
+    /// physical" (306–309). The count it reads is the one this re-cook wrote,
+    /// since `CookOwnShape` rewrites `_hullCount` on every cook (422), so a part
+    /// made physical checks its group root's total against `[Jolt]
+    /// MaxPhysicalComplexity` and raises the owner alert on a crossing (318–332,
+    /// the detail at 330). A toggle to non-physical is not checked, as the pin's
+    /// `if (value)` leaves it. The recording carries the case:
+    /// `fixtures/jolt-record/complexity.txt`'s `made-physical-lone`, placed
+    /// non-physical by the oracle (`ComplexityOracle.cs` 281) and made physical
+    /// through the real setter (231, 284), answered
+    /// `heard 43001 (12 of 10 convex hulls)`.
+    ///
     /// `dynamics` is the caller's read of the part's material; `None`
     /// rebuilds at what the actor holds. A welded root is not applied: its
     /// body is the compound, whose rebuild is P3.12b. Neither is a root or
@@ -4943,7 +5140,7 @@ impl RegionScene {
             state: None,
             carried: None,
         };
-        let (old_id, old_shape, stored_prim, mut actor, retained) = {
+        let (old_id, old_shape, stored_prim, mut actor, retained, root) = {
             let Some(held) = self.prims.get(&local) else {
                 return Ok(untouched());
             };
@@ -4967,7 +5164,20 @@ impl RegionScene {
             if held.prim.physical == physical {
                 return Ok(untouched());
             }
-            (held.id, held.shape, held.prim, held.actor, held.motion)
+            // The group root the complexity check at the end of this function
+            // reads, as `CheckComplexityLimit` reads `_linkRoot ?? this`
+            // (`JoltPrim.cs` 324). The toggle does not move it, and for every
+            // part the guards above let through it is the part itself: a welded
+            // child has no entry of `prims` to toggle, and a part whose weld the
+            // drain has not run is refused before here.
+            (
+                held.id,
+                held.shape,
+                held.prim,
+                held.actor,
+                held.motion,
+                held.link_root,
+            )
         };
         let (friction, restitution) = stored_prim.material();
         let gravity_z = self.settings.gravity_z;
@@ -5346,6 +5556,22 @@ impl RegionScene {
              handle={}",
             state.handle
         ));
+        // `IsPhysical`'s own tail (`JoltPrim.cs` 1183–1185): the recreate is
+        // followed by `if (value) CheckComplexity();`, and the doc comment above
+        // `CheckComplexity` (306–309) names "a prim made physical" among the
+        // moments a count can grow. The count the check reads is the one this
+        // re-cook just wrote — `CookOwnShape`'s `_hullCount` (422) — so the call
+        // belongs after the recreate and not before it: a static part's cook is
+        // its triangle mesh, and checking on that count would read one hull
+        // against the limit and stay silent where the pin raises.
+        //
+        // A toggle to non-physical stays unchecked, as the pin's `if (value)`
+        // leaves it. `CheckComplexity`'s size check after a silence (310–316) is
+        // the P3.41 hold and is not this row's, as [`Self::check_complexity`]'s
+        // own comment records.
+        if physical {
+            self.check_complexity(root);
+        }
         Ok(PrimToggle {
             applied: true,
             state: Some(state),
@@ -5540,6 +5766,10 @@ impl RegionScene {
             held.link_root = root;
         }
         self.mark_dirty(root, vec![child]);
+        // `LinkChild` checks after the mark and before the weld
+        // (`JoltPrim.cs` 2040–2041): the new member counts now. A crossing
+        // raises the refusal for the frame; the link itself stands.
+        self.check_complexity(root);
         self.note(format!("LinkChild root={root:X} child={child:X}"));
         true
     }
@@ -5596,32 +5826,44 @@ impl RegionScene {
             return false;
         };
         // The root's actor fields now, the child's place on the object, and the
-        // child's descriptor and cook facts, all copied out before the scene is
-        // edited.
-        let (root_part, offset, relative, shape, part, placed, cook, kind, actor, mut place) =
-            match self.prims.get(&root) {
-                Some(held) => match self.current_part(held) {
-                    Some(root_part) => {
-                        let Some(child) = held.children.iter().find(|c| c.local == local) else {
-                            return false;
-                        };
-                        (
-                            root_part,
-                            child.offset,
-                            child.relative,
-                            child.shape,
-                            child.part,
-                            child.prim,
-                            child.cook,
-                            child.kind,
-                            child.actor,
-                            child.place,
-                        )
-                    }
-                    None => return false,
-                },
+        // child's descriptor, cook facts and NONE flag, all copied out before
+        // the scene is edited.
+        let (
+            root_part,
+            offset,
+            relative,
+            shape,
+            part,
+            placed,
+            cook,
+            kind,
+            actor,
+            mut place,
+            shape_none,
+        ) = match self.prims.get(&root) {
+            Some(held) => match self.current_part(held) {
+                Some(root_part) => {
+                    let Some(child) = held.children.iter().find(|c| c.local == local) else {
+                        return false;
+                    };
+                    (
+                        root_part,
+                        child.offset,
+                        child.relative,
+                        child.shape,
+                        child.part,
+                        child.prim,
+                        child.cook,
+                        child.kind,
+                        child.actor,
+                        child.place,
+                        child.shape_none,
+                    )
+                }
                 None => return false,
-            };
+            },
+            None => return false,
+        };
         // `SyncFromLink` first, so the offset is the one the root carried the
         // part to (2008), then the carry (2010–2011).
         let (position, prim_rotation) = linked_pose(&root_part, offset, relative);
@@ -5735,6 +5977,7 @@ impl RegionScene {
                 rotation_locks: 0,
                 actor,
                 place,
+                shape_none,
             },
         );
         self.register_handle(id);
@@ -5745,6 +5988,141 @@ impl RegionScene {
             fmt3(root_part.angular)
         ));
         true
+    }
+
+    /// `JoltPrim.ObjectComplexity` (`JoltPrim.cs` 294–304): the root's
+    /// `ComplexityCount` plus every part linked to it. The parts are the
+    /// root's `children` (welded, no body of their own) and the entries of
+    /// `prims` whose `link_root` is this root (linked but not yet welded);
+    /// together they are `_linkChildren`, which C# counts whether or not the
+    /// drain has welded each one. `None` for a root the scene does not hold.
+    ///
+    /// `members` maps a root to the complexity of every held part whose
+    /// `link_root` is that root and whose own local differs from it — exactly
+    /// the set the walk finds — so a batch that checks many roots walks
+    /// `prims` once instead of once per root; `None` walks. The buckets are
+    /// built at the moment of the check from the same `link_root` the walk
+    /// reads, so the two totals are identical.
+    fn object_complexity(
+        &self,
+        root: u32,
+        members: Option<&std::collections::BTreeMap<u32, Vec<u32>>>,
+    ) -> Option<i64> {
+        let held = self.prims.get(&root)?;
+        let mut total = i64::from(held.complexity_count());
+        match members {
+            Some(map) => {
+                if let Some(list) = map.get(&root) {
+                    total += list.iter().map(|count| i64::from(*count)).sum::<i64>();
+                }
+            }
+            None => {
+                for (local, part) in &self.prims {
+                    if *local != root && part.link_root == root {
+                        total += i64::from(part.complexity_count());
+                    }
+                }
+            }
+        }
+        for child in &held.children {
+            total += i64::from(complexity_count(child.cook.hulls, child.shape_none));
+        }
+        Some(total)
+    }
+
+    /// `JoltPrim.CheckComplexityLimit` (`JoltPrim.cs` 318–332): the object's
+    /// complexity against the configured `[Jolt] MaxPhysicalComplexity`. A
+    /// limit of 0 or less is no limit (the `JoltConfig.cs` 110–113 default),
+    /// and so is a root the scene does not hold (`IsRemoved`), a root that is
+    /// not physical (`_isPhysical` false: `weld` is `None` for a static part),
+    /// or a count at or under the limit. A crossing pushes one
+    /// [`ComplexityRefusal`] for the frame and returns true.
+    ///
+    /// `_building` has no entry here: the frame's sync places the finished
+    /// object, which is the end-of-building moment the `Building` setter
+    /// checks at (`JoltPrim.cs` 286–291), and the check runs after the
+    /// placement. `CheckComplexity`'s size check after a silence
+    /// (`JoltPrim.cs` 310–316) is the P3.41 hold, which lives in the step
+    /// world (`body_flags.rs`) and is not this row's.
+    fn check_complexity(&mut self, root: u32) -> bool {
+        self.check_complexity_with(root, None)
+    }
+
+    /// The same check, with the linked members pre-bucketed by the caller.
+    fn check_complexity_with(
+        &mut self,
+        root: u32,
+        members: Option<&std::collections::BTreeMap<u32, Vec<u32>>>,
+    ) -> bool {
+        let limit = self.settings.max_physical_complexity;
+        if limit <= 0 {
+            return false;
+        }
+        let Some(held) = self.prims.get(&root) else {
+            return false;
+        };
+        if held.weld.is_none() {
+            return false;
+        }
+        let Some(total) = self.object_complexity(root, members) else {
+            return false;
+        };
+        if total <= i64::from(limit) {
+            return false;
+        }
+        // The detail `RaiseComplexityError` raises (`JoltPrim.cs` 330): the
+        // invariant culture formats both integers as plain decimal digits,
+        // as `format!` does.
+        let refusal = ComplexityRefusal {
+            root,
+            total,
+            limit,
+            detail: format!("({total} of {limit} convex hulls)"),
+        };
+        if self.refusals.len() >= self.refusal_cap() {
+            // The contact ring's rule (`JoltPhysicsBackend.cs` 5351): a push
+            // past the cap is counted and not held.
+            self.refusal_dropped = self.refusal_dropped.saturating_add(1);
+            return true;
+        }
+        self.refusals.push(refusal);
+        self.note(format!(
+            "RaiseComplexityError root={root:X} total={total} limit={limit}"
+        ));
+        true
+    }
+
+    /// The ring's retention cap: the same body table bound
+    /// [`Self::admit_body`] places against — `[Jolt] MaxBodies` less the
+    /// terrain slot — plus [`COMPLEXITY_REFUSAL_HEADROOM`]. A sync places at
+    /// most `box_slots` prims and checks each touched root once, so one
+    /// sync's refusals always fit beside the headroom's per-call share, and
+    /// the region-load sync's full batch is retained and carried out. Only
+    /// per-call refusals past the headroom drop, counted as
+    /// `physics.complexity-refusals`.
+    fn refusal_cap(&self) -> usize {
+        self.settings.box_slots() as usize + COMPLEXITY_REFUSAL_HEADROOM
+    }
+
+    /// The refusals the checks since the last drain raised, in raise order.
+    /// A drain past [`Self::refusal_cap`] counts
+    /// `physics.complexity-refusals`, as the contact drain counts
+    /// `physics.contacts`.
+    pub(crate) fn drain_complexity_refusals(&mut self) -> Vec<ComplexityRefusal> {
+        let refusals = std::mem::take(&mut self.refusals);
+        if self.refusal_dropped > 0 {
+            let cap = self.refusal_cap() as u64;
+            let observed = cap.saturating_add(self.refusal_dropped);
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_COMPLEXITY_REFUSALS,
+                ferroan_diag::Kind::Hard,
+                cap,
+                observed,
+                "physics.complexity-refusals",
+            );
+            self.refusal_dropped = 0;
+        }
+        refusals
     }
 
     /// `JoltPrim.RotationalVelocity`'s setter (`JoltPrim.cs` 1594–1605): a spin
@@ -13248,6 +13626,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: hex_f32(fixture_word(recording, "density")),
                 gravity_modifier: hex_f32(fixture_word(recording, "gravity_modifier")),
@@ -13986,6 +14365,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: true,
+                    shape_none: false,
                     dynamics: Some(crate::PrimDynamics {
                         density,
                         gravity_modifier,
@@ -15665,6 +16045,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -15769,6 +16150,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -15959,6 +16341,7 @@ mod tests {
                 phantom: false,
                 physical: dynamics.is_some(),
                 convex: false,
+                shape_none: false,
                 dynamics,
                 link_root: local,
                 friction: 0.6,
@@ -16787,6 +17170,7 @@ mod tests {
             phantom,
             physical,
             convex: false,
+            shape_none: false,
             dynamics,
             link_root: local,
             friction: 0.6,
@@ -17238,6 +17622,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -17377,6 +17762,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: local,
                 friction: 0.6,
@@ -17440,6 +17826,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: false,
+                    shape_none: false,
                     dynamics: Some(crate::PrimDynamics {
                         density: 1000.0,
                         gravity_modifier: 0.0,
@@ -17536,6 +17923,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: local,
                 friction: 0.6,
@@ -17639,6 +18027,7 @@ mod tests {
                         phantom: false,
                         physical: true,
                         convex: false,
+                        shape_none: false,
                         dynamics: Some(dynamics()),
                         link_root: 7305,
                         friction: 0.6,
@@ -18430,6 +18819,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -18782,6 +19172,7 @@ mod tests {
                         phantom: false,
                         physical: false,
                         convex: false,
+                        shape_none: false,
                         // The harness's `AddPart` gives a physical part density
                         // 1000; this one is static and carries none.
                         dynamics: None,
@@ -19193,6 +19584,7 @@ mod tests {
                         phantom: false,
                         physical: false,
                         convex: false,
+                        shape_none: false,
                         dynamics: None,
                         link_root: 9001,
                         friction: 0.6,
@@ -19350,6 +19742,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 1.0,
@@ -19594,6 +19987,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: local,
                 friction: 0.6,
@@ -19646,6 +20040,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 1.0,
@@ -19825,6 +20220,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: false,
+                            shape_none: false,
                             dynamics: Some(crate::PrimDynamics {
                                 density: f32::from_bits(hex(line[field(line, "density")])),
                                 gravity_modifier: 1.0,
@@ -20427,6 +20823,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: false,
+                            shape_none: false,
                             dynamics: Some(crate::PrimDynamics {
                                 density: f32::from_bits(hex(line[field(line, "density")])),
                                 gravity_modifier: 1.0,
@@ -20677,6 +21074,7 @@ mod tests {
             phantom: false,
             physical: dynamics.is_some(),
             convex: false,
+            shape_none: false,
             dynamics,
             link_root: local,
             friction: 0.6,
@@ -20807,6 +21205,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -20864,6 +21263,1816 @@ mod tests {
         );
     }
 
+    /// The complexity scenes of P3.61 (Q181): the region scene with the
+    /// configured `[Jolt] MaxPhysicalComplexity`, run on the physics thread
+    /// as [`run_scene`] runs the shipped one.
+    fn run_complexity_scene<T: Send + 'static>(
+        limit: i32,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
+        run_complexity_scene_with(
+            SceneSettings::SHIPPED.with_max_physical_complexity(limit),
+            work,
+        )
+    }
+
+    /// The same scene with the settings the test chooses: the shipped table
+    /// for the batch tests and a small one for the ring-cap test, whose cap
+    /// the small table keeps within reach of a batch a test can place.
+    fn run_complexity_scene_with<T: Send + 'static>(
+        settings: SceneSettings,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        physics
+            .on_thread(move || {
+                let mut scene = RegionScene::new(settings)?;
+                work(&mut scene)
+            })
+            .expect("physics thread")
+            .expect("scene")
+    }
+
+    /// A physical group's part: `dynamics` makes it the dynamic body a
+    /// physical group's parts are, `shape` its cook, `root` its group root.
+    fn complexity_part(
+        local: u32,
+        at: f32,
+        root: u32,
+        shape: ScenePrimShape,
+        shape_none: bool,
+        dynamics: Option<PrimDynamics>,
+    ) -> ScenePrim {
+        ScenePrim {
+            local,
+            shape,
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: dynamics.is_some(),
+            convex: false,
+            shape_none,
+            dynamics,
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        }
+    }
+
+    fn wood() -> PrimDynamics {
+        PrimDynamics {
+            density: 1000.0,
+            gravity_modifier: 1.0,
+            buoyancy: 0.0,
+        }
+    }
+
+    /// The C# "torus" recipe of `PrimHullProbeShapes` (`Spec.Build`): the
+    /// circle profile (`ProfileCurve` 0 — `ProfileShape` is the low bits of
+    /// `ProfileCurve`) swept on the `Extrusion.Curve1` path (32) at the 100 /
+    /// 175 scales, one metre. The upstream count test cooks it to twelve
+    /// hulls.
+    fn torus() -> ProfilePrim {
+        ProfilePrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: 0,
+            path_curve: 32,
+            profile_hollow: 0,
+            path_scale_x: 100,
+            path_scale_y: 175,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size: [1.0; 3],
+        }
+    }
+
+    fn analytic_box() -> ScenePrimShape {
+        ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] })
+    }
+
+    /// P3.61 (Q181), the count of the upstream tests' torus: the circle
+    /// profile on the Curve1 path cooks to twelve cells, so one physical
+    /// torus over a limit of five refuses "(12 of 5 convex hulls)" — the
+    /// detail the recording carries, read through the scene's own cook.
+    #[test]
+    fn a_torus_counts_twelve_hulls() {
+        run_complexity_scene(5, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    1010,
+                    128.0,
+                    1010,
+                    ScenePrimShape::Profile(torus()),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), 1, "{refusals:?}");
+            assert_eq!(refusals[0].root, 1010);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].detail, "(12 of 5 convex hulls)");
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181): the sync's bucket path reads the totals the per-root
+    /// walk reads. A batch of four prims over three roots with a limit of 4
+    /// buckets every linked member in one pass, and each root is still
+    /// checked against its own sum: the lone box is at the count the limit
+    /// allows and silent, the box with its hollow-box child totals 1 + 4 and
+    /// refuses "(5 of 4 convex hulls)", the lone torus refuses "(12 of 4
+    /// convex hulls)". A root's own count must not land in its bucket twice
+    /// and a child must not be missing from one — either error changes a
+    /// detail here.
+    #[test]
+    fn the_sync_bucket_path_reads_the_totals_the_walk_reads() {
+        run_complexity_scene(4, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(2100, 126.0, 2100, analytic_box(), false, Some(wood())),
+                    complexity_part(2101, 128.0, 2101, analytic_box(), false, Some(wood())),
+                    complexity_part(
+                        2102,
+                        130.0,
+                        2101,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        2103,
+                        132.0,
+                        2103,
+                        ScenePrimShape::Profile(torus()),
+                        false,
+                        Some(wood()),
+                    ),
+                ],
+            );
+            assert_eq!(placed, 4);
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), 2, "{refusals:?}");
+            assert_eq!(refusals[0].root, 2101);
+            assert_eq!(refusals[0].total, 5);
+            assert_eq!(refusals[0].limit, 4);
+            assert_eq!(refusals[0].detail, "(5 of 4 convex hulls)");
+            assert_eq!(refusals[1].root, 2103);
+            assert_eq!(refusals[1].total, 12);
+            assert_eq!(refusals[1].limit, 4);
+            assert_eq!(refusals[1].detail, "(12 of 4 convex hulls)");
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the sync trigger: a compound whose hull count crosses
+    /// the configured limit raises one refusal with the detail
+    /// `RaiseComplexityError` carries (`JoltPrim.cs` 318–332), the upstream
+    /// scene tests' case at limit 5 — two one-metre hollow boxes, four cells
+    /// each, linked into a physical pair: "(8 of 5 convex hulls)". The sync
+    /// that placed the group raises it, the frame's analog of the end of
+    /// building and the part made physical (306–309), and the count reads
+    /// the placed state before the weld. After the drain welds the pair, the
+    /// same root re-checked with a third part reads twelve: the root's four,
+    /// the welded child's four and the pending part's four — `ObjectComplexity`
+    /// counts every `_linkChildren` actor, welded or not (294–304).
+    #[test]
+    fn a_compound_past_the_limit_refuses_with_the_carry_detail() {
+        run_complexity_scene(5, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(
+                        1000,
+                        126.0,
+                        1000,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        1001,
+                        130.0,
+                        1000,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                ],
+            );
+            assert_eq!(placed, 2);
+            assert_eq!(
+                scene.drain_complexity_refusals(),
+                vec![ComplexityRefusal {
+                    root: 1000,
+                    total: 8,
+                    limit: 5,
+                    detail: "(8 of 5 convex hulls)".to_owned(),
+                }]
+            );
+            // The drain welds the pair; the re-place re-checks the root.
+            scene.drain_dirty_links();
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    1002,
+                    134.0,
+                    1000,
+                    ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert_eq!(
+                scene.drain_complexity_refusals(),
+                vec![ComplexityRefusal {
+                    root: 1000,
+                    total: 12,
+                    limit: 5,
+                    detail: "(12 of 5 convex hulls)".to_owned(),
+                }]
+            );
+            // The ring is empty again: one crossing, one refusal.
+            assert!(scene.drain_complexity_refusals().is_empty());
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the config path: `[Jolt] MaxPhysicalComplexity = 3`
+    /// parsed from the ini reaches the scene's check through
+    /// `Engine::from_load`, as `JoltScene.MaxPhysicalComplexity`
+    /// (`JoltScene.cs` 92) feeds `CheckComplexityLimit` from
+    /// `_joltConfig` (`JoltConfig.cs` 110–113). One hollow box is four
+    /// cells, past the limit of three: the refusal names the root, the
+    /// count, the configured value and the detail.
+    #[test]
+    fn the_configured_limit_reaches_the_scene_through_the_load() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxPhysicalComplexity = 3\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![complexity_part(
+                        1400,
+                        128.0,
+                        1400,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood())
+                    )]
+                )
+                .expect("sync"),
+            1
+        );
+        assert_eq!(
+            physics.scene_complexity_refusals().expect("drain"),
+            vec![ComplexityRefusal {
+                root: 1400,
+                total: 4,
+                limit: 3,
+                detail: "(4 of 3 convex hulls)".to_owned(),
+            }]
+        );
+        assert!(
+            physics
+                .scene_complexity_refusals()
+                .expect("drain")
+                .is_empty()
+        );
+    }
+
+    /// P3.61 (Q181), the link trigger: `LinkChild` records the membership,
+    /// marks the root and then checks (`JoltPrim.cs` 2040–2041), so three
+    /// lone boxes at limit two raise nothing until the second link makes the
+    /// object three hulls — and that one link raises the one refusal, once.
+    #[test]
+    fn a_link_that_crosses_the_limit_refuses_once() {
+        run_complexity_scene(2, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(1100, 126.0, 1100, analytic_box(), false, Some(wood())),
+                    complexity_part(1101, 128.0, 1101, analytic_box(), false, Some(wood())),
+                    complexity_part(1102, 130.0, 1102, analytic_box(), false, Some(wood())),
+                ],
+            );
+            assert_eq!(placed, 3);
+            // Each lone box is one hull, at or under the limit.
+            assert!(scene.drain_complexity_refusals().is_empty());
+            assert!(scene.link_prim(1101, 1100));
+            // Two hulls, at the limit: still silent.
+            assert!(scene.drain_complexity_refusals().is_empty());
+            assert!(scene.link_prim(1102, 1100));
+            // Three hulls past the limit: the one refusal.
+            assert_eq!(
+                scene.drain_complexity_refusals(),
+                vec![ComplexityRefusal {
+                    root: 1100,
+                    total: 3,
+                    limit: 2,
+                    detail: "(3 of 2 convex hulls)".to_owned(),
+                }]
+            );
+            assert!(scene.drain_complexity_refusals().is_empty());
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the silences `CheckComplexityLimit` keeps
+    /// (`JoltPrim.cs` 318–332): a count at the limit, the shipped no-limit
+    /// default, a group that is not physical (`!root._isPhysical`), and a
+    /// NONE part that counts nothing (`ComplexityCount`, 269–277) — while
+    /// the same group with the NONE part's flag off crosses and refuses. The
+    /// row's own control: an uncut box is one hull and cannot cross a
+    /// positive limit on its own.
+    #[test]
+    fn the_limit_silences_at_limit_no_limit_static_and_none() {
+        // At the limit: a box and a hollow box are five hulls, and five is
+        // not past five. The next part takes the group to nine and refuses.
+        run_complexity_scene(5, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(1200, 126.0, 1200, analytic_box(), false, Some(wood())),
+                    complexity_part(
+                        1201,
+                        128.0,
+                        1200,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                ],
+            );
+            assert_eq!(placed, 2);
+            assert!(scene.drain_complexity_refusals().is_empty());
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    1202,
+                    130.0,
+                    1200,
+                    ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert_eq!(
+                scene.drain_complexity_refusals(),
+                vec![ComplexityRefusal {
+                    root: 1200,
+                    total: 9,
+                    limit: 5,
+                    detail: "(9 of 5 convex hulls)".to_owned(),
+                }]
+            );
+            Ok(())
+        });
+        // The shipped default: no limit, so eight hulls are silent.
+        run_complexity_scene(0, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(
+                        1300,
+                        126.0,
+                        1300,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        1301,
+                        130.0,
+                        1300,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                ],
+            );
+            assert_eq!(placed, 2);
+            assert!(scene.drain_complexity_refusals().is_empty());
+            Ok(())
+        });
+        // Not physical: each part is a triangle mesh and counts one, so six
+        // of them read six over a limit of five — and the check stays silent
+        // anyway, because the root is not physical (`JoltPrim.cs` 326:
+        // `!root._isPhysical`). The count alone would not silence it; the
+        // gate does.
+        run_complexity_scene(5, |scene| {
+            let mut parts = Vec::new();
+            for (n, local) in (1310..1316).enumerate() {
+                parts.push(complexity_part(
+                    local as u32,
+                    126.0 + 2.0 * n as f32,
+                    1310,
+                    ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                    false,
+                    None,
+                ));
+            }
+            let placed = scene.sync_prims(&[], &parts);
+            assert_eq!(placed, 6);
+            assert_eq!(scene.object_complexity(1310, None), Some(6));
+            assert!(scene.drain_complexity_refusals().is_empty());
+            Ok(())
+        });
+        // A NONE part counts nothing: the group reads four at limit four and
+        // is silent, where the same part with the flag off reads five and
+        // refuses.
+        run_complexity_scene(4, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(
+                        1320,
+                        126.0,
+                        1320,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(1321, 130.0, 1320, analytic_box(), true, Some(wood())),
+                ],
+            );
+            assert_eq!(placed, 2);
+            assert!(scene.drain_complexity_refusals().is_empty());
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    1321,
+                    130.0,
+                    1320,
+                    analytic_box(),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert_eq!(
+                scene.drain_complexity_refusals(),
+                vec![ComplexityRefusal {
+                    root: 1320,
+                    total: 5,
+                    limit: 4,
+                    detail: "(5 of 4 convex hulls)".to_owned(),
+                }]
+            );
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the ring bound: the cap is the body table's bound —
+    /// [`SceneSettings::box_slots`], the same one [`RegionScene::admit_body`]
+    /// places against — plus [`COMPLEXITY_REFUSAL_HEADROOM`], and the frame
+    /// drains after every sync that can raise a refusal, so one sync's batch
+    /// always fits; the retention test below proves it. What can reach past
+    /// the cap is the per-call refusals: this test's small table (300 less
+    /// the terrain's slot, a 555-refusal cap) fills from a 299-root sync and
+    /// 257 repeated `link_prim` checks (`JoltPrim.cs` 2040–2041), keeps the
+    /// 555 in raise order — the sync batch in front, then the relinked root's
+    /// link refusals — and drops one, counted as `physics.complexity-refusals`
+    /// at the drain, as the contact ring counts its drops.
+    #[test]
+    fn the_refusal_ring_counts_what_past_the_cap_drops() {
+        let _hold = hold_jolt();
+        // The crate's shared limit lock: the drop count is global diag state.
+        let _limits = crate::terrain::test_refusal_lock();
+        // 300 less the terrain's slot: 299 box slots, a 299 + 256 = 555 cap.
+        let cap = 555;
+        let sync_roots = 299;
+        // The sync batch fits under the cap; the link refusals are what
+        // reach past it: 299 + 257 is one push past 555.
+        let link_calls = cap - sync_roots + 1;
+        let settings = SceneSettings::new(GRAVITY_Z, 300)
+            .expect("settings")
+            .with_max_physical_complexity(3);
+        assert_eq!(settings.box_slots(), 299);
+        run_complexity_scene_with(settings, move |scene| {
+            let prims: Vec<ScenePrim> = (0..sync_roots)
+                .map(|index| {
+                    let local = 2000 + index as u32;
+                    complexity_part(
+                        local,
+                        100.0 + 2.0 * index as f32,
+                        local,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    )
+                })
+                .collect();
+            let placed = scene.sync_prims(&[], &prims);
+            assert_eq!(placed, sync_roots);
+            // `LinkChild` checks after the mark and before the weld
+            // (`JoltPrim.cs` 2040–2041): the same link re-checked raises one
+            // refusal per call, each naming the relinked root with both of
+            // its parts counted.
+            for _ in 0..link_calls {
+                assert!(scene.link_prim(2001, 2000));
+            }
+            let before = complexity_drops();
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), cap);
+            // The sync batch is kept in front, in raise order.
+            assert_eq!(refusals[0].root, 2000);
+            assert_eq!(refusals[sync_roots - 1].root, 2000 + sync_roots as u32 - 1);
+            // The link refusals follow, and the push past the cap is the one
+            // dropped and counted, not held.
+            assert!(refusals[sync_roots..].iter().all(|refusal| {
+                refusal.root == 2000
+                    && refusal.total == 8
+                    && refusal.detail == "(8 of 3 convex hulls)"
+            }));
+            assert_eq!(complexity_drops(), before + 1);
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the review round's regression: the region-load sync
+    /// places every restored group's root in one batch, so a region whose
+    /// physical groups all cross `[Jolt] MaxPhysicalComplexity` raises up to
+    /// the body table's bound refusals at once — far past the old fixed 256.
+    /// A batch one past the old cap is kept whole: every refusal survives in
+    /// raise order with no drop counted, so the frame's carry-out tells every
+    /// crossing's owner and makes every group non-physical, as C# raises per
+    /// crossing with no ring to lose one from (`JoltPrim.cs` 319–332). Under
+    /// the old fixed cap this fails at the length: 256 kept, one dropped.
+    #[test]
+    fn one_sync_keeps_every_refusal_past_the_old_ring_cap() {
+        let _hold = hold_jolt();
+        // The crate's shared limit lock: the drop count is global diag state.
+        let _limits = crate::terrain::test_refusal_lock();
+        // The old fixed cap, plus one: the batch the review flagged.
+        let total = 257;
+        run_complexity_scene(3, move |scene| {
+            let prims: Vec<ScenePrim> = (0..total)
+                .map(|index| {
+                    let local = 2000 + index as u32;
+                    complexity_part(
+                        local,
+                        100.0 + 2.0 * index as f32,
+                        local,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    )
+                })
+                .collect();
+            let placed = scene.sync_prims(&[], &prims);
+            assert_eq!(placed, total);
+            let before = complexity_drops();
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), total, "one sync's refusals are all kept");
+            assert_eq!(refusals[0].root, 2000);
+            assert_eq!(refusals[total - 1].root, 2000 + total as u32 - 1);
+            assert!(
+                refusals
+                    .iter()
+                    .all(|refusal| refusal.total == 4 && refusal.limit == 3)
+            );
+            assert_eq!(complexity_drops(), before, "no push dropped");
+            Ok(())
+        });
+    }
+
+    fn complexity_drops() -> u64 {
+        let needle =
+            "ferroan_limit_hits_total{limit=\"physics.complexity-refusals\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// P3.61 (Q181), the drain's non-creating contract through the thread
+    /// API: `hand_to_physics` drains refusals every frame, including the
+    /// frames of a region that places no prim, and a drain that created the
+    /// region scene would initialise Jolt for every one of them. A worker
+    /// that holds no scene has raised nothing and stays without one; the
+    /// placement that follows creates it, and the one hollow box over the
+    /// limit then refuses through the same drain the frame reads.
+    #[test]
+    fn the_refusal_drain_does_not_create_the_region_scene() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxPhysicalComplexity = 3\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        assert!(
+            physics
+                .scene_complexity_refusals()
+                .expect("drain")
+                .is_empty()
+        );
+        assert!(!physics.scene_exists().expect("existence"));
+
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![complexity_part(
+                        800,
+                        128.0,
+                        800,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood())
+                    )]
+                )
+                .expect("sync"),
+            1
+        );
+        assert!(physics.scene_exists().expect("existence"));
+        let refusals = physics.scene_complexity_refusals().expect("drain");
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert_eq!(refusals[0].root, 800);
+        assert_eq!(refusals[0].total, 4);
+        assert_eq!(refusals[0].limit, 3);
+        assert_eq!(refusals[0].detail, "(4 of 3 convex hulls)");
+    }
+
+    // ------------------------------------------------ P3.61 (Q181) replays
+    //
+    // [`complexity.txt`](../../../fixtures/jolt-record/complexity.txt)
+    // records the row on both layers: the config lines, the module layer's
+    // counts, object totals, trigger refusals and heard details, and the
+    // framework layer's groups, states, cumulative alert reads and cost
+    // sums. The replays below read every recorded value back through the
+    // load and the worker; no literal of their own.
+
+    /// One recorded config line: the raw text the load re-parses (`-` for the
+    /// key absent), the value it answers and whether it warned.
+    struct CxConfigLine {
+        name: String,
+        raw: String,
+        value: i32,
+        warns: bool,
+    }
+
+    /// One folded prim of a recorded module case: the `shape` line's recipe
+    /// and the state the `step` lines fold onto it.
+    struct CxPrim {
+        local: u32,
+        profile: ProfilePrim,
+        physical: bool,
+        convex: bool,
+        shape_none: bool,
+        position: [f32; 3],
+        link_root: u32,
+    }
+
+    /// One recorded module run: its limit, the folded prims in placement
+    /// order, and every value the run recorded — the heard details in raise
+    /// order, the per-prim counts and the object totals (`object` from the
+    /// root and `object-child` from a member, which C# resolves to the root).
+    struct CxModuleCase {
+        name: String,
+        limit: i32,
+        prims: Vec<CxPrim>,
+        heard: Vec<(u32, String)>,
+        counts: Vec<(u32, u32)>,
+        objects: Vec<(bool, u32, i64)>,
+    }
+
+    /// One recorded framework group: the tail's parts, each part's shape kind
+    /// and shape type, and whether the case makes the group physical.
+    #[derive(Clone)]
+    struct CxFrameGroup {
+        tail: u32,
+        kinds: Vec<String>,
+        types: Vec<String>,
+        physical: bool,
+    }
+
+    /// The table folded when one `Alerts()` read happened: the groups as C#
+    /// held them at that point, the cumulative alert list the read printed,
+    /// and how many state lines had been recorded before it.
+    struct CxPhase {
+        groups: Vec<CxFrameGroup>,
+        alerts: Vec<(String, String)>,
+        state_boundary: usize,
+    }
+
+    /// One recorded `state` line: the group after its case's operations, the
+    /// told mark read without taking it (`SceneObjectGroup.cs` 3484–3491).
+    struct CxFrameState {
+        tail: u32,
+        uses: bool,
+        physical: usize,
+        parts: usize,
+        told: bool,
+        flags: Vec<bool>,
+    }
+
+    /// One recorded `costs` line: the phase, the group and parts sums as the
+    /// float bits the oracle recorded, and each part's cost.
+    struct CxFrameCosts {
+        tail: u32,
+        phase: String,
+        group_bits: u32,
+        parts_bits: u32,
+        per_part: Vec<(usize, u32)>,
+    }
+
+    /// One recorded framework case: its limit and owner, the groups as the
+    /// operations fold them (`flink` moves the linked group's parts into the
+    /// group that stays the root), the table at each `Alerts()` read, every
+    /// recorded state and the cost sums.
+    struct CxFrameCase {
+        name: String,
+        limit: i32,
+        owner: String,
+        groups: Vec<CxFrameGroup>,
+        phases: Vec<CxPhase>,
+        states: Vec<CxFrameState>,
+        costs: Vec<CxFrameCosts>,
+    }
+
+    /// The worker shape of one recorded recipe: `CookPrimShape`'s fast path
+    /// that the frame runs before the worker (`StoredScene::physics_prims`
+    /// calls [`crate::analytic_shape`] with the profile's low nibble), else
+    /// the profile cook. The recorded recipes carry no twist, taper, shear or
+    /// path cut, and a simple shape's scale is the 100 the fast path reads.
+    fn complexity_shape(profile: ProfilePrim) -> ScenePrimShape {
+        let cuts = crate::PrimCuts {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            profile_hollow: profile.profile_hollow,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: 0,
+            path_shear_y: 0,
+        };
+        match crate::analytic_shape(
+            profile.profile_curve & 0x0F,
+            profile.path_curve,
+            cuts,
+            profile.size,
+        ) {
+            Some(analytic) => ScenePrimShape::Analytic(analytic),
+            None => ScenePrimShape::Profile(profile),
+        }
+    }
+
+    /// The worker placement of one framework group: its root at `tail << 8`
+    /// and its parts after it, each part's recorded kind's recipe, and the
+    /// group's physicality. C#'s framework parts all sit at the origin, and
+    /// the counts read the same wherever they sit.
+    fn complexity_batch(
+        table: &std::collections::BTreeMap<String, ProfilePrim>,
+        group: &CxFrameGroup,
+        physical: bool,
+        case: &str,
+    ) -> Vec<ScenePrim> {
+        group
+            .kinds
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let profile = *table
+                    .get(kind)
+                    .unwrap_or_else(|| panic!("case {case}: kind {kind} was never recorded"));
+                ScenePrim {
+                    local: (group.tail << 8) | index as u32,
+                    shape: complexity_shape(profile),
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical,
+                    convex: group.types[index] == "convex",
+                    shape_none: group.types[index] == "none",
+                    dynamics: physical.then(wood),
+                    link_root: group.tail << 8,
+                    friction: 0.6,
+                    restitution: 0.5,
+                }
+            })
+            .collect()
+    }
+
+    /// The groups an `flink` did not consume, in the order they were made.
+    fn folded_groups(groups: &[CxFrameGroup], consumed: &[u32]) -> Vec<CxFrameGroup> {
+        groups
+            .iter()
+            .filter(|group| !consumed.contains(&group.tail))
+            .cloned()
+            .collect()
+    }
+
+    /// Closes the open framework case.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_frame(
+        frames: &mut Vec<CxFrameCase>,
+        open: Option<CxFrameCase>,
+        groups: &mut Vec<CxFrameGroup>,
+        consumed: &mut Vec<u32>,
+        states: &mut Vec<CxFrameState>,
+        phases: &mut Vec<CxPhase>,
+        costs: &mut Vec<CxFrameCosts>,
+    ) {
+        if let Some(open) = open {
+            frames.push(CxFrameCase {
+                groups: folded_groups(groups, consumed),
+                phases: std::mem::take(phases),
+                states: std::mem::take(states),
+                costs: std::mem::take(costs),
+                ..open
+            });
+            groups.clear();
+            consumed.clear();
+        }
+    }
+
+    /// The parsed recording: the config lines, the shape recipe every
+    /// `shape` and `fshape` kind names, the module cases and the framework
+    /// cases, in file order.
+    fn parse_complexity(
+        recording: &str,
+    ) -> (
+        Vec<CxConfigLine>,
+        std::collections::BTreeMap<String, ProfilePrim>,
+        Vec<CxModuleCase>,
+        Vec<CxFrameCase>,
+    ) {
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let at = |tokens: &[&str], name: &str| {
+            tokens
+                .iter()
+                .position(|token| *token == name)
+                .unwrap_or_else(|| panic!("{name} is not in {tokens:?}"))
+        };
+        let recipe = |tokens: &[&str]| ProfilePrim {
+            profile_begin: tokens[at(tokens, "begin") + 1].parse().expect("begin"),
+            profile_end: tokens[at(tokens, "end") + 1].parse().expect("end"),
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: tokens[at(tokens, "profile") + 1].parse().expect("profile"),
+            path_curve: tokens[at(tokens, "path") + 1].parse().expect("path"),
+            profile_hollow: tokens[at(tokens, "hollow") + 1].parse().expect("hollow"),
+            path_scale_x: tokens[at(tokens, "scale") + 1].parse().expect("scale x"),
+            path_scale_y: tokens[at(tokens, "scale") + 2].parse().expect("scale y"),
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size: [
+                f32::from_bits(hex(tokens[at(tokens, "size") + 1])),
+                f32::from_bits(hex(tokens[at(tokens, "size") + 2])),
+                f32::from_bits(hex(tokens[at(tokens, "size") + 3])),
+            ],
+        };
+        let position = |tokens: &[&str]| {
+            [
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 1])),
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 2])),
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 3])),
+            ]
+        };
+
+        let mut config_lines: Vec<CxConfigLine> = Vec::new();
+        let mut table: std::collections::BTreeMap<String, ProfilePrim> =
+            std::collections::BTreeMap::new();
+        let mut cases: Vec<CxModuleCase> = Vec::new();
+        let mut frames: Vec<CxFrameCase> = Vec::new();
+
+        // The module case in progress, and the open framework case with the
+        // table the operations fold into.
+        let mut open_case: Option<CxModuleCase> = None;
+        let mut frame: Option<CxFrameCase> = None;
+        let mut groups: Vec<CxFrameGroup> = Vec::new();
+        let mut consumed: Vec<u32> = Vec::new();
+        let mut states: Vec<CxFrameState> = Vec::new();
+        let mut alerts: Vec<(String, String)> = Vec::new();
+        let mut phases: Vec<CxPhase> = Vec::new();
+        let mut pending_alerts: Option<usize> = None;
+        let mut costs: Vec<CxFrameCosts> = Vec::new();
+
+        for line in recording.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("config ") {
+                if !rest.contains(" raw ") {
+                    continue; // the citation line
+                }
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                config_lines.push(CxConfigLine {
+                    name: tokens[0].to_owned(),
+                    raw: tokens[at(&tokens, "raw") + 1].to_owned(),
+                    value: tokens[at(&tokens, "value") + 1].parse().expect("value"),
+                    warns: tokens[at(&tokens, "warns") + 1] == "1",
+                });
+            } else if let Some(rest) = line.strip_prefix("case ") {
+                if let Some(done) = open_case.take() {
+                    cases.push(done);
+                }
+                finish_frame(
+                    &mut frames,
+                    frame.take(),
+                    &mut groups,
+                    &mut consumed,
+                    &mut states,
+                    &mut phases,
+                    &mut costs,
+                );
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                open_case = Some(CxModuleCase {
+                    name: tokens[0].to_owned(),
+                    limit: tokens[at(&tokens, "limit") + 1].parse().expect("limit"),
+                    prims: Vec::new(),
+                    heard: Vec::new(),
+                    counts: Vec::new(),
+                    objects: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("fcase ") {
+                if let Some(done) = open_case.take() {
+                    cases.push(done);
+                }
+                finish_frame(
+                    &mut frames,
+                    frame.take(),
+                    &mut groups,
+                    &mut consumed,
+                    &mut states,
+                    &mut phases,
+                    &mut costs,
+                );
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                frame = Some(CxFrameCase {
+                    name: tokens[0].to_owned(),
+                    limit: tokens[at(&tokens, "limit") + 1].parse().expect("limit"),
+                    owner: tokens[at(&tokens, "owner") + 1].to_owned(),
+                    groups: Vec::new(),
+                    phases: Vec::new(),
+                    states: Vec::new(),
+                    costs: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("shape ") {
+                let case = open_case.as_mut().expect("a shape line follows a case");
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local = tokens[0].parse().expect("local");
+                let kind = tokens[at(&tokens, "kind") + 1];
+                let profile = recipe(&tokens);
+                table.insert(kind.to_owned(), profile);
+                case.prims.push(CxPrim {
+                    local,
+                    profile,
+                    physical: tokens[at(&tokens, "physical") + 1] == "1",
+                    convex: tokens[at(&tokens, "convex") + 1] == "1",
+                    shape_none: false,
+                    position: position(&tokens),
+                    link_root: local,
+                });
+            } else if let Some(rest) = line.strip_prefix("step ") {
+                let case = open_case.as_mut().expect("a step line follows a case");
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[1].parse().expect("local");
+                let prim = case
+                    .prims
+                    .iter_mut()
+                    .find(|prim| prim.local == local)
+                    .unwrap_or_else(|| panic!("step {rest:?} names a prim never added"));
+                match tokens[0] {
+                    // The building flag has no entry in the worker: its
+                    // placement is the end of building the check runs at.
+                    "building" => {}
+                    "isphysical" => prim.physical = tokens[2] == "1",
+                    "link" => prim.link_root = tokens[2].parse().expect("root"),
+                    "shape" => {
+                        let kind = tokens[2];
+                        prim.profile = *table
+                            .get(kind)
+                            .unwrap_or_else(|| panic!("kind {kind} was never recorded"));
+                    }
+                    "shapetype" => {
+                        prim.shape_none = tokens[2] == "none";
+                        prim.convex = tokens[2] == "convex";
+                    }
+                    other => panic!("unknown step {other}"),
+                }
+            } else if let Some(rest) = line.strip_prefix("heard ") {
+                let case = open_case.as_mut().expect("a heard line follows a case");
+                let split = rest.find(' ').expect("a detail follows the local");
+                case.heard.push((
+                    rest[..split].parse().expect("local"),
+                    rest[split + 1..].to_owned(),
+                ));
+            } else if let Some(rest) = line.strip_prefix("count ") {
+                let case = open_case.as_mut().expect("a count line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.counts.push((
+                    tokens.next().expect("local").parse().expect("local"),
+                    tokens.next().expect("count").parse().expect("count"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("object-child ") {
+                let case = open_case.as_mut().expect("an object line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.objects.push((
+                    true,
+                    tokens.next().expect("local").parse().expect("local"),
+                    tokens.next().expect("total").parse().expect("total"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("object ") {
+                let case = open_case.as_mut().expect("an object line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.objects.push((
+                    false,
+                    tokens.next().expect("root").parse().expect("root"),
+                    tokens.next().expect("total").parse().expect("total"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("fgroup ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let parts: usize = tokens[at(&tokens, "parts") + 1].parse().expect("parts");
+                groups.push(CxFrameGroup {
+                    tail: hex(tokens[0]),
+                    kinds: vec!["box".to_owned(); parts],
+                    types: vec!["prim".to_owned(); parts],
+                    physical: false,
+                });
+            } else if let Some(rest) = line.strip_prefix("faddflag ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the flagged group")
+                    .physical = tokens[1] == "1";
+            } else if let Some(rest) = line.strip_prefix("fphysics ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let on = tokens[tokens.len() - 1] == "1";
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the switched group")
+                    .physical = on;
+            } else if let Some(rest) = line.strip_prefix("fupdateflags ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the flagged group")
+                    .physical = tokens[1] == "1";
+            } else if let Some(rest) = line.strip_prefix("fshape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let index: usize = tokens[1].parse().expect("index");
+                let kind = tokens[2].to_owned();
+                table
+                    .get(&kind)
+                    .unwrap_or_else(|| panic!("kind {kind} was never recorded"));
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the shaped group")
+                    .kinds[index] = kind;
+            } else if let Some(rest) = line.strip_prefix("fshapetype ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let index: usize = tokens[1].parse().expect("index");
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the typed group")
+                    .types[index] = tokens[2].to_owned();
+            } else if line.starts_with("fscale ") || line.starts_with("fphysactor ") {
+                // The scale does not move the count, and the re-cook re-cooks
+                // the shape the placement cooks; neither folds.
+            } else if let Some(rest) = line.strip_prefix("flink ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let from = hex(tokens[0]);
+                let to = hex(tokens[1]);
+                // The linked group's parts move into the group that stays the
+                // root, and the root's flags stay (`grpusephys`,
+                // `SceneObjectGroup.LinkPartsToGroup`).
+                let linked = groups
+                    .iter()
+                    .find(|group| group.tail == to)
+                    .expect("the linked group")
+                    .clone();
+                let staying = groups
+                    .iter_mut()
+                    .find(|group| group.tail == from)
+                    .expect("the staying group");
+                staying.kinds.extend(linked.kinds);
+                staying.types.extend(linked.types);
+                consumed.push(to);
+            } else if line.starts_with("fadd ") || line.starts_with("frestore ") {
+                // The group joins the scene; the placements below place what
+                // the join leaves.
+            } else if let Some(rest) = line.strip_prefix("state ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let flags_at = at(&tokens, "flags");
+                states.push(CxFrameState {
+                    tail: hex(tokens[0]),
+                    uses: tokens[at(&tokens, "uses") + 1] == "1",
+                    physical: tokens[at(&tokens, "physical") + 1]
+                        .parse()
+                        .expect("physical"),
+                    parts: tokens[at(&tokens, "parts") + 1].parse().expect("parts"),
+                    told: tokens[at(&tokens, "told") + 1] == "1",
+                    flags: tokens[flags_at + 1..]
+                        .iter()
+                        .map(|flag| *flag == "1")
+                        .collect(),
+                });
+            } else if let Some(rest) = line.strip_prefix("alerts ") {
+                // The read prints its count and then the list; the empty read
+                // closes at once, and the folded table is the groups as they
+                // stand when the read happens.
+                let count: usize = rest.trim().parse().expect("count");
+                if count == 0 {
+                    phases.push(CxPhase {
+                        groups: folded_groups(&groups, &consumed),
+                        alerts: Vec::new(),
+                        state_boundary: states.len(),
+                    });
+                } else {
+                    pending_alerts = Some(count);
+                    alerts.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("alert ") {
+                let split = rest.find(' ').expect("a message follows the agent");
+                alerts.push((rest[..split].to_owned(), rest[split + 1..].to_owned()));
+                if pending_alerts == Some(alerts.len()) {
+                    phases.push(CxPhase {
+                        groups: folded_groups(&groups, &consumed),
+                        alerts: std::mem::take(&mut alerts),
+                        state_boundary: states.len(),
+                    });
+                    pending_alerts = None;
+                }
+            } else if let Some(rest) = line.strip_prefix("costs ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let mut per_part = Vec::new();
+                for (at_index, token) in tokens.iter().enumerate() {
+                    if *token == "parts" {
+                        continue; // the sum token, not a part
+                    }
+                    if let Some(part) = token.strip_prefix("part") {
+                        let index: usize = part.parse().expect("the part index");
+                        per_part.push((index, hex(tokens[at_index + 1])));
+                    }
+                }
+                costs.push(CxFrameCosts {
+                    tail: hex(tokens[0]),
+                    phase: tokens[1].to_owned(),
+                    group_bits: hex(tokens[at(&tokens, "group") + 1]),
+                    parts_bits: hex(tokens[at(&tokens, "parts") + 1]),
+                    per_part,
+                });
+            } else if !line.starts_with("format ")
+                && !line.starts_with("scenario ")
+                && !line.starts_with("baseline ")
+                && !line.starts_with("source ")
+                && !line.starts_with("scene ")
+                && !line.starts_with("group ")
+                && !line.starts_with("part ")
+                && !line.starts_with("dialog ")
+                && !line.starts_with("client ")
+                && !line.starts_with("util ")
+                && !line.starts_with("terrain ")
+            {
+                panic!("unparsed recording line: {line:?}");
+            }
+        }
+        if let Some(done) = open_case.take() {
+            cases.push(done);
+        }
+        finish_frame(
+            &mut frames,
+            frame.take(),
+            &mut groups,
+            &mut consumed,
+            &mut states,
+            &mut phases,
+            &mut costs,
+        );
+        assert!(
+            pending_alerts.is_none(),
+            "every announced alert list was read"
+        );
+        assert!(
+            !cases.is_empty() && !frames.is_empty() && !config_lines.is_empty(),
+            "the recording has its sections"
+        );
+        (config_lines, table, cases, frames)
+    }
+
+    /// P3.61 (Q181), the recording's config lines through the load: the key
+    /// absent, a whole number and the negative each answer the recorded value
+    /// with the recorded warning (`JoltConfig.cs` 110–113, 286). The Rust
+    /// `i()` helper clamps to the default the same way and names the key in
+    /// the warning.
+    #[test]
+    fn the_complexity_config_replays_through_the_load() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "scenario"), "complexity");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        // The harness's flat ground: the refusals never read the terrain.
+        assert_eq!(fixture_word(recording, "terrain"), "41C80000");
+        let (config_lines, _table, _cases, _frames) = parse_complexity(recording);
+        for line in &config_lines {
+            let ini = if line.raw == "-" {
+                "[Jolt]\nPhysicsStepRate = 45\n".to_owned()
+            } else {
+                format!(
+                    "[Jolt]\nPhysicsStepRate = 45\nMaxPhysicalComplexity = {}\n",
+                    line.raw
+                )
+            };
+            let config = ferroan_config::Config::parse(&ini).expect("config");
+            let loaded = crate::jolt_config::load(&config, 1.0 / 11.0);
+            assert_eq!(
+                loaded.config.max_physical_complexity, line.value,
+                "config {} raw {}",
+                line.name, line.raw
+            );
+            assert_eq!(
+                loaded
+                    .logged_warnings()
+                    .iter()
+                    .any(|w| w.contains("MaxPhysicalComplexity")),
+                line.warns,
+                "config {} raw {}",
+                line.name,
+                line.raw
+            );
+        }
+    }
+
+    /// P3.61 (Q181), the module cases through the worker. C#'s harness drives
+    /// the property setters — the part made physical, the parts linked one by
+    /// one, the shape or shape type changed — and every setter that can grow
+    /// a count checks the root (`JoltPrim.cs` 286–291, 448, 1151–1185,
+    /// 2041); the worker checks every root a placement batch touches, which
+    /// is the frame's analog of all of them at once, the placement being the
+    /// end of building. The replay folds each case's `shape` and `step` lines
+    /// into the state it converged to, places it in one batch and compares
+    /// every `heard` detail, `count`, `object` and `object-child` line: the
+    /// counts read from the placed prims and the object totals resolved
+    /// through each member's `link_root`, as `ObjectComplexity` resolves them
+    /// (`JoltPrim.cs` 294–304).
+    #[test]
+    fn the_complexity_module_cases_replay_through_the_worker() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        for case in cases {
+            run_complexity_scene(case.limit, move |scene| {
+                let batch: Vec<ScenePrim> = case
+                    .prims
+                    .iter()
+                    .map(|prim| ScenePrim {
+                        local: prim.local,
+                        shape: complexity_shape(prim.profile),
+                        position: prim.position,
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: prim.physical,
+                        convex: prim.convex,
+                        shape_none: prim.shape_none,
+                        dynamics: prim.physical.then(wood),
+                        link_root: prim.link_root,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    })
+                    .collect();
+                let placed = scene.sync_prims(&[], &batch);
+                assert_eq!(placed, batch.len(), "case {}", case.name);
+                let refusals = scene.drain_complexity_refusals();
+                assert_eq!(
+                    refusals.len(),
+                    case.heard.len(),
+                    "case {} raised {} refusals, the recording heard {}",
+                    case.name,
+                    refusals.len(),
+                    case.heard.len()
+                );
+                for (refusal, (local, detail)) in refusals.iter().zip(&case.heard) {
+                    assert_eq!(refusal.root, *local, "case {}", case.name);
+                    assert_eq!(refusal.limit, case.limit, "case {}", case.name);
+                    assert_eq!(&refusal.detail, detail, "case {}", case.name);
+                }
+                for (local, want) in &case.counts {
+                    let held = scene.prims.get(local).expect("the counted prim");
+                    assert_eq!(
+                        held.complexity_count(),
+                        *want,
+                        "case {}: the count of {local}",
+                        case.name
+                    );
+                }
+                for (child, local, want) in &case.objects {
+                    // C#'s `ObjectComplexity` walks to the root first; the
+                    // worker's takes the root, so the child line resolves
+                    // through the member's own `link_root`.
+                    let root = if *child {
+                        scene
+                            .prims
+                            .get(local)
+                            .map(|held| held.link_root)
+                            .unwrap_or(*local)
+                    } else {
+                        *local
+                    };
+                    assert_eq!(
+                        scene.object_complexity(root, None),
+                        Some(*want),
+                        "case {}: object {local}",
+                        case.name
+                    );
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// P3.61 (Q181), the re-cook route: a resize or reshape the frame hands to
+    /// `Physics::recook_scene_prims` runs the check the pin's `Size` and `Shape`
+    /// setters run after `Rebuild` (`JoltPrim.cs` 1141–1168), and reads the
+    /// count the new cook left on the actor (`CookOwnShape` 422). The replay
+    /// above places each case's converged state in one batch, so it witnesses
+    /// the re-place route and not this one.
+    ///
+    /// The recorded `shape-and-type-change` case is the witness, and every
+    /// number in it comes from the fixture rather than from a helper: the limit
+    /// of 10 the case sets, the part 43015 the case re-cooks, the torus recipe
+    /// its `step shape 43015 torus` folded in, and the detail C# heard. The
+    /// part is placed as the recording placed it — `shape 43015 kind box
+    /// profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size
+    /// 3F800000 ×3 scale 100 100`, an uncut one-metre box, which the analytic
+    /// fast path cooks as one hull and which is therefore under the limit — and
+    /// then re-cooked through the frame's own route.
+    ///
+    /// Both halves of the fix are what this fails on. With the check missing
+    /// from `recook_prims` nothing is raised at all; with the hull count left
+    /// at the placement's, the check reads one against a limit of ten and
+    /// raises nothing either. Only the re-cook can raise the alert here, so a
+    /// pass means the route ran it and read the new count.
+    #[test]
+    fn a_recooking_a_physical_part_over_the_limit_raises_the_recorded_alert() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        let case = cases
+            .iter()
+            .find(|case| case.name == "shape-and-type-change")
+            .expect("the recorded shape-and-type case");
+        assert_eq!(case.limit, 10, "the case's recorded limit");
+        let part = case
+            .prims
+            .iter()
+            .find(|prim| prim.local == 43015)
+            .expect("the recorded part the case re-cooks");
+        assert!(part.physical, "the recorded part is physical");
+        assert!(
+            !part.convex && !part.shape_none,
+            "the recorded part is plain"
+        );
+        // The alert C# heard for that part, and the torus recipe its shape step
+        // folded into the case. Both are copied out: the closure runs on the
+        // physics thread and cannot borrow the parse.
+        let heard_detail = case
+            .heard
+            .iter()
+            .find(|(local, _)| *local == 43015)
+            .unwrap_or_else(|| panic!("the case heard nothing for 43015"))
+            .1
+            .clone();
+        let torus_profile = part.profile;
+        let position = part.position;
+        let link_root = part.link_root;
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    43015,
+                    position[0],
+                    link_root,
+                    analytic_box(),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert_eq!(
+                scene.prims.get(&43015).expect("the placed part").cook.hulls,
+                1,
+                "the uncut box is one hull"
+            );
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "one hull is under the limit of {limit}"
+            );
+            // The frame's resize route: the recorded torus, and nothing else of
+            // the descriptor changed, which is what the scene's `shape_only`
+            // gate allows a re-cook to carry.
+            let resized = complexity_part(
+                43015,
+                position[0],
+                link_root,
+                complexity_shape(torus_profile),
+                false,
+                Some(wood()),
+            );
+            assert_eq!(scene.recook_prims(&[resized]), 1);
+            assert_eq!(
+                scene
+                    .prims
+                    .get(&43015)
+                    .expect("the re-cooked part")
+                    .cook
+                    .hulls,
+                12,
+                "the recorded torus is the twelve cells the alert names"
+            );
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(
+                refusals.len(),
+                1,
+                "the re-cook raised {} refusals, the recording heard one",
+                refusals.len()
+            );
+            assert_eq!(refusals[0].root, 43015);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].limit, limit);
+            assert_eq!(
+                refusals[0].detail, heard_detail,
+                "the alert C# heard is not the one the worker raised"
+            );
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the toggle route: `IsPhysical` is `RecreateBody();` and then
+    /// `if (value) CheckComplexity();` (`JoltPrim.cs` 1183–1185), so a part made
+    /// physical checks its group root's count on the toggle's own call. Neither
+    /// of the two witnesses above reaches it: the module replay folds each case's
+    /// `step isphysical` into the state it converged to and places that in one
+    /// batch, which is the re-place route, and the re-cook witness above drives
+    /// `recook_prims`, which a toggle does not go through.
+    ///
+    /// The recorded `made-physical-lone` case is the witness, and every number in
+    /// it comes from the fixture rather than from a helper: the limit of 10 the
+    /// case sets, the part 43001 the case makes physical, the torus recipe its
+    /// `shape` line names, and the detail C# heard. The oracle drove the real
+    /// property — `Actor(local).IsPhysical = value`
+    /// (`tools/jolt-config-oracle/ComplexityOracle.cs` 231) at the case's own
+    /// `step isphysical 43001 1` (283–284) — on a part it placed non-physical
+    /// (281), which is the state this test places it in.
+    ///
+    /// Both halves of the fix are what this fails on. With the check missing from
+    /// `set_prim_physical` nothing is raised at all. With the check run before the
+    /// recreate, the static cook's count is read instead — a Mesh cook leaves one
+    /// hull (`ellipsoid.rs` 158–159) — and one hull against a limit of ten raises
+    /// nothing either. So a pass means the route ran the check after the re-cook
+    /// and read the twelve cells the new cook left.
+    #[test]
+    fn a_toggle_to_physical_over_the_limit_raises_the_recorded_alert() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        let case = cases
+            .iter()
+            .find(|case| case.name == "made-physical-lone")
+            .expect("the recorded made-physical-lone case");
+        assert_eq!(case.limit, 10, "the case's recorded limit");
+        let part = case
+            .prims
+            .iter()
+            .find(|prim| prim.local == 43001)
+            .expect("the recorded part the case makes physical");
+        assert!(
+            !part.convex && !part.shape_none,
+            "the recorded part is plain"
+        );
+        // The case's own block, read from the recording rather than from the
+        // parse. `parse_complexity` folds `step isphysical` into the prim's
+        // `physical` field, so the folded case can no longer tell a part placed
+        // non-physical and then made physical from one placed physical, and a
+        // local is reused between cases, so the read is scoped to this block.
+        let lines: Vec<&str> = recording.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == "case made-physical-lone limit 10")
+            .expect("the case this test replays");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.starts_with("case ") || line.starts_with("fcase "))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        let block = &lines[start..end];
+        let shape_line = block
+            .iter()
+            .find(|line| line.starts_with("shape 43001 "))
+            .copied()
+            .expect("the case's shape line");
+        let tokens: Vec<&str> = shape_line.split_whitespace().collect();
+        let placed_physical = tokens
+            .iter()
+            .position(|token| *token == "physical")
+            .and_then(|index| tokens.get(index + 1).copied());
+        assert_eq!(
+            placed_physical,
+            Some("0"),
+            "the recording places the part non-physical: {shape_line}"
+        );
+        assert!(
+            block.contains(&"step isphysical 43001 1"),
+            "the step that crosses is the physical flag's setter: {block:?}"
+        );
+        // The alert C# heard for that part, and the torus recipe its shape names.
+        // Both are copied out: the closure runs on the physics thread and cannot
+        // borrow the parse.
+        let heard_detail = case
+            .heard
+            .iter()
+            .find(|(local, _)| *local == 43001)
+            .unwrap_or_else(|| panic!("the case heard nothing for 43001"))
+            .1
+            .clone();
+        let torus_profile = part.profile;
+        let position = part.position;
+        let link_root = part.link_root;
+        let limit = case.limit;
+        run_complexity_scene(limit, move |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    43001,
+                    position[0],
+                    link_root,
+                    complexity_shape(torus_profile),
+                    false,
+                    None,
+                )],
+            );
+            assert_eq!(placed, 1);
+            assert!(
+                scene.drain_complexity_refusals().is_empty(),
+                "a part that is not physical is not checked, as the pin's gate leaves it"
+            );
+            let toggled = scene
+                .set_prim_physical(43001, true, Some(wood()))
+                .expect("the toggle applies");
+            assert!(
+                toggled.applied,
+                "the recording's part is placed and static, so the toggle applies"
+            );
+            assert_eq!(
+                scene
+                    .prims
+                    .get(&43001)
+                    .expect("the toggled part")
+                    .cook
+                    .hulls,
+                12,
+                "the recorded torus is the twelve cells the alert names"
+            );
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(
+                refusals.len(),
+                1,
+                "the toggle raised {} refusals, the recording heard one",
+                refusals.len()
+            );
+            assert_eq!(refusals[0].root, 43001);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].limit, limit);
+            assert_eq!(
+                refusals[0].detail, heard_detail,
+                "the alert C# heard is not the one the worker raised"
+            );
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181), the framework cases through the worker at their recorded
+    /// configurations. Each `Alerts()` read replays the table C# had folded
+    /// when it read, and the refusals those placements raise must be exactly
+    /// the alerts that read added, in the case's owner's name; every refused
+    /// group must also carry a recorded `state` line before that read with
+    /// the told mark set — the recording's own cross-check that the group the
+    /// worker refused is the group C#'s carry-out told (`SceneObjectGroup.cs`
+    /// 3484–3491, 3528–3534), and the check fails when the state is missing
+    /// rather than skipping. Ferroan models no told-mark state: the mark's
+    /// only consumer is the generic cancel alert in `SceneGraph.UpdatePrimFlags`
+    /// (`SceneGraph.cs` 1792, consuming it through `TakePhysicsTooComplexTold`,
+    /// `SceneObjectGroup.cs` 3484–3491), which D147 left unported, and on the
+    /// Ferroan side the cleared PHYSICS flag spends the refusal — the frame's
+    /// tests assert that.
+    /// The shape change the object does not come back from is the row's own
+    /// case: the torus crossing refuses its recorded detail and the reverted
+    /// group adds no alert. The last `state` line of a group refused in some
+    /// phase records the row's non-physical result — no uses physics, no
+    /// physics flag on any part — and a group kept physical stays so, part
+    /// for part except a NONE part, which gets no body. The `costs` lines
+    /// read the group back in both phases: the idle sum of the static cooks
+    /// and the physical one, each part's and the group's.
+    #[test]
+    fn the_complexity_framework_cases_replay_their_counts() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, table, _cases, frames) = parse_complexity(recording);
+        for case in frames {
+            let table = table.clone();
+            run_complexity_scene(case.limit, move |scene| {
+                // The cost sums, in each recorded phase.
+                for line in &case.costs {
+                    let group = case
+                        .groups
+                        .iter()
+                        .find(|group| group.tail == line.tail)
+                        .expect("the costed group");
+                    let physical = line.phase == "physical";
+                    let batch = complexity_batch(&table, group, physical, &case.name);
+                    let placed = scene.sync_prims(&[], &batch);
+                    assert_eq!(placed, batch.len(), "case {}", case.name);
+                    assert!(
+                        scene.drain_complexity_refusals().is_empty(),
+                        "case {}: the costs run raises nothing",
+                        case.name
+                    );
+                    let root = group.tail << 8;
+                    let mut total: i64 = 0;
+                    for (index, bits) in &line.per_part {
+                        let part = scene
+                            .prims
+                            .get(&(root | *index as u32))
+                            .unwrap_or_else(|| panic!("case {}: part {index}", case.name));
+                        assert_eq!(
+                            *bits,
+                            (part.complexity_count() as f32).to_bits(),
+                            "case {}: part {index} of {:x}",
+                            case.name,
+                            line.tail
+                        );
+                        total += i64::from(part.complexity_count());
+                    }
+                    assert_eq!(
+                        line.parts_bits,
+                        (total as f32).to_bits(),
+                        "case {}: the parts sum",
+                        case.name
+                    );
+                    assert_eq!(
+                        line.group_bits, line.parts_bits,
+                        "case {}: the group cost is the parts' sum",
+                        case.name
+                    );
+                    assert_eq!(
+                        Some(total),
+                        scene.object_complexity(root, None),
+                        "case {}: the object total",
+                        case.name
+                    );
+                }
+
+                // Each `Alerts()` read: the placements at its configuration,
+                // the alerts that read added, and the state every refused
+                // group carries before the read.
+                let mut refused: Vec<u32> = Vec::new();
+                let mut previous: Vec<(String, String)> = Vec::new();
+                for phase in &case.phases {
+                    let mut refusals = Vec::new();
+                    for group in &phase.groups {
+                        let batch = complexity_batch(&table, group, group.physical, &case.name);
+                        let placed = scene.sync_prims(&[], &batch);
+                        assert_eq!(placed, batch.len(), "case {}", case.name);
+                        refusals.extend(scene.drain_complexity_refusals());
+                    }
+                    assert!(
+                        phase.alerts.starts_with(&previous[..]),
+                        "case {}: the alert list only grows",
+                        case.name
+                    );
+                    let added = &phase.alerts[previous.len()..];
+                    let mut details: Vec<&str> = refusals
+                        .iter()
+                        .map(|refusal| refusal.detail.as_str())
+                        .collect();
+                    details.sort_unstable();
+                    for (agent, text) in added {
+                        assert_eq!(agent, &case.owner, "case {}: the owner is told", case.name);
+                        let detail = text
+                            .strip_prefix("Object was too complex to be made physical: ")
+                            .unwrap_or_else(|| {
+                                panic!("case {}: the alert text {text:?}", case.name)
+                            });
+                        match details.iter().position(|want| *want == detail) {
+                            Some(at) => {
+                                details.remove(at);
+                            }
+                            None => panic!(
+                                "case {}: the refusal {detail:?} is not in the recording",
+                                case.name
+                            ),
+                        }
+                    }
+                    assert!(
+                        details.is_empty(),
+                        "case {}: the recording heard of no refusal for {details:?}",
+                        case.name
+                    );
+                    for refusal in &refusals {
+                        assert_eq!(refusal.limit, case.limit, "case {}", case.name);
+                        let tail = refusal.root >> 8;
+                        refused.push(tail);
+                        // The recording's cross-check: the refused group
+                        // carries a state line read before this fold, with
+                        // the told mark C#'s carry-out set last
+                        // (`SceneObjectGroup.cs` 3533). A missing state fails
+                        // the case; it is never skipped.
+                        let Some(state) = case.states[..phase.state_boundary]
+                            .iter()
+                            .rev()
+                            .find(|state| state.tail == tail)
+                        else {
+                            panic!(
+                                "case {}: the refused group {tail:x} carries no recorded state before the read",
+                                case.name
+                            );
+                        };
+                        assert!(
+                            state.told,
+                            "case {}: the told mark of {tail:x} that the build tool reads",
+                            case.name
+                        );
+                    }
+                    previous = phase.alerts.clone();
+                }
+
+                // The states: a group refused in some phase comes back as the
+                // row says it does not; a kept-physical group stays so.
+                for group in &case.groups {
+                    let Some(state) = case
+                        .states
+                        .iter()
+                        .rev()
+                        .find(|state| state.tail == group.tail)
+                    else {
+                        continue;
+                    };
+                    assert_eq!(state.parts, group.kinds.len(), "case {}", case.name);
+                    assert_eq!(state.flags.len(), state.parts, "case {}", case.name);
+                    if refused.contains(&group.tail) {
+                        assert!(!state.uses, "case {}", case.name);
+                        assert_eq!(state.physical, 0, "case {}", case.name);
+                        assert!(state.flags.iter().all(|flag| !flag), "case {}", case.name);
+                    } else if group.physical {
+                        let bodies = group.types.iter().filter(|kind| **kind != "none").count();
+                        assert!(state.uses, "case {}", case.name);
+                        assert_eq!(state.physical, bodies, "case {}", case.name);
+                        assert!(state.flags.iter().all(|flag| *flag), "case {}", case.name);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     /// A part a frame places into a linkset the scene already holds.
     /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
     /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for
@@ -20893,6 +23102,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density,
                 gravity_modifier: 1.0,
@@ -20976,6 +23186,7 @@ mod tests {
             phantom,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -21073,6 +23284,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -21196,6 +23408,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -21390,6 +23603,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density,
                 gravity_modifier: 1.0,
@@ -21486,6 +23700,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -21616,6 +23831,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -22400,6 +24616,7 @@ mod tests {
                     phantom: false,
                     physical: false,
                     convex: false,
+                    shape_none: false,
                     dynamics: None,
                     link_root: LEDGE_LOCAL,
                     friction: 0.6,
@@ -24883,6 +27100,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 1100,
             friction: 0.6,
@@ -25562,6 +27780,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            shape_none: false,
             dynamics: None,
             link_root: 42,
             friction: 0.6,
@@ -25731,6 +27950,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: tokens[at("convex")] == "1",
+                    shape_none: false,
                     // The material and rotation the recording read back from
                     // the harness's own actor after its add (`JoltPrim.cs`
                     // 1292, 1382, 1392, 1436; the Orientation property at
@@ -26095,6 +28315,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: words[at("convex")] == "1",
+                            shape_none: false,
                             // Buoyancy 1 is asserted above: the body feels
                             // (1 - buoyancy) of the region's gravity
                             // (`JoltPrim.cs` 1614, 1818), so it holds the place
@@ -26754,6 +28975,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -26826,6 +29048,7 @@ mod tests {
                     phantom: false,
                     physical: false,
                     convex: false,
+                    shape_none: false,
                     dynamics: None,
                     link_root: 7701,
                     friction: 0.6,
@@ -26846,6 +29069,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: false,
+                    shape_none: false,
                     dynamics: Some(crate::PrimDynamics {
                         density: 1000.0,
                         gravity_modifier: 1.0,
@@ -26966,6 +29190,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: local,
                 friction: 0.6,
@@ -27061,6 +29286,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: local,
                 friction: 0.6,
@@ -27181,6 +29407,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at, so the
             // ray reads the geometry and not a fall.
             dynamics: Some(crate::PrimDynamics {
@@ -27325,6 +29552,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at.
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
@@ -28134,6 +30362,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 0.0,
@@ -28263,6 +30492,7 @@ mod tests {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             // Buoyancy 1 leaves each part at the place it was placed at, so
             // the ray reads the geometry and not a fall.
             dynamics: Some(crate::PrimDynamics {
@@ -28290,6 +30520,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: false,
+                            shape_none: false,
                             dynamics: Some(crate::PrimDynamics {
                                 density: 1000.0,
                                 gravity_modifier: 0.0,
@@ -28565,6 +30796,7 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex: line[field(line, "convex")] == "1",
+                            shape_none: false,
                             // The material the recording read back from the
                             // harness's actor after its add.
                             dynamics: Some(PrimDynamics {
@@ -29208,6 +31440,7 @@ mod tests {
                         phantom: false,
                         physical: true,
                         convex: false,
+                        shape_none: false,
                         // The material and the rotation the recording read
                         // back from the harness's own actor after its add
                         // (`JoltPrim.cs` 1292, 1382, 1392, 1436; the
@@ -29666,6 +31899,7 @@ mod tests {
                     phantom: false,
                     physical: false,
                     convex: tokens[at("convex")] == "1",
+                    shape_none: false,
                     dynamics: None,
                     link_root: local,
                     friction: real("friction"),
@@ -30154,6 +32388,7 @@ mod tests {
             phantom: false,
             physical,
             convex: false,
+            shape_none: false,
             dynamics: physical.then_some(PrimDynamics {
                 density: BODY_DEFAULT_DENSITY,
                 gravity_modifier: 1.0,
@@ -30566,6 +32801,7 @@ mod tests {
             phantom: false,
             physical,
             convex: false,
+            shape_none: false,
             dynamics: physical.then_some(PrimDynamics {
                 density: BODY_DEFAULT_DENSITY,
                 gravity_modifier: 1.0,
@@ -30655,6 +32891,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(PrimDynamics {
                     density: BODY_DEFAULT_DENSITY,
                     gravity_modifier: 1.0,
@@ -30773,6 +33010,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: 7601,
                 friction: BOX_FRICTION,
@@ -30895,6 +33133,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(PrimDynamics {
                     density: BODY_DEFAULT_DENSITY,
                     gravity_modifier: 1.0,
@@ -31091,6 +33330,7 @@ mod tests {
                     phantom: false,
                     physical,
                     convex: false,
+                    shape_none: false,
                     dynamics: physical.then_some(PrimDynamics {
                         density: BODY_DEFAULT_DENSITY,
                         gravity_modifier: 1.0,
@@ -31255,6 +33495,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: 8201,
                 friction: 0.6,
@@ -31370,6 +33611,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(PrimDynamics {
                     density: BODY_DEFAULT_DENSITY,
                     gravity_modifier: 1.0,
@@ -31465,6 +33707,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: None,
                 link_root: 8203,
                 friction: BOX_FRICTION,
@@ -31544,6 +33787,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(PrimDynamics {
                     density: BODY_DEFAULT_DENSITY,
                     gravity_modifier: 1.0,
@@ -31861,6 +34105,12 @@ mod tests {
                             phantom: false,
                             physical: true,
                             convex,
+                            // The recording's two `shape` lines name real
+                            // kinds — `cut-box` and `box`, both `physical 1` —
+                            // and carry no shape-type field; the NONE state is a
+                            // separate `none` line the replay applies as a beat,
+                            // so neither part starts as NONE.
+                            shape_none: false,
                             // The material the recording read back from the
                             // harness's actor after its add; buoyancy 1 is
                             // asserted above, as the gravity factor's zero.

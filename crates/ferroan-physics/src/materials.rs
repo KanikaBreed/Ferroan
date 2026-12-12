@@ -338,6 +338,7 @@ mod replay {
                 phantom: false,
                 physical,
                 convex: false,
+                shape_none: false,
                 dynamics: physical.then(|| crate::PrimDynamics {
                     density: bits(t[at("density")]),
                     gravity_modifier: bits(t[at("grav")]),
@@ -835,6 +836,7 @@ mod replay {
             phantom: false,
             physical,
             convex: false,
+            shape_none: false,
             dynamics: physical.then_some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -950,6 +952,7 @@ mod replay {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,

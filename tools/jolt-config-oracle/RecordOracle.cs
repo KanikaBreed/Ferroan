@@ -66,6 +66,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes complexity.txt: [Jolt] MaxPhysicalComplexity on both
+// layers — the counts, the linkset totals, every trigger's heard detail and
+// the silent controls on a scene driven straight from the module, and on
+// real Scenes the owner's alert, the non-physical result, the told mark and
+// the cost sums (ComplexityOracle.cs).
 // It also writes float-on-water.txt: the real compiled
 // SceneObjectPart.SetFloatOnWater against the harness's own actor, a control
 // run and a called run that must be bit-identical, submerged and not
@@ -252,6 +257,7 @@ static partial class RecordOracle
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
+        manifest.Append("complexity").Append('\n');
         manifest.Append("float-on-water").Append('\n');
         manifest.Append("ray-budgets").Append('\n');
         manifest.Append("avatar-stand").Append('\n');
@@ -392,6 +398,9 @@ static partial class RecordOracle
         string hullFallback = HullFallbackText();
         RejectMachinePaths(hullFallback, reference);
         File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
+        string complexity = ComplexityText();
+        RejectMachinePaths(complexity, reference);
+        File.WriteAllText(Path.Combine(directory, "complexity.txt"), complexity);
         string floatOnWater = FloatOnWaterText();
         RejectMachinePaths(floatOnWater, reference);
         File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);

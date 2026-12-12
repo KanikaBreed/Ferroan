@@ -1,0 +1,225 @@
+format 1
+scenario complexity
+baseline det-886e0886-linux-x64
+source JoltPrim.cs 269-277 283-291 294-304 306-316 318-332 339-341 422 448 1151-1163 1185 1993-2042 2242-2260
+scene JoltScene.cs 92 2743-2746
+group SceneObjectGroup.cs 3452-3478 3462-3465 3484-3491 3528-3534 3536-3544 5311-5322 5324-5395
+part SceneObjectPart.cs 3178-3181 3508
+dialog DialogModule.cs 94-98
+client LLClientView.cs 3232-3243
+util Util.cs 2851-2868
+config JoltConfig.cs 110-113 286
+terrain 41C80000
+config default raw - value 0 warns 0
+config set raw 256 value 256 warns 0
+config negative raw -3 value 0 warns 1
+case new-physical-torus limit 10
+shape 43000 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42700000 43000000 41E00000 scale 100 175
+step building 43000 0
+heard 43000 (12 of 10 convex hulls)
+case made-physical-lone limit 10
+shape 43001 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 42B40000 43000000 41E00000 scale 100 175
+step isphysical 43001 1
+heard 43001 (12 of 10 convex hulls)
+case made-physical-while-building limit 10
+shape 43002 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 42F00000 43000000 41E00000 scale 100 175
+step building 43002 1
+step isphysical 43002 1
+step building 43002 0
+heard 43002 (12 of 10 convex hulls)
+case built-part-by-part limit 10
+shape 43003 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 43160000 43000000 41E00000 scale 100 100
+step building 43003 1
+step isphysical 43003 1
+shape 43004 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 43160000 43018000 41E00000 scale 100 100
+step building 43004 1
+step isphysical 43004 1
+step link 43004 43003
+shape 43005 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 43160000 43030000 41E00000 scale 100 100
+step building 43005 1
+step isphysical 43005 1
+step link 43005 43003
+shape 43006 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 43160000 43048000 41E00000 scale 100 100
+step building 43006 1
+step isphysical 43006 1
+step link 43006 43003
+step building 43003 0
+heard 43003 (13 of 10 convex hulls)
+case parts-arriving limit 10
+shape 43007 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43340000 43000000 41E00000 scale 100 100
+shape 43008 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43340000 43018000 41E00000 scale 100 100
+shape 43009 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43340000 43030000 41E00000 scale 100 100
+shape 43010 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43340000 43048000 41E00000 scale 100 100
+step link 43008 43007
+step link 43009 43007
+step link 43010 43007
+heard 43007 (13 of 10 convex hulls)
+case linked-into-physical limit 10
+shape 43011 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43520000 43000000 41E00000 scale 100 100
+shape 43012 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43520000 43018000 41E00000 scale 100 100
+step link 43012 43011
+step building 43011 0
+shape 43013 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43520000 43030000 41E00000 scale 100 100
+step link 43013 43011
+shape 43014 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43520000 43048000 41E00000 scale 100 175
+step link 43014 43011
+heard 43011 (18 of 10 convex hulls)
+case shape-and-type-change limit 10
+shape 43015 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43700000 43000000 41E00000 scale 100 100
+step shape 43015 torus
+heard 43015 (12 of 10 convex hulls)
+shape 43016 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 1 size 3F800000 3F800000 3F800000 pos 437F0000 43000000 41E00000 scale 100 100
+step shapetype 43016 prim
+shape 43017 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 1 size 3F800000 3F800000 3F800000 pos 43870000 43000000 41E00000 scale 100 175
+step shapetype 43017 prim
+heard 43017 (12 of 10 convex hulls)
+case at-limit limit 12
+shape 43000 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 42700000 43000000 41E00000 scale 100 175
+step isphysical 43000 1
+step building 43000 0
+case not-physical limit 12
+shape 43001 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 42B40000 43000000 41E00000 scale 100 100
+step building 43001 0
+step shape 43001 torus
+case counts limit 0
+shape 43000 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42700000 43000000 41E00000 scale 100 100
+count 43000 1
+shape 43001 kind sphere profile 5 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 427C0000 43000000 41E00000 scale 100 100
+count 43001 1
+shape 43002 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42840000 43000000 41E00000 scale 100 100
+count 43002 4
+shape 43003 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 428A0000 43000000 41E00000 scale 100 175
+count 43003 12
+shape 43004 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 1 size 3F800000 3F800000 3F800000 pos 42900000 43000000 41E00000 scale 100 100
+count 43004 1
+shape 43005 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42960000 43000000 41E00000 scale 100 100
+step shapetype 43005 none
+count 43005 0
+shape 43006 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 0 convex 0 size 3F800000 3F800000 3F800000 pos 429C0000 43000000 41E00000 scale 100 100
+count 43006 1
+case object limit 0
+shape 43007 kind box profile 1 path 16 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42F00000 43000000 41E00000 scale 100 100
+shape 43008 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42F00000 43018000 41E00000 scale 100 100
+shape 43009 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42F00000 43030000 41E00000 scale 100 175
+shape 43010 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 42F00000 43048000 41E00000 scale 100 100
+step shapetype 43010 none
+step link 43008 43007
+step link 43009 43007
+step link 43010 43007
+object 43007 17
+object-child 43008 17
+case no-limit limit 0
+shape 43011 kind torus profile 0 path 32 begin 0 end 0 hollow 0 physical 1 convex 0 size 3F800000 3F800000 3F800000 pos 43340000 43000000 41E00000 scale 100 175
+step building 43011 0
+step shape 43011 torus
+fcase llsetstatus limit 5 owner 00000000-0000-0000-0000-e00000000010
+fgroup 10 parts 5
+fgroup 20 parts 6
+fadd 10
+fphysics 10 root 1
+fadd 20
+fphysics 20 root 1
+state 10 uses 1 physical 5 parts 5 told 0 flags 1 1 1 1 1
+state 20 uses 0 physical 0 parts 6 told 1 flags 0 0 0 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e00000000010 Object was too complex to be made physical: (6 of 5 convex hulls)
+fcase prim-physics-child limit 5 owner 00000000-0000-0000-0000-e00000000030
+fgroup 30 parts 6
+fadd 30
+fphysics 30 1 1
+state 30 uses 0 physical 0 parts 6 told 1 flags 0 0 0 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e00000000030 Object was too complex to be made physical: (6 of 5 convex hulls)
+fcase hollow limit 5 owner 00000000-0000-0000-0000-e00000000040
+fgroup 40 parts 1
+fgroup 50 parts 2
+fadd 40
+fshape 40 0 hollow-box
+fphysactor 40 0
+fphysics 40 root 1
+state 40 uses 1 physical 1 parts 1 told 0 flags 1
+fadd 50
+fshape 50 0 hollow-box
+fphysactor 50 0
+fshape 50 1 hollow-box
+fphysactor 50 1
+fphysics 50 root 1
+state 50 uses 0 physical 0 parts 2 told 1 flags 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e00000000040 Object was too complex to be made physical: (8 of 5 convex hulls)
+fcase none-part limit 5 owner 00000000-0000-0000-0000-e00000000060
+fgroup 60 parts 6
+fadd 60
+fshapetype 60 1 none
+fphysics 60 root 1
+state 60 uses 1 physical 5 parts 6 told 0 flags 1 1 1 1 1 1
+alerts 0
+fcase build-tool limit 5 owner 00000000-0000-0000-0000-e00000000070
+fgroup 70 parts 6
+fadd 70
+fupdateflags 70 1 0 0 0
+state 70 uses 0 physical 0 parts 6 told 1 flags 0 0 0 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e00000000070 Object was too complex to be made physical: (6 of 5 convex hulls)
+fcase rez limit 5 owner 00000000-0000-0000-0000-e00000000080
+fgroup 80 parts 6
+fgroup 90 parts 5
+faddflag 80 1
+faddflag 90 1
+fadd 80
+fadd 90
+state 80 uses 0 physical 0 parts 6 told 1 flags 0 0 0 0 0 0
+state 90 uses 1 physical 5 parts 5 told 0 flags 1 1 1 1 1
+alerts 1
+alert 00000000-0000-0000-0000-e00000000080 Object was too complex to be made physical: (6 of 5 convex hulls)
+fcase region-load limit 5 owner 00000000-0000-0000-0000-e000000000a0
+fgroup a0 parts 7
+faddflag a0 1
+frestore a0
+state a0 uses 0 physical 0 parts 7 told 1 flags 0 0 0 0 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e000000000a0 Object was too complex to be made physical: (7 of 5 convex hulls)
+fcase link-sixth limit 5 owner 00000000-0000-0000-0000-e000000000b0
+fgroup b0 parts 5
+fgroup c0 parts 1
+fadd b0
+fphysics b0 root 1
+state b0 uses 1 physical 5 parts 5 told 0 flags 1 1 1 1 1
+fadd c0
+flink b0 c0
+state b0 uses 0 physical 0 parts 6 told 1 flags 0 0 0 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e000000000b0 Object was too complex to be made physical: (6 of 5 convex hulls)
+fcase shape-change-and-back limit 5 owner 00000000-0000-0000-0000-e000000000d0
+fgroup d0 parts 3
+fadd d0
+fphysics d0 root 1
+state d0 uses 1 physical 3 parts 3 told 0 flags 1 1 1
+fshape d0 1 torus
+fphysactor d0 1
+state d0 uses 0 physical 0 parts 3 told 1 flags 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e000000000d0 Object was too complex to be made physical: (14 of 5 convex hulls)
+fshape d0 1 box
+fphysactor d0 1
+state d0 uses 0 physical 0 parts 3 told 1 flags 0 0 0
+alerts 1
+alert 00000000-0000-0000-0000-e000000000d0 Object was too complex to be made physical: (14 of 5 convex hulls)
+fcase no-limit limit 0 owner 00000000-0000-0000-0000-e000000000e0
+fgroup e0 parts 40
+fadd e0
+fphysics e0 root 1
+state e0 uses 1 physical 40 parts 40 told 0 flags 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+alerts 0
+fcase costs limit 0 owner 00000000-0000-0000-0000-e000000000f0
+fgroup f0 parts 4
+fadd f0
+fshape f0 1 hollow-box
+fphysactor f0 1
+fscale f0 1 40400000 40400000 40400000
+fshapetype f0 3 none
+costs f0 idle group 40400000 parts 40400000 part0 3F800000 part1 3F800000 part2 3F800000 part3 00000000
+fphysics f0 root 1
+costs f0 physical group 40C00000 parts 40C00000 part0 3F800000 part1 40800000 part2 3F800000 part3 00000000
+state f0 uses 1 physical 3 parts 4 told 0 flags 1 1 1 1
+alerts 0
