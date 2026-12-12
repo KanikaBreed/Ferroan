@@ -1,0 +1,41 @@
+<State Engine="XEngine" UUID="00000000-0000-0000-0000-000000006a6a" Asset="00000000-0000-0000-0000-000000007c7c">
+<ScriptState>
+<State>default</State>
+<Running>true</Running>
+<Variables/>
+<Queue>
+<event event="touch_start">
+<Params>
+<Item type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">3</Item>
+</Params>
+<Detected>
+<detect pos="&lt;1.25, 2.5, 3.75&gt;" linkNum="1" group="00000000-0000-0000-0000-00000000c001" name="Alpha" owner="00000000-0000-0000-0000-00000000b001" position="&lt;10.5, 20.25, 30.125&gt;" rotation="&lt;0, 0, 0.382683, 0.92388&gt;" type="1" velocity="&lt;-1.5, 0, 2.25&gt;">00000000-0000-0000-0000-00000000a001</detect>
+<detect pos="&lt;4.5, 5.5, 6.5&gt;" linkNum="2" group="00000000-0000-0000-0000-00000000c001" name="Beta" owner="00000000-0000-0000-0000-00000000b001" position="&lt;40, 50, 60&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="4" velocity="&lt;0.75, -0.25, 1.5&gt;">00000000-0000-0000-0000-00000000a002</detect>
+</Detected>
+</event>
+<event event="no_sensor">
+<Detected/>
+</event>
+<event event="sensor">
+<Params>
+<Item type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">7</Item>
+</Params>
+<Detected>
+<detect pos="&lt;0.5, 0.25, 0.125&gt;" linkNum="0" group="00000000-0000-0000-0000-00000000c001" name="Gamma" owner="00000000-0000-0000-0000-00000000b001" position="&lt;1, 2, 3&gt;" rotation="&lt;0, 0.707107, 0, 0.707107&gt;" type="8" velocity="&lt;3, 4, 5&gt;">00000000-0000-0000-0000-00000000a003</detect>
+<detect pos="&lt;7.125, 8.5, 9.25&gt;" linkNum="3" group="00000000-0000-0000-0000-00000000c001" name="Delta" owner="00000000-0000-0000-0000-00000000b001" position="&lt;7, 8, 9&gt;" rotation="&lt;0, 0, 0.92388, 0.382683&gt;" type="2" velocity="&lt;-6, -7, -8&gt;">00000000-0000-0000-0000-00000000a004</detect>
+<detect pos="&lt;0, 0, 0&gt;" linkNum="1" group="00000000-0000-0000-0000-00000000c001" name="Epsilon" owner="00000000-0000-0000-0000-00000000b001" position="&lt;0, 0, 0&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="16777216" velocity="&lt;0, 0, 0&gt;">00000000-0000-0000-0000-00000000a001</detect>
+</Detected>
+</event>
+<event event="on_rez">
+<Params>
+<Item type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">-5</Item>
+</Params>
+</event>
+<event event="timer">
+<Detected>
+<detect pos="&lt;2, 2, 2&gt;" linkNum="5" group="00000000-0000-0000-0000-00000000c001" name="Zeta" owner="00000000-0000-0000-0000-00000000b001" position="&lt;100, 100, 100&gt;" rotation="&lt;0, 0, 0, 1&gt;" type="1" velocity="&lt;0, 0, 0&gt;">00000000-0000-0000-0000-00000000a002</detect>
+</Detected>
+</event>
+</Queue>
+</ScriptState>
+</State>
