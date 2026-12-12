@@ -151,6 +151,7 @@ Q601's six methods are driven, and a step whose call threw records the
 exception's type name and message instead of an answer, because which of the two
 a negative `start` raises is one of the row's claims and the recording holds
 whichever the pin does.
+
 `Count` 52–58 is not driven either, and no one row owns it: three of its four
 callers at the pin are the `llLinksetData*` functions on P4.G4.1 to P4.G4.3
 (`LSL_Api.cs` 21354 and `LSLSystemAPI.cs` 17123 and 17248), and the fourth is

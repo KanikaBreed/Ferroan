@@ -67,6 +67,7 @@ the pin's `(?i)i` finds `i` and `I` and leaves U+0130 behind, `(?i)[a-z]` finds
 nothing at all. The account shows U+0130 and U+0131 each costing three accounted
 bytes with their one-byte value, because `GetCost` counts UTF-8 and not code
 units.
+
 `key-past-the-subject-cap` holds the three verdicts for a 70,000-unit key,
 which the pin matches, counts and deletes because .NET caps no subject. That
 key is written by a `write-long` step carrying its shape — 70,000 units, `L`
