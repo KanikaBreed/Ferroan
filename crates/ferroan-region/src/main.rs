@@ -183,9 +183,34 @@ fn parcel_region(
     )
 }
 
+/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
+/// from `serve` for the reason `parcel_region` above is extracted:
+/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
+/// parameters, so a call site that swaps them compiles, and every viewer would
+/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
+/// agent bound with nothing red. `RegionType` is the region section's own key,
+/// which the handshake already carries as its product name (`config.rs` 489),
+/// and `RegionName` is the section name.
+fn region_info_model_for(
+    config: &RegionConfig,
+    settings: Option<&ferroan_scene::RegionSettings>,
+    estate: Option<&ferroan_scene::StoredEstate>,
+) -> ferroan_scene::RegionInfoModel {
+    ferroan_scene::RegionInfoModel::new(
+        &config.name,
+        &config.handshake.product_name,
+        config.agent_capacity,
+        config.object_capacity,
+        settings,
+        estate,
+    )
+}
+
 /// The region values the frame's parcel elements and `SimStats` report
-/// read: the estate flags, `RegionInfo.ObjectCapacity`, and `RegionLocX` and
-/// `RegionLocY` (`SimStatsReporter.cs` 185 and 405–409).
+/// read: the parcel element's D108 flags and `RegionInfo.ObjectCapacity`, the
+/// `EstateManagementModule.GetRegionFlags` word the report writes at offset
+/// 18 (`SimStatsReporter.cs` 185, 260–266 and 405–409), and `RegionLocX` and
+/// `RegionLocY`.
 async fn install_region_values(
     frame: &TerrainFrame,
     config: &RegionConfig,
@@ -201,6 +226,22 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
+        }
+    }
+    // `estateModule.GetRegionFlags()` (`SimStatsReporter.cs` 260–266), computed
+    // from the same loaded rows the pin's module reads. The parcel element
+    // keeps its D108 word; this is the report's own.
+    let stats_flags = ferroan_scene::estate_region_flags(settings, estate);
+    match frame.stats_region_flags(Some(stats_flags)) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!(
+                    "ferroan-region: sim stats region flags were not installed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: sim stats region flags were not installed: {error}");
         }
     }
     match frame.set_region_location(config.location) {
@@ -250,6 +291,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
+    // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
+    // `RegionConfig::from_configs` reads the two ini keys and refuses a region
+    // that names one, because nothing serves the asset yet: the settings row's
+    // map tile id is P5.58 (Q674)'s to write and the grid region record's
+    // `regionMapTexture` is P5.55 (Q645)'s to fill from the stored
+    // `TerrainImageID`. The refusal's own comment names both, and
+    // `docs/found/Q672.md` records what the full install needs.
     // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
     // item is fetched, compiled and started here, before the region
     // advertises itself. A fetch failure skips the item, as the pin's
@@ -342,12 +391,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.id,
     ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    // The media capability reads the scene, so it is tried last: its two names
+    // are disjoint from the inventory, asset and upload names above.
+    let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            parcel_caps.service(),
-            inventory_caps,
+            ferroan_region::viewer_bakes::compose(parcel_caps.service(), inventory_caps),
+            media.service(),
         )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
@@ -368,6 +420,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut cross_drive = None;
     let mut rez_drive = None;
     if let Some(frame) = &terrain {
+        media.bind_scene(Arc::clone(frame));
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();
@@ -551,6 +604,45 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         (None, _) => {}
     }
+    // The full estate row, which is the estate half of the region's live
+    // model (Q616a). The access columns above are the narrower read the parcel
+    // ban list and the staff gate use, and stay as they were; this one loads
+    // the settings row and the lists the `RegionInfo` packet reads. A store
+    // that cannot be read leaves the model on the C# fresh `EstateSettings`
+    // defaults, so the region starts rather than refusing, and every arm below
+    // says which of the three cases it is and that the defaults are what a
+    // viewer is told. The log line is the only place that is visible: the
+    // counter carries the bound, not the consequence.
+    let mut stored_full_estate = None;
+    if let (Some(connection), Some(kind)) = (config.estate_store.as_deref(), config.estate_kind) {
+        match ferroan_scene::open_stored_estate_on(connection, kind, config.id).await {
+            Ok(Some(row)) => stored_full_estate = Some(row),
+            // No row for this region. A fresh grid has no estate and the pin
+            // reads the same `EstateSettings` initialisers, so this is the
+            // expected case and not a warning.
+            Ok(None) => {}
+            // A row a bound refused. `load_estate` already reported it through
+            // ferroan-diag under its own limit id at the check that refused it
+            // (`estate.list-rows` or `estate.text-bytes`, both in LIMITS.md),
+            // so this line does not report the same bound twice; it names the
+            // bound and the fallback, which is the half the counter does not
+            // carry. The behaviour is unchanged: the region starts.
+            Err(ferroan_scene::EstateError::Limit(id)) => {
+                tracing::warn!(
+                    "ferroan-region: the estate row was refused by the {id} bound; the region \
+                     keeps the C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, \
+                     AllowLandmark and AllowSetHome on"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate row was not read: {error}; the region keeps the \
+                     C# fresh EstateSettings defaults, EstateID 0 and AllowVoice, AllowLandmark \
+                     and AllowSetHome on"
+                );
+            }
+        }
+    }
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -566,6 +658,26 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             stored_estate.as_ref(),
         )
         .await;
+        // The live estate and region-settings model the `RegionInfo` packet
+        // reads (Q616a). The mapping itself lives in `region_info_model_for`,
+        // which a test drives with two capacities that differ.
+        let model = region_info_model_for(
+            &config,
+            region_settings.as_deref(),
+            stored_full_estate.as_ref(),
+        );
+        match frame.set_region_info_model(model) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the region info model was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the region info model was not installed: {error}");
+            }
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -2485,6 +2597,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
                 }
+                // The frame already built the packet from the region's live
+                // estate and region-settings state; only the circuit's own
+                // session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::RegionInfo(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
+                }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
                 }
@@ -3083,6 +3201,86 @@ mod tests {
             !frame.allow_damage(None).unwrap().wait().await.unwrap(),
             "the install writes the stored row's flag, not a literal"
         );
+    }
+
+    /// The estate word the report sends is computed from the rows the install
+    /// was given, not from fresh defaults: a stored settings row and a stored
+    /// estate produce the word `estate_region_flags` computes for exactly
+    /// those two, read back through the frame's own request. The estate-side
+    /// bits are asserted on their own so an install that passed fresh defaults
+    /// or dropped the estate fails here and not only in the comparison.
+    #[tokio::test]
+    async fn the_installed_estate_word_comes_from_the_stored_rows() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-estate-word");
+        let path = dir.path().join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert_eq!(
+            frame
+                .stats_region_flags(None)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            0,
+            "the scene starts the word at 0, as the pin's report sends while \
+             its estate module is missing"
+        );
+        let stored = load_stored_settings(&mut config).await.unwrap();
+        let stored = stored.as_deref().expect("the fixture stores a row");
+        let estate = ferroan_scene::EstateAccess {
+            owner: None,
+            managers: Vec::new(),
+            tax_free: false,
+            allow_environment_override: true,
+            allow_landmark: false,
+            allow_set_home: true,
+            allow_voice: false,
+            block_dwell: true,
+            reset_home_on_teleport: false,
+        };
+        install_region_values(&frame, &config, Some(stored), Some(&estate)).await;
+        let installed = frame
+            .stats_region_flags(None)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            installed,
+            ferroan_scene::estate_region_flags(Some(stored), Some(&estate)),
+            "the install writes the word the loaded rows compute"
+        );
+        // The estate's `AllowSetHome` and `BlockDwell` are in the word and its
+        // `AllowVoice` is not, so an install that passed fresh defaults
+        // (0x14000006) or dropped the estate fails on these too.
+        assert_eq!(installed & (1 << 2), 1 << 2, "AllowSetHome");
+        assert_eq!(installed & (1 << 18), 1 << 18, "BlockDwell");
+        assert_eq!(installed & (1 << 28), 0, "AllowVoice");
+        assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
     }
 
     /// The region process applies the document stored in a C#-written settings
@@ -4512,6 +4710,12 @@ mod tests {
         assert_eq!(idle.region.region_x, 1000);
         assert_eq!(idle.region.region_y, 1001);
         assert_eq!(idle.region.object_capacity, 22);
+        // The report's region flags are the estate module's word
+        // (`SimStatsReporter.cs` 260–266, 408), computed here from no stored
+        // row and no estate: the pin's fresh defaults, the four bits the
+        // oracle records for its fresh pair. The parcel element's D108 word
+        // (0x14108026 on a fresh region) is not what this packet carries.
+        assert_eq!(idle.region.region_flags, 0x1400_0006);
         // `StatsID.Agents` 13 and `ChildAgents` 14.
         assert_eq!(sim_stat(&idle, 13), 1.0, "root agents");
         assert_eq!(sim_stat(&idle, 14), 0.0, "child agents");
@@ -7270,6 +7474,11 @@ mod tests {
             managers: Vec::new(),
             tax_free: false,
             allow_environment_override: true,
+            allow_landmark: true,
+            allow_set_home: false,
+            allow_voice: true,
+            block_dwell: false,
+            reset_home_on_teleport: true,
         };
         let region = parcel_region(&config, Some(settings.as_ref()), Some(&estate));
         assert_eq!(region.object_bonus, 2.0);
@@ -7277,6 +7486,15 @@ mod tests {
         assert_eq!(region.region_flags & (1 << 22), 1 << 22);
         assert_eq!(region.region_flags & (1 << 9), 1 << 9);
         assert!(!region.tax_free);
+        // The report's own word reads the same two rows: the estate's
+        // `ResetHomeOnTeleport` and the missing `AllowSetHome`, and the stored
+        // `RestrictPushing` as `RestrictPushObject`.
+        let stats_flags =
+            ferroan_scene::estate_region_flags(Some(settings.as_ref()), Some(&estate));
+        assert_eq!(stats_flags & (1 << 3), 1 << 3);
+        assert_eq!(stats_flags & (1 << 2), 0);
+        assert_eq!(stats_flags & (1 << 22), 1 << 22);
+        assert_eq!(stats_flags & (1 << 28), 1 << 28);
 
         let parcels =
             ferroan_scene::parcels::open_parcels(None, config.id, [256, 256], Uuid::nil())
@@ -7784,5 +8002,47 @@ mod tests {
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    }
+
+    /// The one production mapping into `RegionInfoModel::new` (Q616a). Its two
+    /// capacity arguments are adjacent `i32` parameters, so a call site that
+    /// swaps them compiles, and every viewer would then be told
+    /// `HardMaxAgents` is the object bound and `HardMaxObjects` the agent
+    /// bound with nothing red. This region names both bounds and they differ,
+    /// so neither assertion below can pass by symmetry.
+    #[test]
+    fn the_region_info_model_takes_the_config_s_own_capacities() {
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\nRegionType=Ferroan Basic\n\
+             MaxPrims=15000\nMaxAgents=44\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_ne!(
+            config.agent_capacity, config.object_capacity,
+            "the two bounds have to differ or a swap is invisible"
+        );
+        let model = region_info_model_for(&config, None, None);
+        assert_eq!(model.agent_capacity, 44, "MaxAgents reaches the agent slot");
+        assert_eq!(
+            model.object_capacity, 15_000,
+            "MaxPrims reaches the object slot"
+        );
+        assert_eq!(model.sim_name, "Ferroan Test");
+        assert_eq!(model.region_type, "Ferroan Basic");
+        // The packet is what a viewer reads, so the slots are checked there too.
+        let packet = model.packet(Uuid::nil(), Uuid::nil());
+        assert_eq!(packet.region_info2.hard_max_agents, 44);
+        assert_eq!(packet.region_info2.hard_max_objects, 15_000);
     }
 }

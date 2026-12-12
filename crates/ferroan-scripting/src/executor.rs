@@ -24,22 +24,33 @@
 //! sleep and wakes it.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "conformance")]
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
+use crate::ossl_gate::OsslGate;
+use crate::scene::{
+    EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
+    SceneExpect, SceneOwner, SceneValue,
+};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
-    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW,
+    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+};
+#[cfg(feature = "conformance")]
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
 };
 
 /// Bytes one chunk may contain.
@@ -805,6 +816,69 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     // length 0.
     let code = unsafe { ferroan_executor_set_ossl_denial(bytes.as_ptr().cast(), bytes.len()) };
     code == 0
+}
+
+// ── The engine state the Q348 format-string bindings read (P4.F1.13b) ─────
+//
+// The OSSL gate and the two engine throttles are per-region facts the script
+// thread's command loop delivers, as the gate's master-switch denial travels
+// to the shim beside it. The bindings run on the script thread inside a
+// drive, so thread-locals are the same thread that reads them; a thread that
+// never receives either runs the pin's defaults: no gate (the switch on, as
+// `OsslGate(null)` is) and both throttles on (`PhloxEngine.cs` 185, 203-204).
+
+thread_local! {
+    /// The region's gate for the `os*` bodies this thread runs, or `None`
+    /// for the pin's default stance.
+    static OSSL_GATE: RefCell<Option<Arc<OsslGate>>> = const { RefCell::new(None) };
+    /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
+    static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
+    /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
+    /// over-limit shout's `ChatSleep`.
+    static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
+    /// The `iwFormatString` walk's clock on this thread: `None` runs the real
+    /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
+    /// production source. A test installs an advancing or a frozen clock — the
+    /// way the recording injects the pin's engine clock — so the binding's
+    /// throttle wiring is provable without wall time; no production path
+    /// installs one.
+    static FORMAT_CLOCK: RefCell<Option<Arc<dyn Fn() -> u64>>> = const { RefCell::new(None) };
+}
+
+/// Put the region's gate in front of the bound `os*` bodies on this thread
+/// (Q348). `None` runs without a gate, the pin's `OsslGate(null)` stance.
+/// The command loop calls this where it calls [`set_ossl_denial`], so the
+/// master switch and the per-function test arrive together; the body's gate
+/// test is the whole [`OsslGate::check_call`], master switch included.
+pub(crate) fn set_ossl_gate_state(gate: Option<Arc<OsslGate>>) {
+    OSSL_GATE.with(|slot| {
+        *slot.borrow_mut() = gate;
+    });
+}
+
+/// The region's two engine throttles for the `iwFormatString` body on this
+/// thread (Q348). The command loop calls this from
+/// [`crate::ScriptThread::set_engine_throttles`].
+pub(crate) fn set_engine_throttles(format_string_throttle: bool, chat_throttle: bool) {
+    FORMAT_THROTTLE.with(|value| value.set(format_string_throttle));
+    CHAT_THROTTLE.with(|value| value.set(chat_throttle));
+}
+
+fn engine_throttles() -> (bool, bool) {
+    let format_string_throttle = FORMAT_THROTTLE.with(|value| value.get());
+    let chat_throttle = CHAT_THROTTLE.with(|value| value.get());
+    (format_string_throttle, chat_throttle)
+}
+
+/// Install (or clear, with `None`) the `iwFormatString` walk's clock on this
+/// thread (Q348). Test-only: production runs the real monotonic clock, and
+/// the recording's observables compare through the port's own injected-clock
+/// entry, so nothing in a shipped path installs one.
+#[cfg(test)]
+pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
+    FORMAT_CLOCK.with(|slot| {
+        *slot.borrow_mut() = clock;
+    });
 }
 
 /// Open one fresh region start of a loaded prim's LSL item through the shim
@@ -2461,6 +2535,85 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// Bytes one conformance script name may hold (P4.28a4). The bare VM names
+/// each chunk after the case's script file with no cap; the shim builds
+/// "=" + the name into a stack buffer of this size for `luau_load`, so Rust
+/// refuses a longer name before the call, on `script.conformance-name`.
+/// `FERROAN_CONFORMANCE_NAME_BYTES` in `ferroan_executor.h` is the same
+/// number.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_NAME_BYTES: usize = 256;
+
+/// Refuse an overlong conformance script name on `script.conformance-name`,
+/// before the name is copied anywhere (P4.28a4 re-review). The script
+/// thread's queued command copies the caller's name into the command before
+/// the worker's own check runs, so the bound fires at the ownership boundary
+/// too: [`ScriptThread::run_conformance`](crate::ScriptThread::run_conformance)
+/// refuses a longer name before it builds the command, and this stays as the
+/// worker-side bound before the native call.
+#[cfg(feature = "conformance")]
+pub(crate) fn admit_conformance_name(name: &str) -> Result<(), ExecError> {
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > CONFORMANCE_NAME_BYTES as u64 {
+        refuse(
+            SCRIPT_CONFORMANCE_NAME,
+            Kind::Hard,
+            CONFORMANCE_NAME_BYTES as u64,
+            name_len,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "the conformance script name is too long".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Wall milliseconds the conformance resume loop may take (P4.28a4 review
+/// fix). The bare VM's loop has no interrupt and no bound; the windowed host
+/// this entry replaced ran each slice under a one-second window and cut a
+/// script that never completed after eight windows. The direct resume runs
+/// outside the engine's handler scope, where its interrupt callback returns
+/// early, so the shim installs its own deadline interrupt callback around the
+/// loop and cuts the run at the next safepoint past this bound, on
+/// `script.conformance-run-milliseconds`. `kConformanceRunSeconds` (8.0) in
+/// the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
+
+/// Bytes of script heap a conformance run may retain (P4.28a4 re-review).
+/// The bare VM ran the conformance scripts with no limit, so the host
+/// configures the script's limit at instantiation; the engine's allocation
+/// callback enforces it only inside the engine's own execution scopes, which
+/// the direct resume does not enter, so the shim installs its own allocation
+/// callback around the resume loop and re-implements the engine's accounting
+/// against the public used-memory API. A growth past this bound is refused at
+/// the allocating instruction, on `script.conformance-memory-bytes`, and the
+/// guard also measures the initial charge — the same walk and charged
+/// bytecode — when it arms: a run whose loaded chunk already sits above the
+/// bound is refused before the first resume on the same id, with the initial
+/// total as the observed value (P4.28a4 third re-review).
+/// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
+
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review; the nested-chain budget is the fix-check review's). The
+/// helper recurses once per unit of its count argument — a direct C++ call
+/// the deadline hook cannot cut in its frame chain — and a script passing a
+/// large count, or one nesting full chains through a callback at a chain's
+/// bottom, would drive the script thread's stack to a fault, a process abort
+/// rather than a reported limit. The shim refuses a count past this bound
+/// before the first descent, and refuses the level that would push the run's
+/// live helper frames past one full in-limit chain (this bound plus the
+/// count's `n = 0` sentinel, 1,025 frames), on
+/// `script.conformance-recursion-depth`, with the refused count — or, on a
+/// nesting hit, the live-frame count that crossed the budget — as the
+/// observed value. `kConformanceRecursionDepthLimit` (1,024) in the shim is
+/// the same bound; the corpus's deepest recursion is 10.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RECURSION_DEPTH: u64 = 1024;
+
 /// The value `tests/SLConformance.test.cpp` at the pin requires every case
 /// to return (344).
 #[cfg(feature = "conformance")]
@@ -2556,41 +2709,125 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
+/// Which pinned suite case a conformance run carries (P4.28a4).
+///
+/// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
+/// registration beyond the test-only part's defaults; the other five carry
+/// the registrations their pinned setups make, through the test-only part of
+/// the shim.
+#[cfg(feature = "conformance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceCase {
+    /// The values, UUID, integer, base64, require and Ares cases.
+    Value,
+    /// LLEvents (1076).
+    LLEvents,
+    /// LLTimers (1097).
+    LLTimers,
+    /// Lyieldable (1740).
+    Lyieldable,
+    /// llprim (1155).
+    Llprim,
+    /// llparticle (1836).
+    Llparticle,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceCase {
+    /// The `FERROAN_CONFORMANCE_CASE_*` value in `ferroan_executor.h`.
+    fn as_i32(self) -> c_int {
+        match self {
+            Self::Value => 0,
+            Self::LLEvents => 1,
+            Self::LLTimers => 2,
+            Self::Lyieldable => 3,
+            Self::Llprim => 4,
+            Self::Llparticle => 5,
+        }
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
-/// `luau_compile_asset`, builds the image, instantiates the script and runs
-/// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's last returned value is
-/// the result, as the pinned suite checks the last value on the stack. A
-/// fault is an `ExecError::Engine` carrying the engine's fault text; the
-/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// `luau_compile_asset`, builds the image and instantiates the script, with
+/// the test-only helpers of the conformance paragraph registered and the
+/// `case`'s own registrations added. `name` is the case's script file name;
+/// the shim compiles the source a second time as raw bytecode, loads it
+/// under the bare VM's name for the case ("=" + the file name, which the
+/// lltimers case reads back through debug.info), stages it in place of the
+/// image main and resumes that chunk directly — the bare VM's own loop
+/// (`tests/SLConformance.test.cpp` 331-338), with no wrapper frame between
+/// the resume and the chunk. The script's last returned value is the
+/// result, read off the completed thread's stack as the pinned suite checks
+/// the last value there. A run that did not complete is an `ExecError::Engine`
+/// carrying the error text the bare VM's status check would report; the
+/// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
+/// on `script.conformance-name`, a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it.
+/// before the shim copies it, a run whose resume loop passes
+/// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
+/// refused on `script.conformance-run-milliseconds`, a run past
+/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
+/// before the first resume, or a growth during the run — is refused on
+/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// descent is refused on `script.conformance-recursion-depth` when a chain's
+/// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
+/// when nested chains would push the run's live helper frames past one full
+/// in-limit chain.
 #[cfg(feature = "conformance")]
-pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+pub(crate) fn run_conformance(
+    source: &[u8],
+    name: &str,
+    case: ConformanceCase,
+) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
+    admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment, image and script and
-    // frees them before returning. `source` is borrowed for the call.
-    // `result` and `err` are ours.
-    // Lifetime: the shim does not keep `source`, `result` or `err`. The
-    // record the wrapper writes lives in this call's frame.
-    // Threading: the script thread is the caller. The Resident policy checks
-    // the clock on this thread and does not start a watchdog, and no other
-    // thread reaches this environment.
+    // frees them before returning. `source` and `name` are borrowed for the
+    // call. `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
+    // The conformance record it writes lives in its frame for this call.
+    // Threading: the script thread is the caller and the resume runs on it.
+    // The shim installs a deadline interrupt callback and an allocation
+    // callback around the resume loop and puts the VM's own callbacks back
+    // before returning; the callback table is per-VM, this call's VM belongs
+    // to it alone, and the bounds' state — the deadline clock, the memory
+    // accounting, the recursion hit and the run's live-frame counter — is
+    // thread-local like the case's clock and ABI state, so no other thread
+    // reaches it and no watchdog thread starts. The engine's own allocation
+    // callback enforces the script's memory limit only inside the engine's
+    // execution scopes, which the direct resume does not enter; the shim's
+    // callback re-implements that accounting against the public used-memory
+    // API and is what bounds the run's retained heap, beside the wall-time
+    // bound.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
-    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
-    // capacities the shim writes, including the trailing NUL in `err`. The
-    // shim writes at most `result.len()` bytes into `result`; on the cap
-    // refusal it writes nothing and reports the full length in `result_len`.
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
+    // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
+    // `script.conformance-name` before the call, and the shim bounds it at
+    // FERROAN_CONFORMANCE_NAME_BYTES, refuses NUL bytes and empty names
+    // without reading past them. `result.len()` and `err.len()`
+    // are the capacities the shim writes, including the trailing NUL in
+    // `err`. The shim writes at most `result.len()` bytes into `result`; on
+    // the cap refusal it writes nothing and reports the full length in
+    // `result_len`, on the time-bound refusal it writes nothing into
+    // `result` and reports the elapsed milliseconds in `result_len`, and on
+    // the memory-bound refusal it writes nothing into `result` and reports
+    // the bytes that crossed the bound in `result_len`. `case`
+    // is one of the six values the shim accepts; it validates the range and
+    // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
             source.len(),
+            name.as_ptr().cast::<c_char>(),
+            name.len(),
+            case.as_i32(),
             result.as_mut_ptr(),
             result.len(),
             &mut result_len,
@@ -2610,6 +2847,60 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
         );
         return Err(ExecError::Engine(
             "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if code == 3 {
+        // The shim's deadline hook cut the run: the elapsed milliseconds are
+        // the observed value that crossed the bound. This runs before the
+        // result_len sanity check below, which the elapsed time (8,000+) does
+        // not satisfy against the 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+            Kind::Hard,
+            CONFORMANCE_RUN_MILLIS,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its time bound".to_owned(),
+        ));
+    }
+    if code == 4 {
+        // The shim's allocation callback refused a growth past the script's
+        // memory bound: the bytes that crossed the bound are the observed
+        // value. This runs before the result_len sanity check below, which
+        // the observed size (524,288+) does not satisfy against the
+        // 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_MEMORY_BYTES,
+            Kind::Hard,
+            CONFORMANCE_MEMORY_BYTES as u64,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its memory bound".to_owned(),
+        ));
+    }
+    if code == 5 {
+        // The shim's recursive yieldable helper refused a descent past the
+        // depth bound: the refused count is the observed value, or on a
+        // nesting hit the live-frame count that crossed the run's budget.
+        // This runs before the result_len sanity check below, which the
+        // observed count need not satisfy against the 4,096-byte result
+        // buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+            Kind::Hard,
+            CONFORMANCE_RECURSION_DEPTH,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "yieldable recursion exceeds the depth bound".to_owned(),
         ));
     }
     if result_len > result.len() {
@@ -2966,6 +3257,9 @@ unsafe extern "C" {
     fn ferroan_executor_conformance(
         source: *const u8,
         len: usize,
+        name: *const c_char,
+        name_len: usize,
+        conformance_case: c_int,
         result: *mut u8,
         result_cap: usize,
         result_len: *mut usize,
@@ -3008,6 +3302,12 @@ pub(crate) const PURE_OK_STR: c_int = 1;
 pub(crate) const PURE_THROW: c_int = 2;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const PURE_INTERNAL: c_int = 3;
+/// The pin's `ShoutError` speaks the `Script error: ` text in `err` on
+/// DEBUG_CHANNEL and the call answers the empty string; the script goes on.
+pub(crate) const PURE_SHOUT: c_int = 4;
+/// The pin's `TerminateWithError` stops the script; `err` carries the .NET
+/// message the kill shout names, and the shim marks the fault as a kill.
+pub(crate) const PURE_KILL: c_int = 5;
 
 /// What one call produced.
 pub(crate) enum Outcome {
@@ -3018,6 +3318,14 @@ pub(crate) enum Outcome {
     /// own throw text and this module stays the only writer of the
     /// caller's buffers.
     Throw(Cow<'static, str>),
+    /// The pin shouts and answers empty, the script going on; the
+    /// `Script error: ` text [`ferroan_pure_call`] writes to `err` rides
+    /// in the variant, as in [`Self::Throw`] (Q353).
+    Shout(Cow<'static, str>),
+    /// The pin's `TerminateWithError` stops the script; the .NET message
+    /// [`ferroan_pure_call`] writes to `err` rides in the variant, as in
+    /// [`Self::Throw`] (Q353).
+    Kill(Cow<'static, str>),
 }
 
 /// The string blocks [`ferroan_pure_call`] has handed the shim and the shim
@@ -3152,6 +3460,14 @@ pub unsafe extern "C" fn ferroan_pure_call(
             write_err(err, err_cap, &text);
             PURE_THROW
         }
+        Ok(Outcome::Shout(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_SHOUT
+        }
+        Ok(Outcome::Kill(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_KILL
+        }
         Err(status) => status,
     }
 }
@@ -3189,6 +3505,675 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// The scene-call bindings of Q432c. The frame thread answers them (D39: it
+// owns the scene state): the shim's trampoline marshals the arguments into
+// the block below, `ferroan_scene_call` decodes it and hands the call to the
+// bridge the region frame installed on the script thread, and the answer
+// comes back as a value the shim pushes. This is the D123 boundary for the
+// scene path, as the pure section above is for the pure one: the
+// foreign-pointer operations stay in this module, and the values, the codec,
+// the charging and the thread's host context are `crate::scene`'s safe Rust.
+// ---------------------------------------------------------------------------
+
+/// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
+/// caps are the marker grammar's: at most four text slots (`s` and `k`
+/// between them, a key crossing as its text), four integers, two floats, two
+/// vectors, two rotations and two lists, in call order within each kind. A
+/// list argument is the flat preorder the engine's own type numbers mark;
+/// the pointers it carries are the shim's for the duration of the call.
+#[repr(C)]
+pub(crate) struct FerroanSceneArgs {
+    pub text_ptr: [*const u8; 4],
+    pub text_len: [usize; 4],
+    pub text_count: c_int,
+    pub ints: [c_int; 4],
+    pub int_count: c_int,
+    pub floats: [f32; 2],
+    pub float_count: c_int,
+    pub vectors: [[f32; 3]; 2],
+    pub vector_count: c_int,
+    pub rotations: [[f32; 4]; 2],
+    pub rotation_count: c_int,
+    pub lists: [*const FerroanSceneElement; 2],
+    /// The flat slots each list argument's array holds.
+    pub list_slots: [usize; 2],
+    /// The top-level child count each list argument carries.
+    pub list_tops: [usize; 2],
+    pub list_count: c_int,
+}
+
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// `executor.cpp`. `kind` is the engine's own `LSLIType` number
+/// ([`SCENE_KIND_*`] below); a list element's children are the
+/// `child_span` slots that follow it in preorder, `child_count` of them.
+#[repr(C)]
+pub(crate) struct FerroanSceneElement {
+    pub kind: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub text_ptr: *const u8,
+    pub text_len: usize,
+    pub child_count: usize,
+    pub child_span: usize,
+}
+
+/// The list block a scene answer carries, mirroring `FerroanSceneList` in
+/// `executor.cpp`. The shim reads the elements, pushes them and frees the
+/// whole block with [`ferroan_scene_free_result`].
+#[repr(C)]
+pub(crate) struct FerroanSceneList {
+    pub elements: *const FerroanSceneElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+    pub top_count: usize,
+}
+
+/// The result slot [`ferroan_scene_call`] writes, mirroring
+/// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
+/// status the call returns says which fields carry the answer.
+#[repr(C)]
+pub(crate) struct FerroanSceneResult {
+    pub integer: c_int,
+    pub number: f32,
+    pub vector: [f32; 3],
+    pub quaternion: [f32; 4],
+    pub text_ptr: *mut u8,
+    pub text_len: usize,
+    pub text_cap: usize,
+    pub list: *mut FerroanSceneList,
+}
+
+/// The status codes [`ferroan_scene_call`] returns. A text, key or list
+/// status carries a heap block the shim frees with
+/// [`ferroan_scene_free_result`] after its push copied the bytes. A throw or
+/// an internal error carries its text in `err`.
+pub(crate) const SCENE_VOID: c_int = 0;
+pub(crate) const SCENE_INT: c_int = 1;
+pub(crate) const SCENE_FLOAT: c_int = 2;
+pub(crate) const SCENE_VECTOR: c_int = 3;
+pub(crate) const SCENE_ROTATION: c_int = 4;
+pub(crate) const SCENE_TEXT: c_int = 5;
+pub(crate) const SCENE_KEY: c_int = 6;
+pub(crate) const SCENE_LIST: c_int = 7;
+/// The script dies: the shim raises a Lua error with the text in `err`.
+pub(crate) const SCENE_THROW: c_int = 8;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const SCENE_INTERNAL: c_int = 9;
+
+/// The list element kinds: the engine's own `LSLIType` numbers (llsl.h), so
+/// a list element crosses as the type the engine gave it.
+pub(crate) const SCENE_KIND_NULL: c_int = 0;
+pub(crate) const SCENE_KIND_INTEGER: c_int = 1;
+pub(crate) const SCENE_KIND_FLOATINGPOINT: c_int = 2;
+pub(crate) const SCENE_KIND_STRING: c_int = 3;
+pub(crate) const SCENE_KIND_KEY: c_int = 4;
+pub(crate) const SCENE_KIND_VECTOR: c_int = 5;
+pub(crate) const SCENE_KIND_QUATERNION: c_int = 6;
+pub(crate) const SCENE_KIND_LIST: c_int = 7;
+
+// The heap blocks this thread's [`ferroan_scene_call`] has handed the shim
+// and the shim has not freed yet, counted on the calling thread: both ends
+// of a block run on the script thread — the entry writes the block where it
+// answers, and the shim frees it after its push copied its bytes, on the
+// push's success and on the VM's refusal of the push both (the guard in
+// `scene_invoke`) — so the count is the thread's own and returns to its
+// baseline after every call made on it, and a refused push that leaks its
+// block is what a test sees. Per-thread and not process-global because
+// cargo test runs this crate's tests on parallel threads: a global count
+// lets one test's in-flight block trip another test's baseline reading,
+// and the bridge's one-call-in-flight rule gives each script thread at
+// most one block anyway.
+thread_local! {
+    static SCENE_BLOCKS_IN_FLIGHT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Test-only: the blocks this thread handed to the shim and not yet freed,
+/// as [`pure_blocks_in_flight`] is for the pure path. The count is the
+/// reading thread's own, so a test running in parallel with another's scene
+/// call does not see the other's in-flight blocks; a leak test still
+/// compares the count over many calls, where one leaked block per call
+/// outweighs any transient in-flight block on the thread.
+#[cfg(test)]
+pub(crate) fn scene_blocks_in_flight() -> u64 {
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.get())
+}
+
+/// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
+/// id; the argument block, the result slot and the error text follow the
+/// contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanSceneArgs` whose
+/// pointers and lengths the shim's readers bounds-checked and whose pointees
+/// live for the call, and `result`, `err` and `err_cap` are valid for
+/// writing per the contract. The shim calls this on the script thread; the
+/// bridge may block for the frame's answer, and no state this module holds
+/// is shared across calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_call(
+    func: c_int,
+    args: *const FerroanSceneArgs,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if args.is_null() {
+        write_err(err, err_cap, "scene call without arguments");
+        return SCENE_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the slots it declares hold what the shim's
+    // readers produced. The shim calls this on the script thread and blocks
+    // in it, so no other thread writes the block while this reads it.
+    let args = unsafe { &*args };
+    // The thread's host context: the bridge the region frame installed and
+    // the part the driven session belongs to. A script the region did not
+    // start on a part — an eval, a quanta session, a restored script until
+    // P4.27c wires its routing — runs without one, and its scene calls are
+    // refused here with the text below rather than answered from nowhere.
+    let answer = crate::scene::with_scene_context(|owner, bridge| {
+        // The dispatch, generated from the same marker scan as the ids
+        // (Q432c): one arm per scene binding id, in id order. An arm checks
+        // the block's counts against the marker's `args`, decodes it, hands
+        // the call to the bridge and admits the answer only in the kind the
+        // marker's `result` names. A binding row edits nothing here.
+        let answer: Result<SceneValue, c_int> =
+            include!(concat!(env!("OUT_DIR"), "/ferroan_scene_dispatch.rs"));
+        answer
+    });
+    let Some(answer) = answer else {
+        write_err(
+            err,
+            err_cap,
+            "scene call without a host: the script is not a region script",
+        );
+        return SCENE_INTERNAL;
+    };
+    match answer {
+        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Err(status) => status,
+    }
+}
+
+/// One generated arm's work: the count check against the marker's `args`,
+/// the decode, the bridge call and the kind admission. `counts` is the
+/// marker's (text, integer, float, vector, rotation, list) argument counts,
+/// and `expect` the kind its `result` names.
+#[allow(clippy::too_many_arguments)]
+fn scene_arm(
+    args: &FerroanSceneArgs,
+    owner: SceneOwner,
+    bridge: &Arc<dyn SceneBridge>,
+    func: c_int,
+    counts: (c_int, c_int, c_int, c_int, c_int, c_int),
+    expect: SceneExpect,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Result<SceneValue, c_int> {
+    if args.text_count != counts.0
+        || args.int_count != counts.1
+        || args.float_count != counts.2
+        || args.vector_count != counts.3
+        || args.rotation_count != counts.4
+        || args.list_count != counts.5
+    {
+        write_err(err, err_cap, "scene call argument count");
+        return Err(SCENE_INTERNAL);
+    }
+    let decoded = match decode_scene_args(args) {
+        Ok(decoded) => decoded,
+        Err(text) => {
+            write_err(err, err_cap, &text);
+            return Err(SCENE_INTERNAL);
+        }
+    };
+    match bridge.call(SceneCall {
+        func,
+        owner,
+        args: decoded,
+    }) {
+        SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
+        SceneAnswer::Value(_) => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        SceneAnswer::Failed(text) => {
+            write_err(err, err_cap, &text);
+            Err(SCENE_THROW)
+        }
+    }
+}
+
+/// Decodes the argument block into the owned [`SceneArgs`] the bridge
+/// carries. The counts were checked against the marker before this ran, and
+/// the pointers and lengths are the shim's readers' own bounds — the text
+/// slots the chunk cap, the key slots the key cap, the list slots the
+/// charging — so a slot that contradicts them is the malformed shape a
+/// charged walk cannot produce: this refuses it rather than read past it.
+fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
+    let malformed = || "scene call argument slot is malformed".to_string();
+    let text_count = usize::try_from(args.text_count).map_err(|_| malformed())?;
+    let int_count = usize::try_from(args.int_count).map_err(|_| malformed())?;
+    let float_count = usize::try_from(args.float_count).map_err(|_| malformed())?;
+    let vector_count = usize::try_from(args.vector_count).map_err(|_| malformed())?;
+    let rotation_count = usize::try_from(args.rotation_count).map_err(|_| malformed())?;
+    let list_count = usize::try_from(args.list_count).map_err(|_| malformed())?;
+    let mut texts = Vec::with_capacity(text_count);
+    for i in 0..text_count {
+        let ptr = args.text_ptr.get(i).copied().ok_or_else(malformed)?;
+        let len = *args.text_len.get(i).ok_or_else(malformed)?;
+        texts.push(scene_text_bytes(ptr, len)?);
+    }
+    let ints = args.ints.get(..int_count).ok_or_else(malformed)?.to_vec();
+    let floats = args
+        .floats
+        .get(..float_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let vectors = args
+        .vectors
+        .get(..vector_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let rotations = args
+        .rotations
+        .get(..rotation_count)
+        .ok_or_else(malformed)?
+        .to_vec();
+    let mut lists = Vec::with_capacity(list_count);
+    for i in 0..list_count {
+        let slots = *args.list_slots.get(i).ok_or_else(malformed)?;
+        let tops = *args.list_tops.get(i).ok_or_else(malformed)?;
+        if slots == 0 && tops == 0 {
+            // An empty list: the shim's arena holds no element, and its
+            // data pointer is null with the slots to say so.
+            lists.push(Vec::new());
+            continue;
+        }
+        let elements = match args.lists.get(i).copied() {
+            Some(elements) if !elements.is_null() => elements,
+            // A null pointer with slots to show is the malformed shape a
+            // charged walk cannot produce; the empty list above took the
+            // null-without-slots case.
+            _ => return Err("scene list argument is malformed".to_string()),
+        };
+        // SAFETY: the pointer names `slots` elements the shim's walk built
+        // under the charging, and they outlive the call. The call runs on the
+        // script thread alone while it is blocked in it, so no other thread
+        // reads or frees them during the read.
+        let elements = unsafe { std::slice::from_raw_parts(elements, slots) };
+        let raw = raw_elements(elements)?;
+        lists.push(crate::scene::decode_list(&raw, tops)?);
+    }
+    Ok(SceneArgs {
+        texts,
+        ints,
+        floats,
+        vectors,
+        rotations,
+        lists,
+    })
+}
+
+/// One text slot: the bytes the shim's reader produced, owned. A null
+/// pointer with a zero length is the empty text; any other null is the
+/// malformed shape a bounded reader cannot produce.
+fn scene_text_bytes(ptr: *const u8, len: usize) -> Result<Vec<u8>, String> {
+    if ptr.is_null() {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        return Err("scene text argument is malformed".to_string());
+    }
+    // SAFETY: the caller guarantees the pointer names `len` bytes the shim
+    // read off the Lua stack — bounded by its reader's own caps — and that
+    // they outlive the call. The call runs on the script thread alone while
+    // it is blocked in it, so no other thread reads or frees them.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+}
+
+/// The C array into the flat view the codec walks. A kind outside the
+/// engine's `LSLIType` numbers is the shape a charged walk cannot produce,
+/// and a text or key element's bytes are the shim's, bounded by the
+/// charging.
+fn raw_elements(elements: &[FerroanSceneElement]) -> Result<Vec<RawElement<'_>>, String> {
+    let mut out = Vec::with_capacity(elements.len());
+    for element in elements {
+        out.push(match element.kind {
+            SCENE_KIND_NULL => RawElement::Null,
+            SCENE_KIND_INTEGER => RawElement::Int(element.int_value),
+            SCENE_KIND_FLOATINGPOINT => RawElement::Float(element.float_value),
+            SCENE_KIND_STRING | SCENE_KIND_KEY => {
+                let text: &[u8] = if element.text_ptr.is_null() {
+                    if element.text_len != 0 {
+                        return Err("scene list element is malformed".to_string());
+                    }
+                    &[]
+                } else {
+                    // SAFETY: the pointer names `text_len` bytes the shim's
+                    // walk read off the Lua stack, bounded by the charging,
+                    // and they outlive the call. The call runs on the script
+                    // thread alone while it is blocked in it, so no other
+                    // thread reads or frees them.
+                    unsafe { std::slice::from_raw_parts(element.text_ptr, element.text_len) }
+                };
+                if element.kind == SCENE_KIND_STRING {
+                    RawElement::Text(text)
+                } else {
+                    RawElement::Key(text)
+                }
+            }
+            SCENE_KIND_VECTOR => RawElement::Vector([
+                element.components[0],
+                element.components[1],
+                element.components[2],
+            ]),
+            SCENE_KIND_QUATERNION => RawElement::Rotation(element.components),
+            SCENE_KIND_LIST => RawElement::List {
+                child_count: element.child_count,
+                child_span: element.child_span,
+            },
+            _ => {
+                return Err(
+                    "scene list element carries a kind the engine does not have".to_string(),
+                )
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// Writes the answer into the result slot: the scalar statuses inline, the
+/// text and key statuses as a heap block and the list status as the block
+/// [`crate::scene::encode_list`] built. The blocks are counted, as the pure
+/// path's string blocks are: the shim frees every block it is handed, and
+/// the count returns to its baseline after every call.
+fn encode_scene_result(
+    value: SceneValue,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if result.is_null() {
+        write_err(err, err_cap, "scene call without a result slot");
+        return SCENE_INTERNAL;
+    }
+    match value {
+        SceneValue::Void => SCENE_VOID,
+        SceneValue::Int(integer) => {
+            // SAFETY: the caller passes a writable result slot for an
+            // integer-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
+            unsafe {
+                (*result).integer = integer;
+            }
+            SCENE_INT
+        }
+        SceneValue::Float(number) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // float-status return. The call runs on the script thread alone,
+            // so no other thread reads or frees the slot while this writes
+            // it.
+            unsafe {
+                (*result).number = number;
+            }
+            SCENE_FLOAT
+        }
+        SceneValue::Vector(vector) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // vector-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
+            unsafe {
+                (*result).vector = vector;
+            }
+            SCENE_VECTOR
+        }
+        SceneValue::Rotation(quaternion) => {
+            // SAFETY: the caller passes a writable result slot for a
+            // rotation-status return. The call runs on the script thread
+            // alone, so no other thread reads or frees the slot while this
+            // writes it.
+            unsafe {
+                (*result).quaternion = quaternion;
+            }
+            SCENE_ROTATION
+        }
+        SceneValue::Text(bytes) => write_scene_text(bytes, result, SCENE_TEXT),
+        SceneValue::Key(bytes) => {
+            // The key cap (docs/LIMITS.md, `script.scene-key-bytes`) bounds
+            // the answer the same way the shim's key reader bounds an
+            // argument: the pin's keys are UUID text, and a longer answer
+            // is this side's bug, reported rather than pushed.
+            let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if len > crate::scene::SCENE_KEY_BYTES {
+                refuse(
+                    SCRIPT_SCENE_KEY_BYTES,
+                    Kind::Hard,
+                    crate::scene::SCENE_KEY_BYTES,
+                    len,
+                    "script.scene",
+                );
+                write_err(err, err_cap, "scene call answered a key past its byte cap");
+                return SCENE_INTERNAL;
+            }
+            write_scene_text(bytes, result, SCENE_KEY)
+        }
+        SceneValue::List(items) => write_scene_list(items, result, err, err_cap),
+    }
+}
+
+/// Writes a text or key answer as the heap block the shim frees with
+/// [`ferroan_scene_free_result`] after its push copied the bytes.
+fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
+    let mut block = std::mem::ManuallyDrop::new(bytes);
+    // SAFETY: the caller passes a writable result slot for a text-status
+    // return, and frees the block with `ferroan_scene_free_result` using
+    // the pointer, length and capacity written here. The call runs on the
+    // script thread alone, so no other thread reads or frees the slot while
+    // this writes it.
+    unsafe {
+        (*result).text_ptr = block.as_mut_ptr();
+        (*result).text_len = block.len();
+        (*result).text_cap = block.capacity();
+    }
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
+    status
+}
+
+/// Writes a list answer as the block [`crate::scene::encode_list`] built:
+/// the flat preorder elements and the strings they point into, boxed the way
+/// [`ferroan_json_2_list`] boxes its list. A list past the charging is
+/// refused there, with the refusal reported, and answered with the
+/// refusal's text.
+fn write_scene_list(
+    items: Vec<ListValue>,
+    result: *mut FerroanSceneResult,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    let encoded = match crate::scene::encode_list(&items) {
+        Ok(encoded) => encoded,
+        Err(text) => {
+            write_err(err, err_cap, &text);
+            return SCENE_INTERNAL;
+        }
+    };
+    // The strings one concatenation, then the elements pointing into it, as
+    // the JSON list's does.
+    let strings = std::mem::ManuallyDrop::new(encoded.strings);
+    let base = strings.as_ptr();
+    let mut elements: Vec<FerroanSceneElement> = Vec::with_capacity(encoded.elements.len());
+    for element in &encoded.elements {
+        let mut slot = FerroanSceneElement {
+            kind: SCENE_KIND_NULL,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            text_ptr: ptr::null(),
+            text_len: 0,
+            child_count: 0,
+            child_span: 0,
+        };
+        match element {
+            EncodedElement::Null => {}
+            EncodedElement::Int(value) => {
+                slot.kind = SCENE_KIND_INTEGER;
+                slot.int_value = *value;
+            }
+            EncodedElement::Float(value) => {
+                slot.kind = SCENE_KIND_FLOATINGPOINT;
+                slot.float_value = *value;
+            }
+            EncodedElement::Text { offset, len } => {
+                slot.kind = SCENE_KIND_STRING;
+                // The pointer names `len` bytes of the strings block
+                // below, which outlives the element block's life; an empty
+                // element never dereferences it, as the JSON list's does.
+                slot.text_ptr = base.wrapping_add(*offset);
+                slot.text_len = *len;
+            }
+            EncodedElement::Key { offset, len } => {
+                slot.kind = SCENE_KIND_KEY;
+                slot.text_ptr = base.wrapping_add(*offset);
+                slot.text_len = *len;
+            }
+            EncodedElement::Vector(components) => {
+                slot.kind = SCENE_KIND_VECTOR;
+                slot.components[..3].copy_from_slice(components);
+            }
+            EncodedElement::Rotation(components) => {
+                slot.kind = SCENE_KIND_QUATERNION;
+                slot.components = *components;
+            }
+            EncodedElement::List {
+                child_count,
+                child_span,
+            } => {
+                slot.kind = SCENE_KIND_LIST;
+                slot.child_count = *child_count;
+                slot.child_span = *child_span;
+            }
+        }
+        elements.push(slot);
+    }
+    let top_count = encoded.top_count;
+    let elements = std::mem::ManuallyDrop::new(elements);
+    let list = FerroanSceneList {
+        elements: elements.as_ptr(),
+        element_count: elements.len(),
+        element_cap: elements.capacity(),
+        strings: base,
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+        top_count,
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_scene_free_result` using the counts and capacities this
+    // writes. The call runs on the script thread alone, so no other thread
+    // reads or frees the slot while this writes it.
+    unsafe {
+        (*result).list = Box::into_raw(Box::new(list));
+    }
+    SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
+    SCENE_LIST
+}
+
+/// Frees the blocks [`ferroan_scene_call`] wrote: a text block for a text or
+/// key answer, the boxed list for a list answer. The shim calls it after its
+/// push copied the bytes, on the push's success and on the VM's refusal of
+/// the push both. A null slot frees nothing.
+///
+/// # Safety
+///
+/// `result` is exactly the slot the last [`ferroan_scene_call`] wrote, its
+/// blocks are freed at most once, and the shim finished reading them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResult) {
+    if result.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the slot came from one
+    // `ferroan_scene_call` return, that no other call frees its blocks and
+    // that the shim finished reading them. The vectors and the boxed list
+    // are the ones this module pushed; their pointers are plain data with no
+    // drop glue. The free runs on the script thread that made the call, so
+    // no other thread reads or frees the slot during it.
+    unsafe {
+        let slot = &mut *result;
+        if !slot.text_ptr.is_null() {
+            drop(Vec::from_raw_parts(
+                slot.text_ptr,
+                slot.text_len,
+                slot.text_cap,
+            ));
+            slot.text_ptr = ptr::null_mut();
+            slot.text_len = 0;
+            slot.text_cap = 0;
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
+        }
+        if !slot.list.is_null() {
+            let list = Box::from_raw(slot.list);
+            drop(Vec::from_raw_parts(
+                list.elements as *mut FerroanSceneElement,
+                list.element_count,
+                list.element_cap,
+            ));
+            drop(Vec::from_raw_parts(
+                list.strings as *mut u8,
+                list.strings_len,
+                list.strings_cap,
+            ));
+            slot.list = ptr::null_mut();
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
+        }
+    }
+}
+
+/// The scene list charging the shim's walk runs before it copies
+/// ([`crate::scene::charge_ok`]): 1 when the charges are inside the budget,
+/// 0 for a refusal the function reported on the id that tripped.
+///
+/// # Safety
+///
+/// `entries` and `text` are the shim's running charges and `depth` the
+/// nesting it is entering; none is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_charge(entries: u64, text: u64, depth: u64) -> c_int {
+    i32::from(crate::scene::charge_ok(entries, text, depth))
+}
+
+/// Reports a key argument or key answer past
+/// [`crate::scene::SCENE_KEY_BYTES`] (docs/LIMITS.md,
+/// `script.scene-key-bytes`): the shim's key reader's refusal, reported
+/// where it fires, as the JSON marshalling reports its own.
+///
+/// # Safety
+///
+/// `observed` is the length that crossed the cap; it is not kept past the
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
+    refuse(
+        SCRIPT_SCENE_KEY_BYTES,
+        Kind::Hard,
+        crate::scene::SCENE_KEY_BYTES,
+        observed,
+        "script.scene",
+    );
 }
 
 #[repr(C)]
@@ -4047,6 +5032,506 @@ pub unsafe extern "C" fn ferroan_json_list2json(
     }
     let result = crate::json::list_2_json(&kind_text, Some(&built));
     write_json_out(out, out_len, out_cap, result)
+}
+
+// ---------------------------------------------------------------------------
+// The format strings of P4.F1.13b (Q348): `osFormatString` and
+// `iwFormatString`. The logic is Rust — the composite format port in
+// `ferroan-format` for the os body (`LSLSystemAPI.cs` 12324-12327), the
+// replacement walk in `functions::formatstrings` for the iw body
+// (15733-15766) — and the shim in executor.cpp marshals the LSL list, calls
+// the entries below, and turns their statuses into the says, faults, kills
+// and sleeps the pin produces.
+//
+// The boundary charges the call's own texts before it copies them: every
+// member carries its block and the bytes of its text against
+// [`FORMAT_BUDGET`] ([`ferroan_format_entries_ok`],
+// [`format_entries_charge`]), and the format text charges with them, the
+// same arithmetic the shim's marshalling runs (`script.format-bytes`,
+// docs/LIMITS.md). A list past the budget is a Ferroan refusal
+// ([`FORMAT_THROW`]); the pin builds its lists with no cap, so the cap is
+// Ferroan's own, the replace-chars precedent.
+//
+// A status of [`FORMAT_KILL`] carries the pin's thrown text in `err` — the
+// gate's denial (`OsslGate.cs` 121-128) or the composite format's
+// `FormatException.Message` — and the shim turns it into the script's death
+// the way the pin's exception stops it (the kill shout reads the message).
+// A status of [`FORMAT_THROW`] is a Ferroan bound the pin does not have: a
+// plain fault, the way the JSON and replace refusals answer.
+// ---------------------------------------------------------------------------
+
+/// Bytes the format boundary charges a call's own texts against: the member
+/// blocks, the member texts and the format text between them. `FORMAT_BUDGET`
+/// in `src/executor.cpp` is the same number.
+pub(crate) const FORMAT_BUDGET: u64 = 1_048_576;
+
+/// Bytes one member block charges against [`FORMAT_BUDGET`], the struct's own
+/// size: [`FORMAT_MEMBER_BLOCK`] in `src/executor.cpp` is the same number.
+pub(crate) const FORMAT_MEMBER_BLOCK: u64 = 48;
+
+/// The body [`ferroan_format_call`] runs: `osFormatString` or
+/// `iwFormatString`. The `FERROAN_FORMAT_*` constants in executor.cpp are
+/// the same numbers.
+pub(crate) const FORMAT_OS: c_int = 0;
+pub(crate) const FORMAT_IW: c_int = 1;
+
+/// One member block's kind, the `LslValue` it names. The shim's marshalling
+/// writes these tags; the pin's side holds Phlox's own list element types
+/// (`LSLList.cs` 437-464: a string as it is — a key included, 16128-16129 —
+/// an integer and a float in their own digits, a vector and a rotation in
+/// their `ToString` frames).
+pub(crate) const FORMAT_MEMBER_TEXT: u8 = 0;
+pub(crate) const FORMAT_MEMBER_INT: u8 = 1;
+pub(crate) const FORMAT_MEMBER_SINGLE: u8 = 2;
+pub(crate) const FORMAT_MEMBER_VECTOR: u8 = 3;
+pub(crate) const FORMAT_MEMBER_QUATERNION: u8 = 4;
+
+/// What the call answered: the statuses [`ferroan_format_call`] returns.
+/// `1` is unused — the pure entries spend it on a string-status result, and
+/// the format entries name their block through [`FerroanFormatOut`].
+/// `FERROAN_FORMAT_*` in executor.cpp are the same numbers.
+pub(crate) const FORMAT_OK: c_int = 0;
+pub(crate) const FORMAT_THROW: c_int = 2;
+pub(crate) const FORMAT_INTERNAL: c_int = 3;
+pub(crate) const FORMAT_KILL: c_int = 4;
+
+/// One member of the call's list, as [`ferroan_format_call`] reads it.
+#[repr(C)]
+pub(crate) struct FerroanFormatMember {
+    /// One of the `FORMAT_MEMBER_*` tags.
+    pub tag: u8,
+    /// The text bytes of a [`FORMAT_MEMBER_TEXT`] member: valid for the
+    /// call, null only with a zero `str_len`. Every other tag ignores both
+    /// fields below it and the two above it except `int_value` and
+    /// `float_bits`.
+    pub str_ptr: *const u8,
+    /// The byte length of `str_ptr`.
+    pub str_len: usize,
+    /// The integer of a [`FORMAT_MEMBER_INT`] member, the LSL integer's own
+    /// width (`i32`).
+    pub int_value: std::os::raw::c_int,
+    /// The floats of the numeric members, raw `f32` bits: one for
+    /// [`FORMAT_MEMBER_SINGLE`], three in order for
+    /// [`FORMAT_MEMBER_VECTOR`], four in order for
+    /// [`FORMAT_MEMBER_QUATERNION`].
+    pub float_bits: [u32; 4],
+}
+
+/// What [`ferroan_format_call`] writes for a [`FORMAT_OK`] answer. The block
+/// is a heap block the shim frees with [`ferroan_format_free_string`] after
+/// its push copied the bytes, as always.
+#[repr(C)]
+pub(crate) struct FerroanFormatOut {
+    /// The result text's bytes: the formatted string for the os body, the
+    /// final walk text for the iw body, or empty when the iw over-limit path
+    /// answered `String.Empty` (`LSLSystemAPI.cs` 15754).
+    pub result_ptr: *mut u8,
+    /// The result's byte length.
+    pub result_len: usize,
+    /// The result block's capacity, for the free.
+    pub result_cap: usize,
+    /// `1` when the iw over-limit path ran: the shim shouts
+    /// [`crate::functions::IW_FORMAT_OVER_LIMIT_SHOUT`] on DEBUG_CHANNEL
+    /// (`LSLSystemAPI.cs` 15751-15754). Always `0` for the os body.
+    pub over_limit: c_int,
+    /// The last `ScriptSleep` the call wrote in milliseconds — the throttle's
+    /// 100 (15761) or the chat pause's 15 (258-262) — or `-1` for no sleep.
+    /// The pin's `NextWakeup` keeps only the latest, so this is the call's
+    /// last sleep, not a sum, and the shim sets it, never adds to it.
+    pub sleep_ms: c_int,
+}
+
+const _: () = assert!(std::mem::size_of::<FerroanFormatMember>() == 48);
+const _: () = assert!(std::mem::size_of::<FerroanFormatOut>() == 32);
+
+/// Whether the call's `entries` member blocks with `text` bytes of their
+/// texts between them, plus the format text's own bytes, stay inside
+/// [`FORMAT_BUDGET`]. Past the budget the `script.format-bytes` refusal is
+/// reported here and the result is `None`, so every caller refuses before it
+/// copies the list (docs/LIMITS.md). The shim's marshalling runs the same
+/// arithmetic through [`ferroan_format_entries_ok`].
+fn format_entries_charge(entries: u64, text: u64) -> Option<u64> {
+    let charge = entries
+        .saturating_mul(FORMAT_MEMBER_BLOCK)
+        .saturating_add(text);
+    if charge > FORMAT_BUDGET {
+        refuse(
+            SCRIPT_FORMAT_BYTES,
+            Kind::Hard,
+            FORMAT_BUDGET,
+            charge,
+            "script.format",
+        );
+        None
+    } else {
+        Some(charge)
+    }
+}
+
+/// The shim's pre-copy check: `1` when the call it is about to marshal fits
+/// [`FORMAT_BUDGET`], `0` when it does not and the refusal is already
+/// reported.
+///
+/// # Safety
+///
+/// Pure arithmetic and a diagnostic report: no pointer is named, nothing is
+/// kept. The shim calls it on the script thread; the diag counters are
+/// locked inside.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_format_entries_ok(entries: u64, text: u64) -> c_int {
+    i32::from(format_entries_charge(entries, text).is_some())
+}
+
+/// Writes the [`FORMAT_OK`] answer block: the result text, the over-limit
+/// flag and the call's last sleep. The shim frees the block with
+/// [`ferroan_format_free_string`] exactly once, and the in-flight counter
+/// covers it the way it covers the pure entries' blocks.
+fn write_format_out(
+    out: *mut FerroanFormatOut,
+    result: Vec<u8>,
+    over_limit: bool,
+    sleep_ms: Option<u32>,
+) -> c_int {
+    if out.is_null() {
+        return FORMAT_INTERNAL;
+    }
+    let mut block = std::mem::ManuallyDrop::new(result);
+    // SAFETY: the caller passes a writable `out` and frees the block it
+    // writes with `ferroan_format_free_string`, exactly once, using the
+    // length and capacity written here.
+    unsafe {
+        (*out).result_ptr = block.as_mut_ptr();
+        (*out).result_len = block.len();
+        (*out).result_cap = block.capacity();
+        (*out).over_limit = c_int::from(over_limit);
+        (*out).sleep_ms = match sleep_ms {
+            Some(ms) => i32::try_from(ms).unwrap_or(i32::MAX),
+            None => -1,
+        };
+    }
+    PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    FORMAT_OK
+}
+
+/// Frees a result block [`ferroan_format_call`] wrote. The shim calls it
+/// with the pointer, length and capacity the call returned.
+///
+/// # Safety
+///
+/// `ptr`, `len` and `cap` are exactly the values the last
+/// [`ferroan_format_call`] wrote for a [`FORMAT_OK`] answer, and `ptr` is
+/// freed at most once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_format_free_string(ptr: *mut u8, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, length and capacity came
+    // from one `Vec<u8>` [`write_format_out`] pushed, and that no other
+    // call frees it.
+    unsafe {
+        drop(Vec::from_raw_parts(ptr, len, cap));
+    }
+    PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Writes [`crate::functions::IW_FORMAT_OVER_LIMIT_SHOUT`] into the shim's
+/// buffer, so the shout text has the one source the port keeps it in.
+/// Answers `0` when the text fits the `cap` bytes with its NUL, `-1` when it
+/// does not and nothing was written; the shim's buffer is the same
+/// [`ERR_BYTES`] every other entry writes, and the text is far under it.
+///
+/// # Safety
+///
+/// `out` names `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_format_over_limit_shout(out: *mut c_char, cap: usize) -> c_int {
+    if out.is_null() || cap == 0 {
+        return -1;
+    }
+    let text = crate::functions::IW_FORMAT_OVER_LIMIT_SHOUT;
+    if text.len() + 1 > cap {
+        return -1;
+    }
+    // SAFETY: the caller passes a writable `out` of `cap` bytes and the text
+    // fits it with the NUL, as the check above established.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const c_char, out, text.len());
+        *out.add(text.len()) = 0;
+    }
+    0
+}
+
+/// One member block as the [`crate::functions::LslValue`] the bodies see, or
+/// the text of the Ferroan refusal when the block names bytes the boundary
+/// cannot transcode.
+fn format_member_value(member: &FerroanFormatMember) -> Result<crate::functions::LslValue, String> {
+    match member.tag {
+        FORMAT_MEMBER_TEXT => {
+            if member.str_ptr.is_null() {
+                if member.str_len == 0 {
+                    return Ok(crate::functions::LslValue::Str(String::new()));
+                }
+                return Err("format member names text bytes with a null pointer".to_owned());
+            }
+            // SAFETY: the caller guarantees `str_ptr` names `str_len` bytes
+            // valid for the call.
+            let bytes = unsafe { std::slice::from_raw_parts(member.str_ptr, member.str_len) };
+            match crate::functions::transcode_text(bytes) {
+                Ok(text) => Ok(crate::functions::LslValue::Str(text.into_owned())),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        FORMAT_MEMBER_INT => Ok(crate::functions::LslValue::Int(member.int_value)),
+        FORMAT_MEMBER_SINGLE => Ok(crate::functions::LslValue::Float(f32::from_bits(
+            member.float_bits[0],
+        ))),
+        FORMAT_MEMBER_VECTOR => Ok(crate::functions::LslValue::Vector([
+            f32::from_bits(member.float_bits[0]),
+            f32::from_bits(member.float_bits[1]),
+            f32::from_bits(member.float_bits[2]),
+        ])),
+        FORMAT_MEMBER_QUATERNION => Ok(crate::functions::LslValue::Rotation([
+            f32::from_bits(member.float_bits[0]),
+            f32::from_bits(member.float_bits[1]),
+            f32::from_bits(member.float_bits[2]),
+            f32::from_bits(member.float_bits[3]),
+        ])),
+        _ => Err("format member with an unknown tag".to_owned()),
+    }
+}
+
+/// The os body's gate test, `OsslCheck(ThreatLevel.VeryLow,
+/// "osFormatString")` (`LSLSystemAPI.cs` 12326), against the region's gate
+/// the command loop delivered (the `OSSL_GATE` thread-local above). The caller carries no session
+/// facts — the host owner is nil and the world is [`NoWorld`] — so a grant
+/// that reads the owner, the creator or a role fails closed, the gate row's
+/// "later rows pass a scene-backed world" stance (docs/LIMITS.md's gate row);
+/// the master switch and the per-function test, the two the pin's own
+/// configuration can turn, read no facts. `Err` carries the pin's thrown
+/// text; `Ok(())` is allowed.
+fn format_gate_check() -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let caller = crate::ossl_gate::CallContext {
+        host_owner: uuid::Uuid::nil(),
+        host_position: [0.0; 3],
+        item: None,
+    };
+    match gate.check_call(
+        crate::ossl_gate::ThreatLevel::VeryLow,
+        "osFormatString",
+        &caller,
+        &crate::ossl_gate::NoWorld,
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// `osFormatString` and `iwFormatString`, the two bodies of P4.F1.13b
+/// (Q348). The shim marshals the format text and the member list into
+/// [`FerroanFormatMember`] blocks and calls this; the result block comes
+/// back through `out` and the shim frees it with
+/// [`ferroan_format_free_string`].
+///
+/// The os body runs the region's gate first (the pin checks it before the
+/// format, 12326): a denial is [`FORMAT_KILL`] with the pin's thrown text in
+/// `err`. Then the composite format port renders the members under en-US;
+/// its `FormatException` messages are the pin's kills, verbatim
+/// ([`FORMAT_KILL`]), and its limits are Ferroan bounds
+/// ([`FORMAT_THROW`]).
+///
+/// The iw body runs the replacement walk with the region's two engine
+/// throttles and the walk's clock — the real monotonic one
+/// ([`crate::functions::engine_now_ms`]), unless this thread installed a test
+/// clock; the over-limit flag and the call's last sleep come back in `out`.
+/// Neither body can fail on the walk itself: the iw port answers the pin's
+/// own shapes, and its texts are already transcoded here.
+///
+/// # Safety
+///
+/// `format` names `format_len` bytes the shim read off the Lua stack, and a
+/// null pointer is only allowed with a zero length. `members` names
+/// `member_count` filled [`FerroanFormatMember`] blocks that outlive the
+/// call, each filled per the struct's contract; the `member_count` is at
+/// most `i32::MAX` and a null pointer only with a zero count. `out` names a
+/// writable [`FerroanFormatOut`], and `err` names `err_cap` writable bytes
+/// (`ERR_BYTES`). None of the pointers are kept past the call except the
+/// block written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_format_call(
+    func: c_int,
+    format: *const u8,
+    format_len: usize,
+    members: *const FerroanFormatMember,
+    member_count: c_int,
+    out: *mut FerroanFormatOut,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_err(err, err_cap, "format call without a result block");
+        return FORMAT_INTERNAL;
+    }
+    let count = match u64::try_from(member_count) {
+        Ok(count) => count,
+        Err(_) => {
+            write_err(err, err_cap, "format call with a negative member count");
+            return FORMAT_INTERNAL;
+        }
+    };
+    if members.is_null() && count > 0 {
+        write_err(
+            err,
+            err_cap,
+            "format call names members with a null pointer",
+        );
+        return FORMAT_INTERNAL;
+    }
+    let name = match func {
+        FORMAT_OS => "osFormatString",
+        FORMAT_IW => "iwFormatString",
+        _ => {
+            write_err(err, err_cap, "format call with an unknown function id");
+            return FORMAT_INTERNAL;
+        }
+    };
+
+    // Re-charge the call against the budget before the boundary copies it:
+    // the member blocks plus the format text and the member texts between
+    // them, the same arithmetic the shim ran through
+    // [`ferroan_format_entries_ok`] before it built the blocks. The blocks
+    // charge alone first, so a count past the block ceiling answers the
+    // refusal without scanning the blocks the shim would not have built —
+    // and reports it here like every other refusal, for a direct caller the
+    // shim's own pre-check never guarded.
+    if format_entries_charge(count, 0).is_none() {
+        write_err(
+            err,
+            err_cap,
+            &format!("{name}: the member list is over the {SCRIPT_FORMAT_BYTES} budget"),
+        );
+        return FORMAT_THROW;
+    }
+    let mut text_charge = u64::try_from(format_len).unwrap_or(u64::MAX);
+    if !members.is_null() {
+        for index in 0..count {
+            // SAFETY: the caller guarantees `members` names `member_count` filled
+            // blocks that outlive the call, and the count passed the block
+            // ceiling above, so every block's `str_len` reads inside the budget
+            // arithmetic.
+            let member = unsafe { &*members.add(usize::try_from(index).unwrap_or(0)) };
+            text_charge =
+                text_charge.saturating_add(u64::try_from(member.str_len).unwrap_or(u64::MAX));
+        }
+    }
+    if format_entries_charge(count, text_charge).is_none() {
+        write_err(
+            err,
+            err_cap,
+            &format!("{name}: the call is over the {SCRIPT_FORMAT_BYTES} budget"),
+        );
+        return FORMAT_THROW;
+    }
+
+    if func == FORMAT_OS {
+        // The pin's order (12324-12327): the gate first, then the format.
+        if let Err(message) = format_gate_check() {
+            write_err(err, err_cap, &message);
+            return FORMAT_KILL;
+        }
+    }
+
+    if format.is_null() && format_len > 0 {
+        write_err(
+            err,
+            err_cap,
+            "format call names format bytes with a null pointer",
+        );
+        return FORMAT_INTERNAL;
+    }
+    let format_bytes: &[u8] = if format.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees `format` names `format_len` bytes
+        // valid for the call.
+        unsafe { std::slice::from_raw_parts(format, format_len) }
+    };
+    let format_text = match crate::functions::transcode_text(format_bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            write_err(err, err_cap, &format!("{name}: {error}"));
+            return FORMAT_THROW;
+        }
+    };
+    let mut values: Vec<crate::functions::LslValue> =
+        Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    if !members.is_null() {
+        for index in 0..count {
+            // SAFETY: the same `member_count` blocks, read again.
+            let member = unsafe { &*members.add(usize::try_from(index).unwrap_or(0)) };
+            match format_member_value(member) {
+                Ok(value) => values.push(value),
+                Err(text) => {
+                    write_err(err, err_cap, &format!("{name}: {text}"));
+                    return FORMAT_THROW;
+                }
+            }
+        }
+    }
+
+    if func == FORMAT_OS {
+        return match crate::functions::os_format_string(&format_text, &values) {
+            Ok(result) => write_format_out(out, result.into_bytes(), false, None),
+            Err(ferroan_format::FormatError::Limit { id }) => {
+                // The limit readout is already reported inside the port;
+                // the cap is Ferroan's own, the pin builds with none.
+                write_err(
+                    err,
+                    err_cap,
+                    &format!("{name}: {id} — a Ferroan bound the pin does not have"),
+                );
+                FORMAT_THROW
+            }
+            Err(ferroan_format::FormatError::Internal) => {
+                write_err(err, err_cap, &format!("{name}: the format parser faulted"));
+                FORMAT_INTERNAL
+            }
+            // Null, Invalid and ArgIndex carry the pin's thrown text: the
+            // gate-less `string.Format` (12327) has no catch, so the script
+            // dies with the message verbatim.
+            Err(error) => {
+                write_err(err, err_cap, &error.to_string());
+                FORMAT_KILL
+            }
+        };
+    }
+
+    let (format_string_throttle, chat_throttle) = engine_throttles();
+    // The walk's clock: the thread's injected one when a test installed it,
+    // the real monotonic one otherwise — the production source, and what
+    // nothing but a test replaces.
+    let injected = FORMAT_CLOCK.with(|slot| slot.borrow().clone());
+    let now: &dyn Fn() -> u64 = match injected.as_deref() {
+        Some(clock) => clock,
+        None => &crate::functions::engine_now_ms,
+    };
+    let outcome = crate::functions::iw_format_string_with(
+        &format_text,
+        &values,
+        now,
+        format_string_throttle,
+        chat_throttle,
+    );
+    write_format_out(
+        out,
+        outcome.result.into_bytes(),
+        outcome.over_limit,
+        outcome.last_sleep_ms,
+    )
 }
 
 #[repr(C)]
@@ -5142,6 +6627,383 @@ seen = 1
         );
     }
 
+    /// One zeroed member block: `FORMAT_MEMBER_INT`, so the charge loops read
+    /// it without following any pointer — the format twin of [`int_value`].
+    fn int_member() -> FerroanFormatMember {
+        FerroanFormatMember {
+            tag: FORMAT_MEMBER_INT,
+            str_ptr: std::ptr::null(),
+            str_len: 0,
+            int_value: 0,
+            float_bits: [0; 4],
+        }
+    }
+
+    /// The NUL-terminated text `write_err` left in an `err` buffer.
+    fn err_text(err: &[i8]) -> String {
+        let bytes: Vec<u8> = err
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The entries charge at the format boundary (docs/LIMITS.md,
+    /// `script.format-bytes`): a member list whose blocks alone pass the
+    /// budget, a list whose texts pass it mid-walk and a format text past it
+    /// answer [`FORMAT_THROW`] with the refusal's text — the plain fault the
+    /// shim raises verbatim, the marshalling's false branch and the throw
+    /// branch alike (`src/executor.cpp`) — and report the id; the calls at
+    /// the charge exactly, blocks alone and blocks plus texts, stay through
+    /// with their formatted results and no report, so the counters are the
+    /// difference between the two. The shim's pre-copy check
+    /// ([`ferroan_format_entries_ok`], the arithmetic `marshal_format_members`
+    /// runs before it resizes and after every text it adds) answers the same
+    /// boundary. No run-level test exists because none can: the engine's
+    /// 128 KiB script memory limit refuses a script-built list or text past
+    /// the charge first — the LIMITS.md row says the boundary does not rely
+    /// on it — so the budget is proven here, at the boundary itself.
+    #[test]
+    fn the_entry_charge_bounds_the_format_calls() {
+        let id = ferroan_diag::SCRIPT_FORMAT_BYTES;
+        let before = refuse_hits(id);
+        let max = (FORMAT_BUDGET / FORMAT_MEMBER_BLOCK) as usize;
+
+        // The blocks alone, one past: refused before any copy, so `out`
+        // keeps its zeroed block and no result exists to free.
+        let members: Vec<FerroanFormatMember> = (0..=max).map(|_| int_member()).collect();
+        let mut out = FerroanFormatOut {
+            result_ptr: std::ptr::null_mut(),
+            result_len: 0,
+            result_cap: 0,
+            over_limit: 0,
+            sleep_ms: 0,
+        };
+        let mut err = [0i8; 512];
+        // SAFETY: `members` names exactly the `max + 1` blocks this test
+        // built, the format is its two bytes, `out` and `err` are this test's
+        // writable buffers, and the refusal writes no result block.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{}".as_ptr(),
+                2,
+                members.as_ptr(),
+                i32::try_from(max + 1).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, FORMAT_THROW,
+            "the refusal is an answer, not an internal error"
+        );
+        assert!(
+            out.result_ptr.is_null(),
+            "the refusal fires before any copy"
+        );
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the fault text names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the block ceiling reports script.format-bytes"
+        );
+
+        // The texts on top of the blocks, past it mid-walk: twenty elements
+        // of 61,440 bytes cross the budget at the eighteenth.
+        let text = vec![b'x'; 61_440];
+        let members: Vec<FerroanFormatMember> = (0..20)
+            .map(|_| FerroanFormatMember {
+                tag: FORMAT_MEMBER_TEXT,
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+                ..int_member()
+            })
+            .collect();
+        // SAFETY: the same contract as the call above; every block names the
+        // one text buffer this test holds for the call.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{}".as_ptr(),
+                2,
+                members.as_ptr(),
+                20,
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the text crossing's fault names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 2,
+            "the text crossing reports script.format-bytes"
+        );
+
+        // The format text alone, past the budget: the charge starts at it.
+        let format = vec![b'a'; (FORMAT_BUDGET + 1) as usize];
+        // SAFETY: the format names `format.len()` bytes valid for the call,
+        // the call names no members, and the refusal writes no result block.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert!(
+            err_text(&err).contains(SCRIPT_FORMAT_BYTES),
+            "the format text's fault names the id"
+        );
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "the format text past the budget reports script.format-bytes"
+        );
+
+        // At the charge exactly, blocks alone: 21,845 elements stay through,
+        // and the os body renders the first member's integer.
+        let mut members: Vec<FerroanFormatMember> = (0..max).map(|_| int_member()).collect();
+        members[0].int_value = 42;
+        // SAFETY: the same contract as the first call, with `max` blocks; the
+        // block the call writes is read and freed exactly once below.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                b"{0}".as_ptr(),
+                3,
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, FORMAT_OK,
+            "the charge at the budget is not a refusal"
+        );
+        assert_eq!(out.over_limit, 0, "the os body never over-limits");
+        assert_eq!(out.sleep_ms, -1, "the os body sleeps never");
+        // SAFETY: the block came from this call; it is read here and freed
+        // exactly once below.
+        let bytes = unsafe { std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec() };
+        assert_eq!(bytes, b"42", "the call at the charge formats");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 3,
+            "the staying calls report nothing"
+        );
+
+        // At the charge exactly with texts: the blocks (1,048,560) plus a
+        // 16-byte format text is 1,048,576 — the budget — and stays through
+        // with the format's own text; one byte more refuses.
+        let format = b"0123456789abcdef";
+        let members: Vec<FerroanFormatMember> = (0..max).map(|_| int_member()).collect();
+        // SAFETY: the same contract as the first call, with `max` blocks and
+        // the format's 16 bytes.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_OK);
+        // SAFETY: the block came from this call; it is read here and freed
+        // exactly once below.
+        let bytes = unsafe { std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec() };
+        assert_eq!(
+            bytes, format,
+            "the format with no placeholders passes through"
+        );
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        assert_eq!(refuse_hits(id), before + 3);
+
+        let format = b"0123456789abcdefg";
+        // SAFETY: the same contract, one byte past the budget.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_OS,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(max).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, FORMAT_THROW);
+        assert_eq!(
+            refuse_hits(id),
+            before + 4,
+            "one byte past the budget reports script.format-bytes"
+        );
+
+        // The shim's pre-copy check answers the same boundary: the count at
+        // the block ceiling with texts inside the budget passes, one more
+        // block refuses, and a text past the budget refuses with no blocks.
+        // SAFETY: pure arithmetic and a diagnostic report: no pointer is
+        // named and nothing is kept.
+        assert_eq!(unsafe { ferroan_format_entries_ok(max as u64, 16) }, 1);
+        assert_eq!(
+            refuse_hits(id),
+            before + 4,
+            "the pre-copy check passes at the budget"
+        );
+        // SAFETY: the same.
+        assert_eq!(unsafe { ferroan_format_entries_ok((max + 1) as u64, 0) }, 0);
+        assert_eq!(refuse_hits(id), before + 5);
+        // SAFETY: the same.
+        let over_text = unsafe { ferroan_format_entries_ok(0, FORMAT_BUDGET + 1) };
+        assert_eq!(over_text, 0);
+        assert_eq!(
+            refuse_hits(id),
+            before + 6,
+            "the text past the budget reports through the pre-copy check too"
+        );
+    }
+
+    /// One `iwFormatString` entry call under one switch pair and clock, the
+    /// way the shim calls it: the status, the sleep `out` carries (-1 for
+    /// none), the over-limit flag, the result's text and the err buffer's
+    /// text. The helper frees the result block before it returns, so nothing
+    /// Rust-owned outlives the call.
+    fn run_iw_entry(
+        members: &[FerroanFormatMember],
+        format: &[u8],
+        format_throttle: bool,
+        chat_throttle: bool,
+        clock: Option<Arc<dyn Fn() -> u64>>,
+    ) -> (c_int, c_int, c_int, Vec<u8>, String) {
+        set_engine_throttles(format_throttle, chat_throttle);
+        set_format_clock(clock);
+        let mut out = FerroanFormatOut {
+            result_ptr: std::ptr::null_mut(),
+            result_len: 0,
+            result_cap: 0,
+            over_limit: 0,
+            sleep_ms: 0,
+        };
+        let mut err = [0i8; 512];
+        // SAFETY: `members` names the blocks the caller built and keeps alive
+        // for the call, the format names `format.len()` bytes, and `out` and
+        // `err` are this helper's writable buffers; the call writes one result
+        // block, which the helper reads and frees before it returns.
+        let status = unsafe {
+            ferroan_format_call(
+                FORMAT_IW,
+                format.as_ptr(),
+                format.len(),
+                members.as_ptr(),
+                i32::try_from(members.len()).expect("a test count fits"),
+                &mut out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        let sleep = out.sleep_ms;
+        let over = out.over_limit;
+        // SAFETY: the block, when there is one, came from this call and is
+        // alive until the free below; the length is the one it wrote.
+        let text = unsafe {
+            if out.result_ptr.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(out.result_ptr, out.result_len).to_vec()
+            }
+        };
+        if !out.result_ptr.is_null() {
+            // SAFETY: the block came from this call and no other call frees it.
+            unsafe { ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap) };
+        }
+        (status, sleep, over, text, err_text(&err))
+    }
+
+    /// The binding's throttle wiring (Q348, review round two): the entry the
+    /// shim calls reads the thread's `FormatStringThrottle` switch and hands
+    /// it to the walk, and the call's sleep comes back in `out`. The
+    /// recording's four throttle sections replay through the port directly,
+    /// with the flags spelled out, so a binding that dropped the switch the
+    /// thread was given would still match them; with a clock injected here —
+    /// the way the recording injects the pin's engine clock — the switch-on
+    /// walk whose clock moves writes the throttle's 100 ms, and the same walk
+    /// with the switch off, or the clock frozen, writes none. The region-path
+    /// tests already prove the sleep's delivery: `out`'s value reaches
+    /// `script->setSleep` and the park (the over-limit script's 15 ms).
+    #[test]
+    fn the_binding_reads_the_format_throttle_switch() {
+        let members = vec![int_member(), int_member()];
+        let format = b"{0}|{1}";
+        let advancing = || {
+            let counter = Arc::new(AtomicU64::new(0));
+            Arc::new(move || counter.fetch_add(1, Ordering::SeqCst)) as Arc<dyn Fn() -> u64>
+        };
+        let frozen: Arc<dyn Fn() -> u64> = Arc::new(|| 7u64);
+
+        // The switch on and the clock advancing one millisecond per read, the
+        // recording's section-A shape: the walk's throttle sleep, and the
+        // result the walk rendered.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, true, true, Some(advancing()));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(
+            sleep,
+            i32::try_from(crate::functions::THROTTLE_SLEEP_MS).expect("the pin's sleep fits"),
+            "the switch on with a moving clock writes the throttle's sleep"
+        );
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The switch off and the same advancing clock: the walk reads no
+        // clock and writes no sleep — a binding that hardcoded the switch on
+        // fails here.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, false, true, Some(advancing()));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(sleep, -1, "the switch off writes no sleep");
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The switch on and the clock frozen: the throttle stays still where
+        // the pin stays still, the recording's section-C shape.
+        let (status, sleep, over, text, err) =
+            run_iw_entry(&members, format, true, true, Some(frozen));
+        assert_eq!(status, FORMAT_OK, "the entry answered: {err}");
+        assert_eq!(sleep, -1, "a frozen clock writes no sleep");
+        assert_eq!(over, 0, "the walk stayed under the result bound");
+        assert_eq!(text, b"0|0", "the walk rendered both members");
+
+        // The thread's defaults back for whatever runs on it next.
+        set_format_clock(None);
+        set_engine_throttles(true, true);
+    }
+
     /// The entries charge at the getters: the same arithmetic stops the
     /// script with the refusal's text, as a document past the budget fails
     /// its parse, and the list at the charge stays through.
@@ -6210,6 +8072,320 @@ seen = 1
             delta < 8,
             "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
         );
+    }
+
+    /// The scene answer block lifecycle (Q432c): an answer that materializes
+    /// a block — text, key or list — raises the in-flight count, and the
+    /// free the shim runs after its push (on the push's success and on the
+    /// VM's refusal of it both, the `scene_invoke` guard) returns it to the
+    /// baseline and zeroes the slot. This is the Rust half of that guard:
+    /// the shipped scene bindings answer a vector and void, which cross
+    /// inline, so the text, key and list paths — what a later G12 row's
+    /// markers generate against — are exercised here on the encode and free
+    /// themselves. No other test of this binary makes a scene call, so the
+    /// baseline is stable for the strict per-answer compares.
+    #[test]
+    fn a_scene_answer_block_returns_to_the_baseline_when_freed() {
+        // (the answer, the status it answers, the blocks it materializes)
+        let answers: Vec<(SceneValue, c_int, u64)> = vec![
+            (SceneValue::Void, SCENE_VOID, 0),
+            (SceneValue::Int(4), SCENE_INT, 0),
+            (SceneValue::Float(1.5), SCENE_FLOAT, 0),
+            (SceneValue::Vector([1.0, 2.0, 3.0]), SCENE_VECTOR, 0),
+            (
+                SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]),
+                SCENE_ROTATION,
+                0,
+            ),
+            (SceneValue::Text(b"hello".to_vec()), SCENE_TEXT, 1),
+            (SceneValue::Key(b"0123456789abcdef".to_vec()), SCENE_KEY, 1),
+            (
+                SceneValue::List(vec![
+                    ListValue::Int(7),
+                    ListValue::Text(b"inner".to_vec()),
+                    ListValue::List(vec![ListValue::Float(1.5), ListValue::Null]),
+                ]),
+                SCENE_LIST,
+                1,
+            ),
+        ];
+        let baseline = scene_blocks_in_flight();
+        for (answer, status, blocks) in answers {
+            // The answer's bytes, kept because the answer moves into the
+            // encode below.
+            let want = match &answer {
+                SceneValue::Text(bytes) | SceneValue::Key(bytes) => Some(bytes.clone()),
+                _ => None,
+            };
+            let mut result = FerroanSceneResult {
+                integer: 0,
+                number: 0.0,
+                vector: [0.0; 3],
+                quaternion: [0.0; 4],
+                text_ptr: ptr::null_mut(),
+                text_len: 0,
+                text_cap: 0,
+                list: ptr::null_mut(),
+            };
+            let mut err = [0 as c_char; 512];
+            let got = encode_scene_result(answer, &mut result, err.as_mut_ptr(), err.len());
+            assert_eq!(got, status, "the answer's status is not its kind");
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline + blocks,
+                "the materialized answer does not hold its block"
+            );
+            // SAFETY: `result` is the slot this call just wrote; the test
+            // owns its blocks and reads them before the free, exactly as the
+            // shim does after its push.
+            unsafe {
+                if let Some(want) = &want {
+                    assert_eq!(result.text_len, want.len());
+                    assert!(!result.text_ptr.is_null());
+                    let bytes = std::slice::from_raw_parts(result.text_ptr, result.text_len);
+                    assert_eq!(bytes, want.as_slice());
+                }
+                if status == SCENE_LIST {
+                    let list = &*result.list;
+                    // The flat preorder: 7, "inner", the nested list, then
+                    // the nested list's own elements.
+                    assert_eq!(list.top_count, 3);
+                    assert_eq!(list.element_count, 5);
+                    assert_eq!((*list.elements).kind, SCENE_KIND_INTEGER);
+                    let text = &*list.elements.add(1);
+                    assert_eq!(text.kind, SCENE_KIND_STRING);
+                    // The text element's pointer names its bytes of the
+                    // strings block, which the boxed list outlives.
+                    let bytes = std::slice::from_raw_parts(text.text_ptr, text.text_len);
+                    assert_eq!(bytes, b"inner".as_slice());
+                    let nested = &*list.elements.add(2);
+                    assert_eq!(nested.kind, SCENE_KIND_LIST);
+                    assert_eq!(nested.child_count, 2);
+                    assert_eq!((*list.elements.add(3)).kind, SCENE_KIND_FLOATINGPOINT);
+                    assert_eq!((*list.elements.add(4)).kind, SCENE_KIND_NULL);
+                }
+                ferroan_scene_free_result(&mut result);
+            }
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline,
+                "the freed answer left its block in flight"
+            );
+            assert!(result.text_ptr.is_null() && result.list.is_null());
+            assert_eq!(result.text_len, 0);
+            assert_eq!(result.text_cap, 0);
+        }
+    }
+
+    /// A key answer past the byte cap (`script.scene-key-bytes`) is reported
+    /// and answered internal: no block is materialized for it, and the
+    /// refusal's text is written to the error slot.
+    #[test]
+    fn a_key_answer_past_its_cap_materializes_no_block() {
+        let baseline = scene_blocks_in_flight();
+        let mut result = FerroanSceneResult {
+            integer: 0,
+            number: 0.0,
+            vector: [0.0; 3],
+            quaternion: [0.0; 4],
+            text_ptr: ptr::null_mut(),
+            text_len: 0,
+            text_cap: 0,
+            list: ptr::null_mut(),
+        };
+        let mut err = [0 as c_char; 512];
+        let over = vec![
+            b'k';
+            usize::try_from(crate::scene::SCENE_KEY_BYTES + 1)
+                .expect("the cap fits a usize")
+        ];
+        let got = encode_scene_result(
+            SceneValue::Key(over),
+            &mut result,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(got, SCENE_INTERNAL);
+        assert_eq!(scene_blocks_in_flight(), baseline);
+        // SAFETY: `err` is this test's own 512-byte buffer, and
+        // `encode_scene_result` wrote the refusal's NUL-terminated text
+        // within its capacity above, so the pointer names valid bytes of
+        // the buffer for the whole read; the test thread owns the buffer
+        // and nothing else reaches it.
+        let text = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert!(
+            text.contains("key past its byte cap"),
+            "the refusal's text is not the cap's: {text}"
+        );
+    }
+
+    /// A zeroed argument block: every count zero and every pointer null,
+    /// the shape the shim's readers leave when a call carries nothing.
+    fn args_block() -> FerroanSceneArgs {
+        FerroanSceneArgs {
+            text_ptr: [ptr::null(); 4],
+            text_len: [0; 4],
+            text_count: 0,
+            ints: [0; 4],
+            int_count: 0,
+            floats: [0.0; 2],
+            float_count: 0,
+            vectors: [[0.0; 3]; 2],
+            vector_count: 0,
+            rotations: [[0.0; 4]; 2],
+            rotation_count: 0,
+            lists: [ptr::null(); 2],
+            list_slots: [0; 2],
+            list_tops: [0; 2],
+            list_count: 0,
+        }
+    }
+
+    /// The list argument's decode path — the same `decode_scene_args` the
+    /// scene arm runs over the slot the shim's walk fills — on the shapes
+    /// the boundary can produce and the malformed shapes it cannot: a
+    /// nested list in preorder with a text element's bytes, an empty list,
+    /// a null pointer with slots to show and a kind outside the engine's
+    /// numbers. No shipped binding carries a list yet (the G12 rows ahead
+    /// do, and the first of them drives this through a script), so this is
+    /// the executor-level entry the Rust half of the marshalling can have
+    /// until then; the shim's own walk and push stay the recorded gap
+    /// (docs/found/Q432c.md, D181's Notes).
+    #[test]
+    fn a_list_argument_decodes_the_way_the_shim_fills_it() {
+        let element = |kind: c_int| FerroanSceneElement {
+            kind,
+            int_value: 0,
+            float_value: 0.0,
+            components: [0.0; 4],
+            text_ptr: ptr::null(),
+            text_len: 0,
+            child_count: 0,
+            child_span: 0,
+        };
+        // The flat preorder of [7, [2.5, null], "text"]: the child list
+        // names its two children one slot ahead, and the text's bytes ride
+        // beside the array, as the shim's walk leaves them.
+        let text = b"text".to_vec();
+        let mut elements = [
+            element(SCENE_KIND_INTEGER),
+            element(SCENE_KIND_LIST),
+            element(SCENE_KIND_FLOATINGPOINT),
+            element(SCENE_KIND_NULL),
+            element(SCENE_KIND_STRING),
+        ];
+        elements[0].int_value = 7;
+        elements[1].child_count = 2;
+        elements[1].child_span = 2;
+        elements[2].float_value = 2.5;
+        elements[4].text_ptr = text.as_ptr();
+        elements[4].text_len = text.len();
+        let mut args = args_block();
+        args.lists[0] = elements.as_ptr();
+        args.list_slots[0] = elements.len();
+        args.list_tops[0] = 3;
+        args.list_count = 1;
+        let decoded = decode_scene_args(&args).expect("the slot is well formed");
+        assert_eq!(
+            decoded.lists,
+            vec![vec![
+                ListValue::Int(7),
+                ListValue::List(vec![ListValue::Float(2.5), ListValue::Null]),
+                ListValue::Text(text.clone()),
+            ]],
+            "the nested list does not decode the way the preorder names"
+        );
+        // The empty list: the shim's arena holds no element, its pointer is
+        // null and its slots say so.
+        let mut args = args_block();
+        args.list_count = 1;
+        let decoded = decode_scene_args(&args).expect("the empty list is well formed");
+        assert_eq!(
+            decoded.lists,
+            vec![vec![]],
+            "the empty list did not decode empty"
+        );
+        // A null pointer with slots to show is the malformed shape a charged
+        // walk cannot produce.
+        let mut args = args_block();
+        args.list_slots[0] = 3;
+        args.list_tops[0] = 1;
+        args.list_count = 1;
+        let error = decode_scene_args(&args).expect_err("the slot is malformed");
+        assert!(error.contains("malformed"), "{error}");
+        // A kind outside the engine's numbers is the same shape one level
+        // down: the walk cannot produce it, and the decode refuses it.
+        let elements = [element(99)];
+        let mut args = args_block();
+        args.lists[0] = elements.as_ptr();
+        args.list_slots[0] = 1;
+        args.list_tops[0] = 1;
+        args.list_count = 1;
+        let error = decode_scene_args(&args).expect_err("the kind is impossible");
+        assert!(error.contains("kind the engine does not have"), "{error}");
+    }
+
+    /// The no-host refusal (D181): a script the region did not start on a
+    /// part — an eval, a quanta session, a restored script until P4.27c
+    /// wires its routing — runs with no scene context installed, and the
+    /// entry refuses its scene call with its own text and the internal
+    /// status rather than answering from nowhere. The refusal is
+    /// script-visible, so it carries this test's own check: the text exact,
+    /// the status the internal one, the slot untouched and no block held.
+    #[test]
+    fn a_scene_call_without_a_context_is_refused_with_its_own_text() {
+        let baseline = scene_blocks_in_flight();
+        let args = args_block();
+        let mut result = FerroanSceneResult {
+            integer: 0,
+            number: 0.0,
+            vector: [0.0; 3],
+            quaternion: [0.0; 4],
+            text_ptr: ptr::null_mut(),
+            text_len: 0,
+            text_cap: 0,
+            list: ptr::null_mut(),
+        };
+        let mut err = [0 as c_char; 512];
+        // SAFETY: this test thread installs no scene context, which is the
+        // state the refusal answers, and `args` and `result` are this
+        // test's own blocks, alive for the whole call; the entry reads
+        // nothing else the test does not own.
+        let status = unsafe {
+            ferroan_scene_call(
+                crate::scene_ids::SCENE_GET_SCALE,
+                &args,
+                &mut result,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, SCENE_INTERNAL,
+            "the refusal is not the internal status"
+        );
+        // SAFETY: `write_err` NUL-terminated the refusal's text within the
+        // buffer's capacity, and nothing else reaches the buffer; this test
+        // thread owns it.
+        let text = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(
+            text,
+            "scene call without a host: the script is not a region script"
+        );
+        assert_eq!(
+            scene_blocks_in_flight(),
+            baseline,
+            "the refusal held a block"
+        );
+        assert!(result.text_ptr.is_null() && result.list.is_null());
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review

@@ -63,9 +63,10 @@ mod assets;
 mod console;
 mod control;
 mod save;
+mod save_bodies;
 mod save_console;
 mod settings;
-mod tar;
+pub(crate) mod tar;
 mod tar_writer;
 mod xml_text;
 
@@ -79,6 +80,10 @@ pub use save::{
     SETTINGS_PATH, SaveError, SaveMember, SaveObject, SaveRegion, SaveReport, ScenesGroup,
     TERRAINS_PATH, create_control_file, land_data_path, member_plan, object_filename, object_path,
     save_oar, save_oar_to_file,
+};
+pub use save_bodies::{
+    ArchiveCandidate, ArchivePermissions, PermissionClass, archivable, can_archive_object,
+    object_body, save_object, terrain_body,
 };
 pub use save_console::{SaveOarOptions, SaveOarParse, parse_save_oar};
 pub use settings::{

@@ -2,7 +2,8 @@
 
 The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
-compares against. The stack is .NET 10 (no patch recorded, see below), Nini
+compares against, and the create, appearance and delete verdicts Q628 compares
+against. The stack is .NET 10 (no patch recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
 
@@ -50,11 +51,36 @@ off five lines, and the boundary pair at each of the two caps is what tells a `>
 from a `>=`.
 
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
-newline. The fixture records no runtime line on purpose: neither a Nini read nor
-the module's field assignment consults a runtime table, so a .NET 10 patch
+newline, and `create-digest.txt` the same of `create.txt`. The fixtures record
+no runtime line on purpose: neither a Nini read nor the module's field
+assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
 reproducible — two runs over the same pin write identical bytes, and regenerating
 over the committed files leaves `git status` clean.
+
+`create.txt` is Q628's: sixteen scenarios that run the pinned `CreateNPC`
+(151–244), `SetNPCAppearance` (121–149) and `DeleteNPC` (417–449) whole over the
+Q628 doubles — `Scene`'s `AddNewAgent`/`CloseAgent`/`RemoveClient`, the
+`ScenePresence` constructor and the two `CompleteMovement` facts the recording
+reads, `NPCAvatar`'s constructors and `Close`, the circuit manager — and record
+what each decided. The create scenarios hold the seat's identity (presence type,
+root after the arrival, the name), the stored owner, sense flag, born instant
+and active group, the group title stored after the arrival, the appearance copy
+the circuit data carries, the arrival's `ground false`, the attachments rez, the
+local id and the circuit's shape; the collision scenarios record the `UUID.Zero`
+answer, the refusal log line's presence name and the untouched seat; the
+appearance scenarios record the delete–rez–send order — the send entry being
+the pair `AvatarFactoryModule.SendAppearance` runs, the appearance and then the
+animator's pack — the replaced look and the
+id `SendAppearance` carried; the delete scenarios record the cleanup — presence,
+circuit and client record gone, the kill of the seat's local id, the derez — and
+the record check that refuses an unknown or non-NPC id. Every value the module
+draws (agent ids, circuit codes, born instants) is recorded as a relation —
+nonzero, distinct, matching, below the bound — never as a value, so the bytes
+are stable across runs. The arrival's look and turn are not fixture keys: the
+pinned look chain is cited and its constants recorded in
+[DECISIONS.md](../../docs/DECISIONS.md) (D193), and the scene tests pin the
+constant and the formula's f32 result themselves.
 
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
@@ -63,7 +89,15 @@ runs every resolvable section through the `[NPC]` resolver and compares
 answer what the pin's own cap test answered for the same count, asserts that the
 resolver stops startup where the pin threw, and asserts that `shipped-master` —
 which carries no section text, only the marker `<the pin's RegionServerDefaults.ini, embedded>` —
-is the one variant it skips, so nothing the pin recorded goes unchecked. The
-frame-side behaviour the fixture cannot show (the seat with no viewer circuit,
-and the module-off refusal) is in `crates/ferroan-scene/src/frame.rs`. The
-findings this row recorded are [docs/found/Q627.md](../../docs/found/Q627.md).
+is the one variant it skips, so nothing the pin recorded goes unchecked.
+`create_verdicts_match_the_create_oracle`,
+`set_appearance_verdicts_match_the_create_oracle` and
+`delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
+run all sixteen scenarios through the Ferroan doors and compare every recorded
+verdict that has a counterpart; the keys without one — the four log-wording
+lines, the object-identity appearance verdicts, and the pin's movement and
+module-call counts — are skipped with the reasons recorded at the tests. The frame-side behaviour the fixtures cannot show (the
+seat with no viewer circuit, the module-off refusal, the bounds and the
+attachments door order) is in `crates/ferroan-scene/src/frame.rs`. The findings
+these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md) and
+[docs/found/Q628.md](../../docs/found/Q628.md).
