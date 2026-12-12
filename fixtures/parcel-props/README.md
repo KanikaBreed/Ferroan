@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 57 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 58 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -34,7 +34,7 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
 - The row's named cases are all here: the name change, the `ForSale` change,
   a landing point inside, one outside (the stored point stays), one past int's
   range (the pin's unchecked cast refuses it and the stored point stays) and
-  the zero vector (the pin stores it — a cleared field resets the point), the session
+  the zero vector (the pin stores it — a cleared field resets the point) — sent twice, because the west half holds cell (0, 0) and so cannot tell that disjunct (624-626) from a plain containment check: `landing-zero-on-an-empty-bitmap` sends the same cleared field to a parcel whose bitmap holds no cell, where containment refuses every point and only the disjunct stores it — the session
   drop is the circuit's and is not this oracle's, `UseBanList` forced on when
   a ban entry exists (705-711), the estate `DenyMinors`/`DenyAnonymous`
   forcing (687-699, including over an actor whose delta holds no ban bits),

@@ -181,6 +181,15 @@ static class Program
             StartLocation: [64f, 64f, 22f], StartLookAt: [66f, 66f, 22f],
             Update: new Update(UserLocation: [0f, 0f, 0f], UserLookAt: [0f, 0f, 0f],
                 LandingType: (byte)LandingType.Direct, ParcelFlags: BaseFlags)),
+        // The unset disjunct on its own: this parcel's bitmap holds no cell, so
+        // containment refuses every point and the zero vector still stores
+        // (621-632). `landing-zero-resets-stored` cannot tell the two apart —
+        // its west half contains cell (0, 0) — so a port that dropped `unset ||`
+        // stores the same point there and stays green.
+        new("landing-zero-on-an-empty-bitmap", Flags: BaseFlags, Cells: "none",
+            StartLocation: [64f, 64f, 22f], StartLookAt: [66f, 66f, 22f],
+            Update: new Update(UserLocation: [0f, 0f, 0f], UserLookAt: [0f, 0f, 0f],
+                LandingType: (byte)LandingType.Direct, ParcelFlags: BaseFlags)),
         // 702-706: the parcel holds a ban, so the flag is forced on even though
         // the update's flags do not carry it.
         new("ban-entry-forces-use-ban-list", Flags: BaseFlags, HasBan: true,
