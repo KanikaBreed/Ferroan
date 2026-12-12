@@ -1,4 +1,5 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
 
 //! The two case mappings the pin's regex calls build with, and the one family
 //! they answer differently on.
@@ -19,6 +20,8 @@
 //! `LinksetDataCountMatches` and `LinksetDataMultiDelete`; this file holds them
 //! at the engine, where a wrong table is a wrong answer rather than a fixture
 //! difference.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_regex::{CaseMapping, MatchBound, MatchClock, is_match_timeout, prepare_match_with};
 
