@@ -26259,7 +26259,14 @@ mod tests {
             .unwrap()
             .expect("the no-op applies");
         wait_frames(&frame, 3);
-        let _ = wire_fulls_and_kills(&owner_feed);
+        // The doc's "the feed stays empty": the guard's `run.wrote` half is
+        // what keeps a no-op from offering, so the drain asserts emptiness.
+        let (fulls, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(
+            fulls.is_empty(),
+            "the no-op clear offered a full update: {fulls:?}"
+        );
+        assert!(kills.is_empty(), "the no-op clear killed a part: {kills:?}");
         let facts = frame
             .object_media(uuid)
             .unwrap()
