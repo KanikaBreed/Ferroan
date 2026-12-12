@@ -137,8 +137,10 @@
 //! `fixtures/oar-save`. It calls `ArchiverModule.HandleSaveOarConsoleCommand`
 //! on an in-process scene, reads the archive it wrote back with the pinned
 //! `TarArchiveReader`, and records `ArchiveWriteRequest.CreateControlFile` and
-//! the `ArchiveConstants` member names. The command does not start the live
-//! harness.
+//! the `ArchiveConstants` member names. `verify` then runs the gated D180
+//! load proof: the scene test writes the tall terrain archive through
+//! `save_oar` and the oracle reads the member back with the pin's
+//! `RAW32.LoadStream`. The command does not start the live harness.
 //!
 //! `iar generate` and `verify` rebuild the IAR load oracle and diff
 //! `fixtures/iar`: the pinned `InventoryArchiverModule`'s `load iar` over
@@ -149,6 +151,14 @@
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
+//! does not start the live harness.
+//!
+//! `maptile generate` and `verify` rebuild the map tile oracle at the pin
+//! (P5.57, Q672). It builds a real `Scene`, sets the heightmap and the region
+//! settings, stores the case's terrain textures through the scene's asset
+//! service and calls `MapImageModule.CreateMapTile`, then records the SHA-256
+//! of the pre-encode bitmap in logical RGBA order and of the heightmap it was
+//! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
 //! does not start the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
@@ -367,6 +377,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask terrain-member generate|verify
+       cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -534,7 +545,7 @@ fn main() -> ExitCode {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
-        ["oar-save", "verify"] => access_oracle::run("oar-save", "OarSaveOracle", false),
+        ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
         ["check", "--docs-only"] => check(true),
@@ -779,6 +790,8 @@ fn main() -> ExitCode {
         ["terrain-member", "verify"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", false)
         }
+        ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
+        ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
