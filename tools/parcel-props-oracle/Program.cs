@@ -113,7 +113,7 @@ static class Program
         int OtherCleanTime = 0,
         // Stored values a case starts from, so "stays" and "changes" are both
         // observable: the landing point, the sale price and buyer, the pass
-        // price and hours, and SeeAVs.
+        // price and hours, SeeAVs, and the two obsolete media bits.
         float[] StartLocation = null,
         float[] StartLookAt = null,
         int StartSalePrice = 0,
@@ -121,6 +121,13 @@ static class Program
         int StartPassPrice = 0,
         float StartPassHours = 0,
         bool StartSeeAvs = false,
+        // `LandData.ObscureMusic` and `ObscureMedia` (LandData.cs 135-159).
+        // Nothing else in the record reads them, so seeding them is inert apart
+        // from the two writes at 650-653 — and those two writes are the only
+        // reason to seed: with both starting false the port's forced false is
+        // invisible, and dropping either write changes no recorded field.
+        bool StartObscureMusic = false,
+        bool StartObscureMedia = false,
         // The estate and the region.
         bool DenyMinors = false,
         bool DenyAnonymous = false,
@@ -358,8 +365,16 @@ static class Program
         // The media fields the UDP packet does not carry stay as the parcel has
         // them: media type, description, size and loop, and the avatar settings.
         // The stored media type "none/none" (LandData's default) is what the
-        // guard leaves; SeeAVs true is what the guard leaves too.
+        // guard leaves; SeeAVs true is what the guard leaves too. The two
+        // obsolete bits are the exception, and this case is what shows it: the
+        // pin forces `ObscureMusic` to false and takes `ObscureMedia` from
+        // `args.ObscureMOAP`, which only the capability sets (from the
+        // `obscure_moap` key, LandManagementModule.cs 2166-2167), so the UDP arm
+        // leaves it false and a stored true on either is cleared. Seeded true on
+        // both, the row records a true `before` and a false `after`, which is
+        // what makes those two writes observable at all.
         new("udp-keeps-media-details", Flags: BaseFlags, StartSeeAvs: true,
+            StartObscureMusic: true, StartObscureMedia: true,
             Update: new Update(MediaURL: "https://example.test/one", ParcelFlags: BaseFlags)),
         // needOverlay (706-712): the SoundLocal bit moved in the stored flags.
         new("sound-local-change-needs-overlay", Flags: BaseFlags,
@@ -546,6 +561,8 @@ static class Program
             PassPrice = c.StartPassPrice,
             PassHours = c.StartPassHours,
             SeeAVs = c.StartSeeAvs,
+            ObscureMusic = c.StartObscureMusic,
+            ObscureMedia = c.StartObscureMedia,
         };
         if (c.Flags is { } flags)
             land.Flags = flags;

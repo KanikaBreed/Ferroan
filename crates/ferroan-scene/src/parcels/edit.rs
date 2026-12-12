@@ -142,10 +142,14 @@ pub struct LandUpdateArgs {
     pub snapshot: Uuid,
     pub user_location: [f32; 3],
     pub user_look_at: [f32; 3],
-    /// `WithoutMediaDetailsAndAvatarSettings` (LandUpdateArgs.cs 51-56).
+    /// `WithoutMediaDetailsAndAvatarSettings` (LandUpdateArgs.cs 61-66), whose
+    /// summary is what says the UDP packet carries none of them.
     pub without_media_details: bool,
-    /// `ObscureMOAP`, reused for `ObscureMedia` (646-647). The UDP packet does
-    /// not carry it, so it stays false; the capability sets it from `obsure_moap`.
+    /// `ObscureMOAP` (LandUpdateArgs.cs 59), reused for `ObscureMedia`
+    /// (LandObject.cs 649-652, which also forces `ObscureMusic` false). The UDP
+    /// packet does not carry it, so it stays false; the capability sets it from
+    /// the `obscure_moap` key (LandManagementModule.cs 2166-2167), and the
+    /// fixture seeds a stored true on both bits so the two writes are observable.
     pub obscure_moap: bool,
     pub see_avs: bool,
     pub any_av_sounds: bool,

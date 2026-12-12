@@ -89,7 +89,16 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   `SeeAVs` cannot change over UDP: the packet carries no avatar settings and
   `WithoutMediaDetailsAndAvatarSettings` is true, so the `udp-keeps-media-details`
   case shows the stored `SeeAVs` and the media type `none/none` surviving an
-  edit that sends neither.
+  edit that sends neither. The two obsolete media bits are the one field the
+  same case shows *not* surviving, and seeding them is the only reason either
+  write is observable: the pin forces `ObscureMusic` to false and takes
+  `ObscureMedia` from `args.ObscureMOAP`, which nothing on the UDP path sets —
+  only the capability reads the `obscure_moap` key
+  (`LandManagementModule.cs` 2166-2167) — so a stored true on either is
+  cleared. The case starts both true (`startObscureMusic`, `startObscureMedia`)
+  and records the true `before` against the false `after`; with every other case
+  starting from `LandData`'s own false, dropping either write stores false over
+  false and changes no recorded field.
 - The `FindPlaces` branch (601-609) admits `1 << 23`, `ParcelFlags.LindenHome`,
   which 540-542 records as never settable; `findplaces-admits-linden-home`
   stores exactly `0x00861000`.
