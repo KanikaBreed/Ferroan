@@ -5820,7 +5820,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     #[test]
     fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
         use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
         // The held-session bound is the most calls one sweep can answer, and it
         // is exactly one short of the channel's capacity: the sweep's wakes
@@ -5876,6 +5876,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // resumes do, and the second one stops the script thread inside the
         // drive with the wakes still queued.
         let (note_tx, note_rx) = mpsc::sync_channel::<RegionNote>(1);
+        // Held in a slot so the drain below can take the receiver out and drop
+        // it: dropping the only receiver is what disconnects the channel and lets
+        // a script thread parked in the one-place send return from it, which is
+        // the only way out of the deadlock the drain's budget reports.
+        let mut note_rx = Some(note_rx);
         let source = b"default {\
             state_entry() {\
                 llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
@@ -5918,19 +5923,78 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // blocked note send until the test receives, so all three senders reach
         // `try_send` against the wakes the sweep queued, and three is one more
         // than the channel has room for beside 64 uncoalesced wakes.
-        let accepted = std::thread::scope(|scope| {
+        //
+        // A sender comes back only once the script thread has finished the drive
+        // and reached its command queue, so a sender still running is the signal
+        // that notes are still to come. The drain keeps the idle-gap shape this
+        // test has always used and then carries on while any sender is still
+        // waiting: an idle gap can fall while the thread still has a note to
+        // send, and a thread parked in a one-place `send` never reaches the
+        // command that answers a `lane_stats`, so the senders block in `rx.recv`
+        // and the `join` has no timeout to fail on. The test then hangs instead
+        // of reporting, and a host busy enough to open a 50 ms gap between two
+        // notes is busy enough to hang it - that is the thirteen-minute stall on
+        // this test which the round's own record charged to the machine. The
+        // budget fails the test with its counts instead, and drops the receiver
+        // first so the scope cannot hang on the very deadlock it is reporting.
+        let answered = Arc::new(AtomicUsize::new(0));
+        let (stalled, drained, wanted, accepted) = std::thread::scope(|scope| {
             let mut senders = Vec::new();
+            // A shared reference, so each `move` closure below takes its own copy
+            // of the borrow rather than moving the thread into the first one.
+            let held = &thread;
             for _ in 0..3 {
-                senders.push(scope.spawn(|| thread.lane_stats().is_ok()));
+                let answered = Arc::clone(&answered);
+                senders.push(scope.spawn(move || {
+                    let ok = held.lane_stats().is_ok();
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    ok
+                }));
             }
+            let wanted = senders.len();
             std::thread::sleep(Duration::from_millis(200));
-            // Let the drive finish, so an accepted command can be answered.
-            while note_rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
-            senders
+            let rx = note_rx.take().expect("the scope holds the note receiver");
+            // Let the drive finish, so an accepted command can be answered. This
+            // is the drain the test has always used - receive until the channel
+            // goes quiet - and in the normal case it is the whole of the wait:
+            // the senders are through by then and the loop below does not run.
+            let mut drained = 0usize;
+            while rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+                drained += 1;
+            }
+            // The quiet gap is also the hole, so carry on while any sender is
+            // still waiting, under a budget that reports instead of hanging.
+            let budget = Duration::from_secs(30);
+            let start = Instant::now();
+            while start.elapsed() < budget && answered.load(Ordering::SeqCst) != wanted {
+                if rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+                    drained += 1;
+                }
+            }
+            let stalled = answered.load(Ordering::SeqCst) != wanted;
+            if stalled {
+                // Dropping the only receiver disconnects the channel and the
+                // sink already ignores a failed send, so a parked thread returns
+                // from it and reaches the queued commands rather than holding
+                // the scope open on the deadlock this is reporting.
+                drop(rx);
+            }
+            let accepted = senders
                 .into_iter()
                 .map(|sender| sender.join().expect("the sender thread panicked"))
-                .collect::<Vec<bool>>()
+                .collect::<Vec<bool>>();
+            (stalled, drained, wanted, accepted)
         });
+        if stalled {
+            panic!(
+                "only {} of the {} reserved commands were answered after {} drained \
+                 notes and the 30 s budget: the script thread never reached its \
+                 command queue",
+                answered.load(Ordering::SeqCst),
+                wanted,
+                drained
+            );
+        }
         assert_eq!(
             accepted,
             vec![true, true, true],
