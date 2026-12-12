@@ -45,12 +45,46 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// The key bytes of ll_generate_key come from the operating system's CSPRNG,
+// not from the script stream below, so each supported platform's own system
+// call is included here, once. build.rs links bcrypt for the two Windows
+// layouts; the other two platforms take it from libc.
+#if defined(_WIN32)
+// The SDK's bcrypt.h is not self-contained: its only include is
+// <winapifamily.h>, and it takes LONG, ULONG, PUCHAR, BOOLEAN and the CNG
+// handle types from winnt.h and windef.h. Its own NTSTATUS fallback needs
+// LONG too, so nothing earlier in this file can supply it and <windows.h>
+// must come first. WIN32_LEAN_AND_MEAN keeps the rest of the SDK out and
+// NOMINMAX stops windows.h's min and max macros from eating the
+// std::numeric_limits<int32_t>::max() and ::min() uses further down. The
+// pinned engine's own sources do the same two things before including it
+// (Executor/src/Scheduler.cpp and Analysis/src/TypedAllocator.cpp at the
+// engine pin), and mingw-w64's bcrypt.h has the same shape, so one order
+// covers both Windows layouts build.rs knows.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#elif defined(__APPLE__)
+#include <stdlib.h> // arc4random_buf
+#elif defined(__linux__)
+#include <sys/random.h>
+#include <cerrno>
+#else
+#error "ferroan-scripting has no operating-system random source for this platform"
+#endif
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -2174,6 +2208,296 @@ void register_iw(lua_State *L) {
     lua_setglobal(L, "iw");
 }
 
+// ── P4.F1.6 (Q340): random numbers and keys ───────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llFrand at
+// 1373, llGenerateKey at 16024, and iwIntRand, iwIntRandRange and
+// iwFrandRange at 18485-18491. The C# sources are not copied. The row's
+// compare is the range, the type and the equal-bound result; it does not
+// compare bits, so the stream below is Ferroan's own and not Phlox's
+// ThreadRandom, and several runs may differ in value and not in a verdict.
+//
+// The integer results push through luaSL_pushinteger, the engine's integer
+// push (llsl.h 113), not luaSL_pushnativeinteger: the native one pushes a
+// double on an SLua VM (lua_pushinteger, lapi.cpp 748-753), and then the
+// engine's own GetListEntryType reads the result as a float. Phlox returns
+// an LSL integer there, so the row's type compare needs the integer
+// subtype. On an LSL VM the two pushes are the same call.
+
+// One splitmix64 stream per thread, seeded from std::random_device. The
+// four number functions draw from it; the key does not — ll_generate_key
+// takes its bytes from the operating system's CSPRNG, because a key is a
+// secret and this stream is one state the whole thread shares. The
+// script thread is the caller (D6 keeps the engine on it), and a second
+// script thread draws its own numbers. No call starts a thread, keeps a
+// handle, or reads anything outside this thread.
+uint64_t random_u64() {
+    static thread_local uint64_t state = [] {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) | static_cast<uint64_t>(device());
+    }();
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+// [0, 1), the shape of Random.NextDouble and of Phlox's llFrand factor.
+double random_unit() {
+    return static_cast<double>(random_u64() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Uniform in 0 .. bound - 1 by rejection, so there is no modulo bias. Every
+// path that calls it passes a bound of at least 1.
+uint32_t random_below(uint32_t bound) {
+    const uint64_t threshold = (0ULL - bound) % bound;
+    uint64_t draw;
+    do {
+        draw = random_u64();
+    } while (draw < threshold);
+    return static_cast<uint32_t>(draw % bound);
+}
+
+// One argument as the number the call site passes: a number the LSL compiler
+// has already coerced to the builtins' declared type, or the value an SLua
+// script passed. The engine's lua_tonumberx also reads a numeric string, the
+// way Phlox's ConvToInt and ConvToFloat parse one (SyscallShim.cs); anything
+// else stops the script with a fault, the way a bad argument stops one there.
+// luaL_error does not return.
+double check_number(lua_State *L, int index, const char *name) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, index, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "%s: expected a number", name);
+    }
+    return value;
+}
+
+// One integer argument. The LSL call site has coerced it into the 32-bit
+// space; an SLua script may pass a wider finite number, which truncates and
+// then wraps modulo 2^32 the way the engine's own pushes do (llsl.h 113).
+int32_t check_int(lua_State *L, int index, const char *name) {
+    double value = check_number(L, index, name);
+    if (!std::isfinite(value)) {
+        luaL_error(L, "%s: expected a finite number", name);
+    }
+    double truncated = std::trunc(value);
+    if (truncated >= -2147483648.0 && truncated <= 2147483647.0) {
+        return static_cast<int32_t>(truncated);
+    }
+    double wrapped = std::fmod(truncated, 4294967296.0);
+    if (wrapped < 0.0) {
+        wrapped += 4294967296.0;
+    }
+    uint32_t bits = static_cast<uint32_t>(wrapped);
+    return bits <= 0x7FFFFFFFu
+               ? static_cast<int32_t>(bits)
+               : static_cast<int32_t>(static_cast<int64_t>(bits) - 0x100000000LL);
+}
+
+// Phlox 1373: (float)(ThreadRandom.NextDouble() * mag). The push narrows to
+// float, as the cast does.
+int ll_frand(lua_State *L) {
+    float mag = static_cast<float>(check_number(L, 1, "llFrand"));
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(mag));
+    return 1;
+}
+
+// The 16 bytes of one key, from the operating system's CSPRNG. Phlox's
+// UUID.Random() reinterprets Guid.NewGuid(), a version-4 GUID the OS CSPRNG
+// draws (libopenmetaverse UUID.cs 1080-1084 at the pin), and a script's key
+// is a secret — an HTTP-in token, a handshake nonce — so its bytes must not
+// come from the stream above: that stream is one 64-bit state every script
+// on the thread shares, and enough keys recovered it would predict every
+// later key on the thread, other scripts' included. This call keeps no
+// state, starts no thread and reads nothing outside this thread (D6). It
+// returns false only when the system source fails; there is no weak
+// fallback, because a predictable key is the defect it replaces.
+bool os_random_bytes(uint8_t *bytes, size_t len) {
+#if defined(_WIN32)
+    // bcrypt's system-preferred RNG fills the caller's buffer. The one call
+    // site passes its own 16-byte frame array and the constant 16. The
+    // answer is an NTSTATUS, and BCRYPT_SUCCESS is the SDK's own test for
+    // it, defined by bcrypt.h as (((NTSTATUS)(Status)) >= 0): a non-error
+    // code compares at or above zero and a failure code is negative.
+    // STATUS_SUCCESS says the same but <windows.h> does not declare it; it
+    // lives in ntstatus.h, which neither this file nor bcrypt.h includes.
+    return BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(len),
+                                          BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+#elif defined(__APPLE__)
+    // arc4random_buf cannot fail and never falls back to a weak source.
+    arc4random_buf(bytes, len);
+    return true;
+#else
+    // getrandom(2) blocks until the system CSPRNG is initialised and may
+    // answer short or with EINTR, so the loop runs to the full length.
+    size_t done = 0;
+    while (done < len) {
+        ssize_t got = getrandom(bytes + done, len - done, 0);
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        done += static_cast<size_t>(got);
+    }
+    return true;
+#endif
+}
+
+// Phlox 16024: UUID.Random().ToString(). The 16 bytes come from the OS
+// CSPRNG above and carry a version-4 GUID's two fixed digits — the 15th
+// character is '4' and the 20th is 8, 9, a or b — so a script that checks a
+// key's version digit gets the pin's answer, outside the 8-4-4-4-12 shape
+// alone. luaSL_pushuuidbytes takes the bytes in string order (the engine
+// formats them byte by byte, llsl.cpp 51-74 of the pinned engine), so byte
+// 6 carries the version nibble and byte 8 the variant nibble. The string a
+// script sees through tostring or a cast is the lowercase 8-4-4-4-12 hex
+// with dashes, as OpenMetaverse's UUID formats. The engine's own GenerateKey
+// builtin is not the model: it fills its bytes from a test PRNG that its own
+// comment marks "not a good CSPRNG" (lll.cpp 987-988), while the pin's model
+// is Guid.NewGuid.
+int ll_generate_key(lua_State *L) {
+    uint8_t bytes[16] = {0};
+    if (!os_random_bytes(bytes, sizeof(bytes))) {
+        // The system random source failed. The script stops the way a bad
+        // argument does; no key is pushed and no weak bytes are invented.
+        luaL_error(L, "llGenerateKey: the operating system random source failed");
+    }
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0fU) | 0x40U);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3fU) | 0x80U);
+    luaSL_pushuuidbytes(L, bytes);
+    return 1;
+}
+
+// Phlox 18485-18488: ThreadRandom.Next over 0 .. max inclusive, or the
+// negation of that over max .. 0 when max is negative. The bound is clamped
+// so the Next argument stays inside int.
+int iw_int_rand(lua_State *L) {
+    int32_t max = check_int(L, 1, "iwIntRand");
+    int64_t bound = max < 0 ? static_cast<int64_t>(-(static_cast<int64_t>(max))) + 1
+                            : static_cast<int64_t>(max) + 1;
+    if (bound > INT32_MAX) {
+        bound = INT32_MAX;
+    }
+    int32_t value = static_cast<int32_t>(random_below(static_cast<uint32_t>(bound)));
+    if (max < 0) {
+        value = -value;
+    }
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18490: equal bounds return that bound; reversed bounds swap; the
+// form is new Random().Next(min, max + 1), inclusive of max. At max
+// 2147483647 the + 1 wraps to int.MinValue and Random.Next throws
+// ArgumentOutOfRangeException unless min is that same value, in which case
+// it returns it. The throw stops the script; the row records Phlox's shout
+// and the stopped script, and the host raises the script error that stops a
+// Ferroan script the same way, with Ferroan's own wording.
+int iw_int_rand_range(lua_State *L) {
+    int32_t min = check_int(L, 1, "iwIntRandRange");
+    int32_t max = check_int(L, 2, "iwIntRandRange");
+    if (min == max) {
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    if (max < min) {
+        int32_t swap = min;
+        min = max;
+        max = swap;
+    }
+    // The int wrap of max + 1, defined: the unsigned sum, then the
+    // two's-complement reading.
+    uint32_t raised = static_cast<uint32_t>(max) + 1u;
+    int32_t limit =
+        raised <= 0x7FFFFFFFu
+            ? static_cast<int32_t>(raised)
+            : static_cast<int32_t>(static_cast<int64_t>(raised) - 0x100000000LL);
+    if (static_cast<int64_t>(min) > static_cast<int64_t>(limit)) {
+        // Random.Next's ArgumentOutOfRangeException, whose text the pin's
+        // runtime supplies: 'minValue' cannot be greater than maxValue.
+        luaL_error(L, "iwIntRandRange: 'minValue' cannot be greater than maxValue");
+    }
+    if (min == limit) {
+        // Next(int.MinValue, int.MinValue) returns that bound. The only
+        // pair that reaches this arm is (int.MinValue, int.MaxValue).
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    uint32_t span = static_cast<uint32_t>(max) - static_cast<uint32_t>(min) + 1u;
+    int32_t value = static_cast<int32_t>(static_cast<int64_t>(min) +
+                                         static_cast<int64_t>(random_below(span)));
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18491: equal bounds return that bound; reversed bounds swap; the
+// form is NextDouble() * (max - min) + min, narrowed to float by the push.
+// The arguments are the floats the LSL call site passes, and the span is
+// the float subtraction Phlox makes before the double product.
+int iw_frand_range(lua_State *L) {
+    float min = static_cast<float>(check_number(L, 1, "iwFrandRange"));
+    float max = static_cast<float>(check_number(L, 2, "iwFrandRange"));
+    if (min == max) {
+        luaSL_pushfloat(L, min);
+        return 1;
+    }
+    if (max < min) {
+        float swap = min;
+        min = max;
+        max = swap;
+    }
+    float span = max - min;
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(span) + static_cast<double>(min));
+    return 1;
+}
+
+void register_random(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_frand, "Frand");
+        lua_rawsetfield(L, -2, "Frand");
+        lua_pushcfunction(L, ll_generate_key, "GenerateKey");
+        lua_rawsetfield(L, -2, "GenerateKey");
+    }
+    lua_pop(L, 1);
+}
+// The family's three `iw*` names, bound where the patched compiler imports
+// them from and where the SLua scripts call the cut names (D124, D167):
+// `iwIntRand`, `iwIntRandRange` and `iwFrandRange` are declared at
+// slua-patch/ossl-builtins.txt 73-75, so register_ossl holds a placeholder
+// for each until this entry goes in, the way register_hash_iw's does — the
+// entry goes in before that call at all three sites.
+void register_random_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "IntRand", iw_int_rand);
+    pure_set(L, "IntRandRange", iw_int_rand_range);
+    pure_set(L, "FrandRange", iw_frand_range);
+    pure_set(L, "iwIntRand", iw_int_rand);
+    pure_set(L, "iwIntRandRange", iw_int_rand_range);
+    pure_set(L, "iwFrandRange", iw_frand_range);
+    lua_setglobal(L, "iw");
+}
+
+// The F1.6 family installs into both builtin tables and the `iw` table from
+// this one setup (Q336's pattern), at the same three sites: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the five the same way.
+void populate_random(IEnvironment &, lua_State *L) {
+    register_random(L, "ll");
+    register_random(L, "llcompat");
+    register_random_iw(L);
+}
+
 // ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
 //
 // The patched LSL compiler imports every `os*` call from `ossl` and every
@@ -2532,8 +2856,147 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_rotation(L, "llcompat");
 }
 
+// ── Game control, floaters and point-at (P4.G9.7, Q481) ───────────────────
+
+// The pin's game-control getters read what a viewer sends about its game
+// controller. No viewer sends it to this region, so every call is the case
+// the SL wiki (LlGetGameControlMode) documents as -1: the script has no
+// game-control data for the avatar (LSLSystemAPI.cs 10534-10543; the pin's
+// own MissingLlFunctionTests.cs answers -1, an empty list and 0 for an
+// avatar key, a random key and "not a key" alike). The three bodies ignore
+// their argument, so these bindings read none either: a key and a string
+// answer the same, as at the pin, and the engine's `key id` declaration
+// (builtins.txt 124-126) needs no marshalling.
+
+// The pin's NotImplemented (LSLSystemAPI.cs 278) shouts
+// "Command not implemented: <name>" through ScriptShoutError (275-279), and
+// ShoutError (658-662) prefixes "Script error: " and sends it on
+// DEBUG_CHANNEL. The shout goes through this environment's own `ll.Say`, so
+// it lands where a script's say lands; an environment without one (the
+// quanta print record) drops it, the way the OSSL placeholder's shout does.
+// The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
+// throttle is not (the strings recording's note).
+void shout_not_implemented(lua_State *L, const char *name) {
+    lua_getglobal(L, "ll");
+    if (lua_istable(L, -1)) {
+        lua_rawgetfield(L, -1, "Say");
+        if (lua_isfunction(L, -1)) {
+            luaSL_pushnativeinteger(L, kDebugChannel);
+            // Neither call below may run with a Rust-owned container live.
+            // `lua_pushfstring` interns its text and the memory check can
+            // refuse the interning with the VM's longjmp, and `lua_call`
+            // runs the environment's `ll.Say`; that refusal is one no C++
+            // catch sees, so nothing Rust-owned may exist when it fires (the
+            // rule `pure_invoke`'s comment states). The stack owns the text
+            // instead, through the collector.
+            lua_pushfstring(L, "Script error: Command not implemented: %s", name);
+            lua_call(L, 2, 0);
+        } else {
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// llGetGameControlMode (LSLSystemAPI.cs 10537): -1, the wiki's no-data read.
+int ll_get_game_control_mode(lua_State *L) {
+    luaSL_pushnativeinteger(L, -1);
+    return 1;
+}
+
+// llGetGameControlModeAxes (LSLSystemAPI.cs 10539): a new empty LSLList, the
+// same "no data" read. An empty LSL list is an empty table, the way the
+// engine's list functions read one (`lll.cpp` 547-553 checks `LUA_TTABLE` and
+// takes the length with `lua_objlen`) and the way push_lsl_default answers one.
+int ll_get_game_control_mode_axes(lua_State *L) {
+    lua_createtable(L, 0, 0);
+    return 1;
+}
+
+// llGetGameControlModeButtons (LSLSystemAPI.cs 10541): 0, the same read.
+int ll_get_game_control_mode_buttons(lua_State *L) {
+    luaSL_pushnativeinteger(L, 0);
+    return 1;
+}
+
+// llPointAt (LSLSystemAPI.cs 11328): `NotImplemented("llPointAt")`. The
+// vector argument is not read, as at the pin. YEngine's copy is an empty
+// body (LSL_Api.cs 4696-4698); Phlox is the reference (D124), so the shout
+// is the recorded behaviour and the YEngine difference is not the pass rule.
+int ll_point_at(lua_State *L) {
+    shout_not_implemented(L, "llPointAt");
+    return 0;
+}
+
+// llStopPointAt (LSLSystemAPI.cs 11329): `NotImplemented("llStopPointAt")`,
+// as above. YEngine's copy is an empty body (LSL_Api.cs 4700-4702).
+int ll_stop_point_at(lua_State *L) {
+    shout_not_implemented(L, "llStopPointAt");
+    return 0;
+}
+
+// llOpenFloater (LSLSystemAPI.cs 21169-21188): the pin sends the granter's
+// viewer a LoadURL when the URL is not empty and the granter is present and
+// not a child agent. The harness has no granter, so the recorded behaviour
+// is the silent case, and Ferroan's scripting layer has no LoadURL packet
+// path at all, so the call is the silent no-op the recording shows;
+// docs/found/Q481.md records the unported branch. The pin declares it void
+// (ISystemAPI.cs 1066, Defaults.cs 4510-4516) and the engine's table now says
+// the same: it ships `integer` at builtins.txt 324 and
+// slua-patch/ll-declarations.patch corrects the copy, so an expression that
+// uses the call's value does not compile here either. The engine refuses a
+// void call's value where one is needed ("May not cast none to string",
+// logger.cc 209), as it refuses llCloseFloater's and llPointAt's, and the VM
+// therefore never reads a result slot from this call, which answers nothing,
+// as the pin's body does. A statement call discards nothing either way and the
+// recording's is one.
+int ll_open_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// llCloseFloater (LSLSystemAPI.cs 21190-21194): the pin's stub — a viewer-
+// dependent close with no reliable protocol message, so it does nothing. The
+// pinned engine's builtins.txt does not declare this name (it is one of the
+// Phlox-only `ll` names), so slua-patch/ll-builtins.txt declares it for the
+// build; without that declaration an LSL script calling it does not compile
+// here while the pin compiles it.
+int ll_close_floater(lua_State *L) {
+    (void)L;
+    return 0;
+}
+
+// The seven install into both builtin tables, at the same three sites the
+// F1.2, F1.3 and F1.5 families install (Q336, Q337, Q339), so a scheduled
+// script and a default script resolve them the same way.
+void register_game_control(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_game_control_mode, "GetGameControlMode");
+        lua_rawsetfield(L, -2, "GetGameControlMode");
+        lua_pushcfunction(L, ll_get_game_control_mode_axes, "GetGameControlModeAxes");
+        lua_rawsetfield(L, -2, "GetGameControlModeAxes");
+        lua_pushcfunction(L, ll_get_game_control_mode_buttons, "GetGameControlModeButtons");
+        lua_rawsetfield(L, -2, "GetGameControlModeButtons");
+        lua_pushcfunction(L, ll_point_at, "PointAt");
+        lua_rawsetfield(L, -2, "PointAt");
+        lua_pushcfunction(L, ll_stop_point_at, "StopPointAt");
+        lua_rawsetfield(L, -2, "StopPointAt");
+        lua_pushcfunction(L, ll_open_floater, "OpenFloater");
+        lua_rawsetfield(L, -2, "OpenFloater");
+        lua_pushcfunction(L, ll_close_floater, "CloseFloater");
+        lua_rawsetfield(L, -2, "CloseFloater");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_game_control(IEnvironment &, lua_State *L) {
+    register_game_control(L, "ll");
+    register_game_control(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2, F1.3, F1.5 and F1.9 families and the five JSON functions
+// P4.F1.7, the F1.2, F1.3, F1.5, F1.6 and F1.9 families and the five JSON functions
 // of P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
 // `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and every JSON function and the hashes work beside
@@ -2551,8 +3014,10 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -3383,7 +3848,7 @@ void register_start_timer(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
-// F1.3, F1.5 and F1.9 families, the five JSON functions of P4.F2.6 and
+// F1.3, F1.5, F1.6 and F1.9 families, the five JSON functions of P4.F2.6 and
 // P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds. The scene calls are the only
@@ -3406,8 +3871,10 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -6106,7 +6573,7 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2, F1.3, F1.5 and F1.9
+// A quanta script sees the memory functions, the F1.2, F1.3, F1.5, F1.6 and F1.9
 // families, the P4.F1.7 pure string bindings, the nine base64 and URL
 // functions of P4.F1.8 and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361), and the scene-call bindings of Q432c too: the
@@ -6127,7 +6594,9 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
+    populate_game_control(environment, L);
     populate_hashes(environment, L);
+    populate_random(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
