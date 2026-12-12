@@ -21895,8 +21895,9 @@ mod tests {
     /// a walk step, a fly step and a walk step again. The replay runs the
     /// same four reads through the thread API and the port's read-out: flying
     /// swaps the controller to `FlyingCharacterMass` (4379) and back, while
-    /// the record's mass — the descriptor's 80 kg, the strike path's value
-    /// (3630-3645, a later row's) — stays through every step.
+    /// the record's mass — the descriptor's 80 kg, the value `Strike` spends
+    /// at 3426 (the strike path 3630-3645 is a later row's) — stays through
+    /// every step.
     #[test]
     fn the_flying_mass_is_the_controller_mass_against_supports() {
         const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-mass.txt");

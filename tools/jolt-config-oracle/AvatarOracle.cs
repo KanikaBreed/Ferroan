@@ -105,8 +105,9 @@
 // FlyingCharacterMass (0.001, 4379) while the record flies and back to the
 // record's Mass otherwise (4256-4262) — the mass the controller carries
 // against supports — and that the record's Mass, the real avatar mass a
-// strike meets objects with (the comment at 4257-4259; the strike path
-// StrikeAvatarsInTheWay 3630-3645 is a later row's), no step touches.
+// strike meets objects with (the comment at 4257-4259; Strike spends it at
+// 3426, on the path StrikeAvatarsInTheWay 3630-3645 a later row's), no step
+// touches.
 
 using System.Globalization;
 using System.Reflection;
@@ -622,8 +623,9 @@ static partial class RecordOracle
     // then one step walking, flying and walking again, the movement set
     // through the pin's own SetCharacterMovement (3954-3966) before each
     // step. FlyingCharacterMass (4379) is reflected, not assumed, and the
-    // strike path it is kept separate from (StrikeAvatarsInTheWay,
-    // 3630-3645) is a later row's; what this closes is the data the two
+    // strike path it is kept separate from (StrikeAvatarsInTheWay 3630-3645,
+    // whose Strike spends the record's Mass at 3426) is a later row's; what
+    // this closes is the data the two
     // paths read — the controller mass switching with the Flying flag and
     // the record's Mass, the real avatar mass, untouched by every step.
     const float MassProbeDt = 0.5f;

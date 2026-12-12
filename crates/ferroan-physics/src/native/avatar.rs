@@ -74,8 +74,9 @@
 //! switch (4256-4262): while the avatar flies the controller carries
 //! `FlyingCharacterMass` (4379, 0.001 kg) so it presses nothing it touches
 //! with its weight, and the record's own `Mass` — the real avatar mass the
-//! strike path would use (3630-3645, a later row's) — stays untouched by
-//! every step.
+//! strike spends (`Strike` 3426, reached from `StrikeAvatarInTheWay` 3693;
+//! the strike path 3630-3645 is a later row's) — stays untouched by every
+//! step.
 //!
 //! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
@@ -1761,14 +1762,14 @@ mod tests {
     /// two constants no scenario recording can reach. Every recorded avatar
     /// carries the descriptor's `StepHeight` of 0.45 (`IPhysicsBackend.cs`
     /// 346-357), so the pin's `-MathF.Max(0.05f, rec.StepHeight)` (4253) and
-    /// `MathF.Max(0f, rec.StepHeight)` (4251) both answer the step height
+    /// `MathF.Max(0f, rec.StepHeight)` (4252) both answer the step height
     /// there and the 0.05 floor never binds: a port that dropped it, or the
     /// step-up's clamp, would match every recorded bit. The expected values
     /// below are the C# formula's at heights the recordings never take — the
     /// floor's 0.05, the clamp's zero — not this port's `at_least` reads.
     #[test]
     fn the_stick_floor_and_the_step_clamp_are_the_pins() {
-        // (step height, stick-down, step-up) as 4251 and 4253 compute them.
+        // (step height, stick-down, step-up) as 4252 and 4253 compute them.
         let cases = [
             (0.45f32, -0.45f32, 0.45f32),
             (0.05, -0.05, 0.05),
