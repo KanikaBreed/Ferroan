@@ -513,11 +513,13 @@ public static class Program
     /// <c>int.Parse</c> throw and the foreign prefix that parses at offset 5
     /// and is rewritten as <c>x-mv:</c> — the version's ends (the wrap and the
     /// value whose eleven-character body slices to a parseable ten), the
-    /// gates' two answers, the listless store, and the shapes the handler
-    /// answers before any face: too many faces, a missing or empty data list,
-    /// and an absent part. Every row records the stored list, the texture
-    /// flags and the version after the call, so a partial write — the faces
-    /// before a version throw — is recorded as the pin leaves it in memory.
+    /// gates' two answers, the all-gated-away walk that writes no face and
+    /// still answers 200 with the version bumped, the listless store, and the
+    /// shapes the handler answers before any face: too many faces, a missing
+    /// or empty data list, and an absent part. Every row records the stored
+    /// list, the texture flags and the version after the call, so a partial
+    /// write — the faces before a version throw — is recorded as the pin
+    /// leaves it in memory.
     /// </summary>
     static JsonArray Updates()
     {
@@ -534,6 +536,20 @@ public static class Program
                 "stranger-skips-stored-writes-null",
                 new[] { Entry("https://stored.example/0"), null },
                 new[] { 0 },
+                "x-mv:0000000004/old",
+                Agent,
+                new[] { Entry("https://new.example/0"), Entry("https://new.example/1") }),
+            // The all-gated-away walk: every stored face carries an entry,
+            // so `CanControlPrimMedia` reads the entry and refuses the
+            // stranger on both (the everyone mask carries no Modify), and
+            // no face is written — yet the walk still completes: the
+            // put-back restores the input texture, the version bumps and
+            // the answer is 200. This is the shape a viewer sees when a
+            // stranger sends an update to a fully media-set prim.
+            UpdateCase(
+                "stranger-skips-all-stored-faces",
+                new[] { Entry("https://stored.example/0"), Entry("https://stored.example/1") },
+                new[] { 0, 1 },
                 "x-mv:0000000004/old",
                 Agent,
                 new[] { Entry("https://new.example/0"), Entry("https://new.example/1") }),
