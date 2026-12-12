@@ -1536,6 +1536,206 @@ fn the_phlox_section_matches_the_pin_through_scene_calls() {
     );
 }
 
+/// The recording's last case through the script's own call — the encoding the
+/// phlox replay assumes is proven here on the production path. The replay
+/// drives `ovrkeyclear` as a hand-built `SceneCall` carrying
+/// `ListValue::Key(vec![])`, which assumes that is what the shim's list walk
+/// encodes for a script's `(key)""`; this run is the LSL script itself,
+/// compiled by the LSL compiler and run on the region-start entry the
+/// production path uses, its `llSetLinkGLTFOverrides` calls crossing the real
+/// walk and the real bridge into the frame's handlers.
+///
+/// The state the run starts from is the recording's own prefix, driven as the
+/// phlox replay drives it: renderall's material write (every face carries a
+/// material before an override edit stores, and the write takes the seed's
+/// face-one override with it), ovrset's full-parameter write on face zero and
+/// ovrclamp's clamped write on face two — the three cases that carry state
+/// into the recording's last case. Every case between them is a read or a
+/// write the pin refused, and the recording's final state lines show they
+/// stored nothing: face zero enters the last case with ovrset's data and face
+/// two with ovrclamp's.
+///
+/// The script then makes the three calls the key encoding decides, in this
+/// order:
+///
+/// - `(key)NULL_KEY` on face two's metallic factor is the pin's wrong type —
+///   a non-empty key is the non-empty string `GltfVector`'s type test fails
+///   (LSLSystemAPI.cs 20078-20081, the arm `ovrbadtype` records for `"x"`) —
+///   and answers 0 without a write. It is the compressed-key probe: the walk
+///   renders a compressed key as its canonical UUID text, because `strlen` on
+///   the 16 binary bytes would truncate a nil or leading-zero key to the
+///   empty text `(key)""` is and the readers' empty-key test would take it
+///   for the clear. A walk regressed to `strlen` clears face two's `mf` here,
+///   and the state compare below fails on the recording's `{'mf':r1,…}`.
+/// - `(key)"abc"` on face two's roughness factor is the uncompressed
+///   non-empty key — the key's own string, which fails the same type test —
+///   and likewise answers 0 without a write. Together the two probes kill a
+///   reader that took any key as the unset.
+/// - `(key)""` on face zero's base colour is the recording's case: the empty
+///   key is the pin's unset (`GltfUnset`, the empty string in Phlox's
+///   string-held lists), the write clears `bc` and answers 1. The engine
+///   declares the function void, so the script cannot say the answer; the
+///   phlox replay's hand-driven step pins it (`ovrkeyclear 1`, and the
+///   mutation that reverts the readers' Key arm turns that replay red). The
+///   edit seeds from the stored data, so the surviving alpha keeps the entry
+///   and `ToData` writes the codec's default colour over it —
+///   `{'bc':[r1,r1,r1,r1],…}` with the other fields, the recording's own
+///   root-override line.
+///
+/// The final state is the recording's root state byte for byte — the entries,
+/// both overrides and the `MatOvrd` column the sync left — so a call that
+/// wrote what it should not, or failed to write what it should, fails the
+/// compare. The script's one say is the marker below; the recording's say
+/// for the case carries the answer, which the void declaration keeps out of
+/// the script's reach.
+#[test]
+fn the_scripts_own_key_calls_leave_the_pins_recorded_state() {
+    let recording = gltf_recording();
+    let section = recording.section("phlox");
+    let root_uuid = Uuid::from_u128(GLTF_ROOT_UUID);
+    assert_eq!(
+        section.prims[0].uuid, root_uuid,
+        "the root prim is not the recorded one"
+    );
+    let owner = SceneOwner::Part(root_uuid);
+
+    // The seed builds the starting state exactly as the recording's seed
+    // lines carry it (the phlox replay's own construction).
+    let root_seed = section.seed("root");
+    let root_materials = crate::payloads::RenderMaterials {
+        overrides: Some(
+            root_seed
+                .overrides
+                .as_ref()
+                .expect("the root seed carries an override")
+                .iter()
+                .map(|(te, data)| crate::payloads::MaterialOverride {
+                    te_index: *te,
+                    data: String::from_utf8_lossy(data).into_owned(),
+                })
+                .collect(),
+        ),
+    };
+    let frame = gltf_frame(vec![gltf_part(
+        root_uuid,
+        1,
+        section.mask("root"),
+        vec![gltf_lsl_item(GLTF_ITEM_ROOT), gltf_material_item()],
+        Some(root_materials),
+    )]);
+
+    // The state-carrying prefix, the phlox replay's own calls.
+    let materials_write = call(
+        &frame,
+        SceneCall {
+            func: SCENE_RENDER_MATERIAL,
+            owner,
+            args: SceneArgs {
+                texts: vec![GLTF_MAT_NAME.as_bytes().to_vec()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert!(
+        matches!(materials_write, SceneAnswer::Value(SceneValue::Void)),
+        "renderall answered {materials_write:?}"
+    );
+    let full = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 0],
+                lists: vec![vec![
+                    ListValue::Int(1),
+                    ListValue::Vector([0.5, 0.25, 0.75]),
+                    ListValue::Int(8),
+                    ListValue::Vector([0.125, 0.25, 0.5]),
+                    ListValue::Int(6),
+                    ListValue::Float(0.0625),
+                    ListValue::Int(7),
+                    ListValue::Float(0.75),
+                    ListValue::Int(3),
+                    ListValue::Int(2),
+                    ListValue::Int(4),
+                    ListValue::Float(0.5),
+                    ListValue::Int(5),
+                    ListValue::Int(1),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        full,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the full override write did not answer 1"
+    );
+    let clamp = call(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_GLTF_OVERRIDES,
+            owner,
+            args: SceneArgs {
+                ints: vec![1, 2],
+                lists: vec![vec![
+                    ListValue::Int(6),
+                    ListValue::Float(4.0),
+                    ListValue::Int(7),
+                    ListValue::Float(-1.0),
+                    ListValue::Int(1),
+                    ListValue::Vector([5.0, -2.0, 0.5]),
+                ]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        clamp,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the clamped override write did not answer 1"
+    );
+
+    // The recording's last case and its two wrong-type companions, as the
+    // script's own calls. The cast style is the recording script's: a cast
+    // wraps a parenthesized expression.
+    let source = "default\n\
+        {\n\
+        \x20   state_entry()\n\
+        \x20   {\n\
+        \x20       llSetLinkGLTFOverrides(LINK_ROOT, 2, [OVERRIDE_GLTF_METALLIC_FACTOR, (key)NULL_KEY]);\n\
+        \x20       llSetLinkGLTFOverrides(LINK_ROOT, 2, [OVERRIDE_GLTF_ROUGHNESS_FACTOR, (key)\"abc\"]);\n\
+        \x20       llSetLinkGLTFOverrides(LINK_ROOT, 0, [OVERRIDE_GLTF_BASE_COLOR_FACTOR, (key)\"\"]);\n\
+        \x20       llSay(0, \"ovrkeyclear\");\n\
+        \x20   }\n\
+        }\n";
+    let (says, _notes) = start_gltf_script(&frame, root_uuid, GLTF_ITEM_ROOT, source);
+    assert_eq!(
+        says.len(),
+        1,
+        "the script said {} lines, the run carries one say: {:?}",
+        says.len(),
+        says
+    );
+    assert_eq!(says[0].channel, 0, "the marker did not say on channel 0");
+    assert_eq!(
+        &says[0].message, b"ovrkeyclear",
+        "the script did not run its own calls to the marker"
+    );
+
+    // The final state: the recording's own root state — face zero's data with
+    // the codec's default colour over the surviving alpha, face two's clamp
+    // untouched by both probes, all six materials, and the column the sync
+    // left. A probe that wrote, or a clear that failed, fails here.
+    assert_materials(
+        "phlox root via the script's own calls",
+        section.sides,
+        section.state("root"),
+        &read_materials(&frame, root_uuid),
+    );
+}
+
 /// The pin's null-host rule (D181) that no recording can carry: a scene call
 /// whose part is gone — the owner names no live part, in either owner shape —
 /// answers what the pin's null host answers: the reads the empty or zero

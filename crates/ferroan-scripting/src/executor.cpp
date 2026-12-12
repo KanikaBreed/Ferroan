@@ -1623,7 +1623,13 @@ void ferroan_scene_key_refuse(uint64_t observed);
 // reader takes the engine's key object as its text — `luaSL_checkuuid`
 // answers a UUID userdata's string, and the length it does not report is
 // the NUL-terminated text's own — and refuses a key past the cap on its
-// limit id before it raises.
+// limit id before it raises. No binding carries a key argument today, and
+// this reader has no caller; note that `luaSL_checkuuid` answers a
+// compressed key's 16 binary bytes, which `strlen` truncates at the first
+// zero byte — the walk's LST_KEY arm below renders those as the canonical
+// UUID text instead, and the first binding to carry a key argument owes
+// it the same rendering (a nil or leading-zero key must not cross as the
+// empty key `(key)""` is).
 const uint8_t *scene_key(lua_State *L, int idx, size_t *len) {
     bool compressed = false;
     const char *text = luaSL_checkuuid(L, idx, &compressed);
@@ -1680,12 +1686,14 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // its own depth too (`script.scene-list-depth`). A nested list's element is
 // a placeholder until its children's span is known; the children are the
 // slots that follow it, and the array is index-addressed, so the growth the
-// recursion causes cannot move an element under it. The element text stays
-// the VM's for the call, as the JSON marshalling's does.
+// recursion causes cannot move an element under it. An uncompressed element
+// text stays the VM's for the call, as the JSON marshalling's does; a
+// compressed key's rendered UUID text is the arena's own (the LST_KEY arm
+// below).
 //
-// The vector `out` belongs to the trampoline and to its argument only: a
-// second argument's walk would move the first's array if they shared one,
-// and the block points into it.
+// The arena belongs to the trampoline and to its argument only: a second
+// argument's walk would move the first's array if they shared one, and the
+// block points into it.
 
 // ── The per-call arena registry (D181's Notes, settled by Q505) ──────────
 //
@@ -1718,7 +1726,17 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // The registry is thread-local: the script thread is the only thread that
 // drives scripts (D6), and one call is in flight per script thread (D181),
 // so the registry holds one call's arenas at a time.
-using SceneArena = std::vector<FerroanSceneElement>;
+//
+// The arena carries the walk's elements and the bytes the walk renders for
+// them: a compressed key's canonical UUID text, whose pointer an element
+// carries and the Rust side reads during `scene_invoke`, so it must outlive
+// the walk. The deque keeps every rendered byte's address stable across
+// later renders — a vector's reallocation would move the buffer out from
+// under an element already written.
+struct SceneArena {
+    std::vector<FerroanSceneElement> elements;
+    std::deque<uint8_t> texts;
+};
 
 thread_local std::vector<SceneArena *> scene_arenas;
 
@@ -1769,8 +1787,28 @@ void scene_list_refuse(lua_State *L, const char *msg) {
     luaL_error(L, "%s", msg);
 }
 
-size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &out,
+// Renders 16 compressed key bytes as the engine's canonical UUID text:
+// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
+// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
+// static there and not exported. The caller's buffer is 37 bytes and the
+// format always writes 36 characters, so the NUL always fits.
+void render_uuid_text(const char *uuid, char *out) {
+    std::snprintf(
+        out, 37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
+        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
+        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
+        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
+        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
+        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
+        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
+        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
+size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
+    std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
         scene_list_refuse(L, "scene function: the list argument is past the index cap");
@@ -1819,15 +1857,36 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
         case static_cast<uint8_t>(LSLIType::LST_KEY): {
             bool compressed = false;
             const char *str = luaSL_checkuuid(L, -1, &compressed);
-            size_t str_len = std::strlen(str);
-            *text += str_len;
+            // A compressed key holds its 16 binary bytes, and `strlen` on
+            // them stops at the first zero byte: a nil or leading-zero UUID
+            // would cross as the empty text `(key)""` is, and a reader's
+            // empty-key test would take it for the clear the pin answers 0
+            // to (a non-empty key is a non-empty string and fails the type
+            // test, LSLSystemAPI.cs 16126-16129 and GltfVector). So a
+            // compressed key crosses as its canonical UUID text, rendered
+            // into the arena whose deque keeps the address stable, and an
+            // uncompressed key crosses as its own string, the VM's for the
+            // call — `(key)""` is that empty string, the clear.
+            char rendered[37];
+            const uint8_t *crossed = reinterpret_cast<const uint8_t *>(str);
+            size_t crossed_len = std::strlen(str);
+            if (compressed) {
+                render_uuid_text(str, rendered);
+                crossed_len = 36;
+            }
+            *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
                 scene_list_refuse(L, "scene function: the list argument is past its budget");
             }
+            if (compressed) {
+                size_t first = arena.texts.size();
+                arena.texts.insert(arena.texts.end(), rendered, rendered + crossed_len);
+                crossed = &arena.texts[first];
+            }
             out[at].kind = FERROAN_SCENE_KIND_KEY;
-            out[at].text = reinterpret_cast<const uint8_t *>(str);
-            out[at].text_len = str_len;
+            out[at].text = crossed;
+            out[at].text_len = crossed_len;
             break;
         }
         case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
@@ -1859,7 +1918,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
                 scene_list_refuse(L, "scene function: the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, out, entries, text, depth + 1));
+            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -1878,8 +1937,7 @@ size_t walk_scene_list(lua_State *L, int idx, std::vector<FerroanSceneElement> &
     return span;
 }
 
-void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
-                std::vector<FerroanSceneElement> &out) {
+void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
@@ -1889,13 +1947,13 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, out, &entries, &text, 0);
-    if (slots != out.size()) {
+    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
         scene_list_refuse(L, "scene function: the list argument is malformed");
     }
-    args.lists[slot] = out.data();
+    args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;
     args.list_tops[slot] = tops;
     args.list_count = slot + 1;

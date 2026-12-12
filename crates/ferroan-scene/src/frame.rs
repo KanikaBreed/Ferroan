@@ -157,10 +157,15 @@ const LINK_THIS: i32 = -4;
 // The pin's unset test is `GltfUnset`, `v is string s && s.Length == 0`
 // (LSLSystemAPI.cs 20050), and Phlox's lists hold keys as strings
 // (`llGetListEntryType` 16126-16129): a `(key)""` element is the empty
-// string, the unset, and clears that override. The shim carries a key element
-// as `ListValue::Key`, so the empty key clears here exactly as the empty text
-// does; a non-empty key is a non-empty string, which fails every reader's
-// type test as the wrong type.
+// string, the unset, and clears that override. The shim carries a key
+// element as `ListValue::Key` holding the key's text: an uncompressed key
+// its own string — `(key)""` is the empty string and clears here exactly as
+// the empty text does — and a compressed one its canonical UUID text
+// (executor.cpp's walk renders the 16 bytes, whose `strlen` would truncate
+// a nil or leading-zero key to the empty text the clear is). So every
+// non-empty key is the non-empty string the pin sees, which fails every
+// reader's type test as the wrong type — `(key)NULL_KEY` included, answering
+// 0 without a write exactly as the pin does.
 
 /// `GltfColor`: a vector clamped into [0, 1], the unset (empty text or key)
 /// clears, else wrong type.
