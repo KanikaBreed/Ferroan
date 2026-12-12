@@ -560,6 +560,20 @@ public static class Program
                 "",
                 Owner,
                 new[] { Entry("https://first.example/0"), null, Entry("https://third.example/2") }),
+            // The listless door runs no permission check, and that is the
+            // pin's own shape: `CanControlPrimMedia`'s gate lives only in
+            // the existing-list branch (415), because a prim with no media
+            // list carries no entry to control. A stranger writing the first
+            // media to a listless prim is stored and answered 200 exactly as
+            // the owner is — the self-review's evidence row for the parity
+            // the code comment records.
+            UpdateCase(
+                "stranger-listless-store",
+                null,
+                Array.Empty<int>(),
+                "",
+                Agent,
+                new[] { Entry("https://first.example/0"), null, Entry("https://third.example/2") }),
             UpdateCase(
                 "stored-entry-empty-url-first-version",
                 new[] { Entry("https://a.example/0") },
