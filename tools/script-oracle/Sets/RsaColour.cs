@@ -311,17 +311,20 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The 182 cases, in the order the script says them: 68 for the two RSA functions (36 sign, 32
+    /// The 209 cases, in the order the script says them: 68 for the two RSA functions (36 sign, 32
     /// verify - the ten the PEM-layout FIX added are five on each side, the four the
     /// PKCS#1-label round added are two on each side, the eighteen the
     /// marker-and-count FIX of 11 December added are ten on the sign side and
     /// eight on the verify side, and the one the seventh self-review round of
     /// 11 December added is on the sign side), 23 for the sRGB conversions
     /// and the round trip between them (12 linear, 9 sRGB, 2 round trip), 11 for the blackbody fit,
-    /// 36 for the colour-space conversions and 44 for the name table
-    /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
-    /// show, plus the two code points whose case fold is an ASCII letter and which the pin's lookup
-    /// does not fold). Every input is a literal or made at run time like the vector cases. The one
+    /// 36 for the colour-space conversions and 71 for the name table: the
+    /// 44 earlier cases - the 29 of the 175 entries they reach between them,
+    /// every shape the spellings, the spaces and the boundaries give, and the
+    /// two code points whose case fold is an ASCII letter and which the pin's
+    /// lookup does not fold - plus the 27 system-colour entries the ninth
+    /// self-review round of 11 December measured the recording never reached,
+    /// appended after the earlier 182 answers so no recorded position moves. Every input is a literal or made at run time like the vector cases. The one
     /// function a case calls outside this row is `iwInt2Char`, which P4.F1.7 delivers and the strings
     /// recording already runs, so the Rust compare can replay each one.
     /// </summary>
@@ -600,6 +603,45 @@ internal static partial class Program
         // U+017F and 8490 is U+212A.
         ("name_long_s_sienna", "V(iwNameToColor(llChar(383) + \"ienna\"))"),
         ("name_kelvin_khaki", "V(iwNameToColor(llChar(8490) + \"haki\"))"),
+        // The 27 system-colour entries the ninth self-review round of 11 December
+        // measured the recording never reached: every one is a `KnownColor` the
+        // pin's `Color.FromName` resolves (LSLSystemAPI.cs 18257-18262) and the
+        // port's 175-row table carries, but no earlier case named one, so the
+        // replay could not catch an edit to any of them. The table was re-measured
+        // entry for entry against .NET 10.0.15 the same day - 175 rows, 0
+        // mismatches - and the finding's disputed entry, `ActiveCaptionText`, is a
+        // real `KnownColor` at 255, 255, 255, white like the caption text Windows
+        // paints on it; the 27 answer as the pin answers them. Appended after the
+        // earlier 182 cases so no recorded answer moves position. The 119
+        // unreached X11-style names stay covered by that entry-for-entry
+        // measurement and not by the recording.
+        ("name_activecaption", "V(iwNameToColor(\"ActiveCaption\"))"),
+        ("name_activecaptiontext", "V(iwNameToColor(\"ActiveCaptionText\"))"),
+        ("name_appworkspace", "V(iwNameToColor(\"AppWorkspace\"))"),
+        ("name_control", "V(iwNameToColor(\"Control\"))"),
+        ("name_controldark", "V(iwNameToColor(\"ControlDark\"))"),
+        ("name_controldarkdark", "V(iwNameToColor(\"ControlDarkDark\"))"),
+        ("name_controllight", "V(iwNameToColor(\"ControlLight\"))"),
+        ("name_controltext", "V(iwNameToColor(\"ControlText\"))"),
+        ("name_desktop", "V(iwNameToColor(\"Desktop\"))"),
+        ("name_highlight", "V(iwNameToColor(\"Highlight\"))"),
+        ("name_highlighttext", "V(iwNameToColor(\"HighlightText\"))"),
+        ("name_hottrack", "V(iwNameToColor(\"HotTrack\"))"),
+        ("name_inactiveborder", "V(iwNameToColor(\"InactiveBorder\"))"),
+        ("name_inactivecaptiontext", "V(iwNameToColor(\"InactiveCaptionText\"))"),
+        ("name_info", "V(iwNameToColor(\"Info\"))"),
+        ("name_infotext", "V(iwNameToColor(\"InfoText\"))"),
+        ("name_menu", "V(iwNameToColor(\"Menu\"))"),
+        ("name_menutext", "V(iwNameToColor(\"MenuText\"))"),
+        ("name_scrollbar", "V(iwNameToColor(\"ScrollBar\"))"),
+        ("name_window", "V(iwNameToColor(\"Window\"))"),
+        ("name_windowtext", "V(iwNameToColor(\"WindowText\"))"),
+        ("name_buttonface", "V(iwNameToColor(\"ButtonFace\"))"),
+        ("name_buttonshadow", "V(iwNameToColor(\"ButtonShadow\"))"),
+        ("name_gradientactivecaption", "V(iwNameToColor(\"GradientActiveCaption\"))"),
+        ("name_gradientinactivecaption", "V(iwNameToColor(\"GradientInactiveCaption\"))"),
+        ("name_menubar", "V(iwNameToColor(\"MenuBar\"))"),
+        ("name_menuhighlight", "V(iwNameToColor(\"MenuHighlight\"))"),
     };
 
     /// <summary>

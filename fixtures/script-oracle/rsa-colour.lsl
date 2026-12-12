@@ -237,5 +237,32 @@ default
         llSay(0, "name_buttonhighlight " + (string)(V(iwNameToColor("ButtonHighlight"))));
         llSay(0, "name_long_s_sienna " + (string)(V(iwNameToColor(llChar(383) + "ienna"))));
         llSay(0, "name_kelvin_khaki " + (string)(V(iwNameToColor(llChar(8490) + "haki"))));
+        llSay(0, "name_activecaption " + (string)(V(iwNameToColor("ActiveCaption"))));
+        llSay(0, "name_activecaptiontext " + (string)(V(iwNameToColor("ActiveCaptionText"))));
+        llSay(0, "name_appworkspace " + (string)(V(iwNameToColor("AppWorkspace"))));
+        llSay(0, "name_control " + (string)(V(iwNameToColor("Control"))));
+        llSay(0, "name_controldark " + (string)(V(iwNameToColor("ControlDark"))));
+        llSay(0, "name_controldarkdark " + (string)(V(iwNameToColor("ControlDarkDark"))));
+        llSay(0, "name_controllight " + (string)(V(iwNameToColor("ControlLight"))));
+        llSay(0, "name_controltext " + (string)(V(iwNameToColor("ControlText"))));
+        llSay(0, "name_desktop " + (string)(V(iwNameToColor("Desktop"))));
+        llSay(0, "name_highlight " + (string)(V(iwNameToColor("Highlight"))));
+        llSay(0, "name_highlighttext " + (string)(V(iwNameToColor("HighlightText"))));
+        llSay(0, "name_hottrack " + (string)(V(iwNameToColor("HotTrack"))));
+        llSay(0, "name_inactiveborder " + (string)(V(iwNameToColor("InactiveBorder"))));
+        llSay(0, "name_inactivecaptiontext " + (string)(V(iwNameToColor("InactiveCaptionText"))));
+        llSay(0, "name_info " + (string)(V(iwNameToColor("Info"))));
+        llSay(0, "name_infotext " + (string)(V(iwNameToColor("InfoText"))));
+        llSay(0, "name_menu " + (string)(V(iwNameToColor("Menu"))));
+        llSay(0, "name_menutext " + (string)(V(iwNameToColor("MenuText"))));
+        llSay(0, "name_scrollbar " + (string)(V(iwNameToColor("ScrollBar"))));
+        llSay(0, "name_window " + (string)(V(iwNameToColor("Window"))));
+        llSay(0, "name_windowtext " + (string)(V(iwNameToColor("WindowText"))));
+        llSay(0, "name_buttonface " + (string)(V(iwNameToColor("ButtonFace"))));
+        llSay(0, "name_buttonshadow " + (string)(V(iwNameToColor("ButtonShadow"))));
+        llSay(0, "name_gradientactivecaption " + (string)(V(iwNameToColor("GradientActiveCaption"))));
+        llSay(0, "name_gradientinactivecaption " + (string)(V(iwNameToColor("GradientInactiveCaption"))));
+        llSay(0, "name_menubar " + (string)(V(iwNameToColor("MenuBar"))));
+        llSay(0, "name_menuhighlight " + (string)(V(iwNameToColor("MenuHighlight"))));
     }
 }
