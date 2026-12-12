@@ -16045,6 +16045,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -16149,6 +16150,7 @@ mod tests {
                 phantom: false,
                 physical: true,
                 convex: false,
+                shape_none: false,
                 dynamics: Some(crate::PrimDynamics {
                     density: 1000.0,
                     gravity_modifier: 0.0,
@@ -16339,6 +16341,7 @@ mod tests {
                 phantom: false,
                 physical: dynamics.is_some(),
                 convex: false,
+                shape_none: false,
                 dynamics,
                 link_root: local,
                 friction: 0.6,
@@ -18024,6 +18027,7 @@ mod tests {
                         phantom: false,
                         physical: true,
                         convex: false,
+                        shape_none: false,
                         dynamics: Some(dynamics()),
                         link_root: 7305,
                         friction: 0.6,
