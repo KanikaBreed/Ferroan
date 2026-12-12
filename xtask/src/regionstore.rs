@@ -346,6 +346,13 @@ pub fn environment_apply() -> ExitCode {
 /// the DONE tests in that file. The row records the disposition in
 /// `docs/found/Q569.md` and asks the manager only whether the Pin9 file
 /// eventually moves.
+///
+/// The recorded floats are the recording host's and not the pin's alone: the
+/// package's `MathF` trigonometry is `InternalCall`, so it answers through the
+/// host C library's own `sin` and `acos`, and the file was recorded on linux-x64,
+/// the host D150 closes bit-exact C# recordings on. A regeneration on another
+/// host writes different bits, which `cargo xtask check` on linux-x64 then
+/// rejects, so the recorder runs on the host the recording was made on.
 pub fn environment_cell(writing: bool) -> ExitCode {
     let root = crate::repo_root();
     let dll = match build_oracle() {
