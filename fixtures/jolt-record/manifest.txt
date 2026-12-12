@@ -34,6 +34,7 @@ linkset
 linkset-cyl
 prim-cells
 linkset-cells
+toggle-cells
 cut-ray
 convex
 materials
@@ -52,7 +53,19 @@ avatar-buoyancy-1
 avatar-buoyancy-half
 avatar-fly-buoyancy
 avatar-fly-buoyancy-0
+avatar-walk-mod-2
+avatar-walk-mod-4
+avatar-walk-mod-0
+avatar-walk-mod-neg
+avatar-run-mod-2
+avatar-run-mod-0
+avatar-run-mod-neg
+avatar-guard
+avatar-jump
+avatar-jump-air
+terrain-lift
 sit-ray
 inertia
 fast-body
+shape-type
 push-box

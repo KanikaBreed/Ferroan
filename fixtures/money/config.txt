@@ -3,8 +3,12 @@ runtime .NET 10.0.14
 nini 0.9.2.16
 openmetaverse 1.2.0.0
 source Source/OpenSim.Region.OptionalModules/World/MoneyModule/SampleMoneyModule.cs
-sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler
+source Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+source Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler ApplyUploadCharge
 sender LLClientView.SendEconomyData LLClientView.SendMoneyBalance LLClientView.SendAlertMessage
+sender SampleMoneyModule.requestPayPrice LocateSceneClientIn
+sender LLClientView.HandleRequestPayPrice LLClientView.SendPayPrice
 shipped-section RegionServerDefaults.ini [Economy], every key commented
 === variant shipped
 section [Economy]\n    ; the economy module in use\n    ; default is the provided BetaGridLikeMoneyModule\n    ; The default economy module only implements just enough to allow free actions (transfer of objects, etc).\n    ; There is no intention to implement anything further in core OpenSimulator.\n    ; This functionality has to be provided by third party modules.\n    ; economymodule = BetaGridLikeMoneyModule\n\n    ; Economy values get used in the BetaGridLikeMoneyModule.\n\n    ;; Enables selling things for $0.  Default is true.\n    ; SellEnabled = true\n\n    ;; Money Unit fee to upload textures, animations etc.  Default is 0.\n    ;PriceUpload = 0\n\n    ;; Money Unit fee to create groups.  Default is 0.\n    ;PriceGroupCreate = 0\n\n    ; We don't really know what the rest of these values do.  These get sent to the client\n    ; These taken from Agni at a Public Telehub.  Change at your own risk.\n    ;ObjectCount = 0\n    ;PriceEnergyUnit = 0\n    ;PriceObjectClaim = 0\n    ;PricePublicObjectDecay = 0\n    ;PricePublicObjectDelete = 0\n    ;PriceParcelClaim = 0\n    ;PriceParcelClaimFactor = 1\n\n    ;PriceRentLight = 0\n    ;TeleportMinPrice = 0\n    ;TeleportPriceExponent = 2\n    ;EnergyEfficiency = 1\n    ;PriceObjectRent = 0\n    ;PriceObjectScaleFactor = 10\n    ;PriceParcelRent = 0\n\t\n\t; Mesh upload settings, independent of economymodule\n\t\n\t; Create inventory entries for textures uploaded with a model\n\t; default is false, ie, do not create\n\t; MeshModelAllowTextureToInventory = true\n\t\n\n
@@ -31,6 +35,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant own-name
@@ -58,6 +63,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant none
@@ -85,6 +91,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant other-module
@@ -112,6 +119,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant lower-key-first
@@ -139,6 +147,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant upper-key-miss
@@ -166,6 +175,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant empty-name
@@ -193,6 +203,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant lowercase-key-miss
@@ -220,6 +231,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant custom
@@ -247,6 +259,7 @@ upload_charge 0
 group_creation_charge 0
 get_balance 0
 upload_covered true
+apply_upload_charge silent true
 amount_covered true
 do_money_transfer true
 === variant bad-int
@@ -279,3 +292,20 @@ alert_message reliable true
 alert_message zerocoded false
 alert_message need_validate_ids false
 disabled_module direct_match_and_economy captured 2 datagrams 45 34
+=== pay_price
+request_pay_price id 161
+request_pay_price need_validate_ids false
+pay_price_reply id 162
+pay_price_reply reliable true
+pay_price_reply zerocoded false
+pay_price_reply need_validate_ids false
+payprice_default captured 1 datagram 47
+payprice_custom captured 1 datagram 47
+payprice_child captured 1 datagram 47
+payprice_all_zero silent
+payprice_missing_uuid silent
+payprice_missing_scene silent
+payprice_child_agent silent
+payprice_deleted_presence silent
+payprice_deleted_group silent
+disabled_module request_pay_price silent

@@ -82,7 +82,7 @@ use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
-    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare,
+    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare, WIND,
 };
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
@@ -99,11 +99,11 @@ use ferroan_protocol::msgs::{
     EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
     MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -417,6 +417,12 @@ pub enum SceneCall {
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
     ObjectDescription(Vec<(u32, String)>),
+    /// `ObjectSaleInfo`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. The frame decides per
+    /// block; the circuit reads no AgentData, because the pin's handler reads
+    /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
+    /// before the handler.
+    ObjectSaleInfo(Vec<(u32, u8, i32)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -457,6 +463,10 @@ pub enum SceneCall {
         request_session: Uuid,
         transaction_id: Uuid,
     },
+    /// `RequestPayPrice`: the packet's `ObjectData.ObjectID`, the part's
+    /// full id. The frame answers with the root part's pay price, or
+    /// nothing. One post, no answer.
+    RequestPayPrice { object_id: Uuid },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -846,7 +856,10 @@ enum Coding {
 struct Payload {
     bytes: Vec<u8>,
     coding: Coding,
-    /// False only for a task packet C# sends unreliable.
+    /// False for the packets C# sends unreliable: a task packet,
+    /// `CoarseLocationUpdate` and `SimStats`. The wind `LayerData` is
+    /// reliable: the pin constructs it with a header that carries
+    /// `Reliable = true` and never clears that bit.
     reliable: bool,
 }
 /// Distinct `ObjectImage` local ids remembered on one circuit.
@@ -946,6 +959,17 @@ struct State {
     staged_overlay: Vec<Payload>,
     /// Terrain patches for an eligible land pass, after the overlay.
     staged_land: Vec<Payload>,
+    /// The wind `LayerData` waiting for the wind bucket and a free reliable
+    /// slot, then sent reliable and zero-coded like the pin's.
+    ///
+    /// One slot, holding the newest: a newer update replaces the packet still
+    /// waiting. The pin queues every update on the Wind throttle instead
+    /// (`LLClientView.cs` 1948), so keeping only the newest is a Ferroan
+    /// choice — wind is a state broadcast, a superseded update carries nothing
+    /// the viewer still needs, and a packet that has already left is retried
+    /// from the reliable window until the viewer acknowledges it
+    /// (docs/found/Q570.md).
+    pending_wind: Option<Payload>,
     /// Avatar terse updates and `TeleportLocal`. `f6cc9597ad` puts the teleport
     /// on this queue, behind terse updates already built, so a moving avatar
     /// cannot snap back to the pre-teleport position.
@@ -1093,6 +1117,7 @@ impl State {
             udp: None,
             published_unacked: 0,
             pending_land: VecDeque::new(),
+            pending_wind: None,
             staged_overlay,
             staged_land,
             pending_task: VecDeque::new(),
@@ -1166,6 +1191,9 @@ impl State {
                 let throttle_now = self.throttle_clock.now_secs();
                 if !self.pending_land.is_empty() {
                     wait = wait.min(self.throttle.wait(LAND, throttle_now));
+                }
+                if self.pending_wind.is_some() {
+                    wait = wait.min(self.throttle.wait(WIND, throttle_now));
                 }
                 if !self.pending_task.is_empty() {
                     wait = wait.min(self.throttle.wait(TASK, throttle_now));
@@ -1255,6 +1283,8 @@ impl State {
         }
         self.take_initial_land();
         self.drain_land(sock, peer).await?;
+        self.take_wind();
+        self.drain_wind(sock, peer).await?;
         self.take_avatar_packets()?;
         self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
@@ -1308,6 +1338,39 @@ impl State {
                 // `SendMoneyBalance` writes a reliable zero-coded reply
                 // (2320–2338), as the template says.
                 AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
+                // `SendPayPrice` writes the reply on the task category
+                // (2339–2371). The packet class defaults the reliable flag
+                // on and the template leaves it unencoded, so the default
+                // `encode_payload` gives — reliable, plain coding — is the
+                // wire's, as the capture records.
+                AvatarPacket::PayPriceReply(packet) => encode_payload(packet)?,
+                // `SendRegionInfoToEstateMenu` ends with
+                // `OutPacket(rinfopack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6676), which is the task outbox and
+                // reliable, and the template marks 142 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6640), the
+                // circuit's own session, which the frame does not hold;
+                // `viewer_session` is seated at `UseCircuitCode` from
+                // `CircuitExpect.session_id`, and the frame only queues this
+                // packet for a viewer whose circuit is open.
+                AvatarPacket::RegionInfo(packet) => {
+                    // The arm binds a shared reference, so this clones the
+                    // message and not the box: `**packet` is the `RegionInfo`
+                    // and `encode_payload` takes `&M`.
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
+                // `SendHealth` writes the `HealthMessage` through `OutPacket`,
+                // which is reliable, and the template declares it zerocoded.
+                AvatarPacket::Health(health) => {
+                    encode_payload(&ferroan_protocol::msgs::HealthMessage {
+                        health_data: ferroan_protocol::msgs::health_message::HealthData {
+                            health: *health,
+                        },
+                    })?
+                }
             };
             self.pending_task.push_back(payload);
         }
@@ -1457,6 +1520,73 @@ impl State {
                 break;
             }
             self.send_payload(sock, peer, payload, true).await?;
+        }
+        Ok(())
+    }
+
+    /// The frame's wind `LayerData` for this viewer, onto the wind slot.
+    /// `SendWindData` writes the cached packet on every wind update; the
+    /// packet is reliable and zero-coded like the pin's, and a slot that
+    /// waits on the wind bucket is replaced by the next update: wind is a
+    /// state broadcast and the viewer keeps the newest. An encode failure
+    /// already reported (`UDP_DATAGRAM`); a 16×16 wind packet stays far under
+    /// the datagram bound.
+    fn take_wind(&mut self) {
+        let Some(feed) = self.feed.as_ref() else {
+            return;
+        };
+        let Some(packet) = feed.updates.take_wind() else {
+            return;
+        };
+        let mut message = LayerData::default();
+        message.layer_id.type_ = packet.kind;
+        message.layer_data.data = packet.data;
+        if let Ok(mut payload) = encode_payload(&message) {
+            // `SendWindData` sets `Header.Zerocoded = true` (LLClientView.cs
+            // 1937) although the template leaves LayerData unencoded — the
+            // spiral land path says "zero code is not as spec" (1783) and
+            // stays plain. `build_raw` keeps the flag only when zero-encoding
+            // is no larger, exactly as `SendPacketData` decides.
+            //
+            // The packet is reliable. `CreateLayerDataPacketStandardSize`
+            // constructs it with `new LayerDataPacket { ... }`
+            // (TerrainCompressor.cs 69) and that generated header carries
+            // `Reliable = true` with `Zerocoded = false` (measured on
+            // UtopiaSkye.OpenMetaverse 1.2.9, libopenmetaverse a3596616);
+            // `SendWindData` sets only the zero-code bit and never clears the
+            // reliable one, so `LLUDPServer.SendPacketData` reads
+            // `MSG_RELIABLE` out of the flag byte and installs
+            // `ResendUnacked` (LLUDPServer.cs 820–821). The wind oracle
+            // records the constructed header, and the circuit test asserts
+            // both flags on the datagram that leaves.
+            payload.coding = Coding::Zero;
+            payload.reliable = true;
+            self.pending_wind = Some(payload);
+        }
+    }
+
+    async fn drain_wind(
+        &mut self,
+        sock: &impl DatagramIo,
+        peer: SocketAddr,
+    ) -> Result<(), CircuitError> {
+        // Reliable, like the land path: the wind bucket gates the packet until
+        // it is waiting, and the retry window then decides when it may leave,
+        // stalling at `ACK_STALL` rather than answering `TooManyUnacked` from
+        // `send_payload` for a viewer that has stopped acknowledging.
+        while self.pending_wind.is_some() && self.unacked.len() <= ACK_STALL {
+            let Some(payload) = self.pending_wind.take() else {
+                break;
+            };
+            if !self.spend(WIND, &payload) {
+                self.pending_wind = Some(payload);
+                break;
+            }
+            // The payload carries the flag `take_wind` set from the pin's
+            // header, so a wrong value there leaves the wire wrong and the
+            // test red, as `drain_task` reads it too.
+            let reliable = payload.reliable;
+            self.send_payload(sock, peer, payload, reliable).await?;
         }
         Ok(())
     }
@@ -2265,6 +2395,19 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
             }
+        } else if packet.id == ObjectSaleInfo::ID {
+            // HandleObjectSaleInfo (LLClientView.cs 11443–11457) invokes the
+            // module once per block with the client's own agent and session,
+            // never the packet's; NeedValidateIDs already dropped a mismatched
+            // packet before the handler ran.
+            if let Ok(request) = packet.decode::<ObjectSaleInfo>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
+            }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectDeselect>() {
@@ -2504,6 +2647,20 @@ impl State {
                         request_agent: request.agent_data.agent_id,
                         request_session: request.agent_data.session_id,
                         transaction_id: request.money_data.transaction_id,
+                    },
+                );
+            }
+        } else if packet.id == RequestPayPrice::ID {
+            // `HandleRequestPayPrice` (LLClientView.cs 11437–11441) reads
+            // only `ObjectData.ObjectID` and fires the event with it. The
+            // packet carries no agent ids and sets no `NeedValidateIDs`
+            // (libopenmetaverse `_Packets_.cs` 28597–28608), so
+            // `valid_packet_ids` above does not touch it either.
+            if let Ok(request) = packet.decode::<RequestPayPrice>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestPayPrice {
+                        object_id: request.object_data.object_id,
                     },
                 );
             }
@@ -5188,6 +5345,7 @@ mod tests {
                 | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
+                | SceneCall::ObjectSaleInfo(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -5197,6 +5355,7 @@ mod tests {
                 | SceneCall::ObjectDelink(_)
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
+                | SceneCall::RequestPayPrice { .. }
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

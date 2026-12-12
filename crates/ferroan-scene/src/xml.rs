@@ -555,7 +555,7 @@ fn dyn_xml(attrs: &DynAttrs) -> String {
 fn media_xml(faces: &[MediaFace]) -> String {
     let items = faces
         .iter()
-        .map(|face| Llsd::Map(media_map(face)))
+        .map(|face| Llsd::Map(media_face_osd(face)))
         .collect();
     let mut text = String::from(r#"<OSMedia type="sl" version="0.1"><OSData>"#);
     text.push_str(&to_xml_string(&Llsd::Array(items)));
@@ -563,7 +563,10 @@ fn media_xml(faces: &[MediaFace]) -> String {
     text
 }
 
-fn media_map(face: &MediaFace) -> Map {
+/// `MediaEntry.GetOSD` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`:
+/// one face as the LLSD map the object writer and the `ObjectMedia` reply both
+/// carry, in the order the pin's serializer writes it.
+pub fn media_face_osd(face: &MediaFace) -> Map {
     let mut map = Map::new();
     map.insert(
         "alt_image_enable".to_owned(),
@@ -634,7 +637,7 @@ fn materials_bin(materials: &RenderMaterials) -> Vec<u8> {
     out
 }
 
-fn linkset_json(data: &LinksetData) -> Option<String> {
+pub(crate) fn linkset_json(data: &LinksetData) -> Option<String> {
     let entries = data
         .entries
         .as_ref()
@@ -1425,7 +1428,7 @@ fn push_json_option(value: Option<&str>, out: &mut String) {
     }
 }
 
-fn push_json_string(text: &str, out: &mut String) {
+pub(crate) fn push_json_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
         match ch {
