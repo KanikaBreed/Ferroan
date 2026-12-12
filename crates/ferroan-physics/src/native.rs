@@ -5149,6 +5149,9 @@ impl RegionScene {
             // above what the scene holds, and the entry that leaves `prims` has
             // no `Drop` left to retire it.
             self.note_sensor_destroyed(old_id);
+            // The old body takes its providers with it before it is destroyed,
+            // as `RemoveBody` drops them (`JoltPhysicsBackend.cs` 2239).
+            self.drop_providers_of_body(old_id);
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
             self.release_handle(old_id);
             if let Some(law) = self.sink.law() {
@@ -15706,6 +15709,101 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    /// The provider count the hub holds, read the way the attach's own cap
+    /// check reads it; a scene that never attached reads zero, an emptied hub
+    /// reads zero.
+    fn provider_count(scene: &RegionScene) -> usize {
+        // SAFETY:
+        // Ownership: the read takes nothing; the length is the hub's own.
+        // Lifetime: the hub is this scene's raw allocation, alive until
+        // `Drop` frees it after the listener is off.
+        // Threading: the list is written only between updates on this thread
+        // under `system_lock`; this read runs on the physics thread between
+        // updates, where the attach's own count check has always run.
+        // Bounds: one hub, one `Vec` length.
+        scene
+            .step_hub
+            .map_or(0, |p| unsafe { (*p.as_ptr()).providers.len() })
+    }
+
+    /// The toggle's destroy takes the old body's providers with it, as every
+    /// other destroy this scene runs does: C#'s `RemoveBody` drops the body's
+    /// step providers before the destroy (`JoltPhysicsBackend.cs` 2239, Pin9
+    /// — "a force provider never outlives its body"), and
+    /// `set_prim_physical` recreates the body the same way
+    /// (`JoltPrim.cs` 1214–1216). A toggle that left the entry behind would
+    /// keep a dead body id in the list for the step to scan, keep the
+    /// listener registered for a body that is gone, and count the dead entry
+    /// against `physics.step-providers`.
+    #[test]
+    fn the_physical_toggle_takes_the_provider_with_the_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let calls = Arc::new(AtomicU64::new(0));
+            assert_eq!(scene.sync_prims(&[], &[prim(7304)]), 1);
+            let old_id = scene.prims[&7304].id;
+            scene.attach_step_force_provider(
+                old_id,
+                Box::new(BoostProvider {
+                    calls: calls.clone(),
+                    delta: 0.05,
+                }),
+            )?;
+            assert!(
+                scene.has_step_listener(),
+                "the attach registered the listener"
+            );
+            // The toggle off: the old body is destroyed and a static one takes
+            // its place. The provider leaves with the old body, and the
+            // listener comes off with the last one.
+            let off = scene.set_prim_physical(7304, false, None)?;
+            assert!(off.applied, "the toggle off was refused");
+            assert_eq!(
+                provider_count(scene),
+                0,
+                "the toggle left the destroyed body's provider in the list"
+            );
+            assert!(
+                !scene.has_step_listener(),
+                "the listener stayed registered for the destroyed body"
+            );
+            // The toggle back on: the recreate destroys the static body the
+            // same way, and there is nothing left to take.
+            let on = scene.set_prim_physical(7304, true, None)?;
+            assert!(on.applied, "the toggle on was refused");
+            assert_eq!(
+                provider_count(scene),
+                0,
+                "the toggle back brought a provider back"
+            );
+            assert!(
+                !scene.has_step_listener(),
+                "the listener came back with the toggle"
+            );
+            Ok(())
+        });
     }
 
     /// The refusal guards the recording never exercises: the push-box cases
