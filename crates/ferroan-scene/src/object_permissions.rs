@@ -339,3 +339,50 @@ impl ActionPermissions<'_> {
 fn can_copy(mask: u32, own: bool) -> bool {
     mask & PERM_COPY != 0 && (own || mask & PERM_TRANSFER != 0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_service_powers(_: Uuid) -> Option<u64> {
+        None
+    }
+
+    fn no_friend(_: Uuid, _: Uuid) -> bool {
+        false
+    }
+
+    fn actor_with(membership: Option<(Uuid, u64)>) -> ActionPermissions<'static> {
+        ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership,
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            service_group_powers: &no_service_powers,
+            friend_grant: &no_friend,
+        }
+    }
+
+    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs` 530–546)
+    /// as `GenericPrimMediaPermission` (2641–2646) asks it: with a powers
+    /// argument of 0 the pin's `(gmd.GroupPowers & 0) == 0` clause holds for
+    /// any membership data, so any membership in the group answers — a zero
+    /// powers value included — while no membership, another group's
+    /// membership and the nil group answer nothing. The oracle records no
+    /// group-bit row (its `DefaultPermissionsModule` has a null
+    /// `GroupsModule`, docs/found/Q609.md), so this and the frame's
+    /// group-navigate test carry the bit.
+    #[test]
+    fn is_group_member_answers_any_membership_in_the_group() {
+        let group = Uuid::from_u128(2);
+        let other = Uuid::from_u128(3);
+        assert!(actor_with(Some((group, 0))).is_group_member(group));
+        assert!(actor_with(Some((group, 1 << 25))).is_group_member(group));
+        assert!(!actor_with(None).is_group_member(group));
+        assert!(!actor_with(Some((other, 1))).is_group_member(group));
+        assert!(!actor_with(Some((Uuid::nil(), 1))).is_group_member(Uuid::nil()));
+    }
+}

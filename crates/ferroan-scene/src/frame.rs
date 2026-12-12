@@ -25670,6 +25670,119 @@ mod tests {
         assert!(facts.media_url.is_empty());
     }
 
+    /// The group half of `GenericPrimMediaPermission` (2627–2649 at Pin10):
+    /// a stored entry carrying the Group bit alone lets a member of the
+    /// part's group navigate and refuses everyone else.
+    /// `IsGroupMember(part.GroupID, agentID, 0)` (530–546) answers from the
+    /// agent's login groups — the same login-time membership cache the pin's
+    /// `GroupsModule` holds — and with a powers argument of 0 any membership
+    /// data answers. The oracle records no group-bit row (its
+    /// `DefaultPermissionsModule` has a null `GroupsModule`,
+    /// docs/found/Q609.md), so this test carries the bit: an `is_group_member`
+    /// that always answers false, always answers true, or matches the wrong
+    /// group turns one of the two halves red.
+    #[test]
+    fn the_group_interact_bit_lets_a_member_navigate() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(103);
+        let member = Uuid::from_u128(104);
+        let stranger = Uuid::from_u128(105);
+        let group = Uuid::from_u128(0xC5);
+        // A group-owned part: the group id is the part's own, and the owner
+        // is neither the member nor the stranger.
+        let mut part = link_part(58, owner, [120.0, 128.0, 30.0]);
+        part.group_id = group;
+        let mut entry = update_face("https://start.example/g");
+        // The Group bit alone (ObjectMedia.cs 38–49): no Anyone, no Owner.
+        entry.perms_interact = 2;
+        part.shape.media_entries = Some(vec![Some(entry)]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        // The member's login groups carry the part's group; the stranger's
+        // carry none — the stranger is not even attached, the way an agent
+        // with no login carries no membership cache.
+        let (_member_id, member_feed, _) = attach(&frame, member);
+        login(&frame, member, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(member, rights).unwrap();
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The member navigates: the Group bit admits, the URL writes and the
+        // version takes the first version under the member's id — the pin's
+        // 528–530.
+        let outcome = frame
+            .object_media_write(
+                member,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{member}"));
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The stranger navigates: no membership, the Group bit alone refuses
+        // (485 breaks before 528), and nothing moves — not the URL, not the
+        // version.
+        let outcome = frame
+            .object_media_write(
+                stranger,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://stranger.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::Denied));
+        wait_frames(&frame, 3);
+        let _ = wire_fulls_and_kills(&member_feed);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{member}"));
+    }
+
     /// The script door end to end: `set_media_entry` pads a listless part to
     /// the side count, takes `UUID.Zero` in the version, flags the face and
     /// offers the full update; `clear_media_entry` nulls the entry, clears
