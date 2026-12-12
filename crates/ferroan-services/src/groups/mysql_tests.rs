@@ -25,7 +25,10 @@
 //! `cargo xtask groups cross mysql` starts and removes its own container. The
 //! five that write serialise on `MYSQL`, which `cargo test`'s parallel threads
 //! would otherwise let empty those tables at once when all four variables are
-//! set.
+//! set. The three bound probes take that lock and then
+//! `groups::tests::BOUNDS_SERIAL`, because the diagnostics counters are
+//! process-global and the seven SQLite bound probes there refuse under the same
+//! two `groups.store-` ids.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -751,9 +754,12 @@ async fn mysql_groups_store_refuses_a_bad_realm_and_a_other_backend() {
 // ------------------------------------------------------------ the read bounds
 
 /// How many times a limit id has refused, read from the diagnostics counters.
-/// `groups::tests`' own copy of this is private to that module and reads the
-/// SQLite and PostgreSQL stores' refusals; these probes read the same readout
-/// for this store's, against a database of their own.
+/// The counters are process-global: `groups::tests`' private copy of this reads
+/// the seven SQLite bound probes' refusals and these three read this store's,
+/// against a database of their own. Those ten are the only tests in this binary
+/// that move either id, and all ten hold `groups::tests::BOUNDS_SERIAL`, which
+/// is why the three below take it after `MYSQL`. `tests/groups_fuzz.rs` is a
+/// separate binary with its own counters and its own `PG_SERIAL`.
 fn limit_hits(id: &str) -> u64 {
     ferroan_diag::metrics()
         .lines()
@@ -828,16 +834,22 @@ async fn seed_pool() -> sqlx::MySqlPool {
 /// database decides how much one read materialises. This store streams, admits
 /// exactly `MAX_STORE_ROWS` rows and refuses the next on `groups.store-rows`.
 ///
-/// Ordinary CI cannot run this one: it needs a database the run owns and may
-/// empty, which is what `cargo xtask groups cross mysql` starts and removes.
-/// It runs against one of those, as `docs/TESTING.md` says the MySQL groups
-/// tests do, and it empties and refills the eight tables like its siblings.
+/// It needs a database the run owns and may empty, and it empties and refills
+/// the eight tables like its siblings: CI's own `mysql:8.4` service
+/// (`.github/workflows/ci.yml` 95-99, the schema loaded at 151 and
+/// `cargo xtask check` run at 155), or the throwaway container
+/// `cargo xtask groups cross mysql` starts and removes, as `docs/TESTING.md`
+/// says the MySQL groups tests do. It skips with a printed reason when
+/// `FERROAN_MYSQL_URL` is unset, as this file's other MySQL tests do.
 #[tokio::test]
 async fn the_mysql_groups_store_refuses_a_read_past_the_row_bound() {
     let Some(store) = open_mysql().await else {
         return;
     };
     let _mysql = MYSQL.lock().await;
+    // Then the counter mutex, which the seven SQLite bound probes in
+    // `groups::tests` hold against the same two limit ids. See `BOUNDS_SERIAL`.
+    let _bounds = super::tests::BOUNDS_SERIAL.lock().await;
     store.wipe().await.expect("wipe");
     let seed = seed_pool().await;
     let group = bound_id(1);
@@ -911,6 +923,9 @@ async fn the_mysql_groups_store_refuses_a_cross_chunk_batch_on_the_row_bound() {
         return;
     };
     let _mysql = MYSQL.lock().await;
+    // Then the counter mutex, which the seven SQLite bound probes in
+    // `groups::tests` hold against the same two limit ids. See `BOUNDS_SERIAL`.
+    let _bounds = super::tests::BOUNDS_SERIAL.lock().await;
     store.wipe().await.expect("wipe");
     let seed = seed_pool().await;
     sqlx::query(&format!(
@@ -999,6 +1014,9 @@ async fn the_mysql_groups_store_refuses_a_read_past_the_byte_bound() {
         return;
     };
     let _mysql = MYSQL.lock().await;
+    // Then the counter mutex, which the seven SQLite bound probes in
+    // `groups::tests` hold against the same two limit ids. See `BOUNDS_SERIAL`.
+    let _bounds = super::tests::BOUNDS_SERIAL.lock().await;
     store.wipe().await.expect("wipe");
     let seed = seed_pool().await;
     // The arithmetic the probe rests on, stated rather than assumed. The `text`
