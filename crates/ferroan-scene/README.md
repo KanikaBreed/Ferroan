@@ -66,6 +66,8 @@ The interval and the distance are read once from the region file. Tied children 
 
 `TerrainFrame::object_media` answers one part's media read for the region's `ObjectMedia` capability (`MoapModule.cs` 284–333 at Pin10): `GetNumberOfSides`, the stored `Media` list, the `MediaFlags` bit of every face below that count read the way `TextureEntry.GetFace(face).MediaFlags` reads it, and the stored `MediaUrl`. The read runs on the frame thread, so it sees a runtime prim and every edit the frame has applied, and a removed part or an unknown uuid is absent. It does not apply the pin's own clearing of the media list at 315–319; [docs/found/Q608.md](../../docs/found/Q608.md) records that, the shape where the difference shows, and what [`region.object-media-llsd`](../../docs/LIMITS.md) bounds: the serialised reply, the floor measured in front of it, and the read's entry-count pre-filter in front of the copy — while `live_part`'s own copy of the part stays bounded by `llsd.parsed-bytes` alone.
 
+The three prim media writes are `ferroan_scene::media_write`: `run_update` (`HandleObjectMediaUpdate` 347–448 at Pin10), `run_navigate` (460–541) and `run_set_entry` (`SetMediaEntry` 177–206, which `ClearMediaEntry` 208–211 is the same set with no entry), each running the pin's order including the orders its exceptions cut short — an update checks `CanControlPrimMedia` per stored face and keeps the faces it wrote before a throw, the version runs last so a version throw keeps them, and a set writes the entry before the version and the flag, so a version throw between them leaves the entry in place with the flag unset. The update's existing-list branch reproduces the pin's put-back: a completed walk restores the texture it started from, erasing the media flags it wrote ([TB336](../../docs/TRANQUILLITY_BUGS.md)), and a walk that throws skips the restore, so its flags stand. The gates are the frame's own — `object_permissions`' `can_control_media` reads the part's root the way every other object gate reads it, membership from the agent's login groups, while `is_group_member` answers the addressed part's own group, which can differ from the root's, from the wired membership or the service lookup — the frame wires the agent's full login-groups map to it, the same login-time cache the pin's `GroupsModule` holds — and the navigate's whitelist is `CheckUrlAgainstWhitelist` (588–629) with its schemeless comparison, probed against the .NET `Uri` and `int.Parse` semantics the port relies on and recorded in [docs/found/Q609.md](../../docs/found/Q609.md). The region applies each write through `StoredScene::apply_media`: the live part is cloned, the write mutates the clone, and a changed clone replaces the live part with its revised update block and stamps the cache clock; a refused write that had already changed something keeps those changes, where the pin differs: its partial state stays in memory, unmarked and unsaved. `TerrainFrame::object_media_write` is the caps' door and `set_media_entry`/`clear_media_entry` the script door (`IMoapModule.SetMediaEntry`, whose version takes `UUID.Zero` whatever the caller); no scripting row has reached that door yet.
+
 ## Update packets
 
 At dequeue the separate budget update `24 + 20 * count` when the queued animation flag, viewer support and a non-null part animation collection are present. The animation packet also requires the root's current mesh-flags entry. A root that lost the entry still sends the full update, keeps that reservation and skips the animation packet. A compressed part reserves the same bytes, because Pin9 charges them before it chooses compressed or full output, and a cachable root never has the entry, so its animation packet is always skipped. Each Task queue-empty callback charges Pin8's per-list and per-part estimates. Reliable full packets precede terse packets, split at zero-encoder position 900 and charge the bucket for their actual wire size.
@@ -138,10 +140,12 @@ The `ObjectBuy` packet runs `SampleMoneyModule.ObjectBuy` (799–862) on the fra
 
 ## Linkset data
 
-`linkset_store.rs` is the root prim's live key-value store (Q600):
+`linkset_store.rs` is the root prim's live key-value store (Q600, Q601):
 `add_or_update_key`, `read_key`, `over_limit`, the byte account and the entry
-cost, ported from `LinksetData.cs` at Pin10, where that file is byte-identical
-to Pin9. The order of the four tests in a write is the pin's — the full-store
+cost, and — since Q601 — `clear`, `delete_key`, `sub_list`, `find_keys`,
+`count_matches` and `multi_delete`, ported from `LinksetData.cs` at Pin10,
+where that file is byte-identical to Pin9. The order of the four tests in a write
+is the pin's — the full-store
 test first, then the blank key, then the stored password, then the unchanged
 value — and only then does the old cost leave and the new one arrive. So a
 write that still sees a positive `BytesFree` is stored and can carry
@@ -156,6 +160,62 @@ already serialises and the region-store reader already parses, so the JSON a
 later read sees is the blob that parser accepts; the pin orders its keys
 culturally and this one ordinally, which changes the key sequence inside the
 document, and for a key built from U+001C–U+001F only, the membership itself ([docs/found/Q600.md](../../docs/found/Q600.md)).
+Q601's six methods keep the pin's order of tests. `delete_key` tests a blank key
+before the lock and before the empty store, so it answers −1 either way; then an
+empty store; then an absent key; then a stored password that does not match,
+which answers 1 and leaves the key; and only then removes it and gives its cost
+back, which answers 0. An unprotected key goes by any supplied pass. `clear`
+assigns the account rather than running the delta, so a store carrying `BytesUsed`
+past the maximum comes back to exactly 131072 free and 0 used.
+`LinksetDataMultiDelete` deletes a matching key whose stored password accepts the
+supplied pass, counts a matching key whose password does not in `not_deleted` and
+leaves it in the store, and counts a key the pattern never matched by neither.
+
+The three pattern methods run the pattern through `ferroan-regex`, the port of
+.NET's engine D131 authorises: P4.34 (Q322) for a pattern the runtime refuses,
+which raises `RegexParseException` with the parser's own offset and text exactly
+as the pin's `Regex` constructor does, and P4.34d (Q325) for the match. Where
+each one builds that `Regex` is observable and is kept: `FindLinksetDataKeys`
+builds it at 208 whatever its key list holds, so a refused pattern throws from an
+empty store there, while `LinksetDataCountMatches` answers 0 at 254 and
+`LinksetDataMultiDelete` answers at 277 before they build one at 257 and 280.
+The pin builds it with no match timeout and sets no
+`REGEX_DEFAULT_MATCH_TIMEOUT`, so section 5 item 15 of the plan — decided by the
+maintainer on 10 December 2026 — has Ferroan bound that match under
+[`linkset.pattern-match-timeout`](../../docs/LIMITS.md), one deadline per call
+rather than per key, and keeps the pin's unbounded match in the fixture. The
+option the pin passes is kept too: all three build with
+`RegexOptions.CultureInvariant`, and the current culture's mapping answers
+differently on exactly one pair of characters, U+0069 against U+0130, so
+`prepare_match_with` takes a `CaseMapping` and this row passes the invariant
+one, which folds `i` and `I` and leaves U+0130 to match itself
+([docs/found/Q601.md](../../docs/found/Q601.md)). The subject is bounded as
+well, under [`linkset.subject-units`](../../docs/LIMITS.md) rather than the
+script engine's `regex.subject-chars`: a key a stored column can carry is at
+most 8,388,608 UTF-16 code units and a script-written one at most the heap's
+524,288, so no key either path can put in a store is refused where the pin
+matches it. `add_or_update_key` tests only the account and blankness, so a key
+written past the cap directly is stored and then refused by all three calls,
+which the pin matches; that is the divergence
+[docs/found/Q601.md](../../docs/found/Q601.md) records beside it. Any
+`MatchError` raised inside the key loop abandons `multi_delete` where the pin
+cannot, and every key is matched before the first deletion runs, so a refusal
+leaves the store exactly as it was instead of deleting the entries before it and
+dropping the report.
+
+A negative `start` throws nothing. The row's claim that it throws from `Skip` is
+measured false at the pin: .NET 10's `Enumerable.Skip` returns the whole sequence
+for a count at or below zero, so `sub_list(-1, 2)` answers the first two keys and
+`sub_list(int.MinValue, 2)` the same ([docs/found/Q601.md](../../docs/found/Q601.md)).
+A `count` below 1 means every key, as 210–211 and 236–237 do.
+
+`Count` 52–58 is not ported here and no one row owns it: three of its four
+callers at the pin are the `llLinksetData*` functions and the `linkset_data`
+event's own rows, P4.G4.1, P4.G4.2 and P4.G4.3, at `LSL_Api.cs` 21354 and
+`LSLSystemAPI.cs` 17123 and 17248, and the fourth is the link-merge path at
+`SceneObjectGroup.cs` 4335, in the same block that calls `MergeLinksetData`
+321–355 and so belonging to P5.50 with it.
+
 `merge` is `MergeLinksetData` 321–355 (Q667), and it keeps four things that
 are easy to lose: the copy `break`s at the cap rather than continuing, so a
 source holding keys past the first that does not fit loses all of them; the
@@ -203,14 +263,13 @@ false on both sides and the fixture's `load-bytes-used-only` case records the
 pin's figure. [D195](../../docs/DECISIONS.md) claimed the opposite and was
 withdrawn when the compiled pin measured it.
 
-`Clear`, `Count`, the delete, find, list and count-matches methods are P5.49,
-and the `llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and
-P4.G4.2, which are also the rows that put a store on a part: nothing in this
-crate holds one yet, so `merge`, `to_column` and `from_column` have no caller
-outside the recording. The
-[linkset data oracle](../../tools/linkset-data-oracle/README.md) records
-twenty-three cases under `fixtures/linkset-data`, and
-`cargo xtask linkset-data generate|verify` rebuilds and compares them.
+`Clear`, the delete, find, list and count-matches methods are P5.49, and the
+`llLinksetData*` functions and the `linkset_data` event are P4.G4.1 and P4.G4.2,
+which are also the rows that put a store on a part: nothing in this crate holds
+one yet, so `merge`, `to_column` and `from_column` have no caller outside the
+recording. The [linkset data oracle](../../tools/linkset-data-oracle/README.md)
+records thirty-three cases under `fixtures/linkset-data`, and `cargo xtask
+linkset-data generate|verify` rebuilds and compares them.
 
 ## NPC
 

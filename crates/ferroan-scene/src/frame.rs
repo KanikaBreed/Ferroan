@@ -1151,6 +1151,16 @@ enum Request {
         prim: Uuid,
         reply: oneshot::Sender<Option<MediaFacts>>,
     },
+    /// One prim media write — an UPDATE, a navigate or a script-driven set —
+    /// for the `ObjectMedia` and `ObjectMediaNavigate` capabilities and the
+    /// media script door. The caller blocks on `reply` with the pin's
+    /// `false` return or caught exception mapped to its bad request.
+    ObjectMediaWrite {
+        agent: Uuid,
+        prim: Uuid,
+        op: crate::media_write::MediaWrite,
+        reply: oneshot::Sender<Result<(), crate::media_write::MediaError>>,
+    },
     Teleport {
         agent: Uuid,
         request: LocalTeleport,
@@ -3216,6 +3226,55 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One prim media write through the real path the capability uses (Q609):
+    /// `HandleObjectMediaUpdate` (`MoapModule.cs` 347–448) or
+    /// `HandleObjectMediaNavigateMessage` (460–541). The `Err` is the pin's
+    /// `false` return or its caught exception — the capability's bad request
+    /// — and a write that threw after its first change keeps what it wrote,
+    /// as the pin's in-memory part does.
+    pub fn object_media_write(
+        &self,
+        agent: Uuid,
+        prim: Uuid,
+        op: crate::media_write::MediaWrite,
+    ) -> Result<Pending<Result<(), crate::media_write::MediaError>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ObjectMediaWrite {
+            agent,
+            prim,
+            op,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `IMoapModule.SetMediaEntry` (`MoapModule.cs` 177–206): the script
+    /// door's set. The pin's version takes `UUID.Zero` whatever the caller,
+    /// and the write runs no permission check — the script engine's own gate
+    /// is not this door's.
+    pub fn set_media_entry(
+        &self,
+        prim: Uuid,
+        face: i32,
+        entry: Option<crate::MediaFace>,
+    ) -> Result<Pending<Result<(), crate::media_write::MediaError>>, TerrainError> {
+        self.object_media_write(
+            Uuid::nil(),
+            prim,
+            crate::media_write::MediaWrite::SetEntry { face, entry },
+        )
+    }
+
+    /// `IMoapModule.ClearMediaEntry` (`MoapModule.cs` 208–211): the set with
+    /// no entry.
+    pub fn clear_media_entry(
+        &self,
+        prim: Uuid,
+        face: i32,
+    ) -> Result<Pending<Result<(), crate::media_write::MediaError>>, TerrainError> {
+        self.set_media_entry(prim, face, None)
+    }
+
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
         Arc::new(ViewerFeed::sharing(
@@ -4984,6 +5043,15 @@ fn answer(
         }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
+        }
+        Request::ObjectMediaWrite {
+            agent,
+            prim,
+            op,
+            reply,
+        } => {
+            let outcome = scene.object_media_write(agent, prim, op);
+            let _ = reply.send(outcome);
         }
         Request::Teleport {
             agent,
@@ -10034,6 +10102,101 @@ impl Scene {
                 self.offer_physics(agent, local_id);
             }
         }
+    }
+
+    /// One prim media write through the real path (Q609): the part resolve,
+    /// the gate answers the pin's `CanControlPrimMedia` and
+    /// `CanInteractWithPrimMedia` read, [`StoredScene::apply_media`]'s write,
+    /// and — on success only, as the pin's schedules run — the viewer offer:
+    /// a plain full update for the update and the navigate
+    /// (`ScheduleFullUpdate`, 443 and 535), and the
+    /// `ScheduleFullAnimUpdate` decision (3416–3435) for the script set. A
+    /// write that threw after its first change keeps what it wrote and gets
+    /// no offer, exactly as the pin's exception skips its schedule.
+    fn object_media_write(
+        &self,
+        agent: Uuid,
+        prim: Uuid,
+        op: crate::media_write::MediaWrite,
+    ) -> Result<(), crate::media_write::MediaError> {
+        // `GetSceneObjectPart` (351, 471): a missing part answers the bad
+        // request before any of the write runs.
+        let Some(local_id) = self.objects.media_local_id(prim) else {
+            return Err(crate::media_write::MediaError::NoPart);
+        };
+        // The gate answers, read the way every other object gate reads them.
+        // None depends on the face or the entry, so one computation serves
+        // every loop iteration, and the pre-write part reads the same owner,
+        // group and animation fields the write cannot change.
+        let Some((part, root, children)) = self.objects.link_children(local_id) else {
+            return Err(crate::media_write::MediaError::NoPart);
+        };
+        let masks = LinksetPermissions::from_parts(&root, &children);
+        let target = ActionTarget {
+            root: &root,
+            part: &part,
+            masks,
+            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+            attachment: false,
+            deleted: false,
+        };
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers)),
+            presence,
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        let gates = crate::media_write::MediaGates::new(
+            actor.can_control_media(&target),
+            target.part.owner_id == agent,
+            actor.is_group_member(target.part.group_id),
+        );
+        let is_set_entry = matches!(op, crate::media_write::MediaWrite::SetEntry { .. });
+        // `ScheduleFullAnimUpdate`'s decision (3426–3428), for the script
+        // door only: the update and the navigate schedule a plain full
+        // update. A media write touches neither the animation collection
+        // nor the mesh-flags entry, so the pre-write part reads the decision
+        // the post-write part would.
+        let anim = is_set_entry
+            && crate::prim_appearance::extra_full_with_anim(
+                part.animations.is_some(),
+                self.objects.root_mesh_flags(local_id, &part),
+            );
+        let run = match op {
+            crate::media_write::MediaWrite::Update { faces } => {
+                self.objects.apply_media(local_id, |clone| {
+                    crate::media_write::run_update(clone, faces, &gates, agent)
+                })
+            }
+            crate::media_write::MediaWrite::Navigate { face, url } => {
+                self.objects.apply_media(local_id, |clone| {
+                    crate::media_write::run_navigate(clone, face, &url, &gates, agent)
+                })
+            }
+            crate::media_write::MediaWrite::SetEntry { face, entry } => {
+                self.objects.apply_media(local_id, |clone| {
+                    crate::media_write::run_set_entry(clone, face, entry)
+                })
+            }
+        };
+        let Some(run) = run else {
+            // The part left between the resolve and the write; the pin's
+            // request would have missed it too.
+            return Err(crate::media_write::MediaError::NoPart);
+        };
+        if run.outcome.is_ok() && run.wrote {
+            self.offer_appearance(local_id, if is_set_entry { anim } else { false });
+        }
+        run.outcome
     }
 
     /// `CanEditObject`, then the flag or extra-physics update. A missing part
@@ -27448,6 +27611,56 @@ mod tests {
         }
     }
 
+    /// Wait until the drain holds at least `expected` full updates and return
+    /// their local id, queued flags and texture bytes, with no kill among
+    /// them. The texture bytes are the block's own `texture_entry`, read the
+    /// way the wire carries it, so a test asserts the offered texture and
+    /// not the part the write produced.
+    fn wait_full_updates(
+        feed: &ViewerFeed,
+        agent: Uuid,
+        expected: usize,
+    ) -> Vec<(u32, u32, Vec<u8>)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            type Offered = (Vec<(u32, u32, Vec<u8>)>, Vec<u32>);
+            let mut state: Offered = (Vec::new(), Vec::new());
+            feed.drain_pass(
+                false,
+                &mut state,
+                |_, _| true,
+                |(batch, killed), update| match update {
+                    ViewerUpdate::Full {
+                        part,
+                        queued,
+                        update,
+                        ..
+                    } => {
+                        if let Ok(stored) = update.as_ref() {
+                            batch.push((
+                                part.local_id,
+                                queued.flags,
+                                stored.block_for(agent).texture_entry.clone(),
+                            ));
+                        }
+                    }
+                    ViewerUpdate::Kill { local_id } => killed.push(local_id),
+                    _ => {}
+                },
+            );
+            let (batch, killed) = state;
+            assert!(killed.is_empty(), "a kill arrived: {killed:?}");
+            if batch.len() >= expected {
+                return batch;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn crossing_frame(owner: Uuid, die_at_edge: bool) -> TerrainFrame {
         crossing_frames(owner, 1, die_at_edge)
     }
@@ -28114,7 +28327,7 @@ mod tests {
         let owner = Uuid::from_u128(95);
         let mut source = link_part(41, owner, [120.0, 128.0, 30.0]);
         source.media_url = "https://stored.example/v".to_owned();
-        source.shape.media_entries = Some(vec![stored_face()]);
+        source.shape.media_entries = Some(vec![Some(stored_face())]);
         let frame = link_test_frame(
             link_parcels(owner),
             vec![crate::ObjectGroup {
@@ -28167,11 +28380,908 @@ mod tests {
             assert_eq!(facts.media_url, "https://stored.example/v", "{uuid}");
             assert_eq!(
                 facts.entries,
-                Some(vec![stored_face()]),
+                Some(vec![Some(stored_face())]),
                 "{uuid}: the stored list"
             );
             assert_eq!(facts.flags, vec![false; 6], "{uuid}");
         }
+    }
+
+    /// A `MediaFace` with one URL and no permission bits: the shape an
+    /// update or a navigate writes.
+    fn update_face(url: &str) -> crate::payloads::MediaFace {
+        crate::payloads::MediaFace {
+            alt_image_enable: false,
+            auto_loop: false,
+            auto_play: false,
+            auto_scale: false,
+            auto_zoom: false,
+            controls: 0,
+            current_url: Some(url.to_owned()),
+            first_click_interact: false,
+            height_pixels: 0,
+            home_url: None,
+            perms_control: 0,
+            perms_interact: 0,
+            whitelist: None,
+            whitelist_enable: false,
+            width_pixels: 0,
+        }
+    }
+
+    /// The frame a media write runs on: one part of the owner's, the owner
+    /// attached and logged in so the offer has somewhere to go.
+    fn media_write_frame(
+        uuid: u128,
+        owner: Uuid,
+        media_entries: Option<Vec<Option<crate::payloads::MediaFace>>>,
+        media_url: &str,
+    ) -> (TerrainFrame, u32) {
+        let mut part = link_part(uuid, owner, [120.0, 128.0, 30.0]);
+        part.shape.media_entries = media_entries;
+        part.media_url = media_url.to_owned();
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let local_id = frame.stored_groups()[0].parts[0].local_id;
+        (frame, local_id)
+    }
+
+    /// Q609's viewer half: a successful update offers every open viewer the
+    /// full update — the pin's `ScheduleFullUpdate` (443) — and the texture
+    /// in that offer is the stored one, byte for byte. This is the row's
+    /// "the face flag and the texture update match a capture": the capture is
+    /// the offered block, and the flag is read from it rather than from the
+    /// part the write produced — where the flag reads as the input's, because
+    /// the completed walk's put-back (434) erased the bits the writes ran
+    /// (TB336). The offer still carries the written entries' texture block;
+    /// the entries themselves reach the viewer through the get.
+    #[test]
+    fn an_update_write_offers_the_full_update_with_the_wiped_texture() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(96);
+        // Three null entries — the stored list's own length bounds the walk
+        // (413), so the request's three faces all have a face to land on —
+        // and faces anyone controls (2583–2585), so the test reads the write
+        // path and not a gate.
+        let (frame, local_id) = media_write_frame(43, owner, Some(vec![None, None, None]), "");
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let outcome = frame
+            .object_media_write(
+                owner,
+                uuid,
+                crate::media_write::MediaWrite::Update {
+                    faces: Some(vec![
+                        Some(update_face("https://update.example/0")),
+                        None,
+                        Some(update_face("https://update.example/2")),
+                    ]),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+
+        let offered = wait_full_updates(&owner_feed, owner, 1);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].0, local_id);
+        assert_ne!(
+            offered[0].1 & crate::entity_queue::FULL_UPDATE,
+            0,
+            "the offer carries the full-update flag"
+        );
+
+        // The offered texture is the stored one, byte for byte, and the
+        // media bits read back off the offered bytes are the input's: the
+        // walk's flag writes for faces 0 and 2 were erased by the put-back
+        // (434, TB336), and face 1's null write never ran one (417–419).
+        let stored = frame.objects.view(local_id).expect("the part").part;
+        assert_eq!(offered[0].2, stored.shape.texture, "the offered texture");
+        let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 1));
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 2));
+
+        // The read path agrees: the list, the flags and the version.
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(facts.flags, vec![false; 6]);
+        assert_eq!(
+            facts.entries.as_ref().map(|list| list
+                .iter()
+                .map(|item| item.is_some())
+                .collect::<Vec<bool>>()),
+            Some(vec![true, false, true])
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{owner}"));
+    }
+
+    /// A stranger's update on a stored list skips the faces the stored
+    /// entries hold, writes the null-entry face, and still answers true with
+    /// the version bumped — the probe-confirmed quirk, end to end through
+    /// the frame: the offer arrives, the stored face keeps its entry, and
+    /// the stranger's id lands in the version.
+    #[test]
+    fn a_strangers_update_skips_the_faces_and_still_bumps_the_version() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(97);
+        let stranger = Uuid::from_u128(98);
+        let (frame, local_id) = media_write_frame(
+            44,
+            owner,
+            Some(vec![Some(update_face("https://stored.example/0")), None]),
+            "",
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let outcome = frame
+            .object_media_write(
+                stranger,
+                uuid,
+                crate::media_write::MediaWrite::Update {
+                    faces: Some(vec![
+                        Some(update_face("https://stranger.example/0")),
+                        Some(update_face("https://stranger.example/1")),
+                    ]),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+
+        let offered = wait_full_updates(&owner_feed, owner, 1);
+        assert_eq!(offered.len(), 1);
+        let stored = frame.objects.view(local_id).expect("the part").part;
+        let list = stored.shape.media_entries.as_ref().expect("the list");
+        // Face 0: the stored entry holds and the stranger has no Modify —
+        // skipped. Face 1: the null entry is controllable — written.
+        assert_eq!(
+            list[0]
+                .as_ref()
+                .expect("the stored entry")
+                .current_url
+                .as_deref(),
+            Some("https://stored.example/0")
+        );
+        assert_eq!(
+            list[1]
+                .as_ref()
+                .expect("the written entry")
+                .current_url
+                .as_deref(),
+            Some("https://stranger.example/1")
+        );
+        assert_eq!(stored.media_url, format!("x-mv:0000000001/{stranger}"));
+        let entry = crate::prim_appearance::parsed_entry(&stored.shape.texture);
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 0));
+        // Face 1's write ran the flag, and the completed walk's put-back
+        // erased it like every other (TB336) — the entry stands, the bit
+        // does not.
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 1));
+    }
+
+    /// A navigate write takes the entry's URL, bumps the version with the
+    /// agent's id and offers the full update — the pin's 528–538 — with the
+    /// texture the flag write left.
+    #[test]
+    fn a_navigate_write_updates_the_url_and_offers() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(99);
+        let agent = Uuid::from_u128(100);
+        let mut entry = update_face("https://start.example/a");
+        entry.perms_interact = 4; // Anyone: the gate passes for the agent.
+        let (frame, local_id) = media_write_frame(45, owner, Some(vec![Some(entry)]), "");
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let outcome = frame
+            .object_media_write(
+                agent,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://navigated.example/x".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+
+        let offered = wait_full_updates(&owner_feed, owner, 1);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].0, local_id);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://navigated.example/x".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{agent}"));
+    }
+
+    /// A navigate the interact bits refuse changes nothing at all — not the
+    /// URL, not the version — and offers nothing (485 breaks before 528).
+    #[test]
+    fn a_denied_navigate_changes_nothing() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(101);
+        // No interact bits: the owner is refused too, the pin's commented-out
+        // administrator branch staying commented.
+        let (frame, _local_id) = media_write_frame(
+            46,
+            owner,
+            Some(vec![Some(update_face("https://start.example/a"))]),
+            "",
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        let outcome = frame
+            .object_media_write(
+                owner,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://denied.example/x".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::Denied));
+
+        wait_frames(&frame, 3);
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://start.example/a".to_owned()))
+        );
+        assert!(facts.media_url.is_empty());
+    }
+
+    /// The group half of `GenericPrimMediaPermission` (2627–2649 at Pin10):
+    /// a stored entry carrying the Group bit alone lets a member of the
+    /// part's group navigate and refuses everyone else.
+    /// `IsGroupMember(part.GroupID, agentID, 0)` (530–546) answers from the
+    /// agent's login groups — the same login-time membership cache the pin's
+    /// `GroupsModule` holds — and with a powers argument of 0 any membership
+    /// data answers. The oracle records no group-bit row (its
+    /// `DefaultPermissionsModule` has a null `GroupsModule`,
+    /// docs/found/Q609.md), so this test carries the bit: an `is_group_member`
+    /// that always answers false, always answers true, or matches the wrong
+    /// group turns one of the two halves red.
+    #[test]
+    fn the_group_interact_bit_lets_a_member_navigate() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(103);
+        let member = Uuid::from_u128(104);
+        let stranger = Uuid::from_u128(105);
+        let group = Uuid::from_u128(0xC5);
+        // A group-owned part: the group id is the part's own, and the owner
+        // is neither the member nor the stranger.
+        let mut part = link_part(58, owner, [120.0, 128.0, 30.0]);
+        part.group_id = group;
+        let mut entry = update_face("https://start.example/g");
+        // The Group bit alone (ObjectMedia.cs 38–49): no Anyone, no Owner.
+        entry.perms_interact = 2;
+        part.shape.media_entries = Some(vec![Some(entry)]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        // The member's login groups carry the part's group; the stranger's
+        // carry none — the stranger is not even attached, the way an agent
+        // with no login carries no membership cache.
+        let (_member_id, member_feed, _) = attach(&frame, member);
+        login(&frame, member, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(member, rights).unwrap();
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The member navigates: the Group bit admits, the URL writes and the
+        // version takes the first version under the member's id — the pin's
+        // 528–530.
+        let outcome = frame
+            .object_media_write(
+                member,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{member}"));
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The stranger navigates: no membership, the Group bit alone refuses
+        // (485 breaks before 528), and nothing moves — not the URL, not the
+        // version.
+        let outcome = frame
+            .object_media_write(
+                stranger,
+                uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://stranger.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::Denied));
+        wait_frames(&frame, 3);
+        let _ = wire_fulls_and_kills(&member_feed);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{member}"));
+    }
+
+    /// The group bit reads the addressed part's group, not the root's:
+    /// `GenericPrimMediaPermission` (2641–2646 at Pin10) asks
+    /// `IsGroupMember(part.GroupID, agentID, 0)` (2644), and a part's
+    /// `group_id` is per-part data — an archive load reads the item's own
+    /// (`iar/items.rs` 415–418) and a rez assigns each part's
+    /// (`inventory_rez.rs` 815–819) — so a child can carry a group its root
+    /// does not. A member of the part's group navigates; an agent whose
+    /// membership is the root's group alone is refused, as the pin answers.
+    /// The group test above shares the part's and the root's group, so it
+    /// cannot tell the two readings apart; this one does, and a query that
+    /// answers from the root's group refuses the member and goes red here.
+    #[test]
+    fn the_group_interact_bit_reads_the_part_s_group() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(106);
+        let part_member = Uuid::from_u128(107);
+        let root_member = Uuid::from_u128(108);
+        let root_group = Uuid::from_u128(0xC6);
+        let part_group = Uuid::from_u128(0xC7);
+        // The root carries one group and the child another: the child's own
+        // `group_id`, the way an archive item or a rez sets it per part.
+        let mut root = link_part(60, owner, [120.0, 128.0, 30.0]);
+        root.group_id = root_group;
+        let mut child = link_part(61, owner, [121.0, 128.0, 30.0]);
+        child.group_id = part_group;
+        child.link_num = 2;
+        let mut entry = update_face("https://start.example/p");
+        // The Group bit alone (ObjectMedia.cs 38–49): no Anyone, no Owner,
+        // and neither agent owns the part, so only the group bit decides.
+        entry.perms_interact = 2;
+        child.shape.media_entries = Some(vec![Some(entry)]);
+        let child_uuid = child.uuid;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        // The part member's login groups carry the part's group alone.
+        let (_member_id, member_feed, _) = attach(&frame, part_member);
+        login(&frame, part_member, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(part_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(part_member, rights).unwrap();
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The part member navigates the child: the Group bit admits the
+        // part's group, the URL writes and the version takes the first
+        // version under the member's id.
+        let outcome = frame
+            .object_media_write(
+                part_member,
+                child_uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://part-member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(outcome.is_ok());
+        let facts = frame
+            .object_media(child_uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://part-member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{part_member}"));
+        let _ = wire_fulls_and_kills(&member_feed);
+
+        // The root member's login groups carry the root's group alone: the
+        // pin's `IsGroupMember(part.GroupID, …)` reads the part's group and
+        // finds no membership there, so the navigate is refused and nothing
+        // moves — not the URL, not the version.
+        let (_root_id, root_feed, _) = attach(&frame, root_member);
+        login(&frame, root_member, pose_at([130.0, 128.0, 25.0]));
+        let mut root_rights = DeleteRights::default();
+        root_rights.groups.insert(root_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(root_member, root_rights).unwrap();
+        let _ = wire_fulls_and_kills(&root_feed);
+
+        let outcome = frame
+            .object_media_write(
+                root_member,
+                child_uuid,
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://root-member.example/n".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::Denied));
+        wait_frames(&frame, 3);
+        let _ = wire_fulls_and_kills(&member_feed);
+        let facts = frame
+            .object_media(child_uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(
+            facts.entries.as_ref().and_then(|list| list
+                .first()
+                .and_then(|item| item.as_ref())
+                .map(|face| face.current_url.clone())),
+            Some(Some("https://part-member.example/n".to_owned()))
+        );
+        assert_eq!(facts.media_url, format!("x-mv:0000000001/{part_member}"));
+    }
+
+    /// The script door end to end: `set_media_entry` pads a listless part to
+    /// the side count, takes `UUID.Zero` in the version, flags the face and
+    /// offers the full update; `clear_media_entry` nulls the entry, clears
+    /// the flag and bumps again. The blank part carries no animations, so
+    /// `ScheduleFullAnimUpdate`'s decision (3427) reads the plain full
+    /// update for both.
+    #[test]
+    fn the_script_set_and_clear_round_trip() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(102);
+        let (frame, local_id) = media_write_frame(47, owner, None, "");
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .set_media_entry(uuid, 2, Some(update_face("https://set.example/s")))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the set applied");
+        let offered = wait_full_updates(&owner_feed, owner, 1);
+        assert_eq!(offered[0].0, local_id);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(facts.flags, vec![false, false, true, false, false, false]);
+        assert_eq!(
+            facts.media_url,
+            "x-mv:0000000001/00000000-0000-0000-0000-000000000000"
+        );
+        let list = facts.entries.expect("the padded list");
+        assert_eq!(list.len(), 6);
+        assert!(list[0].is_none() && list[1].is_none());
+        assert_eq!(
+            list[2]
+                .as_ref()
+                .expect("the set entry")
+                .current_url
+                .as_deref(),
+            Some("https://set.example/s")
+        );
+        let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
+        assert!(crate::prim_appearance::face_media_flags(&entry, 2));
+
+        // The clear: the entry nulls, the flag clears, the version bumps.
+        frame
+            .clear_media_entry(uuid, 2)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the clear applied");
+        let offered = wait_full_updates(&owner_feed, owner, 1);
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert_eq!(facts.flags, vec![false; 6]);
+        assert_eq!(
+            facts.media_url,
+            "x-mv:0000000002/00000000-0000-0000-0000-000000000000"
+        );
+        let list = facts.entries.expect("the list");
+        assert!(list[2].is_none());
+        let entry = crate::prim_appearance::parsed_entry(&offered[0].2);
+        assert!(!crate::prim_appearance::face_media_flags(&entry, 2));
+    }
+
+    /// The clear on a listless part is the pin's early return (185–189): no
+    /// version, no flag, no events — and at the frame, no write-back, no
+    /// stamp and no offer. The feed stays empty.
+    #[test]
+    fn the_listless_clear_is_a_no_op_at_the_frame() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(103);
+        let (frame, _local_id) = media_write_frame(48, owner, None, "");
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let uuid = frame.stored_groups()[0].parts[0].uuid;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .clear_media_entry(uuid, 0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the no-op applies");
+        wait_frames(&frame, 3);
+        // The doc's "the feed stays empty": the guard's `run.wrote` half is
+        // what keeps a no-op from offering, so the drain asserts emptiness.
+        let (fulls, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(
+            fulls.is_empty(),
+            "the no-op clear offered a full update: {fulls:?}"
+        );
+        assert!(kills.is_empty(), "the no-op clear killed a part: {kills:?}");
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame holds the part");
+        assert!(facts.entries.is_none());
+        assert!(facts.media_url.is_empty());
+        assert_eq!(facts.flags, vec![false; 6]);
+    }
+
+    /// A write for a part the region does not hold answers the pin's missing
+    /// part (352–359, 479–483): the error the capability turns into its bad
+    /// request.
+    #[test]
+    fn a_media_write_for_a_missing_part_answers_no_part() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(104);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![link_part(49, owner, [120.0, 128.0, 30.0])],
+            }],
+        );
+        let outcome = frame
+            .object_media_write(
+                owner,
+                Uuid::from_u128(4242),
+                crate::media_write::MediaWrite::Navigate {
+                    face: 0,
+                    url: "https://missing.example".to_owned(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(outcome, Err(crate::media_write::MediaError::NoPart));
+    }
+
+    /// Every recorded script door replays (Q609): the fixture's `script_sets`
+    /// rows drive [`TerrainFrame::set_media_entry`] and
+    /// [`TerrainFrame::clear_media_entry`] on parts built from each row's
+    /// input state, and the stored list, the texture flags and the version
+    /// read back through the media read match the pin — or the door refuses
+    /// the face where the row records the pin's throw, leaving the state
+    /// untouched. The door runs no permission check, so the parcels' owner
+    /// is only there for the frame's estate.
+    #[test]
+    fn every_recorded_script_set_matches_the_pin() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/object-media/cases.json"))
+                .expect("the fixture parses");
+        let rows = cases["script_sets"]
+            .as_array()
+            .expect("the fixture holds script rows");
+        assert!(!rows.is_empty(), "the fixture holds no script rows");
+        for row in rows {
+            let label = row["label"].as_str().unwrap();
+            let _limits = crate::parcels::limits_lock();
+            let (frame, uuid) = script_frame(row);
+            let face = row["face"].as_i64().unwrap() as i32;
+            let entry = if row["entry"].is_null() {
+                None
+            } else {
+                Some(script_face(&row["entry"]))
+            };
+            let made = if row["call"].as_str().unwrap() == "set" {
+                frame.set_media_entry(uuid, face, entry)
+            } else {
+                frame.clear_media_entry(uuid, face)
+            };
+            let outcome = made.unwrap().blocking_wait().unwrap();
+            match row["threw"].as_str() {
+                None => assert_eq!(outcome, Ok(()), "{label}"),
+                Some(exception) => {
+                    // The oracle records every exception type rather than
+                    // filtering, and the only class the recorded rows carry
+                    // is the face check's argument exception
+                    // (`CheckFaceParam`, 548–557). A pin that threw any
+                    // other class must fail the replay here, not fold into
+                    // the same Ferroan error and pass.
+                    assert_eq!(
+                        exception, "System.ArgumentException",
+                        "{label}: the pin threw {exception}, and the replay maps only the face check's argument exception"
+                    );
+                    assert_eq!(
+                        outcome,
+                        Err(crate::media_write::MediaError::FaceInvalid),
+                        "{label}"
+                    );
+                }
+            }
+            let facts = frame
+                .object_media(uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the frame holds the part");
+            assert_eq!(
+                facts.media_url,
+                row["url_after"].as_str().unwrap(),
+                "{label}: version"
+            );
+            assert_eq!(
+                facts.flags,
+                row["media_flags_read_back"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|face| face.as_bool().unwrap())
+                    .collect::<Vec<bool>>(),
+                "{label}: flags"
+            );
+            match row["stored_media_after"].as_array() {
+                None => assert!(
+                    facts.entries.is_none(),
+                    "{label}: the recording holds no list"
+                ),
+                Some(entries) => {
+                    let stored = facts
+                        .entries
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{label}: the frame holds no list"));
+                    assert_eq!(stored.len(), entries.len(), "{label}: list length");
+                    for (index, (got, want)) in stored.iter().zip(entries).enumerate() {
+                        match (got, want.is_null()) {
+                            (None, true) => {}
+                            (Some(face), false) => {
+                                assert_eq!(recorded_face_json(face), *want, "{label}: face {index}")
+                            }
+                            (Some(_), true) => {
+                                panic!("{label}: face {index} holds an entry the recording nulled")
+                            }
+                            (None, false) => {
+                                panic!(
+                                    "{label}: face {index} is null, the recording holds an entry"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The frame a recorded script row runs on: the part the row's input
+    /// state describes — list, flags, version — in the owner's group.
+    fn script_frame(row: &serde_json::Value) -> (TerrainFrame, Uuid) {
+        use ferroan_types::{TextureEntry, TextureFaceSet};
+
+        let owner = Uuid::from_u128(96);
+        let mut part = crate::xml::blank_part();
+        part.uuid = row["part"].as_str().unwrap().parse().unwrap();
+        let uuid = part.uuid;
+        part.owner_id = owner;
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.media_url = row["url"].as_str().unwrap().to_owned();
+        part.shape.media_entries = row["input_entries"].as_array().map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    if item.is_null() {
+                        None
+                    } else {
+                        Some(script_face(item))
+                    }
+                })
+                .collect()
+        });
+        let mut textures = TextureEntry::new(Uuid::nil());
+        for (face, flagged) in row["input_flags"].as_array().unwrap().iter().enumerate() {
+            if flagged.as_bool().unwrap() {
+                textures
+                    .apply_face(
+                        face,
+                        &TextureFaceSet {
+                            media_flags: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        part.shape.texture = textures.to_bytes();
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        (frame, uuid)
+    }
+
+    /// One recorded face as the wire struct, reading the same keys the
+    /// fixture's `Describe` writes. A field the port reads differently shows
+    /// up as a mismatch in the replay below, not here.
+    fn script_face(value: &serde_json::Value) -> crate::MediaFace {
+        let flag = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let number = |key: &str| match value.get(key).and_then(serde_json::Value::as_i64) {
+            Some(number) => i32::try_from(number).unwrap_or(i32::MAX),
+            None => 0,
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        crate::MediaFace {
+            alt_image_enable: flag("alt_image_enable"),
+            auto_loop: flag("auto_loop"),
+            auto_play: flag("auto_play"),
+            auto_scale: flag("auto_scale"),
+            auto_zoom: flag("auto_zoom"),
+            controls: number("controls"),
+            current_url: text("current_url"),
+            first_click_interact: flag("first_click_interact"),
+            height_pixels: number("height_pixels"),
+            home_url: text("home_url"),
+            perms_control: number("perms_control"),
+            perms_interact: number("perms_interact"),
+            whitelist: value
+                .get("whitelist")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap().to_owned())
+                        .collect()
+                }),
+            whitelist_enable: flag("whitelist_enable"),
+            width_pixels: number("width_pixels"),
+        }
+    }
+
+    /// One stored face as the JSON the pin's `Describe` writes, so the
+    /// replay compares the recorded list field for field.
+    fn recorded_face_json(face: &crate::MediaFace) -> serde_json::Value {
+        serde_json::json!({
+            "alt_image_enable": face.alt_image_enable,
+            "auto_loop": face.auto_loop,
+            "auto_play": face.auto_play,
+            "auto_scale": face.auto_scale,
+            "auto_zoom": face.auto_zoom,
+            "controls": face.controls,
+            "current_url": face.current_url,
+            "first_click_interact": face.first_click_interact,
+            "height_pixels": face.height_pixels,
+            "home_url": face.home_url,
+            "perms_control": face.perms_control,
+            "perms_interact": face.perms_interact,
+            "whitelist": face.whitelist,
+            "whitelist_enable": face.whitelist_enable,
+            "width_pixels": face.width_pixels,
+        })
     }
 
     /// One packet naming two groups counts each copy against the updated

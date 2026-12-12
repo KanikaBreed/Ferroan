@@ -42,16 +42,19 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/LinksetData.cs
 //     (`LINKSETDATA_MAX` 15, the constructor 30–35, `AddOrUpdateLinksetDataKey`
-//      127–157, `LinksetDataOverLimit` 307–312, `ReadLinksetData` 364–377,
-//      `LinksetDataAccountingDelta` 385–391, `CheckPassword` 417–421,
-//      `CheckPasswordAndGetValue` 424–427 and `GetCost` 440–457)
+//      127–158, `Clear` 42–50, `DeleteLinksetDataKey` 170–195,
+//      `FindLinksetDataKeys` 205–221, `GetLinksetDataSubList` 229–243,
+//      `LinksetDataCountMatches` 250–268, `LinksetDataMultiDelete` 270–305,
+//      `LinksetDataOverLimit` 307–313, `ReadLinksetData` 364–378,
+//      `LinksetDataAccountingDelta` 385–392, `CheckPassword` 417–422,
+//      `CheckPasswordAndGetValue` 424–427 and `GetCost` 440–461)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // That file is byte-identical at Pin9 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // (git blob bedc85c3254ec682bd6e33be4df4ac9dd3a53da3 at both revisions), so the
 // row's "compiled Pin9 call" and this Pin10 port read the same bytes.
-// `Clear` 42–50, `DeleteLinksetDataKey` 170–194, `FindLinksetDataKeys`
+// `Clear` 42–50, `DeleteLinksetDataKey` 170–195, `FindLinksetDataKeys`
 // 205–221, `GetLinksetDataSubList` 229–243, `LinksetDataCountMatches`
-// 250–267 and `LinksetDataMultiDelete` 270–280 belong to P5.49 (Q601);
+// 250–268 and `LinksetDataMultiDelete` 270–305 belong to P5.49 (Q601);
 // `MergeLinksetData` 321–355 is ported here by P5.50 (Q667), as are the two
 // column lines that read and write it: `Source/OpenSim.Data.SQLite/
 // SQLiteSimulationData.cs` 2391–2394, which writes the `prims.linksetdata`
@@ -70,15 +73,20 @@
 // The LLS functions are
 // `Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs` 21306–21553,
 // with the `linkset_data` event and the empty-value-is-a-delete rule, and so
-// is `Count` 52–58, which no method inside this file calls: its callers are
-// `llLinksetDataCountKeys` (21354) and the Phlox shim's
-// `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 17123 and 17248. Those rows
-// are P4.G4.1, P4.G4.2 and P4.G4.3 (Q440, Q441, Q442).
+// is part of `Count` 52–58, which no method inside this file calls: three of
+// its four callers are `llLinksetDataCountKeys` (21354) and the Phlox
+// shim's `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 17123 and 17248, and
+// those rows are P4.G4.1, P4.G4.2 and P4.G4.3 (Q440, Q441, Q442). The
+// fourth is the link-merge path at
+// `Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs` 4335, in the
+// same block that calls `MergeLinksetData` 321–355, and that one is P5.50
+// (Q667) with the merge. No row owns `Count` alone.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The live linkset data store: the write, the read, the password and the
-//! byte account (Q600).
+//! The live linkset data store: the write, the read, the password, the byte
+//! account (Q600) and the delete, the find, the list, the count and the reset
+//! (Q601).
 //!
 //! Tranquillity keeps one [`LinksetStore`] on the root prim of a linkset
 //! (`SceneObjectPart.LinksetData`). There is no packet and no capability for
@@ -96,11 +104,23 @@
 //! empty accepts *any* supplied pass, including one that is not empty, while
 //! the comment above that line in the pin describes the opposite.
 //!
+//! The three pattern methods — [`LinksetStore::find_keys`],
+//! [`LinksetStore::count_matches`] and [`LinksetStore::multi_delete`] — run the
+//! pattern through `ferroan-regex`, the port of .NET's engine D131 authorises:
+//! P4.34 (Q322) for a pattern the runtime refuses, which raises
+//! `RegexParseException.Message` exactly as the pin's `Regex` constructor does,
+//! and P4.34d (Q325) for the match. The pin builds its `Regex` with no match
+//! timeout, so section 5 item 15 of the plan — decided by the maintainer on
+//! 10 December 2026 — has Ferroan add one under
+//! [`ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT`], one deadline per call rather
+//! than per key, and the recording keeps the pin's unbounded match.
+//!
 //! Nothing in this crate holds a store on a part yet. The rows that wire it
 //! are the LLS functions, which call [`LinksetStore::add_or_update_key`] and
 //! [`LinksetStore::read_key`] and post `linkset_data` on a 0 (P4.G4.1, Q440,
-//! and P4.G4.2, Q441); this row is the store's merge and the two column
-//! figures, [`LinksetStore::merge`], [`LinksetStore::to_column`] and
+//! and P4.G4.2, Q441), and the four pattern calls that return an LSL list
+//! (P4.G4.3, Q442). The merge and the two column figures are P5.50 (Q667),
+//! already ported: [`LinksetStore::merge`], [`LinksetStore::to_column`] and
 //! [`LinksetStore::from_column`]. A merge posts no `linkset_data` event: the
 //! pin's `MergeLinksetData` 321–355 posts nothing, and the only post in the
 //! file is the LLS layer's, on a write that answers 0.
@@ -112,10 +132,14 @@
 //! U+001C–U+001F only so does the membership, because that culture makes the
 //! four compare equal and so `SortedList` holds one entry for them
 //! (`docs/found/Q600.md`). Otherwise the difference reaches only the key
-//! sequence inside the stored JSON document, whose members are the same either
-//! way, and the pin's own read path re-sorts on deserialize.
+//! sequence — inside the stored JSON document, whose members are the same either
+//! way and whose read path re-sorts, and in the arrays
+//! [`LinksetStore::sub_list`], [`LinksetStore::find_keys`] and
+//! [`MultiDelete::keys`] answer, whose members are the same either way.
 
 use std::collections::BTreeMap;
+
+use ferroan_regex::{CaseMapping, MatchBound, MatchClock, MatchError};
 
 use crate::payloads::{self, utf8_len};
 
@@ -170,6 +194,71 @@ pub mod code {
     pub const PROTECTED: i32 = -1;
 }
 
+/// `DeleteLinksetDataKey`'s three answers (165–169). They are not the write
+/// codes' meanings: 1 is a password that did not match and −1 is the absence of
+/// a key, where a write's 1 is a full store and its −1 is the same mismatch.
+pub mod delete {
+    /// 0: the key was removed and its cost given back (189–193).
+    pub const REMOVED: i32 = 0;
+    /// 1: the stored password did not match the supplied one (186–187).
+    pub const PROTECTED: i32 = 1;
+    /// −1: a blank key (172–175), an empty store (179–180), or no such key
+    /// (183–184).
+    pub const NO_KEY: i32 = -1;
+}
+
+/// Section 5 item 15 of [the plan](../../../docs/plans/PHASE5-REGION-FEATURES.md),
+/// decided by the maintainer on 10 December 2026: Ferroan bounds a linkset
+/// pattern match the pin runs unbounded, and the bound carries its own
+/// [LIMITS.md](../../../docs/LIMITS.md) id rather than `regex.match-timeout`,
+/// which D131's 250 ms gives to the `os` regex calls (P4.34 through P4.34f).
+///
+/// The pin's three pattern methods build `new Regex(pattern,
+/// RegexOptions.CultureInvariant)` at 208, 257 and 280 with no match timeout,
+/// and no `REGEX_DEFAULT_MATCH_TIMEOUT` is set anywhere in `Source/`. The
+/// deadline is one per call, not one per key: `FindLinksetDataKeys` asks about
+/// every key, so a per-key deadline would bound the call at 250 ms times the
+/// key count. A pattern that backtracks past it stops the call, which the pin
+/// cannot do because it never stops.
+///
+/// The subject cap is raised above the script engine's default for the same
+/// reason: .NET caps no subject, and a key either path can put in a store is
+/// a key the pin matches. See [`PATTERN_SUBJECT_UNITS`].
+const PATTERN_BOUND: MatchBound = MatchBound {
+    id: ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT,
+    millis: 250,
+    route: "linkset.pattern-match",
+    subject_units: PATTERN_SUBJECT_UNITS,
+    subject_id: ferroan_diag::LINKSET_SUBJECT_UNITS,
+    subject_route: "linkset.subject",
+};
+
+/// The subject cap [`PATTERN_BOUND`] carries: the largest key either of the
+/// two paths that put a key in a store can write, in UTF-16 code units.
+///
+/// Two paths put a key in a store and the larger of the two decides. A script
+/// writes one, and the largest string the script heap holds whole is 524,288
+/// UTF-16 code units (`script.parse-source-units`, which `yengine.migrate-string`
+/// prices at 2 MiB of heap), so a written key is at most that. A stored column
+/// loads one through [`LinksetStore::from_column`], which measures the cell at
+/// [`COLUMN_MAX_BYTES`] 8 MiB before it parses it, and a key's UTF-16 code units
+/// never exceed its UTF-8 bytes because every character costs at least one of
+/// those, so a loaded key is at most 8,388,608 units. Eight MiB is therefore
+/// above every key either path can put in a store, and the copy it allows is
+/// bounded by the store's own content: one call's subjects are the store's
+/// keys, and their total is what the cell bound already bounds.
+///
+/// It is not above every key the store can hold.
+/// [`LinksetStore::add_or_update_key`] tests only [`LinksetStore::over_limit`]
+/// and blankness, so one write to an
+/// empty store admits a key of any length, and `BytesUsed` is not clamped, so
+/// the account bounds the entry count only after the fact. A key past this
+/// cap is stored, and then refused by all three pattern calls under
+/// `ferroan_diag::LINKSET_SUBJECT_UNITS` where the pin matches it. That
+/// divergence is recorded in `docs/found/Q601.md` and held by
+/// `a_key_past_the_linkset_subject_cap_leaves_the_store_whole`.
+const PATTERN_SUBJECT_UNITS: u32 = COLUMN_MAX_BYTES as u32;
+
 /// One stored entry: `LinksetDataEntry`'s `Value` and `Password` (413–415).
 ///
 /// The pin's two string properties are nullable, and a null can only arrive
@@ -183,7 +272,7 @@ pub struct LinksetStoreEntry {
 }
 
 impl LinksetStoreEntry {
-    /// `LinksetDataEntry.CheckPassword` (417–421). A comment above that line
+    /// `LinksetDataEntry.CheckPassword` (417–422). A comment above that line
     /// in the pin says an unprotected value is still protected when a pass is
     /// supplied; the code returns true whenever the stored password is empty,
     /// whatever the supplied pass is, and this port keeps the code.
@@ -191,7 +280,7 @@ impl LinksetStoreEntry {
         password.is_empty() || password == pass
     }
 
-    /// `LinksetDataEntry.GetCost` (440–457): the UTF-8 length of `key`, plus
+    /// `LinksetDataEntry.GetCost` (440–461): the UTF-8 length of `key`, plus
     /// the UTF-8 length of `value` when the value is not whitespace, plus
     /// `max(password length, 32)` when a password is set. A blank key costs 0.
     pub fn cost(key: &str, value: &str, password: &str) -> i32 {
@@ -207,6 +296,24 @@ impl LinksetStoreEntry {
         }
         cost
     }
+}
+
+/// What [`LinksetStore::multi_delete`] answers: the deleted keys and the two
+/// `out` parameters of `LinksetDataMultiDelete` (270).
+///
+/// The pin's returned array is the deleted keys in the order its iteration
+/// produced them, which is the store's own key order. `deleted` counts the
+/// matching keys the supplied pass released and `not_deleted` the matching keys
+/// whose stored password did not match; a key the pattern never matched is
+/// counted by neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MultiDelete {
+    /// The deleted keys, in the store's key order.
+    pub keys: Vec<String>,
+    /// `deleted` (274, 294).
+    pub deleted: i32,
+    /// `not_deleted` (275, 298).
+    pub not_deleted: i32,
 }
 
 /// The root prim's linkset data store.
@@ -227,7 +334,7 @@ impl LinksetStore {
         }
     }
 
-    /// `AddOrUpdateLinksetDataKey` (127–157). The order of the four tests is
+    /// `AddOrUpdateLinksetDataKey` (127–158). The order of the four tests is
     /// the pin's and is observable: the full-store test first, then the blank
     /// key, then the stored password, then the unchanged value, and only then
     /// the old cost is removed and the new one charged.
@@ -326,7 +433,7 @@ impl LinksetStore {
         other.bytes_free = LINKSETDATA_MAX;
     }
 
-    /// `ReadLinksetData` (364–377) with `CheckPasswordAndGetValue` (424–427).
+    /// `ReadLinksetData` (364–378) with `CheckPasswordAndGetValue` (424–427).
     /// An empty store, an absent key and a password that does not match all
     /// answer the empty string, as the pin's `string.Empty` does.
     pub fn read_key(&self, key: &str, pass: &str) -> &str {
@@ -339,7 +446,190 @@ impl LinksetStore {
         }
     }
 
-    /// `LinksetDataOverLimit` (307–312): `BytesFree` at or below 0. The test
+    /// `Clear` (42–50): every key goes, and the account is put back to a fresh
+    /// store. The pin assigns `BytesUsed` and `BytesFree` here rather than
+    /// running the accounting delta, which is why a store that
+    /// carries `BytesUsed` past [`LINKSETDATA_MAX`] comes back to exactly the
+    /// whole account: the recording's `clear-a-full-store` case fills a store to
+    /// 131414 used with 0 free and clears it to 0 and 131072.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes_used = 0;
+        self.bytes_free = LINKSETDATA_MAX;
+    }
+
+    /// `DeleteLinksetDataKey` (170–195). The blank-key test runs before the
+    /// store is looked at, so it answers [`delete::NO_KEY`] whether the store is
+    /// empty or not; the empty-store test then answers [`delete::NO_KEY`]; then
+    /// an absent key answers [`delete::NO_KEY`]; then a stored password that does
+    /// not match answers [`delete::PROTECTED`]; and only then is the key removed
+    /// and its cost given back, which answers [`delete::REMOVED`].
+    ///
+    /// An unprotected key is deleted by any supplied pass, because
+    /// [`LinksetStoreEntry::check_password`] is true whenever the stored password
+    /// is empty. The row's "0, 1 or −1" is [`delete`].
+    pub fn delete_key(&mut self, key: &str, pass: &str) -> i32 {
+        if is_blank(key) {
+            return delete::NO_KEY;
+        }
+        if self.entries.is_empty() {
+            return delete::NO_KEY;
+        }
+        let Some(entry) = self.entries.get(key) else {
+            return delete::NO_KEY;
+        };
+        if !LinksetStoreEntry::check_password(&entry.password, pass) {
+            return delete::PROTECTED;
+        }
+        let cost = LinksetStoreEntry::cost(key, &entry.value, &entry.password);
+        self.entries.remove(key);
+        self.accounting_delta(cost.wrapping_neg());
+        delete::REMOVED
+    }
+
+    /// `GetLinksetDataSubList` (229–243): `start` keys in, `count` keys out, in
+    /// the store's key order. An empty store answers no keys, and a `count` below
+    /// 1 means every key.
+    ///
+    /// A negative `start` does not throw. The pin's `Data.Keys.Skip(start)` is
+    /// `Enumerable.Skip`, which on .NET 10 returns the whole sequence for a count
+    /// at or below zero; `docs/found/Q601.md` records the measurement the row's
+    /// "a negative start throws from `Skip`" does not survive.
+    pub fn sub_list(&self, start: i32, count: i32) -> Vec<String> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let take = if count < 1 {
+            key_count(self.entries.len())
+        } else {
+            count
+        };
+        skip_take(self.entries.keys().map(String::as_str), start, take)
+    }
+
+    /// `FindLinksetDataKeys` (205–221): the keys matching `pattern`, from
+    /// `start`, `count` of them. A `count` below 1 means every match.
+    ///
+    /// The pin reads its key list at 207 and builds its `Regex` at 208, so a
+    /// pattern it refuses throws even from an empty store, where the other three
+    /// pattern methods answer before they build one.
+    ///
+    /// # Errors
+    ///
+    /// [`MatchError::Invalid`] with `RegexParseException.Message` for a pattern
+    /// the runtime refuses (P4.34, Q322), [`MatchError::Limit`] for a Ferroan
+    /// bound, [`MatchError::Unsupported`] for a balancing group, and
+    /// [`MatchError::Timeout`] once [`PATTERN_BOUND`]'s deadline passes for the
+    /// whole call (section 5 item 15).
+    pub fn find_keys(
+        &self,
+        pattern: &str,
+        start: i32,
+        count: i32,
+    ) -> Result<Vec<String>, MatchError> {
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
+        let all = self.keys().collect::<Vec<_>>();
+        let mut clock = MatchClock::new(PATTERN_BOUND);
+        let mut matched: Vec<&str> = Vec::new();
+        for key in &all {
+            if clock.is_match(&prepared, key)? {
+                matched.push(key);
+            }
+        }
+        // The pin replaces a `count` below 1 with `all_keys.Count` at 210–211,
+        // which is never below the match count, so every match is taken.
+        let take = if count < 1 {
+            key_count(all.len())
+        } else {
+            count
+        };
+        Ok(skip_take(matched.into_iter(), start, take))
+    }
+
+    /// `LinksetDataCountMatches` (250–268): how many keys match `pattern`.
+    ///
+    /// An empty store answers 0 before the `Regex` is built at 257, so a pattern
+    /// the pin refuses answers 0 from an empty store and throws from a full one.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`LinksetStore::find_keys`], and the same one deadline for the
+    /// whole call.
+    pub fn count_matches(&self, pattern: &str) -> Result<i32, MatchError> {
+        if self.entries.is_empty() {
+            return Ok(0);
+        }
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
+        let mut clock = MatchClock::new(PATTERN_BOUND);
+        let mut count = 0i32;
+        for key in self.entries.keys() {
+            if clock.is_match(&prepared, key)? {
+                count = count.wrapping_add(1);
+            }
+        }
+        Ok(count)
+    }
+
+    /// `LinksetDataMultiDelete` (270–305): delete every key matching `pattern`
+    /// whose stored password accepts `pass`, and report the deleted keys and both
+    /// counts.
+    ///
+    /// An empty store answers no keys, no deletions and no refusals before the
+    /// `Regex` is built at 280, so a pattern the pin refuses answers from an
+    /// empty store and throws from a full one, deleting nothing either way. A
+    /// matching key whose stored password does not match stays in the store and
+    /// is counted in [`MultiDelete::not_deleted`].
+    ///
+    /// # Errors
+    ///
+    /// The same as [`LinksetStore::find_keys`]. A [`MatchError`] raised while
+    /// the keys are matched abandons the call before any deletion, so the store
+    /// is exactly as it was and the returned [`MultiDelete`] is dropped. The
+    /// pin raises nothing here — its match is unbounded and its subject is
+    /// uncapped — and would have deleted every matching key and answered a
+    /// list, so the divergence is an error where the pin answers, not a half
+    /// finished delete. Only a timeout at [`PATTERN_BOUND`]'s deadline can
+    /// reach it for a key either path can put in a store: no such key passes
+    /// [`PATTERN_SUBJECT_UNITS`]. A key written past that cap directly
+    /// reports `linkset.subject-units` instead.
+    pub fn multi_delete(&mut self, pattern: &str, pass: &str) -> Result<MultiDelete, MatchError> {
+        let mut out = MultiDelete::default();
+        if self.entries.is_empty() {
+            return Ok(out);
+        }
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
+        let mut clock = MatchClock::new(PATTERN_BOUND);
+        // The pin takes a copy of the entries at 284 so it can delete as it
+        // iterates, and it can never stop part way. Ferroan's match can, so
+        // every key is matched first and the deletions run afterwards: a match
+        // does not depend on an earlier deletion, so the answer is the pin's,
+        // and an error then leaves the store untouched instead of half-deleted
+        // with the report dropped.
+        let keys: Vec<String> = self.entries.keys().cloned().collect();
+        let mut matched: Vec<String> = Vec::new();
+        for key in &keys {
+            if clock.is_match(&prepared, key)? {
+                matched.push(key.clone());
+            }
+        }
+        for key in matched {
+            let Some(entry) = self.entries.get(&key) else {
+                continue;
+            };
+            if !LinksetStoreEntry::check_password(&entry.password, pass) {
+                out.not_deleted = out.not_deleted.wrapping_add(1);
+                continue;
+            }
+            let cost = LinksetStoreEntry::cost(&key, &entry.value, &entry.password);
+            self.entries.remove(&key);
+            self.accounting_delta(cost.wrapping_neg());
+            out.keys.push(key);
+            out.deleted = out.deleted.wrapping_add(1);
+        }
+        Ok(out)
+    }
+
+    /// `LinksetDataOverLimit` (307–313): `BytesFree` at or below 0. The test
     /// is `<=`, so a store with exactly one byte free still admits a write.
     pub fn over_limit(&self) -> bool {
         self.bytes_free <= 0
@@ -485,7 +775,7 @@ impl LinksetStore {
         Some(store)
     }
 
-    /// `LinksetDataAccountingDelta` (385–391): add the delta, recompute
+    /// `LinksetDataAccountingDelta` (385–392): add the delta, recompute
     /// `BytesFree` from it, and clamp that at 0. `BytesUsed` itself is not
     /// clamped, which is how one write passes [`LINKSETDATA_MAX`].
     ///
@@ -524,6 +814,32 @@ impl Default for LinksetStore {
 /// rather than refusing it (`docs/found/Q600.md`).
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
+}
+
+/// `Enumerable.Skip(start).Take(count)`, the tail of both
+/// `GetLinksetDataSubList` 239 and `FindLinksetDataKeys` 220.
+///
+/// A `start` at or below zero keeps every key and a `count` at or below zero
+/// keeps none, which is what .NET 10's two operators do. Neither throws: the
+/// row's claim that a negative start throws from `Skip` is measured false at the
+/// pin and recorded in `docs/found/Q601.md`. Both callers have already replaced
+/// a `count` below 1 with the whole length, as 210–211 and 236–237 do, so the
+/// `count <= 0` branch is what `Take` would answer if one ever reached it.
+/// The pin's `Data.Count` and `all_keys.Count` as the `int` its `count` is. A
+/// store cannot hold more keys than [`LINKSETDATA_MAX`] bytes, so this is
+/// unreachable; the clamp keeps a widened length from wrapping.
+fn key_count(length: usize) -> i32 {
+    i32::try_from(length).unwrap_or(i32::MAX)
+}
+
+fn skip_take<'a>(keys: impl Iterator<Item = &'a str>, start: i32, count: i32) -> Vec<String> {
+    if count <= 0 {
+        return Vec::new();
+    }
+    keys.skip(usize::try_from(start).unwrap_or(0))
+        .take(usize::try_from(count).unwrap_or(usize::MAX))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]

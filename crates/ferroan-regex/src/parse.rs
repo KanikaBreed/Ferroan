@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use crate::class::{self, CharClass};
 use crate::names::{is_boundary_word, known_property};
 use crate::tree::Anchor;
-use crate::{CLASS_DEPTH_LIMIT, Node, ParseError, TREE_DEPTH_LIMIT};
+use crate::{CLASS_DEPTH_LIMIT, CaseMapping, Node, ParseError, TREE_DEPTH_LIMIT};
 
 const IGNORE_CASE: u32 = 1;
 const MULTILINE: u32 = 2;
@@ -141,6 +141,8 @@ pub(crate) struct Parser<'a> {
     units: Vec<u16>,
     pos: usize,
     options: u32,
+    /// The case mapping this pattern's `(?i)` folds with.
+    case: CaseMapping,
     option_stack: Vec<u32>,
     autocap: i32,
     capcount: i32,
@@ -158,12 +160,13 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(pattern: &'a str, units: Vec<u16>) -> Self {
+    pub(crate) fn new(pattern: &'a str, units: Vec<u16>, case: CaseMapping) -> Self {
         Self {
             pattern,
             units,
             pos: 0,
             options: 0,
+            case,
             option_stack: Vec::new(),
             autocap: 0,
             capcount: 0,
@@ -836,7 +839,7 @@ impl<'a> Parser<'a> {
 
     fn literal_atom(&self, ch: u16) -> Node {
         if self.options & IGNORE_CASE != 0
-            && let Some(eq) = class::equivalences(ch)
+            && let Some(eq) = class::equivalences(ch, self.case)
         {
             return Node::Class(class::set_from_chars(&eq));
         }
@@ -845,7 +848,7 @@ impl<'a> Parser<'a> {
 
     fn escape_atom(&self, ch: u16) -> Node {
         if self.options & IGNORE_CASE != 0
-            && let Some(eq) = class::equivalences(ch)
+            && let Some(eq) = class::equivalences(ch, self.case)
         {
             return Node::Class(class::set_from_chars(&eq));
         }
@@ -1283,7 +1286,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::Internal);
                 }
                 if self.options & IGNORE_CASE != 0 {
-                    built.add_case_equivalences();
+                    built.add_case_equivalences(self.case);
                 }
                 self.set_node(Node::Class(built.canonical_units()));
                 Ok(())
@@ -1615,7 +1618,7 @@ impl<'a> Parser<'a> {
         if let Some(class) = cursor.built.as_mut()
             && self.options & IGNORE_CASE != 0
         {
-            class.add_case_equivalences();
+            class.add_case_equivalences(self.case);
         }
         Ok(cursor.built)
     }

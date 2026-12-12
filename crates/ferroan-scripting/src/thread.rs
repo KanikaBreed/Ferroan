@@ -2142,7 +2142,7 @@ impl ScriptThread {
     /// the pinned suite checks the last value on the stack. `name` is the
     /// case's script file name, which the shim loads the chunk under
     /// (P4.28a4); `case` carries the pinned case whose registrations the run
-    /// adds (P4.28a4). An overlong name is refused on
+    /// adds (P4.28a4, P4.28a5). An overlong name is refused on
     /// `script.conformance-name` before the queued command copies it, as the
     /// source is refused before `submit_source` copies it (P4.28a4
     /// re-review); the worker refuses it again before the native call. This
