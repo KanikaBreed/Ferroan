@@ -418,28 +418,58 @@ struct SayRecord : HostRecord {
     std::vector<PureSay> says;
 };
 
-// The pure string functions hand a lone unpaired UTF-16 unit on to the next
-// call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
-// the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
-// print records below — must not carry it: each such encoding becomes U+FFFD,
-// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
-// chat and print bytes match the pin's. The conversion is in place and
-// length-preserving (three bytes to three), so the caps above are unchanged.
+// The pure string functions hand an unpaired UTF-16 unit on to the next call
+// as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way the
+// pin's .NET string holds it. The strict-UTF-8 interfaces — the say and print
+// records below — must not carry it: each such encoding becomes U+FFFD, the
+// byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded chat
+// and print bytes match the pin's. A high surrogate immediately followed by a
+// low one is the second departure and the seventh self-review round of 11
+// December found it here too: the pin's VM holds an LSL string as a .NET
+// string and concatenates with .NET's + (`Op_Concat`,
+// Interpreter.Actions.cs 1747-1756), so the pair is one valid pair and the
+// encoder writes its four bytes, while the engine hands the two units'
+// three-byte encodings over. The pair is joined into those four bytes, the
+// way `pin_data_bytes` in `functions/rsa.rs` joins it before hashing. The
+// conversion never grows — three bytes to three for a lone unit, six to four
+// for a joined pair — so the caps above are unchanged, and no recording of the
+// thirty-three sets says a pair, so no recorded byte moves.
 std::string strict_utf8_text(const char *text, size_t len) {
-    std::string out(text, len);
-    for (size_t i = 0; i + 2 < out.size(); ++i) {
-        auto b0 = static_cast<unsigned char>(out[i]);
-        if (b0 != 0xED) {
-            continue;
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        auto b0 = static_cast<unsigned char>(text[i]);
+        if (b0 == 0xED && i + 2 < len) {
+            auto b1 = static_cast<unsigned char>(text[i + 1]);
+            auto b2 = static_cast<unsigned char>(text[i + 2]);
+            if (b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF) {
+                unsigned int unit = 0xD000u | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                if (unit < 0xDC00u && i + 5 < len) {
+                    auto c1 = static_cast<unsigned char>(text[i + 3]);
+                    auto c2 = static_cast<unsigned char>(text[i + 4]);
+                    auto c3 = static_cast<unsigned char>(text[i + 5]);
+                    if (c1 == 0xED && c2 >= 0xA0 && c2 <= 0xBF && c3 >= 0x80 && c3 <= 0xBF) {
+                        unsigned int next = 0xD000u | ((c2 & 0x3Fu) << 6) | (c3 & 0x3Fu);
+                        if (next >= 0xDC00u) {
+                            unsigned int value =
+                                0x10000u + (unit - 0xD800u) * 0x400u + (next - 0xDC00u);
+                            out.push_back(static_cast<char>(0xF0 | ((value >> 18) & 0x07u)));
+                            out.push_back(static_cast<char>(0x80 | ((value >> 12) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80 | (value & 0x3Fu)));
+                            i += 5;
+                            continue;
+                        }
+                    }
+                }
+                out.push_back('\xEF');
+                out.push_back('\xBF');
+                out.push_back('\xBD');
+                i += 2;
+                continue;
+            }
         }
-        auto b1 = static_cast<unsigned char>(out[i + 1]);
-        auto b2 = static_cast<unsigned char>(out[i + 2]);
-        if (b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF) {
-            out[i] = '\xEF';
-            out[i + 1] = '\xBF';
-            out[i + 2] = '\xBD';
-            i += 2;
-        }
+        out.push_back(text[i]);
     }
     return out;
 }

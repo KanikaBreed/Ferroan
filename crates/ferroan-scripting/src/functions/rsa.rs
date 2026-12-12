@@ -225,21 +225,38 @@ fn hash_with<D: Digest>(data: &[u8]) -> Vec<u8> {
 /// `executor.cpp` returns `lua_tolstring` and converts nothing - and a lone
 /// surrogate travels as the three-byte UTF-8-style encoding `ED [A0-BF] [80-BF]`
 /// that `functions/strings.rs` documents and writes, so the two byte strings
-/// differ only where the argument holds such a unit. .NET's encoder replaces an
-/// unpaired unit with U+FFFD, whose own encoding is `EF BF BD`, and
-/// `fixtures/script-oracle/strings.txt` records the pin writing exactly those
-/// three bytes for `iwInt2Char(55296)` on the chat path, which is the measurement
-/// behind the mapping and not an inference from it.
+/// differ wherever the argument holds a surrogate unit, lone or paired. .NET's
+/// encoder replaces an unpaired unit with U+FFFD, whose own encoding is
+/// `EF BF BD`, and `fixtures/script-oracle/strings.txt` records the pin writing
+/// exactly those three bytes for `iwInt2Char(55296)` on the chat path, which is
+/// the measurement behind the mapping and not an inference from it.
+///
+/// A high surrogate immediately followed by a low one is the second departure,
+/// and the seventh self-review round of 11 December found it: the pin's VM is a
+/// C# interpreter that holds an LSL string as a .NET string and concatenates
+/// with .NET's `+` (`Op_Concat`, `Interpreter.Actions.cs` 1747-1756), so
+/// `iwInt2Char(55296) + iwInt2Char(56832)` is one valid pair inside one string
+/// and the encoder writes the four bytes of U+10200, while the engine
+/// concatenates the two units' three-byte encodings and hands six bytes over.
+/// The mapping joins such a pair - a high whose next three bytes are a
+/// well-formed low - into the four bytes of its code point before it maps; a
+/// high that is not followed by a low (text behind it, another high, or the end
+/// of the argument) stays U+FFFD. The probe at `.scratch/pairprobe` measured
+/// the lone control, the pair, the pair behind a letter and two highs on
+/// .NET 10.0.15, the recording's own key under both of its PEM encodings, and
+/// the recorded case `sign_surrogate_pair` pins the pair's signature end to
+/// end; no fixture of the thirty-three sets says a pair over the chat path, so
+/// the say-side mapper joins for consistency and no recorded byte moves.
 ///
 /// `ED` alone names no unit: it also leads the valid encodings of
 /// U+D000-U+D7FF (`ED 9F 80` is U+D7C0) and invalid sequences besides, so the
 /// guard's `0xA0..=0xBF` second-byte test is what limits the mapping to the
 /// surrogate range. An `ED` the test does not name maps nothing, which
 /// `a_lone_surrogate_hashes_the_bytes_the_pin_writes` asserts with a
-/// non-surrogate `ED` datum among its cases. The mapping is length-preserving
-/// and the copy stays inside `pure_string`'s 1 MiB cap. The shim's
-/// `strict_utf8_text` does the same to the say and print records; this is the
-/// hashing side of it.
+/// non-surrogate `ED` datum among its cases. A lone unit maps three bytes to
+/// three and a joined pair six to four, so the copy never grows and stays
+/// inside `pure_string`'s 1 MiB cap. The shim's `strict_utf8_text` does the
+/// same to the say and print records; this is the hashing side of it.
 ///
 /// The return borrows the argument whenever no unit was mapped, which is not the
 /// same as the argument holding no `ED`: a truncated unit and an `ED` that names no
@@ -259,6 +276,31 @@ fn pin_data_bytes(data: &[u8]) -> Cow<'_, [u8]> {
             && (0xA0..=0xBF).contains(&data[i + 1])
             && (0x80..=0xBF).contains(&data[i + 2])
         {
+            // The unit the three bytes name: `ED` fixes the top nibble at
+            // 0xD, so the guard's second-byte test leaves D800-DFFF.
+            let unit =
+                0xD000 | (((data[i + 1] & 0x3F) as u32) << 6) | ((data[i + 2] & 0x3F) as u32);
+            // A high surrogate whose next three bytes are a well-formed low
+            // one is the pair the pin's .NET string holds as one code point,
+            // and the pin's encoder writes its four UTF-8 bytes; join before
+            // mapping, the way `strict_utf8_text` in `executor.cpp` does.
+            if unit < 0xDC00 && i + 5 < data.len() && data[i + 3] == 0xED {
+                let next =
+                    0xD000 | (((data[i + 4] & 0x3F) as u32) << 6) | ((data[i + 5] & 0x3F) as u32);
+                if (0xA0..=0xBF).contains(&data[i + 4])
+                    && (0x80..=0xBF).contains(&data[i + 5])
+                    && next >= 0xDC00
+                {
+                    let value = 0x10000 + (unit - 0xD800) * 0x400 + (next - 0xDC00);
+                    out.push(0xF0 | ((value >> 18) & 0x07) as u8);
+                    out.push(0x80 | ((value >> 12) & 0x3F) as u8);
+                    out.push(0x80 | ((value >> 6) & 0x3F) as u8);
+                    out.push(0x80 | (value & 0x3F) as u8);
+                    i += 6;
+                    mapped = true;
+                    continue;
+                }
+            }
             out.extend_from_slice(&[0xEF, 0xBF, 0xBD]);
             i += 3;
             mapped = true;
@@ -1693,8 +1735,13 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
             &*pin_data_bytes(b"x\xED\xA0\x80"),
             [b'x', 0xEF, 0xBF, 0xBD].as_slice()
         );
+        // Two units in a row, neither of them a pair: a high followed by
+        // another high, each alone, maps to two replacements. The joined
+        // shape - a high whose next three bytes are a well-formed low - is
+        // the pair case, and `a_surrogate_pair_hashes_the_joined_bytes_the_pin_writes`
+        // holds it.
         assert_eq!(
-            &*pin_data_bytes(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]),
+            &*pin_data_bytes(&[0xED, 0xA0, 0x80, 0xED, 0xA1, 0x80]),
             [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD].as_slice()
         );
         // `Cow`'s `PartialEq` compares the bytes the two sides hold and not which
@@ -1723,6 +1770,90 @@ cuegicWY1SS0GfMBLPKJGKIxLxOfjTIMMwIDAQAB
             );
         }
         assert_eq!(digest_of(&lone, Algorithm::Sha224), None);
+    }
+
+    /// A high surrogate immediately followed by a low one is one code point to
+    /// the pin's encoder and two replacement characters to a per-triple
+    /// mapping: the pin's VM holds an LSL string as a .NET string and
+    /// concatenates with .NET's `+`, so the pair is valid inside it and
+    /// `GetBytes` writes its four bytes, while the engine hands the two units'
+    /// three-byte encodings over. The literals are the probe's own -
+    /// `.scratch/pairprobe`, log `.scratch/logs/q344-pairprobe.log`, measured
+    /// on .NET 10.0.15 over the recording's key under both of its PEM
+    /// encodings, with the recording's `sign_lone_surrogate` answer as the
+    /// probe's self-check - and `sign_surrogate_pair` in the recording pins
+    /// the pair end to end.
+    #[test]
+    fn a_surrogate_pair_hashes_the_joined_bytes_the_pin_writes() {
+        // The engine's bytes of `iwInt2Char(55296) + iwInt2Char(56832)`:
+        // D800 and DE00, one unit at a time.
+        let pair = [0xED, 0xA0, 0x80, 0xED, 0xB8, 0x80];
+        // U+10200, the four bytes the pin's encoder writes for the pair.
+        let joined = [0xF0, 0x90, 0x88, 0x80];
+        assert_eq!(&*pin_data_bytes(&pair), joined.as_slice());
+        // The join is a copy, not the borrow: a mapped pair was written.
+        assert!(matches!(pin_data_bytes(&pair), Cow::Owned(_)));
+        // Text behind the pair: the join stops at the pair's six bytes.
+        let mut pair_text = pair.to_vec();
+        pair_text.push(b'x');
+        assert_eq!(
+            &*pin_data_bytes(&pair_text),
+            [0xF0, 0x90, 0x88, 0x80, b'x'].as_slice()
+        );
+        // Two highs: the second unit is not a low, so neither joins and each
+        // maps alone, as the lone-unit test's two-units case holds.
+        let two_highs = [0xED, 0xA0, 0x80, 0xED, 0xA1, 0x80];
+        assert_eq!(
+            &*pin_data_bytes(&two_highs),
+            [0xEF, 0xBF, 0xBD, 0xEF, 0xBF, 0xBD].as_slice()
+        );
+        // A lone low, with no high in front of it, maps alone as before.
+        assert_eq!(
+            &*pin_data_bytes(&[0xED, 0xB0, 0x80]),
+            [0xEF, 0xBF, 0xBD].as_slice()
+        );
+        // A high at the end of the argument has no next three bytes to pair
+        // with and stays U+FFFD.
+        assert_eq!(
+            &*pin_data_bytes(b"z\xED\xA0\x80"),
+            [b'z', 0xEF, 0xBF, 0xBD].as_slice()
+        );
+        // The digest is the joined bytes' digest, per algorithm.
+        for algorithm in [
+            Algorithm::Sha1,
+            Algorithm::Sha256,
+            Algorithm::Sha384,
+            Algorithm::Sha512,
+        ] {
+            assert_eq!(
+                digest_of(&pair, algorithm),
+                digest_of(&joined, algorithm),
+                "{algorithm:?}"
+            );
+        }
+        // The end-to-end answers, anchored to the probe's measured literals
+        // over this file's PKCS1_PRIV_PEM control key - the probe shows the
+        // recording's PKCS#8 encoding answering the same bytes for every
+        // shape, and a shared extraction or signing bug on both port paths
+        // cannot answer the literal.
+        const PAIR_SIG: &[u8] = b"lW2ndXsxvx9RXtkOCJR1cALQjkHjCbqXV0jfP64WLggOJ74Hkn6pJoyROpk1RQ/Zp0eujxpS+UDKC83A6fNoVxCXPjGd3R/QGsRK5CNtD0JnS7FuKPcO9Uo1zQ83A+P6zpTfud4C98Re0H1OwMgYDnG7OVJw0KcpByg9VMNw+HPaXsOhRCenk0o/tcQeu/P3goiGdLV760MAJ1MmRVzDAaXL9qDeJeAxWXGBzK5px+EvJGea4shIHuitS3zzM/TtcXPdf0ua75HX8KkReCO+IaMJ9S+hlm5/dR3cBZ7DRM9qexZbrFj2q5gewkQi35+e5IfzH+SiWGzv7gaJtSv/Lw==";
+        const PAIR_TEXT_SIG: &[u8] = b"otlTWQ1txYnCp9CIBeIP3cNcyfEkQgxfpQsMnfCWSDGgGIgHbo4Dq0EbTW7m5BCc7V6l73zcwYoWjouCukhCoCLPhkQvUiNVuW1jPdLXnIEhqHqoatL4grgLeXTsMZ27LxreLuGv/HH3e5ixmLPZ9haLCI2EAvGlTdltCFrXiZqJ/ME8KRpQo6AejBAB9qHMoroUlHf6ch+eHa9i1rxaUcj8bB0c447mmcRTUGPS97SyitiWHkTMPNm1RKKJBCaIQlp10vZhqm759sQ2K/oxDhqwEAqe1jQe/OMaEbJb9LOGNOsFlKnRC/LzY4zIgB1Lvk9b/CT5OemEK5M4jtNlsQ==";
+        const TWO_HIGHS_SIG: &[u8] = b"WNNl2bORPweZ0BQqsZhGcneKtRFDEI5V6AYROFx8livocjsRsNzv0n70yD9y8+zH2YA6FBDAzMPtlnVKCBS41p8thjXNmDRCtcI+qpLobF3Y9FcKs/8kVZGHcj17O3HtbInofbGuIZrW+0eYMgGKKjOANji6EdD1gbIhtrgwbndkwX5TkEE22GsPrAPBjbEwu5eBU6FGLCgFlnkyYUhBZ7K8JsfJ96Kp7xjxecaPsV7RgY62RiFRNUXC42ubg/4S3JiOgXpb2dPcjKTaIlS2orH6/QhBJCWCA0IsFGRZOqeMn7aA55uVyzsFggAbG7I4qULCtC/f4IiK3GeZMXXc2g==";
+        assert_eq!(
+            sign_rsa(&pair, PKCS1_PRIV_PEM.as_bytes(), b"SHA256").as_slice(),
+            PAIR_SIG,
+            "the pair signs the four bytes the pin's encoder writes for it"
+        );
+        assert_eq!(
+            sign_rsa(&pair_text, PKCS1_PRIV_PEM.as_bytes(), b"SHA256").as_slice(),
+            PAIR_TEXT_SIG,
+            "the pair behind a letter answers the probe's literal for that shape"
+        );
+        assert_eq!(
+            sign_rsa(&two_highs, PKCS1_PRIV_PEM.as_bytes(), b"SHA256").as_slice(),
+            TWO_HIGHS_SIG,
+            "two highs answer the probe's literal for two replacements"
+        );
     }
 
     /// A bad signature, a bad PEM or a bad algorithm each answer 0 and the
