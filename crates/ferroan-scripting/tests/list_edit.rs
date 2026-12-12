@@ -359,9 +359,25 @@ fn a_region_start_sees_the_phlox_list_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The drive hands its says over first and its ran trace after them
+    // (`hand_says` then `hand_ran`, P4.6), so the start's ran list is the
+    // one note that may ride in after the says. The channel holds nothing
+    // else once the start settles, which is what this window is for, and
+    // main's own start test allows the trace the same way.
+    let mut traced = 0;
+    while let Ok(note) = rx.recv_timeout(SETTLE) {
+        match note {
+            RegionNote::Ran(events) => {
+                assert!(traced == 0, "the start handed its ran trace over twice");
+                traced = events.len();
+            }
+            other => panic!("a note arrived inside the settle window: {other:?}"),
+        }
     }
+    assert!(
+        traced > 0,
+        "state_entry ran, so the drive hands its trace over"
+    );
     assert!(
         worker.region_state(item).unwrap().is_some(),
         "the finished start stays held"
