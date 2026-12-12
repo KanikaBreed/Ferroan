@@ -540,7 +540,11 @@ fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
         // two-argument default form here, which the fixture refutes:
         // `1,000` parses under these styles and the `Infinity` words answer
         // 0. A failed parse is 0, and a parsed NaN floors to NaN, which
-        // casts to 0.
+        // casts to 0. The symbol retry feeds this too: U+221E parses to
+        // +infinity, floors to +infinity and saturates the cast to
+        // `i32::MAX`, `-U+221E` to `i32::MIN` (the fixture's
+        // `coerce int String:<infty>` rows), and a padded NaN floors to 0
+        // like every NaN.
         Llsd::String(text) => {
             Ok(parse_double_en_us(text).map_or(0, |parsed| parsed.floor() as i32))
         }
@@ -615,9 +619,45 @@ fn is_dotnet_white(character: char) -> bool {
 }
 
 /// `String.Trim` under the .NET number parser's white set, where
-/// [`str::trim`] takes every Unicode `White_Space` character.
+/// [`str::trim`] takes every Unicode `White_Space` character. The number
+/// grammar trims with this; the symbol words [`parse_symbol_word`] retry on
+/// `value.Trim()`, which is [`str::trim`]'s own set.
 fn dotnet_trim(text: &str) -> &str {
     text.trim_matches(is_dotnet_white)
+}
+
+/// The symbol words .NET's `Double.TryParse` retries when the number
+/// grammar fails, measured under en-US (the review's .NET 10 probe and the
+/// fixture's `coerce real String:<nbsp>NaN` / `<infty>` rows): the text
+/// `string.Trim()` — every `char.IsWhiteSpace` character, the set
+/// [`str::trim`] takes — minus one optional leading sign, matched against
+/// the culture's symbols. en-US `NaNSymbol` is `NaN` in any case and the
+/// sign does not change NaN; `PositiveInfinitySymbol` is U+221E, so the
+/// symbol alone answers +infinity and a leading sign flips it, and
+/// `NegativeInfinitySymbol` `-U+221E` is the signed match. The words
+/// `Infinity` and `inf` are not the en-US symbols and match nothing (the
+/// fixture answers 0 for them), the case fold is ASCII so the fullwidth
+/// `nan` matches nothing, the sign must sit beside the symbol (a U+00A0
+/// before the sign leaves `-nan` to parse, a U+00A0 between the sign and
+/// the symbol does not: interior white is not trimmed twice), and neither
+/// symbol concatenates.
+fn parse_symbol_word(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    if rest == "\u{221E}" {
+        return Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    None
 }
 
 /// `Double.TryParse` with `NumberStyles.Float | NumberStyles.AllowThousands`
@@ -627,28 +667,41 @@ fn dotnet_trim(text: &str) -> &str {
 /// links. The pin's coercion runs under the *current* culture; Ferroan
 /// parses en-US always and records the difference in docs/found/Q616.md.
 ///
+/// .NET runs this in two stages, and the fixture measures both. The number
+/// grammar takes the text with the parser's own white set (below); when the
+/// grammar fails, the culture's symbol words are retried on `value.Trim()`,
+/// which trims every Unicode `White_Space` character ([`parse_symbol_word`]),
+/// with one optional leading sign. The two stages are disjoint (the symbols
+/// carry no digits), so their order is unobservable; the fixture's
+/// `coerce real String:<nbsp>NaN` and `<infty>` rows pin the retry, and
+/// `<nbsp>5` pins that the grammar keeps the narrower white set.
+///
 /// The grammar the measurement pins: surrounding whitespace trims — the
 /// .NET parser's set above, and no trailing sign, `NumberStyles.Float`
 /// carrying `AllowLeadingSign` but not `AllowTrailingSign` (the fixture's
 /// `coerce int String:5-` and `convert260` rows pin the refusal); one
-/// leading sign; the word `nan` in any case, signed or unsigned, parses to
-/// NaN; the `infinity` words and `inf` do **not** parse under these styles
-/// — the fixture answers 0 for every one of them, although .NET's default
-/// styles take the words; one `e`/`E` exponent whose tail is an optional
-/// sign and digits to the end, an overflowing mantissa like `1e400` parsing
-/// to infinity; a mantissa of ASCII digits with at most one dot; and group
-/// commas skipped only in the integer part and only after a digit, so
+/// leading sign; the `nan` word and the infinity symbol are not part of this
+/// grammar ([`parse_symbol_word`] matches them on the Unicode trim, the
+/// retry the two-stage measurement shows); the `infinity` words and `inf` do
+/// **not** parse under these styles — the fixture answers 0 for every
+/// one of them, although .NET's default styles take the words; one
+/// `e`/`E` exponent whose tail is an optional sign and digits to the end, an
+/// overflowing mantissa like `1e400` parsing to infinity; a mantissa of
+/// ASCII digits with at most one dot; and group commas skipped only in the
+/// integer part and only after a digit, so
 /// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
 /// least one digit is required.
 fn parse_double_en_us(text: &str) -> Option<f64> {
+    // The symbol retry runs first: the two stages are disjoint, so the
+    // order is unobservable, and the fixture pins both sides of it.
+    if let Some(symbol) = parse_symbol_word(text) {
+        return Some(symbol);
+    }
     let text = dotnet_trim(text);
     let (negative, rest) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
-    if rest.eq_ignore_ascii_case("nan") {
-        return Some(f64::NAN);
-    }
     let (mantissa, exponent) = match rest.find(['e', 'E']) {
         Some(index) => {
             let (mantissa, tail) = rest.split_at(index);
@@ -1208,6 +1261,15 @@ mod tests {
             ("\u{c}5", 5),
             ("5-", 0),
             ("1.5-", 0),
+            // The symbol retry's infinity symbol: U+221E parses to +infinity,
+            // floors to +infinity and the saturating cast takes `i32::MAX`;
+            // `-U+221E` to `i32::MIN` (the fixture's `coerce int String:<infty>`
+            // rows). The padded NaN floors to 0 like every NaN, which a failed
+            // parse answers too, so only the symbol rows tell the retry apart
+            // on this path.
+            ("\u{A0}NaN", 0),
+            ("\u{221E}", i32::MAX),
+            ("-\u{221E}", i32::MIN),
         ];
         for (text, expected) in cases {
             assert_eq!(
@@ -1273,6 +1335,58 @@ mod tests {
             ("String:<ff>5", Llsd::String("\u{c}5".to_owned()), 5.0),
             ("String:5-", Llsd::String("5-".to_owned()), 0.0),
             ("String:1.5-", Llsd::String("1.5-".to_owned()), 0.0),
+            // The symbol retry (the review's FIX): a U+00A0- or U+3000-padded
+            // NaN parses where the grammar's white set refuses the same
+            // padding on a number, the sign must sit beside the symbol (the
+            // `String:-<nbsp>nan` row fails), and the en-US infinity symbol
+            // U+221E parses signed while the words `Infinity` and `inf` above
+            // answer 0 (the fixture's `coerce real String` rows for all
+            // nine).
+            (
+                "String:<nbsp>NaN",
+                Llsd::String("\u{A0}NaN".to_owned()),
+                f64::NAN,
+            ),
+            (
+                "String:NaN<ideo>",
+                Llsd::String("NaN\u{3000}".to_owned()),
+                f64::NAN,
+            ),
+            (
+                "String:<nbsp>-nan",
+                Llsd::String("\u{A0}-nan".to_owned()),
+                f64::NAN,
+            ),
+            (
+                "String:-<nbsp>nan",
+                Llsd::String("-\u{A0}nan".to_owned()),
+                0.0,
+            ),
+            (
+                "String:<infty>",
+                Llsd::String("\u{221E}".to_owned()),
+                f64::INFINITY,
+            ),
+            (
+                "String:-<infty>",
+                Llsd::String("-\u{221E}".to_owned()),
+                f64::NEG_INFINITY,
+            ),
+            (
+                "String:+<infty>",
+                Llsd::String("+\u{221E}".to_owned()),
+                f64::INFINITY,
+            ),
+            (
+                "String:<nbsp><infty>",
+                Llsd::String("\u{A0}\u{221E}".to_owned()),
+                f64::INFINITY,
+            ),
+            (
+                "String:<infty><infty>",
+                Llsd::String("\u{221E}\u{221E}".to_owned()),
+                0.0,
+            ),
             ("Real:NaN", Llsd::Real(f64::NAN), f64::NAN),
             ("Real:Infinity", Llsd::Real(f64::INFINITY), f64::INFINITY),
             // The default family (425-427): Date, Binary, Map, UUID, Uri and
@@ -1338,7 +1452,11 @@ mod tests {
         }
         // The `nan` word, any case and sign, parses to NaN; the `infinity`
         // words do not parse under these styles, where .NET's default
-        // styles would take them (the fixture answers 0 for every form).
+        // styles would take them (the fixture answers 0 for every form). The
+        // symbol retry measures on the Unicode trim: the padded words parse,
+        // the sign must sit beside the symbol, the en-US infinity symbol
+        // U+221E parses signed, and neither symbol concatenates (the
+        // fixture's `coerce real String` rows for all of them).
         assert!(parse_double_en_us("NaN").is_some_and(|value| value.is_nan()));
         assert!(parse_double_en_us("-NaN").is_some_and(|value| value.is_nan()));
         assert!(parse_double_en_us("nan").is_some_and(|value| value.is_nan()));
@@ -1348,6 +1466,18 @@ mod tests {
         assert_eq!(parse_double_en_us("-Infinity"), None);
         assert_eq!(parse_double_en_us("1e400"), Some(f64::INFINITY));
         assert_eq!(parse_double_en_us("-0"), Some(-0.0));
+        assert!(parse_double_en_us("\u{A0}NaN").is_some_and(|value| value.is_nan()));
+        assert!(parse_double_en_us("NaN\u{3000}").is_some_and(|value| value.is_nan()));
+        assert!(parse_double_en_us("\u{A0}-nan").is_some_and(|value| value.is_nan()));
+        assert_eq!(parse_double_en_us("-\u{A0}nan"), None);
+        assert_eq!(parse_double_en_us("NaN-"), None);
+        assert_eq!(parse_double_en_us("\u{221E}"), Some(f64::INFINITY));
+        assert_eq!(parse_double_en_us("-\u{221E}"), Some(f64::NEG_INFINITY));
+        assert_eq!(parse_double_en_us("+\u{221E}"), Some(f64::INFINITY));
+        assert_eq!(parse_double_en_us("\u{A0}\u{221E}"), Some(f64::INFINITY));
+        assert_eq!(parse_double_en_us("\u{221E}\u{221E}"), None);
+        // The fullwidth `nan` matches nothing: the case fold is ASCII.
+        assert_eq!(parse_double_en_us("\u{FF4E}\u{FF41}\u{FF4E}"), None);
         let rejects = [
             "abc",
             "",
@@ -1388,7 +1518,9 @@ mod tests {
             // parsers — the fixture's `coerce int/real String:<nel>5`,
             // `<emsp>5`, `<nbsp>5`, `5<nbsp>` and `<ideo>5` rows answer 0,
             // so the cap's `agent_limit` "\u{A0}5" clamps to the capacity.
-            // `str::trim` would have taken all four.
+            // `str::trim` would have taken all four. The symbol retry does
+            // not change these: a digit run is not a symbol word, so the
+            // Unicode trim finds nothing to match.
             "\u{85}5",
             "\u{A0}5",
             "5\u{A0}",
@@ -1606,6 +1738,46 @@ mod tests {
         assert_eq!(
             set_region_info_by_cap(&map, 250).write.agent_limit,
             Some(250)
+        );
+    }
+
+    /// The symbol words through the real cap walk, against the fixture's
+    /// `cap walk-prim_bonus-string-nbsp-NaN`,
+    /// `cap walk-sim_access-string-infinity` and
+    /// `cap walk-prim_bonus-string-infinity` rows: the review's failing
+    /// case (a U+00A0-padded NaN bonus the pin stores as NaN, where a
+    /// grammar-only parse stored 0) and the follow-up's infinity symbol
+    /// (the saturating level buckets to maturity 2, the bonus stores
+    /// Infinity).
+    #[test]
+    fn the_symbol_words_land_through_the_walk() {
+        let map = map_of(&[("prim_bonus", Llsd::String("\u{A0}NaN".to_owned()))]);
+        let outcome = set_region_info_by_cap(&map, CAPACITY);
+        assert!(!outcome.threw);
+        assert!(
+            outcome
+                .write
+                .object_bonus
+                .is_some_and(|value| value.is_nan()),
+            "the padded NaN stores as the pin's NaN bonus"
+        );
+
+        let map = map_of(&[("sim_access", Llsd::String("\u{221E}".to_owned()))]);
+        let outcome = set_region_info_by_cap(&map, CAPACITY);
+        assert!(!outcome.threw);
+        assert_eq!(
+            outcome.write.maturity,
+            Some(2),
+            "the saturating level buckets past 21"
+        );
+
+        let map = map_of(&[("prim_bonus", Llsd::String("\u{221E}".to_owned()))]);
+        let outcome = set_region_info_by_cap(&map, CAPACITY);
+        assert!(!outcome.threw);
+        assert_eq!(
+            outcome.write.object_bonus,
+            Some(f64::INFINITY),
+            "the infinity symbol stores as the pin's Infinity bonus"
         );
     }
 

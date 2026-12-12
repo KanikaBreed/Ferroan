@@ -316,6 +316,18 @@ public static class Program
             (OSD.FromString("\u000C5"), "String:<ff>5"),
             (OSD.FromString("\u00855"), "String:<nel>5"),
             (OSD.FromString("\u20035"), "String:<emsp>5"),
+            // The symbol retry the review's FIX measures: when the number
+            // grammar fails, .NET retries the culture's symbol words on
+            // `value.Trim()`, the Unicode white set, with one optional
+            // leading sign. en-US `NaNSymbol` is `NaN` in any case and
+            // `PositiveInfinitySymbol` is U+221E, so the padded NaN parses
+            // (and floors to 0 like every NaN, which a failed parse also
+            // answers) and the infinity symbol saturates the cast; the
+            // `Infinity` and `inf` words above are not the en-US symbols
+            // and stay 0.
+            (OSD.FromString("\u00A0NaN"), "String:<nbsp>NaN"),
+            (OSD.FromString("\u221E"), "String:<infty>"),
+            (OSD.FromString("-\u221E"), "String:-<infty>"),
             (OSD.FromBinary(new byte[] { 0x00, 0x01, 0x00, 0x00 }), "Binary:00010000"),
             (OSD.FromBinary(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }), "Binary:FFFFFFFF"),
             (OSD.FromBinary(new byte[] { 1, 2 }), "Binary:short"),
@@ -375,6 +387,28 @@ public static class Program
             (OSD.FromString("\u000C5"), "String:<ff>5"),
             (OSD.FromString("\u00855"), "String:<nel>5"),
             (OSD.FromString("\u20035"), "String:<emsp>5"),
+            // The symbol retry on the real side, the review's FIX: when the
+            // grammar fails, .NET retries the culture's symbol words on
+            // `value.Trim()`, every `char.IsWhiteSpace` character, minus one
+            // optional leading sign, matched against en-US `NaNSymbol` (`NaN`,
+            // any case) and `PositiveInfinitySymbol` (U+221E, signed). A
+            // U+00A0- or U+3000-padded NaN parses where the grammar's own white
+            // set refuses the same padding on a number (the `<nbsp>5` row
+            // above), the sign must sit beside the symbol (the `-<nbsp>nan`
+            // row fails: interior white is not trimmed twice), and neither
+            // symbol concatenates. The words `Infinity` and `inf` above are
+            // not the en-US symbols. The (260) path is untouched:
+            // `Convert.ToDecimal` and `Convert.ToInt16` throw on every one of
+            // these (measured for this round).
+            (OSD.FromString("\u00A0NaN"), "String:<nbsp>NaN"),
+            (OSD.FromString("NaN\u3000"), "String:NaN<ideo>"),
+            (OSD.FromString("\u00A0-nan"), "String:<nbsp>-nan"),
+            (OSD.FromString("-\u00A0nan"), "String:-<nbsp>nan"),
+            (OSD.FromString("\u221E"), "String:<infty>"),
+            (OSD.FromString("-\u221E"), "String:-<infty>"),
+            (OSD.FromString("+\u221E"), "String:+<infty>"),
+            (OSD.FromString("\u00A0\u221E"), "String:<nbsp><infty>"),
+            (OSD.FromString("\u221E\u221E"), "String:<infty><infty>"),
             (OSD.FromLong(7), "Long:7"),
             (OSD.FromBinary(new byte[] { 1, 2, 3, 4 }), "Binary"),
             (OSD.FromDate(new DateTime(1970, 1, 2, 0, 0, 0, DateTimeKind.Utc)), "Date"),
@@ -766,6 +800,17 @@ public static class Program
         Cap("walk-block_terraform-real-NaN", MapOf(("block_terraform", OSD.FromReal(double.NaN))));
         Cap("walk-block_terraform-URI", MapOf(("block_terraform", OSD.FromUri(new Uri("http://x/")))));
         Cap("walk-sim_access-string-21", MapOf(("sim_access", OSD.FromString("21"))));
+        // The review's failing case end to end: a cap body whose prim_bonus
+        // is a U+00A0-padded NaN. The walk takes `tmp.AsReal()`
+        // (EstateManagementModule.cs 604-605) and the pin stores
+        // ObjectBonus NaN, where a grammar-only parse stored 0.
+        Cap("walk-prim_bonus-string-nbsp-NaN", MapOf(("prim_bonus", OSD.FromString("\u00A0NaN"))));
+        // The follow-up's infinity symbol through the walk: sim_access's
+        // AsInteger saturates to int.MaxValue and the bucket takes
+        // maturity 2; prim_bonus stores Infinity (the snapshot's R format
+        // prints both under the invariant culture).
+        Cap("walk-sim_access-string-infinity", MapOf(("sim_access", OSD.FromString("\u221E"))));
+        Cap("walk-prim_bonus-string-infinity", MapOf(("prim_bonus", OSD.FromString("\u221E"))));
 
         // The throws: the short binary and the array element that coerces to
         // one. The snapshot shows the keys assigned before the escape.

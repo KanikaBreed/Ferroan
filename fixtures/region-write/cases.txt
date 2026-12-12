@@ -79,6 +79,9 @@ coerce int String:<vtab>5 -> 5
 coerce int String:<ff>5 -> 5
 coerce int String:<nel>5 -> 0
 coerce int String:<emsp>5 -> 0
+coerce int String:<nbsp>NaN -> 0
+coerce int String:<infty> -> 2147483647
+coerce int String:-<infty> -> -2147483648
 coerce int Binary:00010000 -> 65536
 coerce int Binary:FFFFFFFF -> -1
 coerce int Binary:short -> EX:IndexOutOfRangeException
@@ -127,6 +130,15 @@ coerce real String:<vtab>5 -> 5
 coerce real String:<ff>5 -> 5
 coerce real String:<nel>5 -> 0
 coerce real String:<emsp>5 -> 0
+coerce real String:<nbsp>NaN -> NaN
+coerce real String:NaN<ideo> -> NaN
+coerce real String:<nbsp>-nan -> NaN
+coerce real String:-<nbsp>nan -> 0
+coerce real String:<infty> -> Infinity
+coerce real String:-<infty> -> -Infinity
+coerce real String:+<infty> -> Infinity
+coerce real String:<nbsp><infty> -> Infinity
+coerce real String:<infty><infty> -> 0
 coerce real Long:7 -> 7
 coerce real Binary -> 0
 coerce real Date -> 0
@@ -386,6 +398,9 @@ cap walk-block_terraform-string-False-space -> returned=True throw=none block_te
 cap walk-block_terraform-real-NaN -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
 cap walk-block_terraform-URI -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
 cap walk-sim_access-string-21 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=1
+cap walk-prim_bonus-string-nbsp-NaN -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=NaN maturity=0
+cap walk-sim_access-string-infinity -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=2
+cap walk-prim_bonus-string-infinity -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=Infinity maturity=0
 cap throw-agent_limit-binary-short -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
 cap throw-agent_limit-array-element -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
 cap throw-sim_access-binary-short -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
