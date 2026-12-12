@@ -19721,6 +19721,15 @@ mod tests {
         /// (`Harness.WalkSpeed` 863-879), so the Rust side measures the same
         /// samples the same way and the driver compares the bits.
         steady_path: bool,
+        /// Q146: true when the pin measured a vertical flight with
+        /// `Harness.VerticalSpeed` (883-893), so `steady` is the vertical
+        /// speed and `steady_horizontal` the horizontal drift, and the driver
+        /// compares those two instead of the walk measure.
+        vertical: bool,
+        /// Q146: the walk request the recording flips to at its `walk_at`
+        /// beat, in ScenePresence's request units. `None` keeps the channel's
+        /// own intent for the whole run.
+        walk_target: Option<[f32; 3]>,
     }
 
     /// What the replay measured on the Rust side.
@@ -19739,6 +19748,10 @@ mod tests {
         intent: [f32; 3],
         /// The pin's own steady-speed measurement (`steady_horizontal`).
         steady_horizontal: f32,
+        /// The pin's own `steady`: the walk measure's other half on a walk or
+        /// fly channel (the same number, Harness.cs 872) and the vertical
+        /// speed on a vertical flight (883-893).
+        steady: f32,
     }
 
     /// `Harness.WalkSpeed` (863-879) on level ground, in the pin's own
@@ -19759,6 +19772,31 @@ mod tests {
         let dy = positions[last][1] - positions[first][1];
         let distance = (dx * dx + dy * dy).sqrt();
         (distance as f64 / (times[last] - times[first])) as f32
+    }
+
+    /// `Harness.VerticalSpeed` (883-893) in the pin's own arithmetic, on a
+    /// straight-up or straight-down flight: the absolute vertical distance
+    /// from the first sample at or after 1 s to the last, over an f64 time
+    /// difference, cast back to f32 — and the horizontal drift over the same
+    /// span, which the row holds at most 0.05 m/s (`AvatarSpeedTests.cs` 67).
+    fn vertical_speed_measure(positions: &[[f32; 3]], times: &[f64]) -> (f32, f32) {
+        let first = times
+            .iter()
+            .position(|time| *time >= 1.0)
+            .expect("a sample at or after 1 s");
+        let last = times.len() - 1;
+        assert!(
+            times[last] > times[first],
+            "the run ends after its first steady sample"
+        );
+        let dt = times[last] - times[first];
+        let dz = positions[last][2] - positions[first][2];
+        let vertical = (dz.abs() as f64 / dt) as f32;
+        let dx = positions[last][0] - positions[first][0];
+        let dy = positions[last][1] - positions[first][1];
+        let distance = (dx * dx + dy * dy).sqrt();
+        let horizontal = (distance as f64 / dt) as f32;
+        (vertical, horizontal)
     }
 
     /// Drives one recorded avatar channel through the real thread API and
@@ -19891,6 +19929,40 @@ mod tests {
             always_run: spec.always_run,
             factors,
         });
+        // Q146: the fly-off a channel records mid-run. The beat is the
+        // recording's own (`walk_at` — the first input at or after 1 s in the
+        // harness's timeline, Heartbeats still counting the beats run), and
+        // the request is ScenePresence's walk, scaled by the walk factor as
+        // its `PushMovement` sends it (`ScenePresence.cs` 2917-2921: `Flying`
+        // goes false first, the target second; the last write before the step
+        // is the one the record holds).
+        let walk_desired = spec.walk_target.map(|target| {
+            crate::desired_velocity(crate::Intent {
+                target,
+                flying: false,
+                always_run: false,
+                factors,
+            })
+        });
+        let walk_at: Option<usize> = spec.walk_target.map(|_| {
+            let line = rec.field("walk_at");
+            line.parse()
+                .unwrap_or_else(|error| panic!("{name} walk_at: {error}"))
+        });
+        // The flip line belongs to the one channel that flips: no other
+        // recording carries it, and the flipping one cannot do without it.
+        assert_eq!(
+            spec.walk_target.is_some(),
+            !rec.field_default("walk_at", "").is_empty(),
+            "{name} walk_at"
+        );
+        if let Some(beat) = walk_at {
+            assert!(
+                beat < rec.frames,
+                "{name} flips to walk at {beat}, past its {} frames",
+                rec.frames
+            );
+        }
         // A scenario that asks its intent in its Setup has the record holding
         // it at attach; one that asks mid-run holds zero there, which is what
         // the descriptor block recorded.
@@ -19948,6 +20020,19 @@ mod tests {
                     .set_scene_character_movement(handle, desired, true, spec.flying)
                     .expect("jump movement");
             }
+            if walk_at == Some(beat) {
+                // The fly-off, before the heartbeat the recording flipped
+                // at: the step below runs with the walk request and `Flying`
+                // false, as ScenePresence's write left the record.
+                physics
+                    .set_scene_character_movement(
+                        handle,
+                        walk_desired.expect("the flip has its request"),
+                        false,
+                        false,
+                    )
+                    .expect("movement");
+            }
             physics.heartbeat(f64::from(dt)).expect("beat");
             if beat == 0 {
                 // The step the recording's `ext_*` block describes, read back
@@ -19991,7 +20076,24 @@ mod tests {
 
         // The pin's own steady-speed measurement, against the Rust side's
         // measurement of the same samples in the pin's own arithmetic.
-        if spec.steady_path {
+        if spec.vertical {
+            // A vertical flight (883-893): `steady` is the vertical speed and
+            // `steady_horizontal` the horizontal drift, so the walk measure's
+            // comparison would meet the wrong numbers here.
+            let (vertical, horizontal) = vertical_speed_measure(&positions, &times);
+            near_speed(
+                name,
+                "steady vertical speed",
+                vertical,
+                hex_field(&rec, "steady"),
+            );
+            near_speed(
+                name,
+                "steady horizontal drift",
+                horizontal,
+                hex_field(&rec, "steady_horizontal"),
+            );
+        } else if spec.steady_path {
             let measured = walk_speed_measure(&positions, &times);
             near_speed(
                 name,
@@ -20008,6 +20110,7 @@ mod tests {
             slope: rec.slope,
             intent: attach_desired,
             steady_horizontal: hex_field(&rec, "steady_horizontal"),
+            steady: hex_field(&rec, "steady"),
         }
     }
 
@@ -20052,6 +20155,8 @@ mod tests {
             // is the mean of the samples its Steady predicate accepts
             // (Harness.cs 2149), not the path measure: the driver leaves it.
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -20070,6 +20175,8 @@ mod tests {
             jump_beat: None,
             ledge: false,
             steady_path: true,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -20088,6 +20195,8 @@ mod tests {
             jump_beat: None,
             ledge: false,
             steady_path: true,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -20511,6 +20620,8 @@ mod tests {
             // pin's steady numbers are NaN and there is nothing to measure
             // against.
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -20662,6 +20773,8 @@ mod tests {
             jump_beat: Some(JUMP_AIR_BEAT),
             ledge: false,
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -21307,6 +21420,8 @@ mod tests {
             // the pin's steady numbers are NaN and there is nothing to
             // measure against.
             steady_path: false,
+            vertical: false,
+            walk_target: None,
         }
     }
 
@@ -21401,6 +21516,8 @@ mod tests {
             jump_beat: None,
             ledge: false,
             steady_path: true,
+            vertical: false,
+            walk_target: None,
         };
         // The pin's two runs differ in the recorded buoyancy and nowhere else.
         let with: Vec<&str> = WITH.lines().collect();
@@ -21446,6 +21563,490 @@ mod tests {
             buoyant.positions, plain.positions,
             "the flight with no buoyancy moved differently"
         );
+    }
+
+    // ---- Q146: fly, fly up, fly down, and fly returning to walk ----
+    //
+    // Four more channels close the flying branch (4148-4164) against the pin,
+    // where Q145's flight pair closed only its buoyancy inertness. The
+    // straight-up and straight-down flights (`avatar-fly-up` and
+    // `avatar-fly-down`, Harness.cs 1220-1230 and 1232-1242) ask the fly
+    // request in each direction, and `JoltCharacter.DesiredVelocity`
+    // (JoltCharacter.cs 254-265) scales the whole intent by the fly factor
+    // and the downward part by the fly-down factor, so the runs report Second
+    // Life's 16.00 up and 22.87 down (`AvatarSpeedTests.cs` 25's FlyUp and
+    // FlyDown) with the horizontal leak the row holds at 0.05 m/s (67).
+    // `avatar-fly-to-walk` wraps the level flight and applies ScenePresence's
+    // fly-off mid-run (ScenePresence.cs 2917-2921), carrying the beat as
+    // `walk_at`; `avatar-mass` is a backend-direct probe of the controller
+    // mass switch (4256-4262, 4379), which no scenario recording can reach
+    // while the scene holds no dynamic body for the controller to meet.
+
+    /// The level flight's own spec: the zero-buoyancy run of Q145's pair,
+    /// replayed here for the row's speed and altitude bands.
+    fn fly_plain_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-fly",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy-0.txt"),
+            // `Harness.cs` 1214: 30 m over `Course.Ground`, flying east at
+            // the fly request.
+            spawn: Some(30.0),
+            x: 60.0,
+            y: 60.0,
+            target: [FLY_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: true,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            steady_path: true,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    /// The harness's straight-up flight (Harness.cs 1220-1230): 30 m over the
+    /// course, the fly request straight up, measured by `VerticalSpeed`
+    /// (1229), whose `steady` is the vertical speed and `steady_horizontal`
+    /// the leak.
+    fn fly_up_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-fly-up",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-fly-up.txt"),
+            spawn: Some(30.0),
+            x: 60.0,
+            y: 60.0,
+            target: [0.0, 0.0, FLY_REQUEST],
+            always_run: false,
+            flying: true,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            steady_path: false,
+            vertical: true,
+            walk_target: None,
+        }
+    }
+
+    /// The harness's straight-down flight (Harness.cs 1232-1242): 300 m over
+    /// the course — the scenario's own height, high enough that the flight
+    /// never reaches the ground — the fly request straight down, measured by
+    /// `VerticalSpeed` (1241).
+    fn fly_down_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-fly-down",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-fly-down.txt"),
+            spawn: Some(300.0),
+            x: 60.0,
+            y: 60.0,
+            target: [0.0, 0.0, -FLY_REQUEST],
+            always_run: false,
+            flying: true,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            steady_path: false,
+            vertical: true,
+            walk_target: None,
+        }
+    }
+
+    /// The level flight with ScenePresence's fly-off at 1 s. The scenario is
+    /// the harness's `avatar-fly` — the recording names it — and its
+    /// `SteadyFromPath` is `WalkSpeed` over the whole run, the flight phase
+    /// and the walk phase alike, so the driver measures the path the same way.
+    fn fly_to_walk_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-fly",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-fly-to-walk.txt"),
+            spawn: Some(30.0),
+            x: 60.0,
+            y: 60.0,
+            target: [FLY_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: true,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            steady_path: true,
+            vertical: false,
+            walk_target: Some([WALK_REQUEST, 0.0, 0.0]),
+        }
+    }
+
+    /// Q146: fly up. The straight-up flight closes the fly branch's vertical
+    /// intent bit for bit — the whole request scaled by the fly factor
+    /// (`intent_desired`'s z is 16.0, the fly factor over the 16.384 request),
+    /// no gravity on the climb, and the pin's own `VerticalSpeed` measure
+    /// answered by the Rust side's measure of the same samples.
+    #[test]
+    fn avatar_fly_up_matches_the_recording() {
+        run_avatar_channel(fly_up_spec());
+    }
+
+    /// Q146: fly down. The same intent's negative z takes the fly-down
+    /// factor instead (`JoltCharacter.cs` 259-260): the recording's
+    /// `intent_desired` z is -22.87 and the measured vertical speed the
+    /// second life's descent.
+    #[test]
+    fn avatar_fly_down_matches_the_recording() {
+        run_avatar_channel(fly_down_spec());
+    }
+
+    /// Q146: fly returning to walk. The pin's harness has no fly-off
+    /// scenario, so the recording wraps `avatar-fly` and applies
+    /// ScenePresence's own two writes at the first input at or after 1 s
+    /// (`ScenePresence.cs` 2917-2921: `Flying` false, then the walk request;
+    /// both setters push the movement, JoltCharacter.cs 353-368), carrying the
+    /// beat as `walk_at 11`. The replay flips at the recording's beat and
+    /// closes every state and sample: the flight holds 55 m through beat 11,
+    /// the step after the flip asks the walk's 3.2 and falls, the avatar lands
+    /// on the course and walks east. A replay that never flipped would fly on
+    /// at 16 m/s and miss every line after the flip.
+    #[test]
+    fn avatar_fly_returns_to_walk_matches_the_recording() {
+        let rec = AvatarRecording::parse(include_str!(
+            "../../../fixtures/jolt-record/avatar-fly-to-walk.txt"
+        ));
+        assert_eq!(rec.field("walk_at"), "11", "the flip beat the pin recorded");
+        let replay = run_avatar_channel(fly_to_walk_spec());
+        // It landed and stands: the last sample's height is the course's
+        // standing seat, and the last ten beats walk at the walk factor's
+        // speed — the flight's 16.0 would be five times that.
+        let seat =
+            course_height(60.0, replay.slope) + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let last = replay.positions.len() - 1;
+        assert!(
+            (replay.positions[last][2] - seat).abs() < 0.01,
+            "it did not land and stand: {} m against its {seat} m seat",
+            replay.positions[last][2]
+        );
+        let first = last - 10;
+        let dx = replay.positions[last][0] - replay.positions[first][0];
+        let dy = replay.positions[last][1] - replay.positions[first][1];
+        let distance = (dx * dx + dy * dy).sqrt();
+        let walked = (distance as f64 / (replay.times[last] - replay.times[first])) as f32;
+        within_band(3.20, 2.0, walked, "the walk after the fall");
+    }
+
+    /// Q146: the row's speeds and the leak, the numbers the pin's own tests
+    /// hold (`AvatarSpeedTests.cs` 49-57 and 63-69): level flight 16.00 and
+    /// straight up the same, straight down 22.87, each within 2 percent of
+    /// both the pin's measured `steady` and the Rust side's, and a vertical
+    /// flight leaking at most 0.05 m/s sideways — the recordings' own
+    /// `steady_horizontal` for both flights is exactly zero. Level flight
+    /// holds its altitude: the flying branch reads no gravity, so its z does
+    /// not move across the run.
+    #[test]
+    fn fly_holds_altitude_and_reports_second_lifes_speed() {
+        const FLY: f32 = 16.00;
+        const FLY_DOWN: f32 = 22.87;
+
+        let level = run_avatar_channel(fly_plain_spec());
+        within_band(
+            FLY,
+            2.0,
+            level.steady_horizontal,
+            "the level flight's speed",
+        );
+        within_band(FLY, 2.0, level.steady, "the level flight's reported speed");
+        let highest = level
+            .positions
+            .iter()
+            .fold(f32::MIN, |acc, p| acc.max(p[2]));
+        let lowest = level
+            .positions
+            .iter()
+            .fold(f32::MAX, |acc, p| acc.min(p[2]));
+        assert!(
+            highest - lowest < 0.001,
+            "level flight changed altitude: {lowest} to {highest}"
+        );
+
+        let up = run_avatar_channel(fly_up_spec());
+        within_band(FLY, 2.0, up.steady, "the flight up's speed");
+        assert!(
+            (0.0..=0.05).contains(&up.steady_horizontal),
+            "the flight up leaked sideways: {}",
+            up.steady_horizontal
+        );
+
+        let down = run_avatar_channel(fly_down_spec());
+        within_band(FLY_DOWN, 2.0, down.steady, "the flight down's speed");
+        assert!(
+            (0.0..=0.05).contains(&down.steady_horizontal),
+            "the flight down leaked sideways: {}",
+            down.steady_horizontal
+        );
+
+        // The three speeds are distinct by far more than the band: what the
+        // flight returns to is the walk, a fifth of the level flight's.
+        let to_walk = run_avatar_channel(fly_to_walk_spec());
+        within_band(3.20, 2.0, to_walk.steady, "the walk after the flight");
+        assert!(
+            to_walk.steady < FLY * 0.5,
+            "the flight and the walk report alike: {} and {FLY}",
+            to_walk.steady
+        );
+    }
+
+    /// One case of the mass probe (`avatar-mass.txt`): the step it ran, the
+    /// flying flag it set, and the six mass lines around it.
+    struct MassCase {
+        name: String,
+        stepped: bool,
+        flying: bool,
+        mass_before: u32,
+        mass_after: u32,
+        rec_mass: u32,
+        rec_flying: bool,
+    }
+
+    /// The mass probe recording: its unique-keyed lines and its four cases.
+    /// The case keys repeat, so this needs the state machine `parse_pushes`
+    /// in the native module is.
+    fn parse_mass(text: &str) -> (std::collections::BTreeMap<String, String>, Vec<MassCase>) {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<MassCase> = Vec::new();
+        let mut current: Option<MassCase> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            let one = |what: &str| {
+                rest.first()
+                    .copied()
+                    .unwrap_or_else(|| panic!("the mass {what} line carries no value"))
+            };
+            let hex = |what: &str| {
+                u32::from_str_radix(one(what), 16)
+                    .unwrap_or_else(|error| panic!("mass {what}: {error}"))
+            };
+            match key {
+                "case" => {
+                    if let Some(done) = current.take() {
+                        cases.push(done);
+                    }
+                    current = Some(MassCase {
+                        name: one("case name").to_string(),
+                        stepped: false,
+                        flying: false,
+                        mass_before: 0,
+                        mass_after: 0,
+                        rec_mass: 0,
+                        rec_flying: false,
+                    });
+                }
+                "stepped" | "flying" | "mass_before" | "mass_after" | "rec_mass" | "rec_flying" => {
+                    let case = current.as_mut().expect("a mass case line outside a case");
+                    match key {
+                        "stepped" => case.stepped = one("stepped") == "1",
+                        "flying" => case.flying = one("flying") == "1",
+                        "mass_before" => case.mass_before = hex("mass_before"),
+                        "mass_after" => case.mass_after = hex("mass_after"),
+                        "rec_mass" => case.rec_mass = hex("rec_mass"),
+                        "rec_flying" => case.rec_flying = one("rec_flying") == "1",
+                        _ => unreachable!("the arms above name every case key"),
+                    }
+                }
+                "format"
+                | "channel"
+                | "scenario"
+                | "baseline"
+                | "source"
+                | "source_flying_mass"
+                | "source_strike"
+                | "native_file"
+                | "native_size"
+                | "native_sha256"
+                | "native_rid"
+                | "native_origin"
+                | "dt"
+                | "flying_mass"
+                | "desc_position"
+                | "desc_orientation"
+                | "desc_half_height"
+                | "desc_radius"
+                | "desc_mass"
+                | "desc_friction"
+                | "desc_max_slope"
+                | "desc_step_height"
+                | "desc_push_strength"
+                | "desc_jump_speed"
+                | "desc_wants_contact_events"
+                | "desc_user_data" => {
+                    fields.insert(key.to_string(), rest.join(" "));
+                }
+                other => panic!("mass recording line {other:?}"),
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// Q146: the contact mass. The 0.001 is the controller's mass against
+    /// supports, and the row keeps it separate from the real avatar mass a
+    /// strike would spend: the probe steps the pin's own `StepCharacter`
+    /// (4102) directly — a scenario recording cannot reach the switch while
+    /// no dynamic body in the scene ever meets the controller — and records
+    /// the controller's mass, the record's mass and its `Flying` flag around
+    /// a walk step, a fly step and a walk step again. The replay runs the
+    /// same four reads through the thread API and the port's read-out: flying
+    /// swaps the controller to `FlyingCharacterMass` (4379) and back, while
+    /// the record's mass — the descriptor's 80 kg, the value `Strike` spends
+    /// at 3426 (the strike path 3630-3645 is a later row's) — stays through
+    /// every step.
+    #[test]
+    fn the_flying_mass_is_the_controller_mass_against_supports() {
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-mass.txt");
+        let (fields, cases) = parse_mass(TEXT);
+        let field = |key: &str| {
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("mass {key}"))
+                .as_str()
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(field(key), 16).unwrap_or_else(|error| panic!("{key}: {error}"))
+        };
+        assert_eq!(field("format"), "1");
+        assert_eq!(field("channel"), "backend");
+        assert_eq!(field("scenario"), "avatar-mass");
+        assert_eq!(field("baseline"), "det-886e0886-linux-x64");
+        // The capture's provenance is tied to the pinned deterministic joltc
+        // the way the sibling backend probe's is.
+        assert_eq!(
+            field("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(field("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(field("native_rid"), "linux-x64", "the anchor's rid");
+        // The four cases in the pin's order, and the step each ran.
+        assert_eq!(cases.len(), 4, "the probe's cases");
+        let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(names, ["created", "walk", "fly", "walk-again"]);
+        assert!(!cases[0].stepped, "the create case steps nothing");
+        for case in &cases[1..] {
+            assert!(case.stepped, "{} stepped nothing", case.name);
+        }
+        // The flying mass the pin reflected is the row's 0.001, and the
+        // controller's mass in the fly case is exactly it while the record's
+        // stays the descriptor's — the separation the row names.
+        let flying_mass = f32::from_bits(hex("flying_mass"));
+        assert_eq!(
+            flying_mass.to_bits(),
+            0.001f32.to_bits(),
+            "the pin's flying mass is not 0.001"
+        );
+        assert_eq!(
+            cases[2].mass_after,
+            flying_mass.to_bits(),
+            "the fly step's controller mass"
+        );
+        assert_eq!(
+            cases[2].rec_mass,
+            hex("desc_mass"),
+            "the fly step moved the record's mass"
+        );
+        assert_ne!(
+            cases[2].mass_after, cases[2].rec_mass,
+            "the two masses meet"
+        );
+
+        // The descriptor the probe created, from its recorded bits.
+        let words_of = |key: &str| -> Vec<f32> {
+            field(key)
+                .split(' ')
+                .map(|word| f32::from_bits(hex_of(word)))
+                .collect()
+        };
+        fn hex_of(word: &str) -> u32 {
+            u32::from_str_radix(word, 16).expect("desc bits")
+        }
+        let position = words_of("desc_position");
+        assert_eq!(position.len(), 3, "the probe's position");
+        let orientation = words_of("desc_orientation");
+        assert_eq!(orientation.len(), 4, "the probe's orientation");
+        let one_of = |key: &str| {
+            let mut values = words_of(key);
+            assert_eq!(values.len(), 1, "{key}");
+            values.remove(0)
+        };
+        let desc = crate::MarkerDesc {
+            position: position.try_into().expect("three position words"),
+            orientation: orientation.try_into().expect("four orientation words"),
+            half_height: one_of("desc_half_height"),
+            radius: one_of("desc_radius"),
+            mass: one_of("desc_mass"),
+            friction: one_of("desc_friction"),
+            max_slope_angle: one_of("desc_max_slope"),
+            step_height: one_of("desc_step_height"),
+            push_strength: one_of("desc_push_strength"),
+            jump_speed: one_of("desc_jump_speed"),
+            wants_contact_events: field("desc_wants_contact_events") == "1",
+            user_data: field("desc_user_data")
+                .parse()
+                .expect("the probe's user data"),
+        };
+        assert_eq!(desc.user_data, 4243, "the probe's user data");
+
+        // The probe's own dt, and a scene with nothing in it but the
+        // character: the probe runs over nothing.
+        let dt = f32::from_bits(hex("dt"));
+        assert!(dt.is_finite() && dt > 0.0, "the probe's dt: {dt}");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let handle = physics.add_scene_character(desc).expect("character");
+        let read = || {
+            let read = physics
+                .scene_character_mass(handle)
+                .expect("the read-out reaches the scene thread");
+            let (mass, rec_mass, rec_flying) = read.expect("the scene holds the character");
+            (mass, rec_mass, rec_flying)
+        };
+        for case in &cases {
+            // Before the case, the controller carries what the create or the
+            // last step left it.
+            let (before, _, _) = read();
+            assert_eq!(
+                before.to_bits(),
+                case.mass_before,
+                "{} mass_before",
+                case.name
+            );
+            if case.stepped {
+                // The probe's own movement: the zero request with the case's
+                // flying flag, through the pin's SetCharacterMovement.
+                physics
+                    .set_scene_character_movement(handle, [0.0, 0.0, 0.0], false, case.flying)
+                    .expect("movement");
+                physics.heartbeat(f64::from(dt)).expect("beat");
+            }
+            let (after, rec_mass, rec_flying) = read();
+            assert_eq!(after.to_bits(), case.mass_after, "{} mass_after", case.name);
+            assert_eq!(rec_mass.to_bits(), case.rec_mass, "{} rec_mass", case.name);
+            assert_eq!(rec_flying, case.rec_flying, "{} rec_flying", case.name);
+        }
+        // The record's mass never moved, whatever the controller did: the
+        // strike path's value is untouched by every step.
+        for case in &cases {
+            assert_eq!(
+                case.rec_mass,
+                hex("desc_mass"),
+                "{} moved the record's mass",
+                case.name
+            );
+        }
     }
 
     /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady
@@ -22234,11 +22835,11 @@ mod tests {
     }
 
     /// The flying branch (4148-4164): full 3D control, ground gravity
-    /// disabled. The pinned harness has no flying scenario, so this closes
-    /// the branch structurally: the flyer's asked velocity is its intent
-    /// exactly, climb included, and it climbs, while a walker with the same
-    /// horizontal intent falls. Bit-for-bit closure against a pin-side flying
-    /// recording belongs to the flying row.
+    /// disabled. The flying row (Q146) closed the branch bit for bit against
+    /// the pin's own flight recordings — `avatar_fly_up_matches_the_recording`
+    /// and its siblings — so what is left here is the one-scene pair: the
+    /// flyer's asked velocity is its intent exactly, climb included, and it
+    /// climbs, while a walker with the same horizontal intent falls.
     #[test]
     fn a_flying_avatar_ignores_ground_gravity() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;

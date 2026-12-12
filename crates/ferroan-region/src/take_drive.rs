@@ -348,13 +348,15 @@ async fn resolve_folder(
 /// `Scene.AddInventoryItem` (614–670): the item goes to its folder when the
 /// service accepts it; a zero folder or a refusal falls back to the type
 /// folder (`Enum.IsDefined(typeof(FolderType), item.AssetType)` holds for the
-/// object type 6 this module creates), then the root folder. C# ignores the
-/// add result for the copy. The `ChangePlacement` packets (672–685) have no
-/// Ferroan path yet, so an item moved off its folder is logged instead.
-async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) {
+/// object type 6 this module creates), then the root folder. The answer is
+/// the method's `bool`: the take's copy ignores it, as C# does (605–615), and
+/// the buy's copy branch reads it (`BuySellModule.cs` 230–239). The
+/// `ChangePlacement` packets (672–685) have no Ferroan path yet, so an item
+/// moved off its folder is logged instead.
+pub(crate) async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) -> bool {
     let original = item.folder;
     if !original.is_nil() && inventory.add_item(item).await.unwrap_or(false) {
-        return;
+        return true;
     }
     // The type folder first (`Enum.IsDefined(typeof(FolderType), item.AssetType)`
     // holds for the object type this module creates); the root folder when the
@@ -374,7 +376,7 @@ async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) {
                     item.owner,
                     item.id
                 );
-                return;
+                return false;
             }
         },
     };
@@ -388,7 +390,7 @@ async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) {
                 original
             );
         }
-        return;
+        return true;
     }
     tracing::error!(
         "ferroan-region: agent {} could not add item {} {}",
@@ -396,6 +398,7 @@ async fn add_inventory_item(inventory: &InventoryClient, item: &mut InvItem) {
         item.name,
         item.id
     );
+    false
 }
 
 /// `DeleteSceneObject`'s `RemoveObject` (131–135) through the frame's backup
