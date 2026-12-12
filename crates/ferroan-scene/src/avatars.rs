@@ -179,6 +179,21 @@ pub enum AvatarPacket {
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
     Health(f32),
+    /// `SendBlueBoxMessage` (Q711): the money module's buy refusal, the
+    /// message text from `UUID.Zero` and the empty name
+    /// (`SampleMoneyModule.cs` 805, 811). The frame gates it on the buyer not
+    /// being a child (3408); the region's mapping builds the instant message
+    /// (`LLClientView.SendInstantMessage` 1167–1256), which the pin hand-builds
+    /// without spec zero coding (1160–1165), and the circuit sends plain.
+    BlueBox(String),
+    /// `SendInventoryUpdate`'s `InventoryDescendents` packets (Q711): the buy
+    /// worker builds them from the folder read-back after a copy or a contents
+    /// move, and the frame delivers them to the buyer. C# writes them on the
+    /// `Asset` throttle category without automatic splitting
+    /// (`LLClientView.cs` 2432–2495); Ferroan's circuit carries them with the
+    /// other avatar packets on the task outbox, as the create-update reply
+    /// does (docs/found/Q213.md).
+    Descendents(Box<ferroan_protocol::msgs::InventoryDescendents>),
     /// `SendParcelOverlay` (Q647): one 4 m-cell chunk of the region's parcel
     /// map, built for this recipient (`LandManagementModule.SendParcelOverlay`
     /// 1429+). The C# category is land, not avatar; this rides the avatar

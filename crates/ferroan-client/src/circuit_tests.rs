@@ -767,6 +767,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectSaleInfo(_)
+            | SceneCall::ObjectBuy { .. }
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ObjectDeselect(_)
@@ -1174,6 +1175,201 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
         decoded.region_info3.is_empty(),
         "Array.Empty<RegionInfo3Block>"
     );
+}
+
+/// The two blue boxes the buy recording caught: the money module's refusals
+/// through `SendBlueBoxMessage` (3406–3412) and `SendInstantMessage` (1167–1256). The
+/// hand-built header carries the reliable flag only — "not doing spec
+/// zeroencode on this" (1160–1165) — and the low-frequency 254 id, `ff ff`
+/// then the big-endian id, so the body starts at ten. The fields are the
+/// module's and the constructors' defaults, and the total length is the
+/// recorded datagram's: the trailing estate block's four zero bytes ride in
+/// the length the recording proves.
+#[tokio::test(start_paused = true)]
+async fn a_fed_blue_box_is_the_recorded_datagram() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::ImprovedInstantMessage;
+
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/object-buy/cases.json")).unwrap();
+    let mut recorded: Vec<(String, u64)> = Vec::new();
+    for name in ["price-nonzero-refused", "sell-disabled-refused"] {
+        let case = cases
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap();
+        for client in case["wire"]["clients"].as_array().unwrap() {
+            for datagram in client["datagrams"].as_array().unwrap() {
+                assert_eq!(datagram["kind"].as_str().unwrap(), "instant_message");
+                assert_eq!(
+                    datagram["flags"].as_u64().unwrap(),
+                    u64::from(PacketFlags::RELIABLE)
+                );
+                recorded.push((
+                    datagram["message"].as_str().unwrap().to_owned(),
+                    datagram["total_len"].as_u64().unwrap(),
+                ));
+            }
+        }
+    }
+    assert_eq!(recorded.len(), 2, "one blue box per refusal");
+
+    let owner = Uuid::parse_str("71110000-0000-4000-8000-0000000000aa").unwrap();
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        for (message, _) in &recorded {
+            // The recorded message carries the NUL `osUTF8Getbytes` appends;
+            // the frame's blue box is the text without it.
+            packets.push(crate::AvatarPacket::BlueBox(crate::blue_box_message(
+                owner,
+                message.trim_end_matches('\0'),
+            )));
+        }
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let boxes: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ImprovedInstantMessage::ID)
+        .collect();
+    assert_eq!(boxes.len(), 2);
+    for (message, total_len) in &recorded {
+        let raw = *boxes
+            .iter()
+            .find(|raw| raw.len() == *total_len as usize)
+            .unwrap_or_else(|| panic!("no recorded-length blue box for {message:?}"));
+        // The header: reliable only, then the hand-built low-frequency id.
+        assert_eq!(raw[0], PacketFlags::RELIABLE, "{message:?}: the flags byte");
+        assert_eq!(&raw[6..10], &[0xff, 0xff, 0, 254], "{message:?}: the id");
+        let decoded: ImprovedInstantMessage = parse_packet(raw).unwrap().decode().unwrap();
+        // The module's fields and the constructors' defaults, the recorded
+        // values field for field; the timestamp is the wall clock the
+        // constructor stamps, which only rides as non-zero.
+        assert_eq!(
+            decoded.agent_data.agent_id,
+            Uuid::nil(),
+            "{message:?}: from"
+        );
+        assert_eq!(
+            decoded.agent_data.session_id,
+            Uuid::nil(),
+            "{message:?}: session"
+        );
+        assert!(!decoded.message_block.from_group, "{message:?}: from group");
+        assert_eq!(decoded.message_block.to_agent_id, owner, "{message:?}: to");
+        assert_eq!(
+            decoded.message_block.parent_estate_id, 0,
+            "{message:?}: estate"
+        );
+        assert_eq!(
+            decoded.message_block.region_id,
+            Uuid::nil(),
+            "{message:?}: region"
+        );
+        let position = decoded.message_block.position;
+        assert_eq!(
+            (position.x, position.y, position.z),
+            (0.0, 0.0, 0.0),
+            "{message:?}: position"
+        );
+        assert_eq!(decoded.message_block.offline, 0, "{message:?}: offline");
+        assert_eq!(decoded.message_block.dialog, 1, "{message:?}: dialog");
+        assert_eq!(decoded.message_block.id, owner, "{message:?}: im session");
+        assert_ne!(decoded.message_block.timestamp, 0, "{message:?}: timestamp");
+        assert!(
+            decoded.message_block.from_agent_name.is_empty(),
+            "{message:?}: name"
+        );
+        assert_eq!(
+            decoded.message_block.message,
+            message.as_bytes(),
+            "{message:?}: the message, terminator included"
+        );
+        assert!(
+            decoded.message_block.binary_bucket.is_empty(),
+            "{message:?}: bucket"
+        );
+        assert_eq!(
+            decoded.estate_block.estate_id, 0,
+            "{message:?}: the estate block"
+        );
+        assert_eq!(
+            raw.len(),
+            *total_len as usize,
+            "{message:?}: the total length"
+        );
+    }
+}
+
+/// The move's folder updates (`SendInventoryFolderDetails` 2432–2495 through
+/// `SendInventoryUpdate`'s `OutPacket`): reliable on the task outbox and
+/// zero-coded as the template declares — the default `encode_payload` gives
+/// the `AvatarPacket::Descendents` arm, and the recording's packet fields
+/// (the buy fixture) are what the same rows decode to in `buy.rs`'s tests.
+#[tokio::test(start_paused = true)]
+async fn a_fed_descendents_packet_is_reliable_and_zerocoded() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::InventoryDescendents;
+
+    let mut packet = InventoryDescendents::default();
+    packet.agent_data.agent_id = Uuid::from_u128(0xCA);
+    packet.agent_data.folder_id = Uuid::from_u128(0xF3);
+    packet.agent_data.version = 1;
+    packet.agent_data.descendents = 3;
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::Descendents(Box::new(packet)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let updates: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == InventoryDescendents::ID)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    let raw = updates[0];
+    assert_eq!(
+        raw[0] & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        PacketFlags::RELIABLE | PacketFlags::ZEROCODED,
+        "the OutPacket's reliable flag and the template's zerocoding"
+    );
+    let decoded: InventoryDescendents = parse_packet(raw).unwrap().decode().unwrap();
+    assert_eq!(decoded.agent_data.agent_id, Uuid::from_u128(0xCA));
+    assert_eq!(decoded.agent_data.folder_id, Uuid::from_u128(0xF3));
+    assert_eq!(decoded.agent_data.version, 1);
+    assert_eq!(decoded.agent_data.descendents, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -4354,6 +4550,151 @@ async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
             assert_eq!(blocks.as_slice(), &[(local, 42, local as i32)]);
         }
         other => panic!("expected the sale info, got {other:?}"),
+    }
+}
+
+/// `ObjectBuy` posts every block in packet order with the packet's own
+/// category, and a packet whose AgentData does not name this circuit is
+/// dropped: the pin's `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331)
+/// runs on the packet's ids before the handler, and `HandleObjectBuy`
+/// (`LLClientView.cs` 11460–11477) then hands the packet's AgentData to the
+/// money module, which reads the category alone and posts it.
+#[tokio::test]
+async fn object_buy_posts_every_block_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut buy = ferroan_protocol::msgs::ObjectBuy::default();
+    buy.agent_data.agent_id = expect.agent_id;
+    buy.agent_data.session_id = Uuid::nil();
+    buy.agent_data.group_id = Uuid::from_u128(4);
+    buy.agent_data.category_id = Uuid::from_u128(3);
+    buy.object_data
+        .push(ferroan_protocol::msgs::object_buy::ObjectData {
+            object_local_id: 7,
+            sale_type: 1,
+            sale_price: 100,
+        });
+    let bytes = wire(&buy, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
+
+    buy.agent_data.session_id = expect.session_id;
+    buy.object_data
+        .push(ferroan_protocol::msgs::object_buy::ObjectData {
+            object_local_id: 9,
+            sale_type: 2,
+            sale_price: -5,
+        });
+    let bytes = wire(&buy, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectBuy { category, blocks }] => {
+            // Every slot carries a distinct uuid and every block a distinct
+            // triple, so a field mapped to the wrong slot cannot pass.
+            assert_eq!(*category, Uuid::from_u128(3));
+            assert_eq!(blocks.as_slice(), &[(7, 1, 100), (9, 2, -5)]);
+        }
+        other => panic!("expected the object buy, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectBuy`:
+/// `fixtures/oracle/packet/ObjectBuy.bin`, generated from the
+/// libopenmetaverse revision REFERENCES.md names as the OpenMetaverse build
+/// Tranquillity ships (NuGet `UtopiaSkye.OpenMetaverse` 1.2.9), the packet
+/// oracle family PROTOCOL.md documents. Its four AgentData uuids and its one
+/// block carry the generator's fill values — agent, session, group and
+/// category `00112233-…-eeff`, the block's object local id and price the
+/// bytes `04 03 02 01`, its sale type `42` — so the circuit must post that
+/// category and exactly those blocks. The uniform fill cannot tell the
+/// category apart from the other three id slots;
+/// `object_buy_posts_every_block_and_drops_a_mismatch` gives every slot a
+/// distinct uuid and pins the mapping beside it.
+#[tokio::test]
+async fn the_pinned_object_buy_datagram_posts_its_blocks() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectBuy.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectBuy { category, blocks }] => {
+            // The fixture fills the block's ObjectLocalID and SalePrice with
+            // the bytes 04 03 02 01. The wire is little-endian, so the
+            // production decoder reads 0x01020304; the protocol crate's
+            // re-encode check holds the same bytes.
+            let local = u32::from_le_bytes([0x04, 0x03, 0x02, 0x01]);
+            assert_eq!(*category, fill);
+            assert_eq!(blocks.as_slice(), &[(local, 42, local as i32)]);
+        }
+        other => panic!("expected the object buy, got {other:?}"),
     }
 }
 

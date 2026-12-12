@@ -97,7 +97,7 @@ use ferroan_protocol::msgs::{
     AgentResume, AgentSetAppearance, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator,
     EconomyDataRequest, KickUser, LayerData, LogoutReply, LogoutRequest, MoneyBalanceRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
+    MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
     PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
@@ -424,6 +424,17 @@ pub enum SceneCall {
     /// the client's own ids and `NeedValidateIDs` already dropped a mismatch
     /// before the handler.
     ObjectSaleInfo(Vec<(u32, u8, i32)>),
+    /// `ObjectBuy`. One post carries every block in packet order: the
+    /// addressed local id, the sale type and the price. Unlike the sale, the
+    /// pin's handler passes the packet's own AgentData to the money module
+    /// (LLClientView 11468–11473), and the module reads only the category —
+    /// where a bought copy lands — and ignores the group, so the post carries
+    /// the category. `NeedValidateIDs` already dropped a packet whose agent or
+    /// session mismatched the circuit.
+    ObjectBuy {
+        category: Uuid,
+        blocks: Vec<(u32, u8, i32)>,
+    },
     /// `ParcelPropertiesUpdate` (Q647). The parcel's local id and the packet's
     /// fields as `LandUpdateArgs`, the pin's own handler builds them
     /// (`LLClientView.cs` 10908-10930). One post, no answer.
@@ -1382,6 +1393,19 @@ impl State {
                         },
                     })?
                 }
+                // `SendBlueBoxMessage`'s packet is hand-built, and its header
+                // sets the reliable flag only — "not doing spec zeroencode on
+                // this" (`LLClientView.cs` 1160–1165) — so the template's
+                // zerocoding is overridden to plain.
+                AvatarPacket::BlueBox(message) => Payload {
+                    coding: Coding::Plain,
+                    ..encode_payload(message)?
+                },
+                // `SendInventoryUpdate` writes the `InventoryDescendents`
+                // packet reliable through `OutPacket` (2432–2495), and the
+                // template declares it zerocoded, so the default
+                // `encode_payload` gives is the wire's.
+                AvatarPacket::Descendents(packet) => encode_payload(packet.as_ref())?,
 
                 // `SendParcelOverlay` (Q647): the same reliable, zero-coded
                 // encoding the arrival path stages with, per 1024-cell chunk.
@@ -2464,6 +2488,27 @@ impl State {
                     .map(|block| (block.local_id, block.sale_type, block.sale_price))
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectSaleInfo(blocks));
+            }
+        } else if packet.id == ObjectBuy::ID {
+            // HandleObjectBuy (LLClientView.cs 11460–11477) invokes the
+            // module's OnObjectBuy once per block with the packet's own
+            // AgentData ids; NeedValidateIDs already dropped a packet whose
+            // agent or session mismatched the circuit. The money module
+            // ignores the group and hands the category to BuyObject, so the
+            // post carries the category.
+            if let Ok(request) = packet.decode::<ObjectBuy>() {
+                let blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.object_local_id, block.sale_type, block.sale_price))
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectBuy {
+                        category: request.agent_data.category_id,
+                        blocks,
+                    },
+                );
             }
         } else if packet.id == ObjectDeselect::ID {
             // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
@@ -5460,6 +5505,7 @@ mod tests {
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectSaleInfo(_)
+                | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ObjectDeselect(_)
