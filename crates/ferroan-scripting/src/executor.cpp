@@ -497,10 +497,12 @@ struct SayRecord : HostRecord {
 // The pure string functions hand a lone unpaired UTF-16 unit on to the next
 // call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
 // the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
-// print records below — must not carry it: each such encoding becomes U+FFFD,
-// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
-// chat and print bytes match the pin's. The conversion is in place and
-// length-preserving (three bytes to three), so the caps above are unchanged.
+// print records below, the hash family's digest inputs and the shout text
+// (Q590) — must not carry it: each such encoding becomes U+FFFD, the byte
+// .NET's UTF-8 encoder writes for a lone surrogate, so the recorded chat,
+// print, digest and shout bytes match the pin's. The conversion is in place
+// and length-preserving (three bytes to three), so the caps above are
+// unchanged.
 std::string strict_utf8_text(const char *text, size_t len) {
     std::string out(text, len);
     for (size_t i = 0; i + 2 < out.size(); ++i) {
@@ -5598,7 +5600,7 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // 796-801, 1008 and 1019 and implements them at LSLSystemAPI.cs 12436-12439
 // (osSHA256), 15923-15928 (llMD5String), 15931-15935 (llSHA1String),
 // 15937-15941 (iwSHA256String), 15943-15984 (llComputeHash), 15985-15988
-// (llSHA256String with a nonce), 15990-16022 (llHMAC), 21408-21419 (llHash)
+// (llSHA256String with a nonce), 15990-16023 (llHMAC), 21408-21419 (llHash)
 // and 21560-21564 (llSHA256String, one argument). Every hex form is the
 // pin's `BitConverter.ToString(hash).Replace("-", "").ToLower()` or
 // `Convert.ToHexString(...).ToLowerInvariant()`: lowercase ASCII hex.
@@ -5617,14 +5619,26 @@ void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
 // committed evidence is the Phlox recording (fixtures/script-oracle/hash.txt,
 // hash.lsl and hash-cases.txt), not that cross-check.
 //
-// The three divergences that cannot be closed here are recorded in
-// docs/found/Q343.md: the raw VM bytes versus a .NET string's re-encoding
-// (identical for every string the pin can hold), the two-argument
-// `llSHA256String` being unreachable from an LSL compile (builtins.txt 396
-// declares one argument, and a second equal declaration in the compiler's
-// unordered symbol multimap would make the lookup order platform-dependent)
-// while remaining reachable from an SLua-level script, and the ASCII-only
-// algorithm lowercasing proven equivalent to `ToLowerInvariant` below.
+// The pin UTF-8-encodes its .NET string before every digest and every chat
+// byte, and a string can carry a lone unpaired unit: the pin's own
+// `llGetSubString` (15588-15601, over UTF-16 units) slices one half out of
+// a pair, and the engine's pure functions hold that unit as its three-byte
+// encoding. Every entry below converts the engine's bytes with
+// `strict_utf8_text` first, so a lone half digests as U+FFFD's EF BF BD and
+// the shout carries the same, the way the pin's recording holds them
+// (fixtures/script-oracle/hash-lone-surrogate.txt). Q590 closes the
+// divergence Q343 filed under "cannot be closed here" as "the raw VM bytes
+// versus a .NET string's re-encoding (identical for every string the pin
+// can hold)": the parenthetical missed the sliced lone half, which both
+// sides can hold.
+//
+// The two divergences that cannot be closed here are recorded in
+// docs/found/Q343.md: the two-argument `llSHA256String` being unreachable
+// from an LSL compile (builtins.txt 396 declares one argument, and a second
+// equal declaration in the compiler's unordered symbol multimap would make
+// the lookup order platform-dependent) while remaining reachable from an
+// SLua-level script, and the ASCII-only algorithm lowercasing proven
+// equivalent to `ToLowerInvariant` below.
 
 // ── The digest cores ──
 
@@ -6060,7 +6074,7 @@ void hex_lower(const uint8_t *data, size_t len, char *out) {
 }
 
 // RFC 4648 base64 with padding — `Convert.ToBase64String` (LSLSystemAPI.cs
-// 16021) — into the caller's fixed buffer, and the length written back. The
+// 16022) — into the caller's fixed buffer, and the length written back. The
 // only caller HMACs a digest, at most SHA-512's 64 bytes, which encode to 88
 // characters; a std::string here would be heap-owning at the push the entry
 // makes, and the VM can refuse that push through its own longjmp (see
@@ -6094,11 +6108,13 @@ size_t base64_into(const uint8_t *data, size_t len, char *out) {
 }
 
 // The UTF-16 code units `llHash` walks: the units a .NET string holds for
-// these bytes, surrogate pairs for the supplementary ones. Invalid runs take
-// one U+FFFD per maximal subpart, the rule .NET's UTF-8 decoder replaces
-// with; the digests never see invalid bytes from the pin, which cannot hold
-// them, but a VM string can, and this is the closest rule to it (found
-// file).
+// these bytes, surrogate pairs for the supplementary ones, and the engine's
+// own three-byte encoding of a lone unpaired unit (ED [A0-BF] [80-BF], what
+// functions/strings.rs `bytes` writes and `surrogate_at` reads) as the one
+// unit the pin's string holds for it (Q590). Invalid runs take one U+FFFD
+// per maximal subpart, the rule .NET's UTF-8 decoder replaces with; the
+// digests never see invalid bytes from the pin, which cannot hold them, but
+// a VM string can, and this is the closest rule to it (found file).
 struct Utf16Walk {
     const uint8_t *data;
     size_t len;
@@ -6135,6 +6151,23 @@ struct Utf16Walk {
                 return true;
             }
             uint8_t b1 = data[pos + 1];
+            // The engine's own three-byte encoding of a lone unpaired unit
+            // (ED [A0-BF] [80-BF], what functions/strings.rs `bytes` writes
+            // and `surrogate_at` reads): the pin's .NET string holds that
+            // one char, and llHash walks it as one unit (21408-21419), so
+            // the walk takes the triple as the unit here (Q590). The
+            // remaining 0xED forms stay invalid: .NET's decoder rejects
+            // them, and the maximal-subpart rule below replaces each with
+            // U+FFFD.
+            if (b == 0xed && b1 >= 0xa0 && b1 <= 0xbf && pos + 2 < len) {
+                uint8_t b2 = data[pos + 2];
+                if ((b2 & 0xc0) == 0x80) {
+                    pos += 3;
+                    unit = static_cast<uint16_t>(
+                        0xd000u | ((static_cast<uint32_t>(b1 & 0x3f)) << 6) | (b2 & 0x3f));
+                    return true;
+                }
+            }
             bool ok1 = b == 0xe0 ? (b1 >= 0xa0 && b1 <= 0xbf)
                      : b == 0xed ? (b1 >= 0x80 && b1 <= 0x9f)
                                  : (b1 >= 0x80 && b1 <= 0xbf);
@@ -6239,7 +6272,13 @@ void host_shout(lua_State *L, const std::string &detail) {
     if (record == nullptr) {
         return;
     }
-    std::string text = cap_chat_bytes("Script error: " + detail);
+    // The pin shouts its .NET string's chat encoding: ShoutError's
+    // CapChatBytes UTF-8-encodes the detail (1573-1582), so a lone half it
+    // carries leaves as U+FFFD's EF BF BD here too, the way the say and
+    // print records do (Q590). The conversion is length-preserving, so the
+    // cap below cuts the same bytes at the same place.
+    std::string text =
+        cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size()));
     switch (record->chat_sink) {
     case ChatSink::FirstSay: {
         auto *say = static_cast<SayRecord *>(record);
@@ -6338,10 +6377,14 @@ bool algo_is(const char *text, size_t len, const char *name) {
 }
 
 // `src + ":" + nonce.ToString()` — the input both nonce forms hash
-// (LSLSystemAPI.cs 15925 and 15987). std::to_string writes the decimal
-// `int.ToString()` writes for every int32, the '-' included.
+// (LSLSystemAPI.cs 15925 and 15988). std::to_string writes the decimal
+// `int.ToString()` writes for every int32, the '-' included. The pin
+// assembles the .NET string and UTF-8-encodes it (15925 and 15927), so a lone
+// unpaired unit `src` carries leaves as U+FFFD's EF BF BD here too (Q590):
+// the conversion is the say path's, length-preserving, and the appended
+// ':' and decimal are ASCII it never touches.
 std::string with_nonce(const char *src, size_t src_len, int32_t nonce) {
-    std::string input(src, src_len);
+    std::string input = strict_utf8_text(src, src_len);
     input += ':';
     input += std::to_string(nonce);
     return input;
@@ -6417,11 +6460,22 @@ int ll_md5_string(lua_State *L) {
 }
 
 int ll_sha1_string(lua_State *L) {
-    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`.
+    // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`. The
+    // pin's encoder leaves a lone unpaired unit as U+FFFD, so the entry
+    // digests the converted bytes (Q590).
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha1, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The conversion copy ends its scope before the push, as
+        // ll_md5_string's nonce copy does: a script at its memory limit
+        // gets the push refused through the VM's longjmp, and the copy
+        // must not be alive to be skipped and leak.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha1, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -6450,7 +6504,14 @@ int ll_sha256_string(lua_State *L) {
             hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
         }
     } else {
-        hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+        {
+            // The converted copy ends its scope before the push, as the
+            // nonce branch's does (Q590): the pin UTF-8-encodes the .NET
+            // string, leaving a lone half as U+FFFD's EF BF BD.
+            HashStringScope scope;
+            std::string input = strict_utf8_text(src, src_len);
+            hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
@@ -6473,7 +6534,15 @@ int ll_sha256_string(lua_State *L) {
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
-    size_t hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The converted copy, scoped and guarded as the installed entries'
+        // are (Q590): the body answers the pin's UTF-8 encoding (12439)
+        // from the day the OSSL row binds it.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+    }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
@@ -6521,22 +6590,32 @@ int ll_compute_hash(lua_State *L) {
         return 1;
     }
     char hex[2 * 64 + 1];
-    size_t hex_len;
-    if (md5_sha1) {
-        uint8_t md5[16];
-        digest(Digest::Md5, reinterpret_cast<const uint8_t *>(src), src_len, md5);
-        char md5_hex[33];
-        hex_lower(md5, 16, md5_hex);
-        hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
-    } else {
-        hex_len = digest_hex(algo_digest, src, src_len, hex);
+    size_t hex_len = 0;
+    {
+        // The pin UTF-8-encodes the .NET string before either digest step
+        // (15946, 15970-15978), so the conversion runs once over the input
+        // and the copy ends its scope before the push, as the nonce
+        // entries' do (Q590). The md5_sha1 second step hashes the
+        // 32-character lowercase hex the first step wrote — ASCII the
+        // conversion never touches — and takes it directly.
+        HashStringScope scope;
+        std::string input = strict_utf8_text(src, src_len);
+        if (md5_sha1) {
+            uint8_t md5[16];
+            digest(Digest::Md5, reinterpret_cast<const uint8_t *>(input.data()), input.size(), md5);
+            char md5_hex[33];
+            hex_lower(md5, 16, md5_hex);
+            hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
+        } else {
+            hex_len = digest_hex(algo_digest, input.data(), input.size(), hex);
+        }
     }
     lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
 int ll_hmac(lua_State *L) {
-    // LSLSystemAPI.cs 15990-16022: RFC 2104 HMAC over the UTF-8 of the
+    // LSLSystemAPI.cs 15990-16023: RFC 2104 HMAC over the UTF-8 of the
     // message with the UTF-8 of the private key, base64. builtins.txt 241
     // names the first two parameters (private_key, msg) in the opposite
     // order; names are positional decoration and the compiled script passes
@@ -6574,8 +6653,17 @@ int ll_hmac(lua_State *L) {
         return 1;
     }
     uint8_t out[64];
-    hmac(algo_digest, reinterpret_cast<const uint8_t *>(key), key_len, reinterpret_cast<const uint8_t *>(msg), msg_len,
-         out);
+    {
+        // The pin UTF-8-encodes the message and the key before the RFC
+        // 2104 construction (15993-15994), so each conversion copy ends
+        // its scope before the base64 push below, as the nonce entries'
+        // do (Q590).
+        HashStringScope scope;
+        std::string msg_in = strict_utf8_text(msg, msg_len);
+        std::string key_in = strict_utf8_text(key, key_len);
+        hmac(algo_digest, reinterpret_cast<const uint8_t *>(key_in.data()), key_in.size(),
+             reinterpret_cast<const uint8_t *>(msg_in.data()), msg_in.size(), out);
+    }
     char b64[88];
     size_t b64_len = base64_into(out, digest_bytes(algo_digest), b64);
     lua_pushlstring(L, b64, b64_len);
