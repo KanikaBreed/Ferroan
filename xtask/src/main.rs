@@ -91,6 +91,23 @@
 //! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
 //! the pin's `Vector3 * Quaternion` operator against the matrix-form
 //! transcription `crates/ferroan-scene/src/obb.rs` ports.
+//! `regionstore environment-cell` writes the environment cell fixture, five
+//! cases sharing one file: the fixed environment, the missing-frames cell
+//! whose geometry rows carry the `FindSkies` arm the pin's branch structure
+//! took, the WindLight array, the generic cell whose every sky frame carries
+//! four non-zero rotation components so its recorded directions tell a
+//! pairwise `Quaternion.Normalize` sum from a left-to-right one, and the
+//! orphan-water cell no serializer can write, recorded as the array shape
+//! and every serializer's refusal. Each observation case carries the stored
+//! text and its round trip, the five tracks as the cell holds them and as
+//! `ToOSD` writes them, `FindTrack` at four altitudes, and `FindSkies` with
+//! the four `getPositions` forms at four day fractions and the sun and moon
+//! direction and rotation at each; a top-level `slerp` section carries ten
+//! vectors OpenMetaverse's `Quaternion.Slerp` answered.
+//! `regionstore environment-cell-verify` checks the file.
+//! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
+//! so `cargo xtask check` compares the port against it without the .NET SDK;
+//! the verify task is the one that re-runs the pin.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -371,6 +388,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
        cargo xtask regionstore environment
+       cargo xtask regionstore environment-cell
+       cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
        cargo xtask regionstore serialize
@@ -782,6 +801,8 @@ fn main() -> ExitCode {
         ["regionstore", "parcels"] => regionstore::parcels(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
+        ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
+        ["regionstore", "environment-cell-verify"] => regionstore::environment_cell(false),
         ["regionstore", "coalesced"] => regionstore::coalesced(),
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),

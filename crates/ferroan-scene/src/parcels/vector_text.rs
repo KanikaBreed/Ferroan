@@ -117,7 +117,7 @@ pub(crate) fn quaternion(text: &str) -> Option<[f32; 4]> {
 
 /// The `1e-6f` the pin puts under a `W` it derives, the same threshold
 /// `Vector3.Normalize` and `Quaternion.Normalize` divide by and that
-/// `sky.rs`'s `NORMALISE_MIN_SQ` records for those, strict in both. Measured
+/// `viewer_environment.rs`'s `NORMALISE_MIN_SQ` records for those, strict in both. Measured
 /// against the pinned OpenMetaverse 1.2.9: `t = 9.999999974752427e-7`, which
 /// is `1e-6f` exactly, answers `0` on four independent texts, one float below
 /// it answers `0`, and one float above it, `1.0000001111620804e-6`, answers
