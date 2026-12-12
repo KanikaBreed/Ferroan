@@ -1975,8 +1975,12 @@ pub(crate) fn lane_answer(
     // `event_data` are borrowed for the call: the shim copies what it reads
     // into the session's own record. `err`, `events_dropped`,
     // `event_bytes_dropped` and `event_bytes_seen` are ours and outlive the
-    // call; the shim writes the counters only on success and writes the total
-    // only when there is an event.
+    // call; the shim writes the counters before it stores the event and the
+    // total as zero when there is none, so a caught allocation failure can
+    // leave them written against an answer that was not stored. Nothing
+    // downstream reads them on that path: the caller returns on any non-zero
+    // code first. The three lane flags are written only after the last
+    // allocation, which is what keeps the session parked on it.
     // Lifetime: the shim keeps every argument for the call only.
     // Threading: the script thread is the caller and owns this value; the
     // shim flags an answer from another thread.
