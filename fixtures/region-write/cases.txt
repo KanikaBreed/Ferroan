@@ -1,0 +1,455 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+coerce bool Boolean:true -> True
+coerce bool Boolean:false -> False
+coerce bool Integer:0 -> False
+coerce bool Integer:1 -> True
+coerce bool Integer:-3 -> True
+coerce bool Real:0 -> False
+coerce bool Real:2.5 -> True
+coerce bool Real:NaN -> False
+coerce bool Real:-0 -> False
+coerce bool String:empty -> False
+coerce bool String:0 -> False
+coerce bool String:false -> False
+coerce bool String:FALSE -> False
+coerce bool String:yes -> True
+coerce bool String:true -> True
+coerce bool String:False<space> -> True
+coerce bool UUID:non-nil -> True
+coerce bool UUID:nil -> False
+coerce bool Date -> False
+coerce bool Map:empty -> False
+coerce bool Map:one -> True
+coerce bool Array:empty -> False
+coerce bool Array:one -> True
+coerce bool Binary:one -> False
+coerce bool Binary:empty -> False
+coerce bool URI -> False
+coerce int Boolean:true -> 1
+coerce int Boolean:false -> 0
+coerce int Integer:42 -> 42
+coerce int Integer:-7 -> -7
+coerce int Long:max -> -1
+coerce int Long:min -> 0
+coerce int Real:2.5 -> 2
+coerce int Real:-2.5 -> -2
+coerce int Real:2.4 -> 2
+coerce int Real:3.5 -> 4
+coerce int Real:-3.5 -> -4
+coerce int Real:0.5 -> 0
+coerce int Real:1.5 -> 2
+coerce int Real:-0.5 -> 0
+coerce int Real:NaN -> 0
+coerce int Real:1e300 -> 2147483647
+coerce int Real:-1e300 -> -2147483648
+coerce int String:5 -> 5
+coerce int String:5.9 -> 5
+coerce int String:-3.2 -> -4
+coerce int String:3.5 -> 3
+coerce int String:abc -> 0
+coerce int String:empty -> 0
+coerce int String:1e2 -> 100
+coerce int String:<sp>5<sp> -> 5
+coerce int String:1,000 -> 1000
+coerce int String:1,00 -> 100
+coerce int String:1,000, -> 1000
+coerce int String:1,,00 -> 100
+coerce int String:,100 -> 0
+coerce int String:NaN -> 0
+coerce int String:Infinity -> 0
+coerce int String:-Infinity -> 0
+coerce int String:infinity -> 0
+coerce int String:Infinity<space> -> 0
+coerce int String:inf -> 0
+coerce int String:-NaN -> 0
+coerce int String:+NaN -> 0
+coerce int String:nAn -> 0
+coerce int String:2147483648 -> 2147483647
+coerce int String:-2147483649 -> -2147483648
+coerce int String:1e400 -> 2147483647
+coerce int String:<sp> +1,234.50<sp> -> 1234
+coerce int String:<nbsp>5 -> 0
+coerce int String:5<nbsp> -> 0
+coerce int String:<ideo>5 -> 0
+coerce int String:5- -> 0
+coerce int String:1.5- -> 0
+coerce int String:<vtab>5 -> 5
+coerce int String:<ff>5 -> 5
+coerce int String:<nel>5 -> 0
+coerce int String:<emsp>5 -> 0
+coerce int String:<nbsp>NaN -> 0
+coerce int String:<infty> -> 2147483647
+coerce int String:-<infty> -> -2147483648
+coerce int Binary:00010000 -> 65536
+coerce int Binary:FFFFFFFF -> -1
+coerce int Binary:short -> EX:IndexOutOfRangeException
+coerce int Binary:empty -> EX:IndexOutOfRangeException
+coerce int Date:1970-01-02 -> 86400
+coerce int Date:pre-epoch -> 0
+coerce int Date:uint-max-seconds -> -1
+coerce int Date:one-past-uint-max -> -1
+coerce int Date:one-day-before -> 0
+coerce int Array4:00010010 -> 65552
+coerce int Array1 -> 0
+coerce int Array4:wrap300 -> 738197504
+coerce int Array4:neg1 -> -16777216
+coerce int Array4:throwing-element -> EX:IndexOutOfRangeException
+coerce int Array3:throwing-first -> 0
+coerce int UUID -> 0
+coerce int Map -> 0
+coerce int URI -> 0
+coerce real Boolean:true -> 1
+coerce real Boolean:false -> 0
+coerce real Integer:3 -> 3
+coerce real Integer:-2 -> -2
+coerce real Real:1.5 -> 1.5
+coerce real Real:0 -> 0
+coerce real Real:NaN -> NaN
+coerce real Real:Infinity -> Infinity
+coerce real String:1.5 -> 1.5
+coerce real String:2 -> 2
+coerce real String:abc -> 0
+coerce real String:empty -> 0
+coerce real String:1e3 -> 1000
+coerce real String:Infinity -> 0
+coerce real String:-Infinity -> 0
+coerce real String:NaN -> NaN
+coerce real String:-NaN -> NaN
+coerce real String:nan -> NaN
+coerce real String:inf -> 0
+coerce real String:1e400 -> Infinity
+coerce real String:1,000 -> 1000
+coerce real String:<sp> +1,234.50<sp> -> 1234.5
+coerce real String:<nbsp>5 -> 0
+coerce real String:<ideo>5 -> 0
+coerce real String:5- -> 0
+coerce real String:1.5- -> 0
+coerce real String:<vtab>5 -> 5
+coerce real String:<ff>5 -> 5
+coerce real String:<nel>5 -> 0
+coerce real String:<emsp>5 -> 0
+coerce real String:<nbsp>NaN -> NaN
+coerce real String:NaN<ideo> -> NaN
+coerce real String:<nbsp>-nan -> NaN
+coerce real String:-<nbsp>nan -> 0
+coerce real String:<infty> -> Infinity
+coerce real String:-<infty> -> -Infinity
+coerce real String:+<infty> -> Infinity
+coerce real String:<nbsp><infty> -> Infinity
+coerce real String:<infty><infty> -> 0
+coerce real Long:7 -> 7
+coerce real Binary -> 0
+coerce real Date -> 0
+coerce real UUID -> 0
+coerce real Map -> 0
+coerce real URI -> 0
+unicode Convert.ToDecimal fullwidth-12 -> EX:FormatException
+unicode Convert.ToDecimal arabic-indic-20 -> EX:FormatException
+unicode Convert.ToInt16 nested fullwidth-12 -> EX:FormatException
+unicode Convert.ToInt16 single arabic-indic-20 -> EX:FormatException
+unicode Convert.ToInt16 single arabic-indic-123 -> EX:FormatException
+unicode Convert.ToInt16 mixed ascii-fullwidth -> EX:FormatException
+unicode OSD AsInteger fullwidth-12 -> 0
+unicode OSD AsReal arabic-indic-20 -> 0
+unicode OSD AsInteger arabic-indic-20 -> 0
+unicode Convert.ToDecimal nbsp-5 -> EX:FormatException
+unicode Convert.ToDecimal 5-nbsp -> EX:FormatException
+unicode Convert.ToDecimal ideo-5 -> EX:FormatException
+unicode Convert.ToDecimal nel-5 -> EX:FormatException
+unicode Convert.ToDecimal emsp-5 -> EX:FormatException
+unicode Convert.ToInt16 single ideo-20 -> EX:FormatException
+unicode Convert.ToInt16 single nbsp-20 -> EX:FormatException
+unicode Convert.ToInt16 single vtab-5 -> 5
+unicode Convert.ToInt16 single ff-5 -> 5
+unicode OSD AsInteger nbsp-5 -> 0
+unicode OSD AsReal nbsp-5 -> 0
+unicode OSD AsReal ideo-5 -> 0
+convert260 int16(decimal [100]) -> 100
+convert260 int16(decimal [20]) -> 20
+convert260 int16(decimal [32767]) -> 32767
+convert260 int16(decimal [32768]) -> EX:OverflowException
+convert260 int16(decimal [-32768]) -> -32768
+convert260 int16(decimal [-32769]) -> EX:OverflowException
+convert260 int16(decimal [32767.6]) -> EX:OverflowException
+convert260 int16(decimal [32767.5]) -> EX:OverflowException
+convert260 int16(decimal [32767.4]) -> 32767
+convert260 int16(decimal [32767.4999]) -> 32767
+convert260 int16(decimal [-32768.5]) -> -32768
+convert260 int16(decimal [-32768.4]) -> -32768
+convert260 int16(decimal [-32768.6]) -> EX:OverflowException
+convert260 int16(decimal [-32767.5]) -> -32768
+convert260 int16(decimal [32766.6]) -> 32767
+convert260 int16(decimal [-32767.6]) -> -32768
+convert260 int16(decimal [40000]) -> EX:OverflowException
+convert260 int16(decimal [-40000]) -> EX:OverflowException
+convert260 int16(decimal [2147483647]) -> EX:OverflowException
+convert260 int16(decimal [2147483648]) -> EX:OverflowException
+convert260 int16(decimal [1000000,000000]) -> EX:OverflowException
+convert260 int16(decimal [79228162514264337593543950335]) -> EX:OverflowException
+convert260 int16(decimal [12345678901234567890123456789.5]) -> EX:OverflowException
+convert260 int16(decimal [340282350000000000000000000000]) -> EX:OverflowException
+convert260 int16(decimal [99999999999999999999999999999]) -> EX:OverflowException
+convert260 int16(decimal [79228162514264337593543950336]) -> EX:OverflowException
+convert260 int16(decimal [1,000]) -> 1000
+convert260 int16(decimal [1,00]) -> 100
+convert260 int16(decimal [10,00]) -> 1000
+convert260 int16(decimal [1,000,]) -> 1000
+convert260 int16(decimal [1,,00]) -> 100
+convert260 int16(decimal [1,2,3]) -> 123
+convert260 int16(decimal [5,,]) -> 5
+convert260 int16(decimal [0,0]) -> 0
+convert260 int16(decimal [+5,]) -> 5
+convert260 int16(decimal [+5,000.5]) -> 5000
+convert260 int16(decimal [+5]) -> 5
+convert260 int16(decimal [5.]) -> 5
+convert260 int16(decimal [.5]) -> 0
+convert260 int16(decimal [-.5]) -> 0
+convert260 int16(decimal [0.]) -> 0
+convert260 int16(decimal [+.5]) -> 0
+convert260 int16(decimal [1.5]) -> 2
+convert260 int16(decimal [5.55]) -> 6
+convert260 int16(decimal [5.9]) -> 6
+convert260 int16(decimal [00.50]) -> 0
+convert260 int16(decimal [007]) -> 7
+convert260 int16(decimal [-007]) -> -7
+convert260 int16(decimal [-0]) -> 0
+convert260 int16(decimal [ 12 ]) -> 12
+convert260 int16(decimal [\t5]) -> 5
+convert260 int16(decimal [5\n]) -> 5
+convert260 int16(decimal [1.00000000000000000000000000001]) -> 1
+convert260 int16(decimal [0.00000000000000000000000000001]) -> 0
+convert260 int16(decimal [1,000,000]) -> EX:OverflowException
+convert260 int16(decimal [,100]) -> EX:FormatException
+convert260 int16(decimal [+,100]) -> EX:FormatException
+convert260 int16(decimal [-,100]) -> EX:FormatException
+convert260 int16(decimal [,5]) -> EX:FormatException
+convert260 int16(decimal [,,5]) -> EX:FormatException
+convert260 int16(decimal [1.000,5]) -> EX:FormatException
+convert260 int16(decimal [1,000.5,]) -> EX:FormatException
+convert260 int16(decimal [.]) -> EX:FormatException
+convert260 int16(decimal [1.5.5]) -> EX:FormatException
+convert260 int16(decimal [1.2.3]) -> EX:FormatException
+convert260 int16(decimal []) -> EX:FormatException
+convert260 int16(decimal [ ]) -> EX:FormatException
+convert260 int16(decimal [--1]) -> EX:FormatException
+convert260 int16(decimal [+-1]) -> EX:FormatException
+convert260 int16(decimal [+]) -> EX:FormatException
+convert260 int16(decimal [-]) -> EX:FormatException
+convert260 int16(decimal [1e2]) -> EX:FormatException
+convert260 int16(decimal [.,]) -> EX:FormatException
+convert260 int16(decimal [abc]) -> EX:FormatException
+convert260 int16(decimal [5-]) -> -5
+convert260 int16(decimal [20-]) -> -20
+convert260 int16(decimal [5+]) -> 5
+convert260 int16(decimal [ 5- ]) -> -5
+convert260 int16(decimal [5 -]) -> -5
+convert260 int16(decimal [5- ]) -> -5
+convert260 int16(decimal [5 - ]) -> -5
+convert260 int16(decimal [ 5 -]) -> -5
+convert260 int16(decimal [1.5-]) -> -2
+convert260 int16(decimal [1,000-]) -> -1000
+convert260 int16(decimal [5.-]) -> -5
+convert260 int16(decimal [-5-]) -> EX:FormatException
+convert260 int16(decimal [+5+]) -> EX:FormatException
+convert260 int16(decimal [5-5]) -> EX:FormatException
+convert260 int16(decimal [- 5-]) -> EX:FormatException
+convert260 int16(decimal [5--]) -> EX:FormatException
+convert260 int16(decimal [5 - -]) -> EX:FormatException
+convert260 int16(decimal [-5 -]) -> EX:FormatException
+convert260 int16(decimal [5 - 5]) -> EX:FormatException
+convert260 int16(decimal [5 5]) -> EX:FormatException
+convert260 float-decimal [1.5] -> 1.5
+convert260 float-decimal [2.0] -> 2
+convert260 float-decimal [-0.5] -> -0.5
+convert260 float-decimal [0.1] -> 0.1
+convert260 float-decimal [16777217] -> 16777216
+convert260 float-decimal [0.0000001] -> 1E-07
+convert260 float-decimal [1.0000000000000000000000000001] -> 1
+convert260 float-decimal [0.30000000000000004] -> 0.3
+convert260 float-decimal [12345678901234567890] -> 1.2345679E+19
+convert260 float-decimal [79228162514264337593543950335] -> 7.9228163E+28
+convert260 float-decimal [-79228162514264337593543950335] -> -7.9228163E+28
+convert260 float-decimal [340282350000000000000000000000] -> EX:OverflowException
+convert260 float-decimal [12345678901234567890123456789.5] -> 1.2345679E+28
+convert260 float-decimal [99999999999999999999999999999] -> EX:OverflowException
+convert260 float-decimal [79228162514264337593543950336] -> EX:OverflowException
+convert260 float-decimal [5-] -> -5
+convert260 float-decimal [1.5-] -> -1.5
+convert260 float-decimal [5+] -> 5
+convert260 float-decimal [ 5- ] -> -5
+convert260 float-decimal [-5-] -> EX:FormatException
+convert260 float-decimal [1,000-] -> -1000
+convert260 decimal [12345678901234567890123456789.5] -> 12345678901234567890123456790
+convert260 decimal [12345678901234567890123456788.5] -> 12345678901234567890123456788
+convert260 decimal [1234567890123456789012345678.95] -> 1234567890123456789012345679.0
+convert260 decimal [79228162514264337593543950335.5] -> EX:OverflowException
+convert260 decimal [79228162514264337593543950335.4] -> 79228162514264337593543950335
+convert260 decimal [1.00000000000000000000000000006] -> 1.0000000000000000000000000001
+convert260 decimal [340282350000000000000000000000.5] -> EX:OverflowException
+convert260 decimal [12345678901234567890123456789.123456789012345678901234567890123456789] -> 12345678901234567890123456789
+convert260 decimal [12345678901234567890123456789.59999999999999999999999999999] -> 12345678901234567890123456790
+convert260 decimal [1.49999999999999999999999999995] -> 1.5000000000000000000000000000
+convert260 decimal [1.00000000000000000000000000005000000000] -> 1.0000000000000000000000000000
+convert260 decimal [79228162514264337593543950335.00000000000000000000000000001] -> 79228162514264337593543950335
+convert260 decimal [7922816251426433759354395033.70000000000000000000000000001] -> 7922816251426433759354395034
+convert260 decimal [5-] -> -5
+convert260 decimal [1.5-] -> -1.5
+convert260 decimal [5+] -> 5
+convert260 decimal [ 5- ] -> -5
+convert260 decimal [1,000-] -> -1000
+convert260 decimal [5.-] -> -5
+convert260 int16 [20] -> 20
+convert260 int16 [ 20 ] -> 20
+convert260 int16 [+20] -> 20
+convert260 int16 [-20] -> -20
+convert260 int16 [32767] -> 32767
+convert260 int16 [-32768] -> -32768
+convert260 int16 [007] -> 7
+convert260 int16 [\t5] -> 5
+convert260 int16 [5\n] -> 5
+convert260 int16 [5 ] -> 5
+convert260 int16 [ 5] -> 5
+convert260 int16 [1,000] -> EX:FormatException
+convert260 int16 [0x10] -> EX:FormatException
+convert260 int16 [twenty] -> EX:FormatException
+convert260 int16 [] -> EX:FormatException
+convert260 int16 [   ] -> EX:FormatException
+convert260 int16 [5.0] -> EX:FormatException
+convert260 int16 [.] -> EX:FormatException
+convert260 int16 [-] -> EX:FormatException
+convert260 int16 [+] -> EX:FormatException
+convert260 int16 [5.9] -> EX:FormatException
+convert260 int16 [1e2] -> EX:FormatException
+convert260 int16 [１２] -> EX:FormatException
+convert260 int16 [٢٠] -> EX:FormatException
+convert260 int16 [2０] -> EX:FormatException
+convert260 int16 [32768] -> EX:OverflowException
+convert260 int16 [-32769] -> EX:OverflowException
+convert260 int16 [9223372036854775807] -> EX:OverflowException
+convert260 int16 [9223372036854775808] -> EX:OverflowException
+convert260 int16 [10000000000000000000000000000000000000000] -> EX:OverflowException
+convert260 int16 [5-] -> EX:FormatException
+convert260 int16 [ 5- ] -> EX:FormatException
+convert260 int16 [5 -] -> EX:FormatException
+convert260 int16 [\u300020] -> EX:FormatException
+convert260 int16 [\u00A020] -> EX:FormatException
+convert260 int16 [\u200320] -> EX:FormatException
+convert260 int16 [\u000B5] -> 5
+convert260 int16 [\u000C5] -> 5
+convert260 int16(decimal [\u00A05]) -> EX:FormatException
+convert260 int16(decimal [5\u00A0]) -> EX:FormatException
+convert260 int16(decimal [\u30005]) -> EX:FormatException
+convert260 float-decimal [\u00A05] -> EX:FormatException
+convert260 float-decimal [\u30005] -> EX:FormatException
+convert260 int16(decimal [<infty>]) -> EX:FormatException
+convert260 int16 [<infty>] -> EX:FormatException
+convert260 float-decimal [<infty>] -> EX:FormatException
+convert260 int16(decimal [-<infty>]) -> EX:FormatException
+convert260 int16 [-<infty>] -> EX:FormatException
+convert260 float-decimal [-<infty>] -> EX:FormatException
+convert260 int16(decimal [+<infty>]) -> EX:FormatException
+convert260 int16 [+<infty>] -> EX:FormatException
+convert260 float-decimal [+<infty>] -> EX:FormatException
+convert260 int16(decimal [NaN]) -> EX:FormatException
+convert260 int16 [NaN] -> EX:FormatException
+convert260 float-decimal [NaN] -> EX:FormatException
+convert260 int16(decimal [\u00A0NaN]) -> EX:FormatException
+convert260 int16 [\u00A0NaN] -> EX:FormatException
+convert260 float-decimal [\u00A0NaN] -> EX:FormatException
+param260 bytes [] -> ""
+param260 bytes [\0] -> ""
+param260 bytes [a\0] -> "a"
+param260 bytes [a\0\0] -> "a\0"
+param260 bytes [a\0b] -> "a\0b"
+param260 bytes [éü] -> "éü"
+param260 bytes [\xff\xfeA] -> "��A"
+param260 bool [1] -> True
+param260 bool [Y] -> True
+param260 bool [y] -> True
+param260 bool [YES] -> True
+param260 bool [Yes] -> True
+param260 bool [T] -> True
+param260 bool [t] -> True
+param260 bool [TRUE] -> True
+param260 bool [True] -> True
+param260 bool [true] -> True
+param260 bool [0] -> False
+param260 bool [yes ] -> False
+param260 bool [] -> False
+param260 bool [  y] -> False
+param260 bool [2] -> False
+param260 bool [TRUE ] -> False
+cap fresh-empty -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap full -> returned=True throw=none block_terraform=True block_fly=True allow_damage=True allow_land_resell=False restrict_pushing=True allow_land_join_divide=True block_show_in_search=True agent_limit=40 object_bonus=1.5 maturity=1
+cap clamp-agent_limit--2147483648 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit--5 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit-0 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit-1 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit-2 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=2 object_bonus=1 maturity=0
+cap clamp-agent_limit-40 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap clamp-agent_limit-100 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit-101 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap clamp-agent_limit-2147483647 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap bucket-sim_access--2147483648 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap bucket-sim_access--1 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap bucket-sim_access-0 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap bucket-sim_access-13 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap bucket-sim_access-14 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=1
+cap bucket-sim_access-21 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=1
+cap bucket-sim_access-22 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=2
+cap bucket-sim_access-100 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=2
+cap bucket-sim_access-2147483647 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=2
+cap walk-agent_limit-string-5.9 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=5 object_bonus=1 maturity=0
+cap walk-agent_limit-real-3.5 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=4 object_bonus=1 maturity=0
+cap walk-agent_limit-binary-4 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap walk-agent_limit-date -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap walk-agent_limit-array4 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=100 object_bonus=1 maturity=0
+cap walk-prim_bonus-string-1e3 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1000 maturity=0
+cap walk-prim_bonus-real-2.5 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=2.5 maturity=0
+cap walk-prim_bonus-string-abc -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=0 maturity=0
+cap walk-block_terraform-string-False-space -> returned=True throw=none block_terraform=True block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap walk-block_terraform-real-NaN -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap walk-block_terraform-URI -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap walk-sim_access-string-21 -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=1
+cap walk-prim_bonus-string-nbsp-NaN -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=NaN maturity=0
+cap walk-sim_access-string-infinity -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=2
+cap walk-prim_bonus-string-infinity -> returned=True throw=none block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=Infinity maturity=0
+cap throw-agent_limit-binary-short -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap throw-agent_limit-array-element -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap throw-sim_access-binary-short -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+cap order-prim_bonus-before-sim_access-throw -> returned=- throw=IndexOutOfRangeException block_terraform=False block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=2 maturity=0
+cap partial-throw -> returned=- throw=IndexOutOfRangeException block_terraform=True block_fly=False allow_damage=False allow_land_resell=True restrict_pushing=False allow_land_join_divide=True block_show_in_search=False agent_limit=40 object_bonus=1 maturity=0
+handler identity -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler block_land_resell_true -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=False restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_1 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_0 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_negative -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_101 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_13 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=0
+handler mature_14 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_21 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_22 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=2
+handler object_bonus_0.1 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=0.10000000149011612 maturity=1
+handler object_bonus_2.5 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=2.5 maturity=1
+gate owner -> True
+gate manager -> True
+gate stranger -> False
+gate nil -> False
+sniff-header binary-framed -> <?llsd/binary?>\n{   k  
+sniff-header notation-framed -> <? llsd/notation ?>{'a':
+sniff llsd-root -> parsed=Map
+sniff xml-decl -> parsed=Map
+sniff llsd-xml-prolog -> parsed=Unknown
+sniff notation-framed -> parsed=Map
+sniff notation-unframed -> EX:JsonException
+sniff notation-spaced-header -> parsed=Map
+sniff binary-framed -> EX:JsonException
+sniff binary-unframed -> EX:JsonException
+sniff binary-spaced-header -> parsed=Map
+sniff json -> parsed=Map
+sniff garbage -> EX:JsonException
+sniff short -> EX:JsonException
+sniff upper-case -> EX:JsonException
+sniff empty -> parsed=Unknown

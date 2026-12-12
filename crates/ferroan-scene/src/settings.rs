@@ -414,6 +414,28 @@ pub async fn store_region_settings(
     }
 }
 
+/// [`store_region_settings`] for a caller that does not hold a pool: open the
+/// store, store the row and close it, the way [`open_region_settings`] reads.
+/// The `Save()` of a region-info write (Q616) runs once per viewer request,
+/// so a pool per write costs nothing the write is not already paying for.
+pub async fn store_region_settings_on(
+    connection: &str,
+    kind: ObjectStoreKind,
+    settings: &RegionSettings,
+) -> Result<(), ObjectError> {
+    let backend = match kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    };
+    let pool = Pool::open(backend, connection, &["RegionStore"])
+        .await
+        .map_err(|error| ObjectError::Store(error.to_string()))?;
+    let result = store_region_settings(&pool, settings).await;
+    pool.close().await;
+    result
+}
+
 /// The values the C# `RegionSettings` properties hold for this struct. The
 /// classic texture setter substitutes the shipped default for a zero texture
 /// (`RegionSettings.cs` 227–255); the PBR setters do not. The elevation,

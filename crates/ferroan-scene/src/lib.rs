@@ -189,7 +189,7 @@ pub use estate::{
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings};
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
@@ -240,6 +240,7 @@ pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+    store_region_settings_on,
 };
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{

@@ -111,6 +111,7 @@ jobs:
           cargo xtask friends parse-verify
           cargo xtask xmlrpc verify
           cargo xtask wind verify
+          cargo xtask region-write verify
       - name: Run the live harness
         run: |
           set -euo pipefail
