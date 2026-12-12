@@ -59,14 +59,18 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
+use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
 
+#[cfg(test)]
+use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+#[cfg(test)]
+use crate::obb::rotate_vec;
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
@@ -83,12 +87,61 @@ const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
 
+/// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
+/// (`crates/ferroan-region/src/object_media.rs` `MAX_LLSD`). The read bounds
+/// the stored media list against it before `live_part` copies the part, so a
+/// get on a column too long to answer never spends the copy. The two numbers
+/// this and `object_media.rs` each hold are the same; the cap and the smallest
+/// face are measured there from the recording, and
+/// `the_read_pre_filter_matches_the_reply_cap` ties them so neither can move
+/// alone.
+pub const MEDIA_REPLY_CAP: usize = 2 * 1024 * 1024;
+/// The smallest face the reply's face list can write: a nulled one, `<undef />`
+/// in the spaced form the pin uses (`MoapModule.cs` 335), which is what
+/// `object_media.rs` measures as `UNDEF_FACE_BYTES`. Every entry of a stored
+/// list writes at least this many bytes into the reply, so a list whose count
+/// times it cannot fit [`MEDIA_REPLY_CAP`] cannot answer inside the cap.
+pub const MEDIA_MIN_FACE_BYTES: usize = b"<undef />".len();
+
 /// `region.objects`. A derived default stays at the production cap.
 struct ObjectCap(AtomicU64);
 
 impl Default for ObjectCap {
     fn default() -> Self {
         Self(AtomicU64::new(MAX_REGION_OBJECTS))
+    }
+}
+
+/// One packet pass's `region.objects` budget: the bound and the kept count
+/// read once, then every listed group's prims taken against them. A
+/// duplicate packet re-checks the updated count per listed id
+/// (`a_duplicate_packet_counts_each_copy_against_the_updated_bound`), and
+/// between the checks only the packet's own commits move the kept count, so
+/// one read answers every id — a packet naming thousands of ids would
+/// otherwise pay the runtime scan and the hidden-set clone per id, on the
+/// frame thread (Q71).
+pub(crate) struct RoomBudget {
+    cap: u64,
+    kept: u64,
+}
+
+impl RoomBudget {
+    /// Takes `count` prims against the budget, refusing and reporting when
+    /// the take would pass the bound. A refusal does not spend the budget:
+    /// a later id in the same packet still sees the prims it kept.
+    pub(crate) fn take(&mut self, count: u64, route: &str) -> bool {
+        if self.kept.saturating_add(count) > self.cap {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                self.cap,
+                self.kept.saturating_add(count),
+                route,
+            );
+            return false;
+        }
+        self.kept = self.kept.saturating_add(count);
+        true
     }
 }
 
@@ -104,6 +157,23 @@ fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
         vy + w * ty + (z * tx - x * tz),
         vz + w * tz + (x * ty - y * tx),
     ]
+}
+
+/// World position, name and owner of a live part against its linkset root:
+/// the root's group position for the root itself, the root position plus the
+/// root-turned offset for a member (Q71).
+fn world_speaker(part: &ObjectPart, root: &ObjectPart) -> ([f32; 3], String, Uuid) {
+    let position = if part.local_id == root.local_id {
+        root.group_position
+    } else {
+        let turned = rotate_offset(root.rotation, part.offset);
+        [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ]
+    };
+    (position, part.name.clone(), part.owner_id)
 }
 
 impl ObjectPart {
@@ -451,11 +521,37 @@ struct PreparedPart {
     snapshot: Arc<ObjectPart>,
 }
 
+/// The queue flags of a part rezzed from inventory, as admission gives a
+/// stored root: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)`
+/// (`InventoryAccessModule.cs` 1117) sends the animations of an animated mesh
+/// root and the material overrides only where the part has them.
+pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
+    let (mesh_flags, probe) = crate::xml::shape_update_entries(&part.shape.extra_params);
+    let mut flags = if part.animations.is_some() && mesh_flags {
+        FULL_UPDATE_WITH_ANIM
+    } else {
+        FULL_UPDATE
+    };
+    let overrides = part
+        .shape
+        .materials
+        .as_ref()
+        .and_then(|materials| materials.overrides.as_ref())
+        .is_some_and(|entries| !entries.is_empty());
+    if overrides && !probe {
+        flags |= MATERIAL_OVR;
+    }
+    flags
+}
+
 /// One rezzed prim for the parcel tally. Sitting is not tracked.
 pub(crate) struct LiveCount {
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
+    /// Prims the record stands for: one for a solo, the member count for a
+    /// runtime linkset counted at its root (Q71).
+    pub parts: i32,
     pub temporary: bool,
     pub selected: bool,
 }
@@ -471,10 +567,29 @@ struct RuntimePrim {
 #[derive(Default)]
 struct RuntimeObjects {
     parts: HashMap<u32, RuntimePrim>,
+    /// A part of a runtime linkset and the local id of that linkset's root
+    /// (`SceneObjectPart.ParentID` after `LinkToGroup`). The live state of a
+    /// member stays in `parts` even when the part was admitted with the region,
+    /// so every reader resolves a member here before the admitted structure.
+    link_of: HashMap<u32, u32>,
+    /// A runtime linkset root and its member local ids in link order, root
+    /// first. Solo runtime prims and delinked parts have no entry. Every
+    /// member, the root included, maps to the root in `link_of`.
+    link_order: HashMap<u32, Vec<u32>>,
+    /// A runtime linkset root's group inventory metadata (`FromItemID`,
+    /// rez parameters). The C# group object carries these through a merge and
+    /// a new group around a delinked part starts without them, so a commit
+    /// supplies them and a solo drops them (Q71).
+    link_meta: HashMap<u32, (Uuid, Option<String>)>,
     /// Selection for admitted parts. Their groups stay immutable.
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
     text: HashMap<u32, (Option<String>, Option<String>)>,
+    /// Sale type and price written onto an admitted root
+    /// (`BuySellModule.ObjectSaleInfo`). Keyed by the root's local id: the
+    /// pin re-reads `RootPart` before the write, so a child's address lands
+    /// on the root.
+    sale: HashMap<u32, (u8, i32)>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -490,6 +605,45 @@ struct RuntimeObjects {
     /// Roots whose physics bodies the frame has not yet brought up to date.
     /// At most one entry per live or removed root.
     physics_dirty: BTreeSet<u32>,
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`), the group-side flag
+    /// the readers read, by root local id, with the attachment point the
+    /// `AttachmentPoint` setter wrote into the root's one-byte `Shape.State`.
+    /// `ScenePresence.m_attachments` is the presence-side list (Q571a); this is
+    /// the group-side half a presence query cannot answer for an admitted group.
+    /// Its only writer is [`StoredScene::set_attachment`], reached from the one
+    /// attach path. The bound is one id, `region.attachments` — 38 per presence,
+    /// the pin's `Constants.MaxAgentAttachments` (`OpenSim.Framework/Constants.cs`
+    /// 33); the refusal, its `docs/LIMITS.md` row and its diag const belong to
+    /// P2.13c, the first part that can hit the bound, so this map names the id
+    /// and grows only through `set_attachment`. It is retired with its owner:
+    /// `remove_group` drops a leaving group's entry beside the rest of its
+    /// runtime state, so no entry outlives the root it marks (Q571a).
+    attachments: HashMap<u32, u8>,
+}
+
+impl RuntimeObjects {
+    /// Take `id` out of its current linkset structure: a member leaves its
+    /// root's order, and a root dissolves its whole order, freeing every
+    /// member. A solo is untouched (Q71).
+    fn dissolve(&mut self, id: u32) {
+        if let Some(order) = self.link_order.remove(&id) {
+            for member in order {
+                self.link_of.remove(&member);
+            }
+        }
+        if let Some(&root) = self.link_of.get(&id) {
+            self.link_of.remove(&id);
+            if root == id {
+                return;
+            }
+            if let Some(order) = self.link_order.get_mut(&root) {
+                order.retain(|member| *member != id);
+                if order.is_empty() {
+                    self.link_order.remove(&root);
+                }
+            }
+        }
+    }
 }
 
 struct PosedPart {
@@ -541,6 +695,17 @@ struct TakeCommit {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// One part's live state as a link or delink commit installs it (Q71). The
+/// frame computes the three fields from the C# schedules: the part after the
+/// merge or split, its full-update block revised at the CRC the schedules
+/// advanced, and the entity-queue flags word the last schedule left. The
+/// selection carries over from the part's current state.
+pub(crate) struct LinkMember {
+    pub part: ObjectPart,
+    pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    pub flags: u32,
+}
+
 enum EditBack {
     Runtime {
         part: Box<ObjectPart>,
@@ -550,30 +715,28 @@ enum EditBack {
         parts: Vec<ObjectPart>,
         updates: Vec<Arc<Result<StoredPrimUpdate, PrimUpdateError>>>,
     },
+    /// A runtime linkset (Q71): every member's live state stays in the
+    /// runtime set, root first as `link_order`.
+    Linkset {
+        parts: Vec<ObjectPart>,
+        updates: Vec<Arc<Result<StoredPrimUpdate, PrimUpdateError>>>,
+    },
 }
 
 impl EditBack {
-    /// `doChangeObject` and `ScheduleTerseUpdate` read `IsAttachment`
-    /// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331, 6056;
-    /// `SceneObjectPart.cs` 3457–3463). ObjectAdd and a restored group never
-    /// set it. `IsAttachmentCheckFull` stays the physics-size test.
-    fn attachment(&self) -> bool {
-        match self {
-            Self::Runtime { .. } | Self::Stored { .. } => false,
-        }
-    }
-
     fn root_part_mut(&mut self) -> Option<&mut ObjectPart> {
         match self {
             Self::Runtime { part, .. } => Some(part),
-            Self::Stored { parts, .. } => parts.first_mut(),
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => parts.first_mut(),
         }
     }
 
     fn root_local(&self) -> u32 {
         match self {
             Self::Runtime { part, .. } => part.local_id,
-            Self::Stored { parts, .. } => parts.first().map(|part| part.local_id).unwrap_or(0),
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
+                parts.first().map(|part| part.local_id).unwrap_or(0)
+            }
         }
     }
 
@@ -584,7 +747,7 @@ impl EditBack {
                     paint_part(part, link, true);
                 }
             }
-            Self::Stored { parts, .. } => {
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
                 for (part, link) in parts.iter_mut().zip(links) {
                     paint_part(part, link, part.local_id == links[0].local_id);
                 }
@@ -620,7 +783,7 @@ fn untouched() -> Applied {
     }
 }
 
-fn copy_update_error(err: &PrimUpdateError) -> PrimUpdateError {
+pub(crate) fn copy_update_error(err: &PrimUpdateError) -> PrimUpdateError {
     PrimUpdateError {
         field: err.field,
         length: err.length,
@@ -645,6 +808,45 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
+}
+
+/// One part's stored media, as the `ObjectMedia` capability get reads it
+/// (`MoapModule.cs` 295–333 at Pin10). The capability does the face filter,
+/// the version choice and the LLSD; this is the scene's half of the read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaFacts {
+    /// `part.GetNumberOfSides()` (`MoapModule.cs` 295). Not a count read from
+    /// stored data: `prim_appearance::number_of_sides` computes it from the
+    /// prim type and the cut, hollow and path fields, and the only wide inputs
+    /// those are — the two `u16` profile cuts — are divided by 12 500 or
+    /// compared with two fixed thresholds, so the result cannot leave −4..=9
+    /// whatever a stored row or an archive holds. Nine is a box or an opened
+    /// tube with both profile cuts plus the hollow face; eight is the pin's
+    /// fixed mesh-sculpt answer; −4 is a closed tube whose two cuts each divide
+    /// to five, which this read answers as no faces and the pin answers with an
+    /// exception from `new MediaEntry[nsides]` (323) that its handler turns into
+    /// the bad request. The test `the_side_count_is_bounded` in
+    /// `prim_appearance` enumerates every equivalence class of those inputs
+    /// and reaches both ends, so the bound is measured rather than argued and
+    /// `region.object-media-llsd` needs no separate id for it.
+    pub sides: i32,
+    /// `part.Shape.Media` (`MoapModule.cs` 297). `None` is the pin's null list.
+    pub entries: Option<Vec<crate::payloads::MediaFace>>,
+    /// `TextureEntry.GetFace(face).MediaFlags` for every face below `sides`
+    /// (`MoapModule.cs` 307–314), in face order.
+    pub flags: Vec<bool>,
+    /// `part.MediaUrl` (`MoapModule.cs` 330). Empty when the stored cell is null.
+    pub media_url: String,
+}
+
+/// A live linkset's root and the rest of it, children in link order. Owned
+/// because a runtime linkset member lives behind the runtime lock (Q71).
+/// Test builds only: the production delete and take checks resolve through
+/// `link_children` and `with_target`, and the link tests read this.
+#[cfg(test)]
+pub(crate) struct LiveLinkset {
+    pub root: ObjectPart,
+    pub children: Vec<ObjectPart>,
 }
 
 /// A hidden part of a removed group, for the deleted-update kill conversion.
@@ -697,6 +899,15 @@ pub(crate) struct StoredScene {
     /// `[Startup] physical_prim = false` (`Scene.PhysicalPrims`, `Scene.cs`
     /// 1010). False, the default, lets a flag edit make an actor physical.
     physical_prims_disabled: AtomicBool,
+    /// `Scene.m_linksetCapacity`: the configured `[Startup] LinksetPrims`
+    /// (`Scene.cs` 1048). Zero, the default, leaves the D42 hard cap as the
+    /// only bound a link runs into (Q71).
+    linkset_capacity: AtomicU32,
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory, the
+    /// region's resolved value: the `propagate_permissions` key under
+    /// enforcement, false under bypass, true without the permissions module
+    /// (Q71).
+    propagate_permissions: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -721,7 +932,8 @@ pub(crate) struct CullGroup {
     pub root_local_id: u32,
     pub root_uuid: Uuid,
     pub group_position: [f32; 3],
-    /// `IsAttachmentCheckFull`: primitive pcode and a nonzero state.
+    /// `IsAttachmentCheckFull`'s shape half: primitive pcode and a nonzero state.
+    /// The group flag is not in it; see the construction site.
     pub attachment: bool,
     pub physical: bool,
     /// `GetBoundsRadius`, cached at admission.
@@ -836,7 +1048,12 @@ impl StoredScene {
         let mut by_uuid = HashMap::new();
         let mut link_order = Vec::new();
         for (group_index, group) in Arc::make_mut(&mut groups).iter_mut().enumerate() {
-            let cachable = crate::compressed_update::viewer_cachable(group);
+            // `IsAttachmentCheckFull()`'s flag half is false here: a group
+            // admitted from storage has no `m_isAttachment` yet, and the registry
+            // this would read is built after `admit` (Q571a). The shape half is
+            // inside `viewer_cachable`. P2.13f's crossing receiver is the path
+            // that seats a restored group and will pass the live fact.
+            let cachable = crate::compressed_update::viewer_cachable(group, false);
             let Some((root, children)) = group.parts.split_first() else {
                 continue;
             };
@@ -907,6 +1124,12 @@ impl StoredScene {
                     root_id,
                     compress,
                     compress && cachable,
+                    // A group admitted from storage has no `m_isAttachment`: the
+                    // registry this reads is built after `admit`, and nothing
+                    // marks a restored group until the attach writer does
+                    // (Q571a). P2.13f's crossing receiver is the path that will
+                    // seat a restored group, and it will pass the live fact.
+                    false,
                 ));
                 let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
@@ -940,6 +1163,8 @@ impl StoredScene {
             backup_max: AtomicI64::new(0),
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
+            linkset_capacity: AtomicU32::new(0),
+            propagate_permissions: AtomicBool::new(true),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
@@ -969,6 +1194,31 @@ impl StoredScene {
         let _recount = PhysicalRecount(&self.physical_parts);
         self.physical_prims_disabled
             .store(!enabled, Ordering::Relaxed);
+    }
+
+    /// `Scene.m_linksetCapacity`, from `[Startup] LinksetPrims` (default 0).
+    /// The region calls this once at startup, before logins. Zero leaves the
+    /// D42 hard cap as the only bound (Q71).
+    pub(crate) fn set_linkset_capacity(&self, capacity: u32) {
+        self.linkset_capacity.store(capacity, Ordering::Relaxed);
+    }
+
+    /// The configured linkset capacity a link plan reads.
+    pub(crate) fn linkset_capacity(&self) -> u32 {
+        self.linkset_capacity.load(Ordering::Relaxed)
+    }
+
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory. The
+    /// region resolves the config key, the bypass flag and the missing
+    /// permissions module, and calls this once at startup (Q71).
+    pub(crate) fn set_propagate_permissions(&self, propagate: bool) {
+        self.propagate_permissions
+            .store(propagate, Ordering::Relaxed);
+    }
+
+    /// The resolved `PropagatePermissions()` a duplicate plan reads.
+    pub(crate) fn propagate_permissions(&self) -> bool {
+        self.propagate_permissions.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {
@@ -1068,9 +1318,14 @@ impl StoredScene {
         groups
     }
 
-    /// Admission bounds for the linkset that contains `local_id`.
+    /// Admission bounds for the linkset that contains `local_id`. A runtime
+    /// prim or linkset member has none: a runtime linkset is not culled, as a
+    /// rezzed group is not (Q71).
     pub(crate) fn group_span(&self, local_id: u32) -> Option<GroupSpan> {
         if self.hidden(local_id) {
+            return None;
+        }
+        if self.runtime().parts.contains_key(&local_id) {
             return None;
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
@@ -1093,6 +1348,12 @@ impl StoredScene {
         if self.hidden(root.local_id) {
             return None;
         }
+        if self.runtime().parts.contains_key(&root.local_id) {
+            // The group was merged into a runtime linkset or delinked into
+            // runtime solos, so every part left the admitted structure. A
+            // runtime linkset is not culled, as a rezzed group is not (Q71).
+            return None;
+        }
         let mut members = Vec::with_capacity(span.len);
         let mut physical = false;
         for prepared in &self.parts[span.start..span.start + span.len] {
@@ -1112,6 +1373,13 @@ impl StoredScene {
             root_local_id: span.root_local_id,
             root_uuid: root.uuid,
             group_position: root.group_position,
+            // `IsAttachmentCheckFull()`'s shape half alone (816–820). The group
+            // flag is deliberately not folded in here: this field feeds
+            // `member_entity` (`terse.rs`), whose `PriorityEntity::Prim` is what
+            // `best_avatar_responsiveness` answers from (`Prioritizer.cs` 100, 233
+            // and 257), and P2.13a's row names eight readers and not that one.
+            // `CheckGroupsInView`'s skip and `cull_dequeued` each read the registry
+            // themselves. Recorded in `docs/found/Q571a.md`. (Q571a)
             attachment: span.attachment,
             physical,
             radius: span.radius,
@@ -1135,6 +1403,11 @@ impl StoredScene {
             if hidden.contains(&part.local_id) {
                 continue;
             }
+            if runtime.parts.contains_key(&part.local_id) {
+                // Shadowed by a runtime linkset or a delinked solo: queued
+                // through the runtime set below, once (Q71).
+                continue;
+            }
             let position = runtime
                 .posed
                 .get(&root.local_id)
@@ -1152,12 +1425,20 @@ impl StoredScene {
                 prepared.flags,
             ));
         }
-        for prim in runtime.parts.values() {
+        for (id, prim) in &runtime.parts {
+            // A runtime linkset member queues under its linkset root, as an
+            // admitted part queues under its group root (Q71).
+            let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+            let root = runtime
+                .parts
+                .get(&root_id)
+                .map(|root| &root.part)
+                .unwrap_or(&prim.part);
             out.push((
                 PriorityEntity::Prim {
                     id: prim.part.uuid,
-                    linkset: prim.part.uuid,
-                    position: prim.part.group_position,
+                    linkset: root.uuid,
+                    position: root.group_position,
                     attachment: false,
                     physical: false,
                 },
@@ -1170,12 +1451,30 @@ impl StoredScene {
 
     /// The priority entity for one queued local id. A stored part uses its
     /// root. A moved root uses the posed group position, the same position
-    /// `initial_parts` and the edit offer read. A rezzed runtime prim uses
-    /// its own id and group position, the same fields `initial_parts` queues.
+    /// `initial_parts` and the edit offer read. A runtime prim uses its own
+    /// id, and a runtime linkset member the linkset root's uuid and position,
+    /// the same fields `initial_parts` queues (Q71).
     /// Attachments are not in this store. An unknown id is absent so the
     /// queue walk can continue. Hidden stored parts stay visible to this
     /// walk: the queue already holds them.
     pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
+        {
+            // A runtime prim, and every member of a runtime linkset, keeps
+            // its live state here: a member queues under its linkset root
+            // (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id).map(|root| &root.part);
+                return Some(PriorityEntity::Prim {
+                    id: prim.part.uuid,
+                    linkset: root.map_or(prim.part.uuid, |root| root.uuid),
+                    position: root.map_or(prim.part.group_position, |root| root.group_position),
+                    attachment: false,
+                    physical: false,
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let prepared = &self.parts[index];
             let group = &self.groups[prepared.group];
@@ -1200,15 +1499,7 @@ impl StoredScene {
                 physical,
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        Some(PriorityEntity::Prim {
-            id: prim.part.uuid,
-            linkset: prim.part.uuid,
-            position: prim.part.group_position,
-            attachment: false,
-            physical: false,
-        })
+        None
     }
 
     /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
@@ -1228,6 +1519,19 @@ impl StoredScene {
         if self.hidden(id) {
             return None;
         }
+        // A runtime prim, and every member of a runtime linkset, keeps its
+        // live state here. The admitted entry of a shadowed part stays for the
+        // counts and the spans; this view wins over it (Q71).
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&id) {
+                return Some(PartView {
+                    flags: prim.flags,
+                    part: Arc::new(prim.part.clone()),
+                    update: Arc::clone(&prim.update),
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&id) {
             // A posed stored part keeps the flags it was admitted with.
             let posed = self.runtime().posed.get(&id).map(|posed| PartView {
@@ -1245,13 +1549,7 @@ impl StoredScene {
                 update: Arc::clone(&entry.update),
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&id)?;
-        Some(PartView {
-            flags: prim.flags,
-            part: Arc::new(prim.part.clone()),
-            update: Arc::clone(&prim.update),
-        })
+        None
     }
 
     pub(crate) fn contains(&self, id: u32) -> bool {
@@ -1259,9 +1557,21 @@ impl StoredScene {
     }
 
     /// The part and its root. A removed id is absent. The root stays `parts[0]`.
+    /// A member of a runtime linkset reports the linkset's root (Q71).
     pub(crate) fn parts_of(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>)> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?;
+                    return Some((Arc::clone(&part), Arc::new(root.part.clone())));
+                }
+                return Some((Arc::clone(&part), part));
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let entry = self.parts.get(index)?;
@@ -1280,17 +1590,214 @@ impl StoredScene {
                 .get(&root_local)
                 .map(|posed| Arc::clone(&posed.part))
                 .unwrap_or_else(|| Arc::clone(&root.snapshot));
-            return Some((self.with_text(part), self.with_text(root_part)));
+            return Some((self.with_edits(part), self.with_edits(root_part)));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = Arc::new(prim.part.clone());
-        Some((Arc::clone(&part), part))
+        None
+    }
+
+    /// The group's part local ids, root first, for one worker state read. A
+    /// hidden or unknown address is absent, as in [`Self::parts_of`]. A
+    /// runtime linkset member resolves to the link order, root first (Q71),
+    /// as [`Self::group_local_ids`] does: the pin's group method walks the
+    /// whole group its address sits in, and the runtime layer wins over the
+    /// admitted entry a merged member still keeps for the counts.
+    #[cfg(test)]
+    pub(crate) fn group_locals(&self, local_id: u32) -> Option<Vec<u32>> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                return runtime.link_order.get(&root_id).cloned();
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(vec![local_id]);
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = &self.groups[self.parts[index].group];
+            return Some(group.parts.iter().map(|part| part.local_id).collect());
+        }
+        None
+    }
+
+    /// The addressed part's group with the root first: the live (posed) part
+    /// for each store position, the runtime linkset's live parts in link
+    /// order for a member (Q71), or the rezzed prim alone. A hidden or
+    /// unknown address is absent.
+    #[cfg(test)]
+    fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the live parts in link order,
+                // root first, as the pin's group walk sees them (Q71). The
+                // admitted entry of a merged member stays for the counts and
+                // the spans; this resolution wins over it.
+                let order = runtime.link_order.get(&root_id)?;
+                let mut parts = Vec::with_capacity(order.len());
+                for id in order {
+                    let prim = runtime.parts.get(id)?;
+                    parts.push(Arc::new(prim.part.clone()));
+                }
+                let root = parts.first().cloned()?;
+                return Some((root, parts));
+            }
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                return Some((Arc::clone(&part), vec![part]));
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group_index = self.parts[index].group;
+            let runtime = self.runtime();
+            let group = &self.groups[group_index];
+            let mut parts = Vec::with_capacity(group.parts.len());
+            for stored in &group.parts {
+                let part = match runtime.posed.get(&stored.local_id) {
+                    Some(posed) => Arc::clone(&posed.part),
+                    None => {
+                        let part_index = *self.by_local_id.get(&stored.local_id)?;
+                        Arc::clone(&self.parts[part_index].snapshot)
+                    }
+                };
+                parts.push(part);
+            }
+            let root = parts.first().cloned()?;
+            return Some((root, parts));
+        }
+        None
+    }
+
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
+    /// The physical branch — the root carries the `Physics` flag and the
+    /// worker reports its actor — forwards the actor's base data: the mass,
+    /// the centre of mass minus the position, and zero inertia and aux, as
+    /// `PhysicsActor.GetInertiaData` (`PhysicsActor.cs` 631–641) does and the
+    /// Jolt module never overrides. The computed branch walks the group's
+    /// parts in store order: each part's mass is its actor's mass or zero,
+    /// each part's centre is its actor's or its absolute position, the sum is
+    /// weighted by `1/total` when the total is not zero (C#'s `Ptot *=
+    /// totmass`, which zeroes a massless group without dividing), the group
+    /// position comes off, and the result rotates by the conjugate of the
+    /// root rotation — the `Vector3 * Quaternion` matrix form
+    /// ([`crate::obb::rotate_vec`]), whose association order the recorded
+    /// centre bits in `fixtures/regionstore/inertia.json` pin. `states` holds
+    /// what the worker reports for the group's part locals.
+    #[cfg(test)]
+    pub(crate) fn inertia_data(
+        &self,
+        local_id: u32,
+        states: &HashMap<u32, ferroan_physics::ScenePrimState>,
+    ) -> Option<PhysicsInertia> {
+        let (root, parts) = self.group_parts(local_id)?;
+        let root_state = states.get(&root.local_id);
+        if root.flags & PHYSICS != 0
+            && let Some(state) = root_state
+        {
+            return Some(PhysicsInertia {
+                mass: state.mass,
+                center: [
+                    state.center_of_mass[0] - state.position[0],
+                    state.center_of_mass[1] - state.position[1],
+                    state.center_of_mass[2] - state.position[2],
+                ],
+                inertia: [0.0; 3],
+                rotation: [0.0; 4],
+            });
+        }
+        // The root rotation the C# getter reads (`SceneObjectPart.cs`
+        // 997–1010): the live orientation for a root with an actor, unless
+        // the shape is the one exception (`Shape.PCode != 9 || Shape.State ==
+        // 0`), and the stored rotation otherwise.
+        let root_rotation = match root_state {
+            Some(state) if root.shape.pcode != 9 || root.shape.state == 0 => state.rotation,
+            _ => root.rotation,
+        };
+        let mut ptot = [0.0f32; 3];
+        let mut totmass = 0.0f32;
+        for part in &parts {
+            let state = states.get(&part.local_id);
+            let mass = state.map(|state| state.mass).unwrap_or(0.0);
+            let center = state.map(|state| state.center_of_mass).unwrap_or_else(|| {
+                // `AbsolutePosition` (`SceneObjectPart.cs` 1367–1374):
+                // the root's group position, and a child's group position
+                // plus its offset turned by the root rotation.
+                if part.local_id == root.local_id {
+                    part.group_position
+                } else {
+                    let turned = rotate_vec(part.offset, root_rotation);
+                    [
+                        root.group_position[0] + turned[0],
+                        root.group_position[1] + turned[1],
+                        root.group_position[2] + turned[2],
+                    ]
+                }
+            });
+            ptot = [
+                ptot[0] + center[0] * mass,
+                ptot[1] + center[1] * mass,
+                ptot[2] + center[2] * mass,
+            ];
+            totmass += mass;
+        }
+        // `TotalMass = GetMass()` sums the same masses before the weight, and
+        // `if (totmass == 0) totmass = 0; else totmass = 1 / totmass;` keeps
+        // a massless group's sum at zero without dividing.
+        let total = totmass;
+        let divisor = if totmass == 0.0 { 0.0 } else { 1.0 / totmass };
+        ptot = [ptot[0] * divisor, ptot[1] * divisor, ptot[2] * divisor];
+        let mut center = [
+            ptot[0] - root.group_position[0],
+            ptot[1] - root.group_position[1],
+            ptot[2] - root.group_position[2],
+        ];
+        // `CenterOfMass *= Quaternion.Conjugate(in rootRotation)`: the
+        // conjugate is the pure sign flip, and the multiply is the matrix
+        // form above.
+        center = rotate_vec(
+            center,
+            [
+                -root_rotation[0],
+                -root_rotation[1],
+                -root_rotation[2],
+                root_rotation[3],
+            ],
+        );
+        Some(PhysicsInertia {
+            mass: total,
+            center,
+            inertia: [0.0; 3],
+            rotation: [0.0; 4],
+        })
     }
 
     pub(crate) fn describe(&self, local_id: u32) -> Option<PartFacts> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root and owner; a solo runtime
+                // prim is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(PartFacts {
+                    root_local_id: root_id,
+                    owner_id: root.part.owner_id,
+                    is_root: local_id == root_id,
+                    // `IsAttachment` is `m_isAttachment` (Q571a): the registry the
+                    // attach writer fills, read here under the runtime lock already
+                    // held. `IsAttachmentCheckFull` (primitive, nonzero state) stays
+                    // the physics test.
+                    attachment: runtime.attachments.contains_key(&root_id),
+                });
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let entry = self.parts.get(index)?;
@@ -1300,20 +1807,51 @@ impl StoredScene {
                 root_local_id: root.local_id,
                 owner_id: root.owner_id,
                 is_root: entry.part == 0,
-                // A group restored from the store never calls the IsAttachment setter.
-                attachment: false,
+                // `IsAttachment` is `m_isAttachment` (Q571a). A group restored from
+                // the store is never an attachment until the attach writer marks it.
+                attachment: self.is_attachment(root.local_id),
             });
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        Some(PartFacts {
-            root_local_id: local_id,
-            owner_id: prim.part.owner_id,
-            is_root: true,
-            // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
-            // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
-            attachment: false,
-        })
+        None
+    }
+
+    /// The addressed part, with the root first in `parts`. A removed id is
+    /// absent. A runtime linkset member resolves through the runtime layer (Q71).
+    #[cfg(test)]
+    pub(crate) fn live_linkset(&self, local_id: u32) -> Option<LiveLinkset> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?.part.clone();
+                    let order = runtime.link_order.get(&root_id)?;
+                    let children = order
+                        .iter()
+                        .filter(|id| **id != root_id)
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|prim| prim.part.clone())
+                        .collect();
+                    return Some(LiveLinkset { root, children });
+                }
+                let part = prim.part.clone();
+                return Some(LiveLinkset {
+                    root: part,
+                    children: Vec::new(),
+                });
+            }
+        }
+        let index = *self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let group = &self.groups[entry.group];
+        // The admitted entry must still resolve; a stale index answers None,
+        // as the delete check's `?` did before Q213 replaced it.
+        group.parts.get(entry.part)?;
+        let root = group.parts.first()?.clone();
+        let children = group.parts.iter().skip(1).cloned().collect();
+        Some(LiveLinkset { root, children })
     }
 
     /// A queued update whose part was hidden with its group. `ProcessEntityUpdates`
@@ -1339,6 +1877,17 @@ impl StoredScene {
         let local_id = *self.by_uuid.get(&uuid)?;
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            // A runtime linkset member or solo reports its live state against
+            // its live root (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                if let Some(root) = runtime.parts.get(&root_id) {
+                    return Some(world_speaker(&prim.part, &root.part));
+                }
+            }
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
         let group = &self.groups[entry.group];
@@ -1371,6 +1920,195 @@ impl StoredScene {
             .map(|prim| prim.part.local_id)
     }
 
+    /// The local id a live part answers to by UUID, `None` when no live part
+    /// carries it. A removed part is hidden, as [`Self::speaker`] reads it,
+    /// and answers `None`: the scene call's part owner resolves through this
+    /// and the null host answers for it (Q432c). A region-start session's
+    /// part is an admitted part, which this index covers; a runtime-only
+    /// part answers through its local id instead.
+    pub(crate) fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        (!self.hidden(local_id)).then_some(local_id)
+    }
+
+    /// The scale the addressed part reports to its own script (Q432c's
+    /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
+    /// `m_host` is the part itself, so a child answers the child's scale).
+    /// A runtime part reports its live scale; a stored part the state the
+    /// edit authority reads and writes (`gather_edit`: the posed overlay
+    /// over the admitted snapshot), so a scale the part's own script wrote
+    /// reads back. A hidden part is absent, as every live-state read is.
+    pub(crate) fn part_scale(&self, local_id: u32) -> Option<[f32; 3]> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.scale);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some(part.shape.scale)
+    }
+
+    /// The root's `PrimFlags.Physics` bit for the addressed part, as
+    /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
+    /// 510-514, cited by `llSetScale`'s physical-prim no-op,
+    /// `LSLSystemAPI.cs` 2043). A runtime member reports its live root and
+    /// a stored child its group's root, resolving exactly as
+    /// [`Self::describe`] does. A hidden part is absent.
+    pub(crate) fn root_uses_physics(&self, local_id: u32) -> Option<bool> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root; a solo runtime prim
+                // is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(root.part.flags & PHYSICS != 0);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        // The group index is admitted and immutable, so this `.get` cannot
+        // miss today; on a corrupt one it answers the missing part as `None`
+        // — the pin's null host — instead of panicking the frame thread, as
+        // `local_id_of_uuid` and `part_scale` beside it do.
+        let group = self.groups.get(entry.group)?;
+        let root = group.parts.first()?;
+        // The admitted root's bit goes stale once a viewer toggles physics on
+        // a stored group: the edit lands in the posed overlay
+        // (`apply_flag_edit`), not the admitted group, while the pin's
+        // `UsesPhysics` reads the live `RootPart.Flags`
+        // (`SceneObjectGroup.cs` 510-514). Resolve the root's local id as
+        // `describe` does and read the view the edit authority writes —
+        // runtime, then posed, then snapshot — as `part_scale` and
+        // `group_parts` beside it do.
+        let view = self.view(root.local_id)?;
+        Some(view.part.flags & PHYSICS != 0)
+    }
+
+    /// What `MoapModule.HandleObjectMediaRequest` reads from one part
+    /// (`MoapModule.cs` 284–333 at Pin10): the side count, the stored media
+    /// list, the `MediaFlags` bit of every face below that count, and the
+    /// stored `MediaUrl`. `None` is the pin's missing part (286–292), which the
+    /// capability answers with its bad request.
+    ///
+    /// The read does not apply the pin's own clearing at 315–319. That writes
+    /// `part.Shape.Media = null`, and the admitted groups are one `Arc` shared
+    /// with the simulation service, so a write would copy every group in the
+    /// region per request. [docs/found/Q608.md](../../../docs/found/Q608.md)
+    /// records the difference and the one stored shape where it shows.
+    pub(crate) fn media_facts(&self, uuid: Uuid) -> Option<MediaFacts> {
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => {
+                let local_id = *local_id;
+                if self.hidden(local_id) {
+                    return None;
+                }
+                local_id
+            }
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        // The reply cap bounds the reply, not this read: a stored list whose
+        // entry count alone cannot fit it — every entry writes at least one
+        // nulled face, [`MEDIA_MIN_FACE_BYTES`], into the face list — is
+        // refused here, before `live_part` copies the part, so a repeatable
+        // get never spends a deep copy of a column too long to answer. The
+        // count times the smallest face is a lower bound on the body, so this
+        // refuses nothing `ObjectMedia::handle`'s floor would have accepted,
+        // and both report `region.object-media-llsd` (docs/LIMITS.md).
+        if let Some(count) = self.live_media_count(local_id) {
+            let floor = count.saturating_mul(MEDIA_MIN_FACE_BYTES);
+            if floor > MEDIA_REPLY_CAP {
+                refuse(
+                    OBJECT_MEDIA_LLSD,
+                    Kind::Hard,
+                    MEDIA_REPLY_CAP as u64,
+                    floor as u64,
+                    "ObjectMedia",
+                );
+                return None;
+            }
+        }
+        let part = self.live_part(local_id)?;
+        let sides = crate::prim_appearance::number_of_sides(&part.shape);
+        let textures = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        // The side count is computed from the shape rather than read as one, so
+        // it cannot leave −4..=9 whatever a stored row or an archive holds and
+        // neither this loop nor the `Vec<bool>` needs a bound of its own: the
+        // widest is a box or tube with both profile cuts plus the hollow face.
+        // `MediaFacts::sides` says where that is proved, and a negative count —
+        // a box or a closed tube whose two cuts each reach 62 500 — answers no
+        // faces here, where the pin throws on `new MediaEntry[nsides]` and its
+        // handler answers the bad request.
+        let limit = if sides < 0 { 0 } else { sides as usize };
+        let flags = (0..limit)
+            .map(|face| crate::prim_appearance::face_media_flags(&textures, face))
+            .collect();
+        Some(MediaFacts {
+            sides,
+            // `part` is owned here, so the list moves out of it instead of
+            // being deep-copied a second time: `live_part` already gave this
+            // read its own copy of the part, and the facts hand that copy to
+            // the capability.
+            entries: part.shape.media_entries,
+            flags,
+            media_url: part.media_url.clone(),
+        })
+    }
+
+    /// One live part by local id, from the runtime layer first and then from
+    /// the admitted groups.
+    fn live_part(&self, local_id: u32) -> Option<ObjectPart> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.clone());
+            }
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.groups.get(entry.group)?.parts.get(entry.part).cloned()
+    }
+
+    /// The stored media list length of one live part, read by reference so a
+    /// get can bound the list before [`Self::live_part`] copies it. The
+    /// runtime layer is checked first, as `live_part` checks it; `None` is a
+    /// part neither layer holds and `Some(0)` a part with no stored list.
+    fn live_media_count(&self, local_id: u32) -> Option<usize> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.media_entries.as_ref().map_or(0, Vec::len));
+            }
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.groups
+            .get(entry.group)?
+            .parts
+            .get(entry.part)
+            .map(|part| part.shape.media_entries.as_ref().map_or(0, Vec::len))
+    }
+
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
@@ -1400,6 +2138,144 @@ impl StoredScene {
         runtime.physics_dirty.insert(local_id);
     }
 
+    /// Install `members` as the runtime linkset rooted at the first member
+    /// (`SceneGraph.LinkObjects` merging whole groups, Q71). The list is link
+    /// order, root first, with at least two members, and it must carry every
+    /// part of every group being merged: a member left out keeps a stale
+    /// parent id with no structure behind it.
+    ///
+    /// Every member leaves any structure it was in. Admitted members are
+    /// shadowed: their live state moves into the runtime set, their posed,
+    /// text and selection overlays fold away, and the admitted entries stay
+    /// for the counts. `meta` is the inventory metadata the merged C# group
+    /// object carries; the root takes the `HasGroupChanged` dirty mark the
+    /// merge leaves. A malformed list or a hidden member returns false and
+    /// changes nothing. A member still inside another linkset leaves it
+    /// through the dissolve: the delink re-link commits a remainder whose old
+    /// root is not in the list, and whatever the list does not take stays
+    /// behind consistently (Q71).
+    pub(crate) fn commit_link(
+        &self,
+        members: Vec<LinkMember>,
+        meta: (Uuid, Option<String>),
+    ) -> bool {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if members.len() < 2 {
+            return false;
+        }
+        let root = members[0].part.local_id;
+        if root == 0 || members.iter().any(|member| member.part.local_id == 0) {
+            return false;
+        }
+        if self.hidden(root)
+            || members
+                .iter()
+                .any(|member| self.hidden(member.part.local_id))
+        {
+            return false;
+        }
+        let ids: Vec<u32> = members.iter().map(|member| member.part.local_id).collect();
+        let mut runtime = self.runtime();
+        for id in &ids {
+            runtime.dissolve(*id);
+        }
+        let mut overrides = self.actor_overrides();
+        for (id, member) in ids.iter().zip(members) {
+            if *id != root {
+                // An absorbed part is no longer a root of its own.
+                runtime.changed.remove(id);
+                runtime.dirty.remove(id);
+                runtime.windows.remove(id);
+                runtime.rezzed.remove(id);
+                runtime.link_meta.remove(id);
+            }
+            // The selection carries over: the runtime prim's when the part
+            // already had one, the admitted set's otherwise (Q71).
+            let selected = match runtime.parts.get(id) {
+                Some(prim) => prim.selected,
+                None => runtime.selected.contains(id),
+            };
+            runtime.text.remove(id);
+            runtime.sale.remove(id);
+            runtime.selected.remove(id);
+            runtime.posed.remove(id);
+            overrides.forget(*id);
+            runtime.parts.insert(
+                *id,
+                RuntimePrim {
+                    part: member.part,
+                    update: member.update,
+                    flags: member.flags,
+                    selected,
+                },
+            );
+        }
+        for id in &ids {
+            runtime.link_of.insert(*id, root);
+        }
+        runtime.link_order.insert(root, ids);
+        runtime.link_meta.insert(root, meta);
+        let window = self.persist_sample();
+        self.stamp_changed(&mut runtime, root, window);
+        runtime.physics_dirty.insert(root);
+        true
+    }
+
+    /// Install `member` as a solo runtime prim: the delinked part of a split
+    /// (`DelinkFromGroup` making a new group around it, Q71), a delink
+    /// remainder group (`SceneGraph.DelinkObjects` keeping the C# group
+    /// object), or a rezzed prim. The part leaves any linkset structure — as
+    /// a member, or by dissolving its own order — and takes the dirty mark
+    /// the C# schedules leave on the group. `meta` is the inventory metadata
+    /// the C# group object carries: a remainder keeps the original group's,
+    /// a new group around a delinked part passes the nil metadata a fresh C#
+    /// group starts with. A hidden part returns false and changes nothing.
+    pub(crate) fn commit_solo(&self, member: LinkMember, meta: (Uuid, Option<String>)) -> bool {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        let id = member.part.local_id;
+        if id == 0 || self.hidden(id) {
+            return false;
+        }
+        let mut runtime = self.runtime();
+        runtime.dissolve(id);
+        runtime.changed.remove(&id);
+        runtime.dirty.remove(&id);
+        runtime.windows.remove(&id);
+        runtime.rezzed.remove(&id);
+        runtime.link_meta.insert(id, meta);
+        // The selection carries over (Q71).
+        let selected = match runtime.parts.get(&id) {
+            Some(prim) => prim.selected,
+            None => runtime.selected.contains(&id),
+        };
+        runtime.text.remove(&id);
+        runtime.sale.remove(&id);
+        runtime.selected.remove(&id);
+        runtime.posed.remove(&id);
+        self.actor_overrides().forget(id);
+        runtime.parts.insert(
+            id,
+            RuntimePrim {
+                part: member.part,
+                update: member.update,
+                flags: member.flags,
+                selected,
+            },
+        );
+        let window = self.persist_sample();
+        self.stamp_changed(&mut runtime, id, window);
+        runtime.physics_dirty.insert(id);
+        true
+    }
+
+    /// The queue flags word a runtime prim was admitted with — the word
+    /// [`rezzed_update_flags`] handed [`Self::insert_runtime`]. Tests read it
+    /// to pin what a rez leaves on the part.
+    #[cfg(test)]
+    pub(crate) fn runtime_flags(&self, local_id: u32) -> Option<u32> {
+        self.runtime().parts.get(&local_id).map(|prim| prim.flags)
+    }
+
     /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {
@@ -1420,19 +2296,35 @@ impl StoredScene {
         }
     }
 
-    /// Refuse a rez once stored plus runtime prims reach `region.objects`.
-    /// Pin8's default modules have no prim-limit check. This is the bound.
-    pub(crate) fn room_for_rez(&self) -> bool {
+    /// Refuse an operation that would add `count` prims once stored plus
+    /// runtime prims plus those prims pass `region.objects`. A rez adds one
+    /// part, so a count of 1 keeps the original reading: refuse once the kept
+    /// prims reach the cap. A duplicate counts its whole copy (Q71). Pin8's
+    /// default modules have no prim-limit check. This is the bound. A pass
+    /// that lists several ids takes [`Self::room_budget`], so the scan behind
+    /// `live_prim_count` runs once per packet, not once per id.
+    pub(crate) fn room_for(&self, count: u64, route: &str) -> bool {
+        self.room_budget().take(count, route)
+    }
+
+    /// One [`RoomBudget`] pass: the bound and the kept count, read once for
+    /// the entries that check several listed ids in a single packet.
+    pub(crate) fn room_budget(&self) -> RoomBudget {
+        RoomBudget {
+            cap: self.object_cap.0.load(Ordering::Relaxed),
+            kept: self.live_prim_count(),
+        }
+    }
+
+    /// The rez bound for `count` new parts: refused when the kept prims plus
+    /// `count` would pass `region.objects`. A count of zero, the asset that
+    /// held no object, always has room.
+    pub(crate) fn room_for_parts(&self, count: usize) -> bool {
         let cap = self.object_cap.0.load(Ordering::Relaxed);
         let kept = self.live_prim_count();
-        if kept >= cap {
-            refuse(
-                REGION_OBJECTS,
-                Kind::Hard,
-                cap,
-                kept.saturating_add(1),
-                "rez",
-            );
+        let wanted = kept.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        if count > 0 && wanted > cap {
+            refuse(REGION_OBJECTS, Kind::Hard, cap, wanted, "rez");
             return false;
         }
         true
@@ -1483,6 +2375,11 @@ impl StoredScene {
             if hidden.contains(&id) {
                 continue;
             }
+            if runtime.parts.contains_key(&id) {
+                // Shadowed by a runtime linkset or a delinked solo: counted
+                // through the runtime set below, against the live root (Q71).
+                continue;
+            }
             let root_id = self.groups[entry.group].parts[0].local_id;
             let Some(&root_index) = self.by_local_id.get(&root_id) else {
                 continue;
@@ -1494,9 +2391,18 @@ impl StoredScene {
             }
         }
         for (id, prim) in &runtime.parts {
-            if !hidden.contains(id)
-                && gets_physical_actor(&prim.part, true, &prim.part, self.collidable_prims)
-            {
+            if hidden.contains(id) {
+                continue;
+            }
+            // A member is counted against its linkset root's flags, as the
+            // admitted loop counts a child against its root (Q71).
+            let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+            let root = if root_id == *id {
+                &prim.part
+            } else {
+                runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+            };
+            if gets_physical_actor(&prim.part, root_id == *id, root, self.collidable_prims) {
                 count = count.saturating_add(1);
             }
         }
@@ -1508,9 +2414,22 @@ impl StoredScene {
             .removed
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .len() as u64;
-        let runtime = self.runtime().parts.len() as u64;
-        (self.parts.len() as u64).saturating_sub(hidden) + runtime
+            .clone();
+        let runtime = self.runtime();
+        // A shadowed admitted part is counted once, through the runtime set
+        // that holds its live state (Q71). The scan runs over the runtime
+        // set and answers the admitted side through `by_local_id`, so its
+        // cost follows the runtime prims rather than the stored region; the
+        // two formulas intersect the same ids, hidden ones excluded.
+        let shadowed = runtime
+            .parts
+            .keys()
+            .filter(|id| self.by_local_id.contains_key(id) && !hidden.contains(id))
+            .count();
+        let live = (self.parts.len() as u64)
+            .saturating_sub(hidden.len() as u64)
+            .saturating_sub(shadowed as u64);
+        live + runtime.parts.len() as u64
     }
 
     #[cfg(test)]
@@ -1535,7 +2454,11 @@ impl StoredScene {
             return false;
         };
         let (mesh, _) = crate::xml::shape_update_entries(&part.shape.extra_params);
-        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        // `IsAttachmentCheckFull()` (816–820): the group flag (Q571a) or the
+        // stored primitive shape test. A non-primitive attachment is caught by the
+        // flag half, which the shape test alone misses.
+        let attachment =
+            self.is_attachment(root_id) || (part.shape.pcode == 9 && part.shape.state != 0);
         CacheView {
             backup: !attachment,
             temporary: part.flags & TEMPORARY_ON_REZ != 0,
@@ -1571,15 +2494,21 @@ impl StoredScene {
             .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
     }
 
-    fn root_local(&self, local_id: u32) -> Option<u32> {
+    pub(crate) fn root_local(&self, local_id: u32) -> Option<u32> {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                return runtime.parts.contains_key(&root_id).then_some(root_id);
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(local_id);
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             return Some(self.groups[group].parts[0].local_id);
         }
-        self.runtime()
-            .parts
-            .contains_key(&local_id)
-            .then_some(local_id)
+        None
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1700,6 +2629,125 @@ impl StoredScene {
         true
     }
 
+    /// `BuySellModule.ObjectSaleInfo` (`BuySellModule.cs` 97–102) on the
+    /// group root: the sale type and price are stored as they arrive — the
+    /// pin's `SalePrice` and `ObjectSaleType` are plain fields, so a negative
+    /// price and every sale-type byte land unchanged — and `HasGroupChanged`
+    /// marks the root, which stamps `timeLastChanged` and the backup window
+    /// the way the other viewer edits do. The caller resolves the root: a
+    /// child's address lands on the root, as the pin's `RootPart` re-read
+    /// does. A runtime part takes the write on its live part; an admitted
+    /// root takes it on the overlay [`Self::with_edits`] applies, so the
+    /// properties reply, the backup and the later rebuilds all carry it.
+    /// A hidden or unknown root returns false and changes nothing.
+    pub(crate) fn set_sale(&self, root: u32, sale_type: u8, sale_price: i32) -> bool {
+        if self.hidden(root) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&root);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&root) {
+            prim.part.sale_type = sale_type;
+            prim.part.sale_price = sale_price;
+            self.stamp_changed(&mut runtime, root, window);
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sale.insert(root, (sale_type, sale_price));
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
+    /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590):
+    /// a negative `TotalMass` nulls the root part's `PhysicsInertia`, any
+    /// other value stores it, and `HasGroupChanged` stays false — the probe in
+    /// `fixtures/regionstore/inertia.json` records the flag false for every
+    /// case, cleared included. This edit therefore does not stamp the dirty
+    /// set: the value reaches a backup only once another edit dirties the
+    /// root, as in C#. The address may be any part of the group, and the
+    /// override always lands on the group root's part, as the pin's
+    /// `RootPart.PhysicsInertia` does: the root of an admitted group takes it
+    /// on its stored part, posed the way the other stored edits are, and a
+    /// rezzed prim or a runtime linkset member takes it on the root's live
+    /// part — Q71's `ObjectLink` made a runtime linkset reachable, so a
+    /// member's address resolves to the linkset root here as `root_local`
+    /// does. The field rides on the part from there: the take, copy,
+    /// duplicate, crossing and backup all serialize it the way
+    /// `SceneObjectSerializer.cs` 1766 does for every part, and the wire
+    /// block it rides on is untouched — the wire carries no inertia.
+    /// `docs/found/Q573.md` records the evidence. The answer is that root's
+    /// local id, or `None` for a hidden or unknown part.
+    #[cfg(test)]
+    pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
+        if data.mass < 0.0 {
+            self.write_inertia(local_id, None)
+        } else {
+            self.write_inertia(local_id, Some(data))
+        }
+    }
+
+    #[cfg(test)]
+    fn write_inertia(&self, local_id: u32, data: Option<&PhysicsInertia>) -> Option<u32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        {
+            let mut runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                // A rezzed prim and every runtime linkset member keeps its
+                // live state here; the pin's group method writes
+                // `RootPart.PhysicsInertia`, so the value lands on the
+                // root's live part even when the address named a member.
+                if let Some(prim) = runtime.parts.get_mut(&root) {
+                    prim.part.phys_inertia = data.cloned();
+                    prim.part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+                }
+                return Some(root);
+            }
+        }
+        if !self.by_local_id.contains_key(&local_id) {
+            return None;
+        }
+        // The pin's field is a plain part field every serializer carries —
+        // `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+        // for the take, copy and OAR, and `SceneObjectPart.Copy`'s
+        // MemberwiseClone carries it to duplicates — so the override lands on
+        // the root's stored part the way the posed edits do. `view`, the
+        // take, the crossing, the backup and Q71's link and duplicate all
+        // carry it from there; the posed entry keeps the current wire block,
+        // which the inertia never touches.
+        let current = self.view(root)?;
+        let mut part = (*current.part).clone();
+        part.phys_inertia = data.cloned();
+        part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+        let mut runtime = self.runtime();
+        runtime.posed.insert(
+            root,
+            PosedPart {
+                part: Arc::new(part),
+                update: Arc::clone(&current.update),
+            },
+        );
+        Some(root)
+    }
+
+    /// Tests only: the root's stored `SetInertiaData` override as its part
+    /// carries it — parsed and as the exact cell text the backup writer
+    /// persists. `None` is a hidden or unknown root; the inner `None`s a
+    /// cleared override or one never set.
+    #[cfg(test)]
+    pub(crate) fn inertia_stored_for_test(
+        &self,
+        root: u32,
+    ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
+        let part = self.view(root)?.part;
+        Some((part.phys_inertia.clone(), part.raw.phys_inertia.clone()))
+    }
+
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
         if self.hidden(local_id) {
             return false;
@@ -1736,7 +2784,10 @@ impl StoredScene {
         let Some((mut links, mut back)) = self.gather_edit(local_id) else {
             return untouched();
         };
-        let attachment = back.attachment();
+        // `IsAttachment` is `m_isAttachment` (Q571a): the registry the attach
+        // writer fills, read for the group the edit addresses. `doChangeObject`
+        // and `ScheduleTerseUpdate` take this branch for a worn group.
+        let attachment = self.is_attachment(local_id);
         let limits = ScaleLimits {
             min: self.physics_limits.nonphys_min,
             max: self.physics_limits.nonphys_max,
@@ -1758,6 +2809,40 @@ impl StoredScene {
     }
 
     fn gather_edit(&self, local_id: u32) -> Option<(Vec<LinkPart>, EditBack)> {
+        {
+            // The runtime set is the authority for the ids it holds: a member
+            // edits its whole linkset, root first, and a solo — including a
+            // delinked part whose admitted entry stays behind — edits itself
+            // (Q71).
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let order = runtime.link_order.get(&root_id)?;
+                    let mut seeds = Vec::with_capacity(order.len());
+                    for id in order {
+                        let prim = runtime.parts.get(id)?;
+                        seeds.push((prim.part.clone(), Arc::clone(&prim.update)));
+                    }
+                    let links = seeds.iter().map(|(part, _)| link_of(part)).collect();
+                    return Some((
+                        links,
+                        EditBack::Linkset {
+                            parts: seeds.iter().map(|(part, _)| part.clone()).collect(),
+                            updates: seeds.into_iter().map(|(_, update)| update).collect(),
+                        },
+                    ));
+                }
+                let part = prim.part.clone();
+                let update = Arc::clone(&prim.update);
+                return Some((
+                    vec![link_of(&part)],
+                    EditBack::Runtime {
+                        part: Box::new(part),
+                        update,
+                    },
+                ));
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             let mut seeds = Vec::new();
@@ -1781,24 +2866,18 @@ impl StoredScene {
                 },
             ));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = prim.part.clone();
-        let update = Arc::clone(&prim.update);
-        drop(runtime);
-        Some((
-            vec![link_of(&part)],
-            EditBack::Runtime {
-                part: Box::new(part),
-                update,
-            },
-        ))
+        None
     }
 
     fn store_edit(&self, back: EditBack) {
         let window = self.persist_sample();
-        let mut runtime = self.runtime();
         let root = back.root_local();
+        // Read the attachment fact before the guard below: `is_attachment` takes
+        // the same mutex and `std::sync::Mutex` is not reentrant, so calling it
+        // under the guard deadlocks the frame thread. All three branches ask
+        // about this same root, so one read serves them (Q571a).
+        let attachment = self.is_attachment(root);
+        let mut runtime = self.runtime();
         match back {
             EditBack::Runtime { part, update } => {
                 let local_id = part.local_id;
@@ -1808,7 +2887,7 @@ impl StoredScene {
                 prim.part = *part;
                 let linkset = LinksetUpdateFlags::from_parts(&prim.part, &[]);
                 let revised = match update.as_ref() {
-                    Ok(block) => block.revise(&prim.part, &linkset, local_id),
+                    Ok(block) => block.revise(&prim.part, &linkset, local_id, attachment),
                     Err(err) => Err(copy_update_error(err)),
                 };
                 prim.update = Arc::new(revised);
@@ -1821,7 +2900,7 @@ impl StoredScene {
                 let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
                 for (part, update) in parts.into_iter().zip(updates) {
                     let revised = match update.as_ref() {
-                        Ok(block) => block.revise(&part, &linkset, root_id),
+                        Ok(block) => block.revise(&part, &linkset, root_id, attachment),
                         Err(err) => Err(copy_update_error(err)),
                     };
                     runtime.posed.insert(
@@ -1831,6 +2910,25 @@ impl StoredScene {
                             update: Arc::new(revised),
                         },
                     );
+                }
+            }
+            EditBack::Linkset { parts, updates } => {
+                let Some(root_part) = parts.first() else {
+                    return;
+                };
+                let root_id = root_part.local_id;
+                let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
+                for (part, update) in parts.into_iter().zip(updates) {
+                    let revised = match update.as_ref() {
+                        Ok(block) => block.revise(&part, &linkset, root_id, attachment),
+                        Err(err) => Err(copy_update_error(err)),
+                    };
+                    // A runtime linkset member keeps its live state in the
+                    // runtime set (Q71).
+                    if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                        prim.part = part;
+                        prim.update = Arc::new(revised);
+                    }
                 }
             }
         }
@@ -1859,7 +2957,7 @@ impl StoredScene {
         let Some(view) = self.view(local_id) else {
             return none;
         };
-        let mut part = (*self.with_text(Arc::clone(&view.part))).clone();
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
         let mut effect = crate::prim_appearance::apply_edit(&mut part, edit);
         // `UpdateExtraParam` calls `ScheduleFullAnimUpdate` after the shape write.
         if matches!(edit, crate::prim_appearance::AppearanceEdit::Extra { .. }) && effect.full {
@@ -1874,7 +2972,7 @@ impl StoredScene {
         let root = self.root_local(local_id).unwrap_or(local_id);
         let linkset = self.linkset_for_edit(local_id, &part);
         let revised = match view.update.as_ref() {
-            Ok(block) => block.revise(&part, &linkset, root),
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
@@ -1925,7 +3023,7 @@ impl StoredScene {
         };
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
@@ -1950,7 +3048,9 @@ impl StoredScene {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, steps),
+                Ok(block) => {
+                    block.revise_steps(part, &linkset, root, steps, self.is_attachment(root))
+                }
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -2007,7 +3107,7 @@ impl StoredScene {
             .collect::<Option<Vec<_>>>()?;
         let mut parts: Vec<ObjectPart> = views
             .iter()
-            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
         // The split below guards this same list; an empty one would index past
         // its end on a database-derived id. `admit` prepares no part for an
@@ -2027,7 +3127,7 @@ impl StoredScene {
         let (root_part, children) = parts.split_first()?;
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         let revised = match views[0].update.as_ref() {
-            Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
+            Ok(block) => block.revise_steps(root_part, &linkset, root, 0, self.is_attachment(root)),
             Err(err) => Err(copy_update_error(err)),
         };
         // The snapshot reads the same stored list the parts above came from,
@@ -2074,7 +3174,17 @@ impl StoredScene {
         }
     }
 
-    fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
+    pub(crate) fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the link order, root first (Q71).
+                return runtime.link_order.get(&root_id).cloned();
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(vec![local_id]);
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             return Some(
@@ -2085,13 +3195,55 @@ impl StoredScene {
                     .collect(),
             );
         }
-        self.runtime()
-            .parts
-            .contains_key(&local_id)
-            .then_some(vec![local_id])
+        None
+    }
+
+    /// The inventory metadata of the group that contains `root` now: a runtime
+    /// prim carries what its commit supplied — the linkset metadata or the
+    /// solo's own — and an admitted group its startup metadata. A runtime solo
+    /// a delink made around a part passes the nil metadata a fresh C# group
+    /// starts with (Q71).
+    pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                return runtime
+                    .link_meta
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or((Uuid::nil(), None));
+            }
+        }
+        if let Some(&index) = self.by_local_id.get(&root)
+            && let Some(stored) = self.groups.get(self.parts[index].group)
+        {
+            return (stored.from_item_id, stored.rez_parameter.clone());
+        }
+        (Uuid::nil(), None)
     }
 
     fn linkset_for_edit(&self, local_id: u32, edited: &ObjectPart) -> LinksetUpdateFlags {
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the live members, root first, with
+                // the edited part in place (Q71).
+                let mut parts: Vec<ObjectPart> = Vec::new();
+                if let Some(order) = runtime.link_order.get(&root_id) {
+                    for id in order {
+                        if *id == local_id {
+                            parts.push(edited.clone());
+                        } else if let Some(prim) = runtime.parts.get(id) {
+                            parts.push(prim.part.clone());
+                        }
+                    }
+                }
+                return match parts.split_first() {
+                    Some((root, children)) => LinksetUpdateFlags::from_parts(root, children),
+                    None => LinksetUpdateFlags::from_parts(edited, &[]),
+                };
+            }
+        }
         let Some(&index) = self.by_local_id.get(&local_id) else {
             return LinksetUpdateFlags::from_parts(edited, &[]);
         };
@@ -2119,7 +3271,7 @@ impl StoredScene {
             if id == local_id {
                 parts.push((*part).clone());
             } else {
-                parts.push((*self.with_text(part)).clone());
+                parts.push((*self.with_edits(part)).clone());
             }
         }
         let Some((root, children)) = parts.split_first() else {
@@ -2137,15 +3289,72 @@ impl StoredScene {
 
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
-    /// A rezzed prim leaves the runtime set instead.
+    /// A runtime linkset root or a rezzed prim leaves the runtime set instead;
+    /// its admitted-origin members are hidden with it, so the startup entries
+    /// do not resurface (Q71).
+    ///
+    /// Every per-root runtime map is retired here, the attachment registry
+    /// included (Q571a). A group that leaves the region must not leave its
+    /// `IsAttachment` mark behind: local ids come from one region-wide
+    /// allocator (`frame.rs` `LocalIds`), so an entry outliving its group would
+    /// mark the next group handed that id as an attachment. The middle branch —
+    /// a root in neither `runtime.parts` nor `by_local_id` — needs no entry of
+    /// its own: the writer's gate is [`Self::parts_of`], which resolves neither,
+    /// so no mark can exist for an id that reaches it.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
+        {
+            let mut runtime = self.runtime();
+            if runtime.parts.contains_key(&root_local_id) {
+                // A member is not a root: its linkset leaves at the root.
+                if runtime
+                    .link_of
+                    .get(&root_local_id)
+                    .is_some_and(|root| *root != root_local_id)
+                {
+                    return false;
+                }
+                let members: Vec<u32> = runtime
+                    .link_order
+                    .get(&root_local_id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![root_local_id]);
+                let mut overrides = self.actor_overrides();
+                for id in &members {
+                    if self.by_local_id.contains_key(id) {
+                        self.removed
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .insert(*id);
+                    }
+                    runtime.changed.remove(id);
+                    runtime.dirty.remove(id);
+                    runtime.windows.remove(id);
+                    runtime.rezzed.remove(id);
+                    runtime.link_meta.remove(id);
+                    runtime.text.remove(id);
+                    runtime.sale.remove(id);
+                    runtime.selected.remove(id);
+                    runtime.posed.remove(id);
+                    runtime.link_of.remove(id);
+                    runtime.attachments.remove(id);
+                    overrides.forget(*id);
+                }
+                runtime.link_order.remove(&root_local_id);
+                for id in &members {
+                    runtime.parts.remove(id);
+                }
+                runtime.physics_dirty.insert(root_local_id);
+                return true;
+            }
+        }
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
             let mut runtime = self.runtime();
             runtime.changed.remove(&root_local_id);
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
+            runtime.link_meta.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -2185,6 +3394,7 @@ impl StoredScene {
         let mut runtime = self.runtime();
         for id in ids {
             runtime.posed.remove(&id);
+            runtime.attachments.remove(&id);
         }
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
@@ -2193,16 +3403,27 @@ impl StoredScene {
         true
     }
 
-    /// Every live root, for the frame's first physics sync.
+    /// Every live root, for the frame's first physics sync. An admitted group
+    /// merged into a runtime linkset or delinked leaves at its root; a runtime
+    /// linkset member is not a root, and its linkset syncs once at the root
+    /// (Q71).
     pub(crate) fn physics_roots(&self) -> Vec<u32> {
+        let runtime = self.runtime();
         let mut roots: Vec<u32> = self
             .spans
             .iter()
             .flatten()
             .map(|span| span.root_local_id)
             .filter(|root| !self.hidden(*root))
+            .filter(|root| !runtime.parts.contains_key(root))
             .collect();
-        roots.extend(self.runtime().parts.keys().copied());
+        roots.extend(
+            runtime
+                .parts
+                .keys()
+                .copied()
+                .filter(|id| runtime.link_of.get(id).is_none_or(|root| *root == *id)),
+        );
         roots
     }
 
@@ -2221,6 +3442,29 @@ impl StoredScene {
             return Vec::new();
         }
         let collidable = self.collidable_prims;
+        {
+            // The runtime set is the authority for the ids it holds: a runtime
+            // linkset root builds the prims of every member against the live
+            // root, as the admitted branch does, and a member id resolves to
+            // its linkset (Q71). A solo is its own only prim.
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                let root_id = runtime.link_of.get(&root).copied().unwrap_or(root);
+                let Some(root_prim) = runtime.parts.get(&root_id) else {
+                    return Vec::new();
+                };
+                let members: Vec<u32> = runtime
+                    .link_order
+                    .get(&root_id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![root_id]);
+                return members
+                    .iter()
+                    .filter_map(|id| runtime.parts.get(id))
+                    .filter_map(|member| scene_prim(&member.part, &root_prim.part, collidable))
+                    .collect();
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&root) {
             let group = &self.groups[self.parts[index].group];
             let posed = {
@@ -2250,19 +3494,14 @@ impl StoredScene {
                 .filter_map(|part| scene_prim(part, root_part, collidable))
                 .collect();
         }
-        let runtime = self.runtime();
-        runtime
-            .parts
-            .get(&root)
-            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable))
-            .into_iter()
-            .collect()
+        Vec::new()
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
-    /// Runtime prims are their own roots. A stored part that has been moved
-    /// uses its posed overlay. The arcs are cloned under the runtime lock,
-    /// and that lock is dropped before the stored walk.
+    /// Runtime prims pose against their linkset root; a stored part shadowed
+    /// by the runtime set poses there instead. A stored part that has been
+    /// moved uses its posed overlay. The arcs are cloned under the runtime
+    /// lock, and that lock is dropped before the stored walk.
     pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
         let hidden = self
             .removed
@@ -2270,17 +3509,26 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let mut out = Vec::with_capacity(self.parts.len());
-        let posed = {
+        let (posed, shadowed) = {
             let runtime = self.runtime();
             out.reserve(runtime.parts.len());
-            for prim in runtime.parts.values() {
-                out.push(pose_of(&prim.part, &prim.part));
+            for (id, prim) in &runtime.parts {
+                // A runtime linkset member poses against its live root (Q71).
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                out.push(pose_of(&prim.part, root));
             }
-            runtime
+            let posed = runtime
                 .posed
                 .iter()
                 .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
-                .collect::<HashMap<_, _>>()
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            (posed, shadowed)
         };
         for group in self.groups.iter() {
             let Some(root) = group.parts.first() else {
@@ -2288,7 +3536,8 @@ impl StoredScene {
             };
             let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
             for part in &group.parts {
-                if hidden.contains(&part.local_id) {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
                     continue;
                 }
                 let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
@@ -2307,6 +3556,19 @@ impl StoredScene {
         if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
             if self.hidden(local_id) {
                 return None;
+            }
+            {
+                // A runtime linkset member or solo poses against its live root
+                // (Q71).
+                let runtime = self.runtime();
+                if let Some(prim) = runtime.parts.get(&local_id) {
+                    let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                    let root = runtime
+                        .parts
+                        .get(&root_id)
+                        .map_or(&prim.part, |root| &root.part);
+                    return Some(pose_of(&prim.part, root));
+                }
             }
             let &index = self.by_local_id.get(&local_id)?;
             let entry = &self.parts[index];
@@ -2328,14 +3590,49 @@ impl StoredScene {
         }
         let runtime = self.runtime();
         let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
-        Some(pose_of(&prim.part, &prim.part))
+        let root_id = runtime
+            .link_of
+            .get(&prim.part.local_id)
+            .copied()
+            .unwrap_or(prim.part.local_id);
+        let root = runtime
+            .parts
+            .get(&root_id)
+            .map_or(&prim.part, |root| &root.part);
+        Some(pose_of(&prim.part, root))
     }
 
-    /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
-    /// Only that byte is read. The part is not cloned.
+    /// `ParentGroup.AttachmentPoint`: the seated point when the registry holds
+    /// one, else the root's shape state, for every part. Only those are read.
+    /// The part is not cloned. The registry answers first because
+    /// [`Self::set_attachment`] writes it for every root but the state byte
+    /// only for a runtime root, and the pin's getter reads `m_rootPart.Shape
+    /// .State` (`SceneObjectGroup.cs` 448–451) — the byte the pin's setter
+    /// wrote on a mutable part (453–457), so the two agree there and the
+    /// registry is Ferroan's mutable half for an admitted root. An unseated
+    /// root keeps reading its byte, as the pin's getter does for every group,
+    /// worn or not. (Q571a)
     pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
         if self.hidden(local_id) {
             return 0;
+        }
+        {
+            // A runtime linkset member or solo: its root's entry, else the
+            // root's live shape state (Q71).
+            let runtime = self.runtime();
+            let root_local = match runtime.link_of.get(&local_id) {
+                Some(&root) => Some(root),
+                None if runtime.parts.contains_key(&local_id) => Some(local_id),
+                None => None,
+            };
+            if let Some(root_local) = root_local {
+                if let Some(&point) = runtime.attachments.get(&root_local) {
+                    return point;
+                }
+                if let Some(prim) = runtime.parts.get(&root_local) {
+                    return prim.part.shape.state;
+                }
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let Some(entry) = self.parts.get(index) else {
@@ -2351,6 +3648,9 @@ impl StoredScene {
             };
             {
                 let runtime = self.runtime();
+                if let Some(&point) = runtime.attachments.get(&root_local) {
+                    return point;
+                }
                 if let Some(posed) = runtime.posed.get(&root_local) {
                     return posed.part.shape.state;
                 }
@@ -2369,12 +3669,203 @@ impl StoredScene {
             .unwrap_or(0)
     }
 
-    /// Posed root positions. Parcel counts use these instead of the startup snapshot.
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331) for the group that contains `local_id`.
+    /// The presence-side list (`ScenePresence.m_attachments`) answers for a
+    /// presence; this answers for the group, an admitted one included, which a
+    /// presence query cannot see (Q571a). A member resolves to its root, the
+    /// only part the C# setter writes.
+    pub(crate) fn is_attachment(&self, local_id: u32) -> bool {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.runtime().attachments.contains_key(&root)
+    }
+
+    /// `SceneObjectGroup.IsAttachmentCheckFull()` (816–820): the group flag, or
+    /// the stored primitive shape test `PCode == Primitive && State != 0`. The
+    /// shape half is what admission and the compressed block already compute;
+    /// the flag half is the registry, so a non-primitive attachment is caught
+    /// too (Q571a).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn attachment_check_full(&self, local_id: u32) -> bool {
+        if self.is_attachment(local_id) {
+            return true;
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.parts_of(root)
+            .is_some_and(|(part, _)| part.shape.pcode == 9 && part.shape.state != 0)
+    }
+
+    /// The group-side half of the attach writer: mark `root` an attachment at
+    /// `point` — the registry every reader queries and
+    /// [`Self::attachment_point`] answers the seated point from — and — when
+    /// the root is a live runtime prim — write that same point into its
+    /// one-byte `Shape.State`. Those two are the `AttachmentPoint` setter's
+    /// whole body (`SceneObjectGroup.cs` 453–457). The pin's getter reads that
+    /// byte off a mutable part, where the setter always wrote it; an admitted
+    /// root's stored byte is immutable here, so the registry is the one source
+    /// of the seated point for every root, and the byte is what an unseated
+    /// root reads back.
+    ///
+    /// Both halves then rebuild the group's cached update blocks with the live
+    /// fact ([`Self::revise_attachment_blocks`]): the permission word every
+    /// part's block carries comes from `IsAttachment` (`PermissionsModule.cs`
+    /// 961 and 1014 return 0 for a worn group that is not the viewer's), and
+    /// the root's `State` byte changed with the seat — a runtime root's live
+    /// byte is rewritten here, and an admitted root's block is revised from a
+    /// clone carrying the registry's point, its stored byte being immutable —
+    /// so the next full update — which the pin schedules at `AttachToAgent`
+    /// 1175, and P2.13c's attach path schedules here — must not carry the
+    /// world prim's word or the old byte.
+    ///
+    /// The attach's other field writes are **not** this part's: the parent,
+    /// `AttachedPos`, the group position, `AttachedAvatar` and the experience id
+    /// are `AttachToAgent`'s (`AttachmentsModule.cs` 1144–1150, P2.13c), the
+    /// full-update schedule is 1175's, and `LastAttachPoint` is the *detach's*
+    /// save (863), read by the attach point-resolution chain at 637–668
+    /// (P2.13c/d). An admitted root is immutable here, so the registry and the
+    /// presence list carry the fact and the pose lands with P2.13c.
+    ///
+    /// `Scene::add_attachment` is the one caller, and the bound is one id,
+    /// `region.attachments` (38 per presence); P2.13c adds the refusal. A
+    /// deleted group's entry is retired with it: [`Self::remove_group`] drops
+    /// every per-root runtime map, this one included (Q571a). The wearer-logout
+    /// half is not here and cannot be: the pin lifts the list only inside
+    /// `DeRezAttachments` (`AttachmentsModule.cs` 546, whose
+    /// `sp.ClearAttachments()` is at 572) and `DeleteAttachmentsFromScene`
+    /// (576, at 591), and each deletes the groups in the same call, so lifting
+    /// the marks alone would leave attachment groups in the region that no
+    /// longer reports itself as one. Those two are wired at `Scene.cs` 4083 and
+    /// `ScenePresence.cs` 7590 and 7626, which are P2.13c's detach and P2.13f's
+    /// logout derez. Recorded in `docs/found/Q571a.md`. Clearing is
+    /// [`Self::clear_attachment`]. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_attachment(&self, root: u32, point: u8) {
+        {
+            let mut runtime = self.runtime();
+            runtime.attachments.insert(root, point);
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part.shape.state = point;
+            }
+        }
+        // The guard above is dropped first: the rebuild reads views and the
+        // fact through locks that are not reentrant (Q571a).
+        self.revise_attachment_blocks(root);
+    }
+
+    /// Lift an attachment mark and undo the point byte [`Self::set_attachment`]
+    /// wrote, as `AttachmentPoint = 0` does (`SceneObjectGroup.cs` 453–457) and
+    /// `ClearPartAttachmentData` (476–490) completes. The physics, inventory,
+    /// parcel and `AttachedPos` halves of a detach are P2.13d's, and
+    /// `ClearPartAttachmentData` zeroes every part's state byte where this
+    /// zeroes only the root's, matching what `set_attachment` wrote. The
+    /// registry is the group-side half of `ScenePresence.m_attachments`, and
+    /// the lift rebuilds the group's cached blocks the way the seat does, so
+    /// the next full update carries the world prim's permission word and the
+    /// zeroed byte again. (Q571a)
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn clear_attachment(&self, root: u32) {
+        {
+            let mut runtime = self.runtime();
+            runtime.attachments.remove(&root);
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part.shape.state = 0;
+            }
+        }
+        self.revise_attachment_blocks(root);
+    }
+
+    /// Rebuild every part of `root`'s group cached update block with the live
+    /// attachment fact, the way [`Self::rewrite_attach_state`] does after the
+    /// backup's state rewrite: a runtime part is revised in place, an admitted
+    /// part takes a posed entry carrying the revised block, exactly as
+    /// `store_edit`'s stored branch does, and a part without a view — hidden
+    /// or removed — is left alone because no update can leave for it. The
+    /// fact is re-read from the registry at this point, not carried from the
+    /// caller, as every other revise site reads it. The root's block is
+    /// revised from a clone carrying the registry's seated point — 0 on the
+    /// lift — because an admitted root's stored byte is immutable and the pin
+    /// reads `Shape.State`, which its setter wrote on a mutable part
+    /// (`SceneObjectGroup.cs` 453–457); the clone is what the posed entry
+    /// stores (Q571a).
+    fn revise_attachment_blocks(&self, root: u32) {
+        let Some(ids) = self.group_local_ids(root) else {
+            return;
+        };
+        // `view` takes the runtime lock, which is not reentrant, so every
+        // part is collected before any write-back takes it.
+        let mut views: Vec<(u32, PartView)> = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(view) = self.view(*id) {
+                views.push((*id, view));
+            }
+        }
+        // The group's root leads the list; when it has no view the group is
+        // hidden or gone, and there is no root to fold the linkset around.
+        let Some(&(root_local, _)) = views.first() else {
+            return;
+        };
+        if root_local != ids[0] {
+            return;
+        }
+        let parts: Vec<ObjectPart> = views.iter().map(|(_, view)| (*view.part).clone()).collect();
+        let Some((root_part, children)) = parts.split_first() else {
+            return;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let attachment = self.is_attachment(root_local);
+        // The root's block carries the seated point, not the stored byte. At
+        // the pin both halves read `Shape.State`, which the setter wrote on a
+        // mutable part (`SceneObjectGroup.cs` 453–457); an admitted root's
+        // stored byte is immutable here, so the registry — written before this
+        // call on a seat and lifted before it on a clear — is the mutable
+        // half, and the root's block is revised from a clone carrying it: the
+        // seated point while the registry holds the root, 0 on the lift, where
+        // the pin's setter wrote 0. A runtime root's live byte already holds
+        // the same value, so the clone changes nothing there. The clone is
+        // what the posed entry stores, as `rewrite_attach_state` stores its
+        // modified part, and the compressed payload is rebuilt from the same
+        // part (`StoredPrimUpdate::revise_steps`).
+        let seated = {
+            let runtime = self.runtime();
+            runtime.attachments.get(&root_local).copied().unwrap_or(0)
+        };
+        for (id, view) in views {
+            let block_part = if id == root_local {
+                let mut part = (*view.part).clone();
+                part.shape.state = seated;
+                Arc::new(part)
+            } else {
+                Arc::clone(&view.part)
+            };
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise(&block_part, &linkset, root_local, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&id) {
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&id) {
+                runtime.posed.insert(
+                    id,
+                    PosedPart {
+                        part: block_part,
+                        update: revised,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Posed root positions. Parcel counts use these instead of the startup
+    /// snapshot. A part the runtime set holds has left the admitted structure,
+    /// so its posed entry is stale and stays out (Q71).
     pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
         let runtime = self.runtime();
         runtime
             .posed
             .iter()
+            .filter(|(id, _)| !runtime.parts.contains_key(id))
             .filter(|(_, posed)| posed.part.parent_id == 0)
             .map(|(id, posed)| (*id, posed.part.group_position))
             .collect()
@@ -2389,12 +3880,30 @@ impl StoredScene {
         if self.hidden(local_id) {
             return None;
         }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                    let root = runtime.parts.get(&root_id)?;
+                    let order = runtime.link_order.get(&root_id)?;
+                    let children = order
+                        .iter()
+                        .filter(|id| **id != root_id)
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|prim| prim.part.clone())
+                        .collect();
+                    return Some((part, Arc::new(root.part.clone()), children));
+                }
+                return Some((Arc::clone(&part), part, Vec::new()));
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
             let root_local = self.groups[group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
-            let part = self.with_text(Arc::clone(&self.parts[index].snapshot));
-            let root = self.with_text(Arc::clone(&self.parts[root_index].snapshot));
+            let part = self.with_edits(Arc::clone(&self.parts[index].snapshot));
+            let root = self.with_edits(Arc::clone(&self.parts[root_index].snapshot));
             let mut children = Vec::new();
             for prepared in &self.parts {
                 if prepared.group != group || prepared.part == 0 {
@@ -2403,32 +3912,59 @@ impl StoredScene {
                 if self.hidden(prepared.snapshot.local_id) {
                     continue;
                 }
-                children.push((*self.with_text(Arc::clone(&prepared.snapshot))).clone());
+                children.push((*self.with_edits(Arc::clone(&prepared.snapshot))).clone());
             }
             return Some((part, root, children));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = Arc::new(prim.part.clone());
-        Some((Arc::clone(&part), part, Vec::new()))
+        None
     }
 
-    /// Selected stored parts, and one record per rezzed prim, for `PrimCountModule`.
-    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>) {
+    /// Selected stored parts, one record per rezzed prim and per runtime
+    /// linkset, and the admitted group roots the runtime set has shadowed,
+    /// for `PrimCountModule` (Q71). A runtime linkset counts once, at its
+    /// root and with its member count, as an admitted group counts; a member
+    /// has no record of its own.
+    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>) {
         let runtime = self.runtime();
         let selected = runtime.selected.clone();
-        let live = runtime
-            .parts
-            .values()
-            .map(|prim| LiveCount {
+        let mut live = Vec::new();
+        for (id, prim) in &runtime.parts {
+            if runtime.link_of.get(id).is_some_and(|root| *root != *id) {
+                continue;
+            }
+            let (parts, selected_flag) = match runtime.link_order.get(id) {
+                Some(order) => {
+                    let members = order
+                        .iter()
+                        .filter_map(|member| runtime.parts.get(member))
+                        .collect::<Vec<_>>();
+                    let any_selected = members.iter().any(|member| member.selected);
+                    (members.len() as i32, any_selected)
+                }
+                None => (1, prim.selected),
+            };
+            live.push(LiveCount {
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
                 group: prim.part.group_id,
+                parts,
                 temporary: prim.part.flags & TEMPORARY_ON_REZ != 0,
-                selected: prim.selected,
+                selected: selected_flag,
+            });
+        }
+        let shadowed = self
+            .groups
+            .iter()
+            .filter(|group| {
+                group
+                    .parts
+                    .first()
+                    .is_some_and(|root| runtime.parts.contains_key(&root.local_id))
             })
+            .filter_map(|group| group.parts.first())
+            .map(|root| root.local_id)
             .collect();
-        (selected, live)
+        (selected, live, shadowed)
     }
 
     /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
@@ -2670,14 +4206,38 @@ impl StoredScene {
                 let last = runtime.changed.get(&root).copied().unwrap_or(0);
                 (window.0, window.1, window.2, last)
             };
+            // The pin's `Backup` flag and `IsAttachment`, both read from the
+            // registry. The seat takes the group out of backup: the only path
+            // to `AttachToAgent` is `AttachObjectInternal`, which first calls
+            // `group.DetachFromBackup()` (`AttachmentsModule.cs` 709 — a rez
+            // from inventory arrives through 1359 into the same method), and
+            // that unsubscribes `ProcessBackup` and sets `Backup = false`
+            // (`SceneObjectGroup.cs` 4786–4795), so `ProcessBackup` returns at
+            // 3224–3229 on `!Backup` before its `isTimeToPersist() ||
+            // forcedBackup` test (3294): the pin never stores a worn group,
+            // forced or not. Ferroan carries no per-group flag, so the
+            // registry — the group-side `IsAttachment` — answers for it here;
+            // the drop-to-ground path's `AttachToBackup`
+            // (`AttachmentsModule.cs` 885) is the lift, which for Ferroan is
+            // `clear_attachment`. No runtime guard is held here, which
+            // `is_attachment`'s own lock needs (Q571a).
+            let attached = self.is_attachment(root);
             let facts = crate::persist::BackupFacts {
-                backup: true,
+                backup: !attached,
                 deleted: false,
                 in_transit: self.in_transit(root),
                 uuid_zero: root_part.uuid.is_nil(),
                 temporary: root_part.flags & TEMPORARY_ON_REZ != 0,
                 selected: self.group_selected(root),
-                attachment: false,
+                // `isTimeToPersist` returns false for `IsAttachment`
+                // (`SceneObjectGroup.cs` 293–296), and the attach already took
+                // the group out of the store (`DeleteFromStorage`,
+                // `AttachmentsModule.cs` 1130), so a seated group's later
+                // edits do not reach the region store. The forced save does
+                // not either: the seat's `DetachFromBackup` (709) is what the
+                // `backup` fact above reads, and `ProcessBackup` returns on
+                // `!Backup` (3224–3229) before the forced test (3294).
+                attachment: attached,
                 dirty: true,
                 use_backup: policy.use_backup,
                 forced,
@@ -2727,7 +4287,47 @@ impl StoredScene {
         runtime.windows.remove(&root);
     }
 
+    /// The group the backup would save for `root`: a runtime linkset merged
+    /// in link order with the metadata its commit carried, a runtime solo, or
+    /// the admitted group with the text overlay applied (Q71). A child id and
+    /// a hidden part have none. A `SetInertiaData` override rides on its
+    /// part through `view` in the admitted branch and through the live parts
+    /// in the runtime one, so every serialized row carries it as the pin's
+    /// per-part serializer does (`SceneObjectSerializer.cs` 1766).
     fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&root) {
+                // A member of a runtime linkset has no snapshot of its own:
+                // the backup and the take save the group its root carries,
+                // mirroring the admitted branch's child refusal below (Q71).
+                if runtime
+                    .link_of
+                    .get(&root)
+                    .is_some_and(|group_root| *group_root != root)
+                {
+                    return None;
+                }
+                let parts: Vec<ObjectPart> = match runtime.link_order.get(&root) {
+                    Some(order) => order
+                        .iter()
+                        .filter_map(|id| runtime.parts.get(id))
+                        .map(|member| member.part.clone())
+                        .collect(),
+                    None => vec![prim.part.clone()],
+                };
+                let (from_item_id, rez_parameter) = runtime
+                    .link_meta
+                    .get(&root)
+                    .cloned()
+                    .unwrap_or((Uuid::nil(), None));
+                return Some(crate::ObjectGroup {
+                    from_item_id,
+                    rez_parameter,
+                    parts,
+                });
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&root) {
             if self.parts[index].part != 0 {
                 return None;
@@ -2735,12 +4335,12 @@ impl StoredScene {
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
             let mut parts = Vec::with_capacity(stored.parts.len());
-            for part in &stored.parts {
+            for part in stored.parts.iter() {
                 if self.hidden(part.local_id) {
                     return None;
                 }
                 let view = self.view(part.local_id)?;
-                parts.push((*self.with_text(Arc::clone(&view.part))).clone());
+                parts.push((*self.with_edits(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
                 from_item_id: stored.from_item_id,
@@ -2748,15 +4348,7 @@ impl StoredScene {
                 parts,
             });
         }
-        let part = {
-            let runtime = self.runtime();
-            runtime.parts.get(&root).map(|prim| prim.part.clone())
-        }?;
-        Some(crate::ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        })
+        None
     }
 
     /// `ProcessBackup`: a primitive root with a nonzero state is saved with
@@ -2781,7 +4373,7 @@ impl StoredScene {
                 continue;
             };
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise(part, &linkset, root),
+                Ok(block) => block.revise(part, &linkset, root, self.is_attachment(root)),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -2809,17 +4401,28 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+    /// The part with the name, description and sale overlays applied. A link
+    /// commit bakes the overlays into the live part and drops the entries
+    /// (Q71, Q710).
+    pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
-        let Some((name, description)) = runtime.text.get(&part.local_id) else {
+        let text = runtime.text.get(&part.local_id);
+        let sale = runtime.sale.get(&part.local_id);
+        if text.is_none() && sale.is_none() {
             return part;
-        };
-        let mut owned = (*part).clone();
-        if let Some(name) = name {
-            owned.name.clone_from(name);
         }
-        if let Some(description) = description {
-            owned.description.clone_from(description);
+        let mut owned = (*part).clone();
+        if let Some((name, description)) = text {
+            if let Some(name) = name {
+                owned.name.clone_from(name);
+            }
+            if let Some(description) = description {
+                owned.description.clone_from(description);
+            }
+        }
+        if let Some((sale_type, sale_price)) = sale {
+            owned.sale_type = *sale_type;
+            owned.sale_price = *sale_price;
         }
         Arc::new(owned)
     }
@@ -2830,6 +4433,112 @@ fn cut_description(text: &str) -> String {
         return text.to_owned();
     }
     text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
+}
+
+#[cfg(test)]
+mod media_read_tests {
+    use std::sync::Arc;
+
+    use ferroan_diag::OBJECT_MEDIA_LLSD;
+    use uuid::Uuid;
+
+    use super::{MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, StoredScene};
+    use crate::PhysicsScaleLimits;
+    use crate::payloads::MediaFace;
+
+    /// One stored face, the shape `parse_media` gives a default entry.
+    fn face() -> MediaFace {
+        MediaFace {
+            alt_image_enable: false,
+            auto_loop: false,
+            auto_play: false,
+            auto_scale: false,
+            auto_zoom: false,
+            controls: 0,
+            current_url: Some("https://one.example/a".to_owned()),
+            first_click_interact: false,
+            height_pixels: 0,
+            home_url: None,
+            perms_control: 0,
+            perms_interact: 0,
+            whitelist: None,
+            whitelist_enable: false,
+            width_pixels: 0,
+        }
+    }
+
+    /// The `refuse` counter `ferroan_diag` keeps for one limit id, read from
+    /// the same metrics text the region's status serves. No other test in this
+    /// crate raises `region.object-media-llsd` — the capability's own tests are
+    /// in another crate's binary — so a delta over it is sound here.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The read refuses a stored list too long to answer before it copies the
+    /// part, and reads one that just fits. The two parts straddle the cap at
+    /// the smallest face the reply writes: one entry more is refused with
+    /// `region.object-media-llsd` reported, one entry fewer is read with its
+    /// list intact. This is the observable that separates the pre-filter from
+    /// the capability's floor — through `ObjectMedia::handle` both answer the
+    /// same bad request, and only the read returning `None` here says the copy
+    /// was spared. Without the pre-filter the long part would be copied and
+    /// answered and this test would be red.
+    #[test]
+    fn a_stored_list_too_long_to_answer_is_refused_before_the_read_copies_it() {
+        let under = MEDIA_REPLY_CAP / MEDIA_MIN_FACE_BYTES;
+        let over = under + 1;
+        assert!(under.saturating_mul(MEDIA_MIN_FACE_BYTES) <= MEDIA_REPLY_CAP);
+        assert!(over.saturating_mul(MEDIA_MIN_FACE_BYTES) > MEDIA_REPLY_CAP);
+
+        let mut long = crate::xml::blank_part();
+        long.uuid = Uuid::from_u128(0x6081);
+        long.owner_id = Uuid::from_u128(0x210);
+        long.shape.media_entries = Some(vec![face(); over]);
+        let mut short = crate::xml::blank_part();
+        short.uuid = Uuid::from_u128(0x6082);
+        short.owner_id = Uuid::from_u128(0x210);
+        short.shape.media_entries = Some(vec![face(); under]);
+
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![long, short],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+
+        let before = ferroan_diag::metrics();
+        assert!(
+            scene.media_facts(Uuid::from_u128(0x6081)).is_none(),
+            "a list whose count cannot fit the cap must be refused before the copy"
+        );
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_LLSD),
+            refuse_count(&before, OBJECT_MEDIA_LLSD) + 1,
+            "the refusal must report region.object-media-llsd"
+        );
+
+        let facts = scene
+            .media_facts(Uuid::from_u128(0x6082))
+            .expect("a list that just fits the cap is read");
+        assert_eq!(facts.entries.as_ref().map(Vec::len), Some(under));
+    }
 }
 
 #[cfg(test)]
@@ -3080,6 +4789,334 @@ mod flag_tests {
         assert!(scene.viewer_cachable(root_id, i64::MAX));
     }
 
+    /// `IsAttachment` read through every group-side reader, with the mark
+    /// injected by the writer the attach path drives (Q571a). The shape half of
+    /// `IsAttachmentCheckFull` is false throughout — `blank_part` carries no
+    /// primitive state — so each assertion below can only pass on the registry,
+    /// and each fails on an implementation that keeps reading the shape alone.
+    #[test]
+    fn an_injected_attachment_is_read_by_every_group_side_reader() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let later = i64::MAX;
+        // Before the mark: not an attachment, and on the cachable side.
+        assert!(!scene.is_attachment(root_id));
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(!scene.attachment_check_full(root_id));
+        assert!(scene.viewer_cachable(root_id, later));
+        assert!(!scene.describe(root_id).expect("facts").attachment);
+
+        scene.set_attachment(root_id, 4);
+
+        assert!(scene.is_attachment(root_id));
+        assert!(
+            scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(scene.attachment_check_full(root_id));
+        // `IsViewerCachable` (`SceneObjectGroup.cs` 199–210) reads
+        // `!IsAttachmentCheckFull()`, so a worn group is never cached.
+        assert!(!scene.viewer_cachable(root_id, later));
+        // `PartFacts.attachment` is the one field the delete-all skip
+        // (`Scene.DeleteAllSceneObjects`, `Scene.cs` 2895), the two delete
+        // refusals (`PermissionsModule.CanDeleteObject` 1266 and
+        // `CanDeleteObjectByIDs` 1305) and the archive and backup skips
+        // (`ArchiveWriteRequest.cs` 238 and `SceneObjectGroup.isTimeToPersist`,
+        // `SceneObjectGroup.cs` 293–296) all read.
+        assert!(scene.describe(root_id).expect("facts").attachment);
+        assert!(
+            scene.describe(child_id).expect("child facts").attachment,
+            "a member reports its root's flag"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert!(scene.viewer_cachable(root_id, later));
+        assert!(!scene.describe(root_id).expect("facts").attachment);
+    }
+
+    /// The registry answers the seated point and the stored byte answers the
+    /// unseated root (Q571a, the review's third finding). The pin's
+    /// `AttachmentPoint` getter reads `m_rootPart.Shape.State`
+    /// (`SceneObjectGroup.cs` 448–451) and its setter writes that byte on a
+    /// mutable part (453–457), so at the pin the flag and the byte are always
+    /// written together and the getter never disagrees with the seat. An
+    /// admitted root here is immutable, so `set_attachment` writes the
+    /// registry only: seated at 4 over a zero stored byte, the point the
+    /// terse block's byte 4 is built from must answer 4, and before the
+    /// registry read this leg answered the stored 0 — "worn, at point 0" —
+    /// while `is_attachment` said worn. The control legs pin both sources:
+    /// an unseated root reads its stored byte, as the pin's getter does for
+    /// every group, and the lift restores that read.
+    #[test]
+    fn an_admitted_root_seated_at_a_point_reads_its_point_back() {
+        let (scene, root_id, child_id) = owned_linkset();
+        // An unseated root reads its stored byte.
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert_eq!(scene.attachment_point(child_id), 0);
+
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert_eq!(
+            scene.attachment_point(root_id),
+            4,
+            "the seated point answers from the registry, not the stored byte"
+        );
+        assert_eq!(
+            scene.attachment_point(child_id),
+            4,
+            "a member reads its root's entry"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert_eq!(
+            scene.attachment_point(root_id),
+            0,
+            "the lift restores the byte read"
+        );
+
+        // The byte source keeps answering an unseated root with a nonzero
+        // stored byte, the half of `IsAttachmentCheckFull` the admission-time
+        // span test reads.
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(51);
+        root.shape.pcode = 9;
+        root.shape.state = 7;
+        let mut next = 10u32;
+        let stored = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let stored_id = stored.groups[0].parts[0].local_id;
+        assert!(!stored.is_attachment(stored_id));
+        assert_eq!(
+            stored.attachment_point(stored_id),
+            7,
+            "an unseated root still reads its stored byte"
+        );
+    }
+
+    /// Reader 8's word must be the seated word in the block the writer sends,
+    /// not only in the builder (Q571a, the review's second finding: the flip
+    /// was tested at `client_flags.rs`'s builder, never through the writer).
+    /// At the pin `GetObjectPermissions` returns 0 for a worn group that is
+    /// not the viewer's, before any friend, group or everyone path
+    /// (`PermissionsModule.cs` 961 and 1014), while an unseated friend gets
+    /// the owner's word (969–970). The expected words are the pin's, not this
+    /// crate's: the committed permissions oracle records the friend's word for
+    /// this group unseated (`friend-with-modify-rights`) and seated
+    /// (`attachment-friend`), and the scene below carries the same inputs that
+    /// case carries — the same masks, the case's flags, the owner-and-friend
+    /// relationship — so the cached block's word must equal the recorded word
+    /// at every step. The word bits `client_flags.rs` holds privately are the
+    /// code under test and are not copied here. A seat that revises nothing
+    /// leaves the friend's word in both cached blocks and the seated legs go
+    /// red.
+    #[test]
+    fn seating_rebuilds_the_permission_word_the_full_update_sends() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+
+        // The two recorded words for the friend case, seated and unseated.
+        #[derive(serde::Deserialize)]
+        struct Permissions {
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: CaseInput,
+            expected: CaseExpected,
+        }
+        #[derive(serde::Deserialize)]
+        struct CaseInput {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CaseExpected {
+            generate_client_flags: u32,
+        }
+        let fixture: Permissions =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        let recorded = |name: &str| {
+            fixture
+                .cases
+                .iter()
+                .find(|case| case.input.name == name)
+                .map(|case| case.expected.generate_client_flags)
+                .unwrap_or_else(|| panic!("the fixture carries {name}"))
+        };
+        let unseated_word = recorded("friend-with-modify-rights");
+        let seated_word = recorded("attachment-friend");
+
+        // The oracle case's inputs: the owner's word with the friend grant,
+        // the case's flags, and a member to rebuild with.
+        let owner = uuid::Uuid::from_u128(0x210);
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = owner;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.flags = 1024;
+        root.group_id = uuid::Uuid::from_u128(3);
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let friend = ViewerPermissions {
+            agent: uuid::Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: Some(owner),
+            membership: None,
+        };
+        let word = |id: u32| {
+            let view = scene.view(id).expect("view");
+            view.update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .viewer_update_flags(friend)
+        };
+
+        // Control: the unseated friend gets the owner's word, root and member.
+        assert_eq!(
+            word(root_id),
+            unseated_word,
+            "the friend path returns the owner's word while unseated"
+        );
+        assert_eq!(word(child_id), unseated_word);
+
+        scene.set_attachment(root_id, 4);
+        assert_eq!(
+            word(root_id),
+            seated_word,
+            "a worn group is not the viewer's to edit (PermissionsModule.cs 961)"
+        );
+        assert_eq!(
+            word(child_id),
+            seated_word,
+            "the member's block is rebuilt with the group's fact"
+        );
+
+        scene.clear_attachment(root_id);
+        assert_eq!(word(root_id), unseated_word, "the lift restores the word");
+        assert_eq!(word(child_id), unseated_word, "the member's word is back");
+    }
+
+    /// A group that leaves the region leaves no mark behind. `remove_group` is
+    /// the one root-removal path — `delete_at_edge` (3680) and the transit
+    /// delete both reach it — and it retires every other per-root runtime map
+    /// there, so the attachment registry is retired with them. This is the
+    /// admitted branch: the root is in `by_local_id` and not in `runtime.parts`,
+    /// which is the shape `set_attachment` takes for an admitted root, the one
+    /// whose fact a presence query cannot answer. The local ids come from one
+    /// region-wide allocator (`frame.rs` `LocalIds`), so an entry left behind
+    /// would mark whatever group is later handed that id as an attachment
+    /// (Q571a).
+    #[test]
+    fn a_removed_admitted_group_leaves_no_attachment_mark() {
+        let (scene, root_id, child_id) = owned_linkset();
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert!(scene.is_attachment(child_id), "a member reads its root");
+
+        assert!(scene.remove_group(root_id));
+
+        assert!(
+            !scene.is_attachment(root_id),
+            "the mark is retired with the group, not left for the next id"
+        );
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root, and the root holds nothing"
+        );
+        assert!(
+            !scene.attachment_check_full(root_id),
+            "neither half of the check survives the group"
+        );
+    }
+
+    /// The change path reads the registry: `apply_change` takes `IsAttachment`
+    /// from it, and `object_change`'s `schedule` then sends a worn group's terse
+    /// update as a full one (`doChangeObject` and `ScheduleTerseUpdate`). The
+    /// same edit on the same group schedules differently once it is seated, so a
+    /// wrong implementation that keeps reading the admitted shape alone — which
+    /// is false for this group — schedules terse both times (Q571a).
+    #[test]
+    fn a_seated_group_schedules_its_edit_as_a_full_update() {
+        use crate::object_change::{Change, EditDecision, Offer};
+
+        let (scene, root_id, _child_id) = owned_linkset();
+        let decision = EditDecision {
+            can_edit: true,
+            can_move: true,
+            can_entry: true,
+        };
+        let move_to = |x: f32| Change {
+            kind: 0x01,
+            position: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let plain = scene.apply_change(root_id, move_to(4.0), decision);
+        assert!(plain.changed);
+        assert!(
+            plain.offers.contains(&Offer::Terse(root_id)),
+            "an unseated group's edit schedules terse: {:?}",
+            plain.offers
+        );
+
+        scene.set_attachment(root_id, 4);
+        let worn = scene.apply_change(root_id, move_to(8.0), decision);
+        assert!(worn.changed);
+        assert!(
+            !worn.offers.contains(&Offer::Terse(root_id)),
+            "a worn group's terse offer is sent as full: {:?}",
+            worn.offers
+        );
+        assert!(
+            worn.offers.contains(&Offer::Full(root_id)),
+            "the full offer is there: {:?}",
+            worn.offers
+        );
+        // An attachment never crosses (`IsAttachmentCheckFull`).
+        assert_eq!(worn.cross, None);
+    }
+
     #[test]
     fn physics_and_temporary_flags_change_viewer_cache_eligibility() {
         let (scene, root_id, child_id) = owned_linkset();
@@ -3249,6 +5286,49 @@ mod flag_tests {
             phantom,
             extra: None,
         }
+    }
+
+    /// `root_uses_physics` reads the posed overlay, as `llSetScale`'s physical
+    /// no-op needs. The pin gates on `ParentGroup.UsesPhysics`, the live
+    /// `RootPart.Flags` bit (`SceneObjectGroup.cs` 510-514,
+    /// `LSLSystemAPI.cs` 2042). A viewer's physics toggle on a restored group
+    /// lands in the posed overlay (`apply_flag_edit`), not the admitted group,
+    /// so the admitted root's bit is stale: it must not decide the answer.
+    /// Both directions, on a linkset and a single restored part.
+    #[test]
+    fn root_uses_physics_follows_the_posed_overlay() {
+        // A restored linkset admitted non-physical: toggling physics on the
+        // root must read back as physical through the overlay, and a child
+        // resolves to that same posed root.
+        let (scene, root_id, child_id) = owned_linkset();
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+        assert!(
+            !scene
+                .root_uses_physics(child_id)
+                .expect("child resolves to root")
+        );
+        scene.apply_flag_edit(&flags_edit(root_id, true, false));
+        assert!(
+            scene.root_uses_physics(root_id).expect("root"),
+            "physical after the toggle, not the admitted bit"
+        );
+        assert!(
+            scene.root_uses_physics(child_id).expect("child"),
+            "the child follows the posed root"
+        );
+        // ... and back off again.
+        scene.apply_flag_edit(&flags_edit(root_id, false, false));
+        assert!(!scene.root_uses_physics(root_id).expect("root"));
+
+        // A restored single part admitted physical: toggling physics off must
+        // read back as non-physical, the other stale direction.
+        let (scene, id) = restored_box(super::PHYSICS);
+        assert!(scene.root_uses_physics(id).expect("root"));
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert!(
+            !scene.root_uses_physics(id).expect("root"),
+            "non-physical after the toggle, not the admitted bit"
+        );
     }
 
     /// `physical_prim = false`, a restored physical phantom box. Clearing
@@ -3740,6 +5820,84 @@ mod backup_tests {
         assert!(again.batch.save.is_empty());
     }
 
+    /// A seated group is out of the region store, periodic and forced alike.
+    /// The seat takes it out three times over: `DeleteFromStorage` at the
+    /// attach (`AttachmentsModule.cs` 1130), `isTimeToPersist`'s attachment
+    /// term (`SceneObjectGroup.cs` 293–296), and the only path to
+    /// `AttachToAgent` first calling `group.DetachFromBackup()`
+    /// (`AttachmentsModule.cs` 709 — a rez from inventory arrives through
+    /// 1359 into the same method), which unsubscribes `ProcessBackup` and
+    /// sets `Backup = false` (`SceneObjectGroup.cs` 4786–4795), so
+    /// `ProcessBackup` returns at 3224–3229 on `!Backup` before its
+    /// `isTimeToPersist() || forcedBackup` test (3294). The control leg is
+    /// the same call on the same group before it is seated, so the skip can
+    /// only be the registry read; a builder that keeps hardcoding
+    /// `attachment: false` or `backup: true` saves the seated group and this
+    /// test goes red (Q571a).
+    #[test]
+    fn a_seated_group_is_skipped_by_the_periodic_backup() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(41);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("due".to_owned()), None));
+
+        // Control: dirty and due, the unseated group is saved.
+        let control = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert_eq!(
+            control.batch.save.len(),
+            1,
+            "the dirty group is due without the mark"
+        );
+        scene.commit_backup(&control.roots);
+
+        // Seated, then dirty again: the periodic backup skips it and leaves
+        // the mark, and the forced save does not store it either — the seat
+        // took the group out of backup (709), and `ProcessBackup` returns on
+        // `!Backup` (3224–3229) before the forced test (3294).
+        scene.set_attachment(id, 4);
+        assert!(scene.set_text(id, Some("worn".to_owned()), None));
+        let skipped = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert!(
+            skipped.batch.save.is_empty(),
+            "isTimeToPersist is false for an attachment"
+        );
+        assert!(skipped.roots.is_empty());
+        assert!(
+            scene.runtime().dirty.contains(&id),
+            "the skip leaves the mark"
+        );
+        let forced = scene.collect_backup(i64::MAX, &policy(), true, false, &mut || 0);
+        assert!(
+            forced.batch.save.is_empty(),
+            "the pin never stores a worn group, forced or not (709, 3224)"
+        );
+        assert!(forced.roots.is_empty());
+        // The state rewrite never runs for a skipped group either: it lives
+        // inside the branch the `!Backup` return skips, so a worn group's
+        // live `State` is not moved into `LastAttachPoint` while the registry
+        // still says worn.
+        assert!(
+            forced.full.is_empty(),
+            "the rewrite does not run for a group out of backup"
+        );
+        assert!(
+            scene.runtime().dirty.contains(&id),
+            "the forced skip leaves the mark too"
+        );
+
+        // Lifted and dirty again: the periodic path is back.
+        scene.clear_attachment(id);
+        assert!(scene.set_text(id, Some("lifted".to_owned()), None));
+        let lifted = scene.collect_backup(i64::MAX, &policy(), false, false, &mut || 0);
+        assert_eq!(
+            lifted.batch.save.len(),
+            1,
+            "the lift restores the periodic path"
+        );
+        assert_eq!(lifted.batch.save[0].parts[0].name, "lifted");
+    }
+
     /// A removed root stays out of the backup even with a dirty mark on it.
     /// The state is constructed, not one the derez path leaves behind:
     /// `remove_group` clears the mark itself (2189–2190), so the region's
@@ -3988,5 +6146,1316 @@ mod physics_cost_tests {
             part.physics_cost(actor).unwrap().to_bits(),
             expected("none")
         );
+    }
+}
+
+/// Q573: `SceneObjectGroup.SetInertiaData` / `GetInertiaData` at the stored
+/// scene. The recorded reference is `fixtures/regionstore/inertia.json`: the
+/// pin's probe set the seven cases, read the cell text and the stored value
+/// back, and read `GetInertiaData` for the ten non-physical cases. Float
+/// fields are little-endian hex, as the fixture's `conventions` states.
+#[cfg(test)]
+mod inertia_tests {
+    use super::*;
+    use ferroan_physics::ScenePrimState;
+
+    fn fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/inertia.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// The fixture's little-endian float hex, exactly as recorded.
+    fn le(hex: &str) -> f32 {
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    fn le3(values: &serde_json::Value) -> [f32; 3] {
+        let array = values.as_array().unwrap();
+        [
+            le(array[0].as_str().unwrap()),
+            le(array[1].as_str().unwrap()),
+            le(array[2].as_str().unwrap()),
+        ]
+    }
+
+    fn le4(values: &serde_json::Value) -> [f32; 4] {
+        let array = values.as_array().unwrap();
+        [
+            le(array[0].as_str().unwrap()),
+            le(array[1].as_str().unwrap()),
+            le(array[2].as_str().unwrap()),
+            le(array[3].as_str().unwrap()),
+        ]
+    }
+
+    fn bits(v: f32) -> u32 {
+        v.to_bits()
+    }
+
+    /// The fixture spells small integers as decimal strings.
+    fn json_u32(value: &serde_json::Value) -> u32 {
+        match value {
+            serde_json::Value::String(text) => text.parse().unwrap(),
+            other => other.as_u64().unwrap() as u32,
+        }
+    }
+
+    /// A stored group of one root (and any children), admitted with the same
+    /// shape the appearance tests use.
+    fn admit(parts: Vec<ObjectPart>) -> (StoredScene, u32) {
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root = scene.groups[0].parts[0].local_id;
+        (scene, root)
+    }
+
+    fn case_part(position: [f32; 3], rotation: [f32; 4], flags: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.group_position = position;
+        part.rotation = rotation;
+        part.flags = flags;
+        part
+    }
+
+    /// The ten recorded `GetInertiaData` reads — five hand-picked and five
+    /// seeded-random: every part without an actor,
+    /// so the computed branch. The centre bits are the ones the pin's
+    /// `Ptot -= group position`, weighted by `1/totmass` when it is not zero,
+    /// turned by the conjugate of the root rotation — the exact matrix-form
+    /// multiply the recorded values pin.
+    #[test]
+    fn the_computed_branch_matches_the_recorded_gets() {
+        let fixture = fixture();
+        let cases = fixture["gets"].as_array().unwrap();
+        assert_eq!(cases.len(), 10, "the probe recorded ten gets");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let root_facts = &case["root"];
+            let position = le3(&root_facts["position"]);
+            let rotation = le4(&root_facts["rotation"]);
+            let flags = json_u32(&root_facts["flags"]);
+            let children = case["children"].as_array().unwrap();
+            let mut parts = vec![case_part(position, rotation, flags)];
+            for (index, child) in children.iter().enumerate() {
+                let mut part = crate::xml::blank_part();
+                part.offset = le3(&child["offset"]);
+                part.parent_id = json_u32(&child["parent_id"]);
+                part.link_num = index as i32 + 1;
+                parts.push(part);
+            }
+            let (scene, root) = admit(parts);
+            let states = HashMap::new();
+            let got = scene
+                .inertia_data(root, &states)
+                .unwrap_or_else(|| panic!("{name}: the stored group must answer"));
+            let result = &case["result"];
+            assert_eq!(
+                bits(got.mass),
+                bits(le(result["mass"].as_str().unwrap())),
+                "{name}: mass"
+            );
+            assert_eq!(
+                got.center.map(bits),
+                le3(&result["center"]).map(bits),
+                "{name}: centre"
+            );
+            assert_eq!(
+                got.inertia.map(bits),
+                le3(&result["inertia"]).map(bits),
+                "{name}: inertia"
+            );
+            assert_eq!(
+                got.rotation.map(bits),
+                le4(&result["aux"]).map(bits),
+                "{name}: aux"
+            );
+        }
+    }
+
+    /// The physical branch: the root carries the `Physics` flag and the worker
+    /// reports its actor, so the answer is the actor's base data —
+    /// `PhysicsActor.GetInertiaData` (`PhysicsActor.cs` 631–641): the mass,
+    /// the centre of mass minus the position, and zero inertia and aux. The
+    /// stored override plays no part; the masses the pin recorded for a real
+    /// body are `fixtures/jolt-record/inertia.txt`'s `created_mass`.
+    #[test]
+    fn the_physical_branch_forwards_the_actors_base_data() {
+        let mut part = case_part([40.0, 40.0, 30.5], [0.0, 0.0, 0.0, 1.0], PHYSICS);
+        part.phys_inertia = Some(PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        });
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [40.0, 40.0, 30.5],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 10.0,
+                body_mass: 10.0,
+                center_of_mass: [40.5, 39.75, 30.25],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("physical root");
+        // 10.0 kg is the recorded created mass of the pin's 1 m box at
+        // density 1000; the answer is the actor's mass, not the override's.
+        let created = include_str!("../../../fixtures/jolt-record/inertia.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix("created_mass "))
+            .expect("the recorded created mass");
+        assert_eq!(bits(got.mass), u32::from_str_radix(created, 16).unwrap());
+        assert_eq!(
+            got.center,
+            [0.5, -0.25, -0.25],
+            "centre of mass minus position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// The weighted computed branch with a non-zero total mass. The ten
+    /// recorded gets all run with every part actor-less, so there the
+    /// weighting and the division answer as an unweighted sum does and no
+    /// recorded case exercises them; this case follows the pin's lines
+    /// directly — `Ptot += GetPartCenterOfMass() * m`, `totmass += m`, the
+    /// `1 / totmass` division with its zero guard, `TotalMass = GetMass()`,
+    /// minus `AbsolutePosition` and the conjugate turn (`SceneObjectGroup.cs`
+    /// 6526–6544 and 6565–6568 at Pin10). An actor-less root at (10, 20, 30)
+    /// under the identity stored rotation, two children whose worker states
+    /// carry mass 3.0 at (14, 20, 30) and 1.0 at (18, 20, 30) — each state
+    /// centre deliberately different from that child's absolute position, so
+    /// reading the fallback instead of the actor's centre moves the answer
+    /// too. The masses sum to exactly 4.0 and 1/4 is exact in f32: Ptot
+    /// (60, 80, 120) quarters to (15, 20, 30), the group position comes off
+    /// and the identity conjugate turns nothing, so every expected value is
+    /// exact and no bit noise can mask a weighting error.
+    #[test]
+    fn a_nonzero_mass_group_weights_the_centers_and_totals_the_mass() {
+        let mut root_part = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        let mut child_a = crate::xml::blank_part();
+        child_a.uuid = Uuid::from_u128(0x5730_0005);
+        child_a.parent_id = 1;
+        let mut child_b = crate::xml::blank_part();
+        child_b.uuid = Uuid::from_u128(0x5730_0006);
+        child_b.parent_id = 1;
+        child_b.offset = [0.0, 8.0, 0.0];
+        let (scene, root) = admit(vec![root_part, child_a, child_b]);
+        let child_a_id = scene.groups[0].parts[1].local_id;
+        let child_b_id = scene.groups[0].parts[2].local_id;
+        let mut states = HashMap::new();
+        states.insert(
+            child_a_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [14.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            child_b_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 28.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(4.0), "TotalMass is the summed mass");
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over the actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// A root whose `Physics` flag is off takes the computed branch even when
+    /// the worker reports an actor — and its rotation then comes from the
+    /// actor, because the C# getter returns `actor.Orientation` for a root
+    /// with one (`SceneObjectPart.cs` 997–1010) whatever the branch. The
+    /// stored z90 rotation must not touch the answer: with a massless group
+    /// the centre is exactly the negated group position under the identity
+    /// conjugate.
+    #[test]
+    fn a_nonphysical_root_with_an_actor_reads_the_live_rotation() {
+        let z90 = [0.0f32, 0.0, 0.70710677, 0.70710677];
+        let (scene, root) = admit(vec![case_part([1.0, 2.0, 3.0], z90, 0)]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [1.0, 2.0, 3.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: [1.0, 2.0, 3.0],
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(0.0));
+        assert_eq!(
+            got.center.map(bits),
+            [-1.0f32, -2.0, -3.0].map(bits),
+            "the live (identity) rotation, not the stored z90"
+        );
+    }
+
+    /// The `RotationOffset` getter's one exception: a prim shape carrying a
+    /// state (`Shape.PCode == 9 && Shape.State != 0`, the attachment-point
+    /// check) keeps its stored rotation even with an actor, so the live
+    /// orientation rule applies to every other root (`SceneObjectPart.cs`
+    /// 997–1010). The recorded `z90-root` get answers for exactly this stored
+    /// geometry without an actor, so the same group under a massless
+    /// identity-rotation actor must still answer the recorded centre bits —
+    /// the conjugate of the stored z90, not of the actor's identity. Clearing
+    /// the state on the same shape lets the actor win, and the centre becomes
+    /// the exactly negated group position, the mirror of the recorded
+    /// identity get.
+    #[test]
+    fn a_prim_shape_with_a_state_keeps_the_stored_rotation_despite_the_actor() {
+        let fixture = fixture();
+        let case = fixture["gets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "z90-root")
+            .expect("the recorded z90-root get");
+        let position = le3(&case["root"]["position"]);
+        let rotation = le4(&case["root"]["rotation"]);
+        let recorded = le3(&case["result"]["center"]);
+
+        let mut part = case_part(position, rotation, 0);
+        part.shape.pcode = 9;
+        part.shape.state = 1;
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: position,
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(bits(got.mass), bits(0.0));
+        assert_eq!(
+            got.center.map(bits),
+            recorded.map(bits),
+            "the stored z90 under the exception, the recorded bits"
+        );
+
+        // The mirror arm: the same shape with the state cleared takes the
+        // actor's identity rotation.
+        let mut part = case_part(position, rotation, 0);
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        let (scene, root) = admit(vec![part]);
+        let mut states = HashMap::new();
+        states.insert(
+            root,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 0.0,
+                body_mass: 0.0,
+                center_of_mass: position,
+            },
+        );
+        let got = scene.inertia_data(root, &states).expect("computed root");
+        assert_eq!(
+            got.center.map(bits),
+            [-position[0], -position[1], -position[2]].map(bits),
+            "the actor's identity rotation once the state is cleared"
+        );
+    }
+
+    /// `SetInertiaData` from any part of the group lands on the root; the
+    /// group stays clean (`HasGroupChanged` false, as the probe recorded for
+    /// every case), the physics-dirty set stays empty, and no viewer view
+    /// carries the value — the wire has no inertia in it.
+    #[test]
+    fn a_set_stores_on_the_root_and_leaves_the_group_clean_and_the_wire_empty() {
+        let mut root_part = case_part([128.0, 128.0, 25.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0001);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(0x5730_0002);
+        child.parent_id = 1;
+        let (scene, root) = admit(vec![root_part, child]);
+        let child_id = scene.groups[0].parts[1].local_id;
+        let data = PhysicsInertia {
+            mass: 500.0,
+            center: [0.25, 0.5, 0.75],
+            inertia: [2.0, 3.0, 4.0],
+            rotation: [0.1, 0.2, 0.3, 0.9],
+        };
+        // The admitted wire block first: the set must leave it untouched.
+        let before_update = scene.view(root).expect("root view").update;
+        // A child's address still lands on the root, as the group-level C#
+        // method does.
+        assert_eq!(scene.set_inertia_data(child_id, &data), Some(root));
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "the set does not dirty"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "nor mark physics dirty"
+        );
+        let view = scene.view(root).expect("root view").part;
+        // The override sits on the root's part, as the pin's plain
+        // `RootPart.PhysicsInertia` field does: parsed, and as the pin's
+        // recorded `ToXml2` cell text for these very values (the fixture's
+        // `row-values` input is these literals). The take, the backup and
+        // the link all carry it from the part.
+        assert_eq!(view.phys_inertia, Some(data.clone()));
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "the cell text is the recorded ToXml2"
+        );
+        // The wire stays empty: the posed entry keeps the admitted update
+        // block's exact allocation, and the wire carries no inertia in it.
+        assert!(
+            Arc::ptr_eq(&before_update, &scene.view(root).expect("root view").update),
+            "the wire block is untouched"
+        );
+        // An unknown part is refused, and so is a clear's own return: the
+        // cleared root is still answered with its local id.
+        assert_eq!(scene.set_inertia_data(9999, &data), None);
+        let cleared = PhysicsInertia {
+            mass: -1.0,
+            ..data.clone()
+        };
+        assert_eq!(scene.set_inertia_data(root, &cleared), Some(root));
+        // The clear nulls the part's field: parsed and cell text both gone.
+        let cleared_view = scene.view(root).expect("root view").part;
+        assert!(cleared_view.phys_inertia.is_none(), "the cleared override");
+        assert!(cleared_view.raw.phys_inertia.is_none());
+    }
+
+    /// The store/clear boundary is the pin's strict `TotalMass < 0`
+    /// (`SceneObjectGroup.SetInertiaData`, `SceneObjectGroup.cs` 6583–6586):
+    /// a zero mass stores, and only a negative mass nulls. The other set
+    /// tests use 500.0 and −1.0, on which `<` and `<=` answer identically, so
+    /// the boundary at exactly zero needs its own case. This test replays the
+    /// probe's `zero-mass` and `negative-half` sets from the fixture at
+    /// runtime: the stored value is read from each case's recorded `stored`
+    /// (the zero value, and null) and the cell text from the recorded
+    /// `store_cell` (the zero mass's full cell, and the empty string).
+    #[test]
+    fn a_zero_mass_set_stores_and_a_negative_half_set_clears() {
+        let mut root_part = case_part([40.0, 40.0, 30.5], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0009);
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let sets = fixture["sets"].as_array().unwrap();
+        let zero = sets
+            .iter()
+            .find(|set| set["name"] == "zero-mass")
+            .expect("the probe recorded a zero-mass set");
+        let half = sets
+            .iter()
+            .find(|set| set["name"] == "negative-half")
+            .expect("the probe recorded a negative-half set");
+        let from_input = |case: &serde_json::Value| PhysicsInertia {
+            mass: le(case["input"]["mass"].as_str().unwrap()),
+            center: le3(&case["input"]["center"]),
+            inertia: le3(&case["input"]["inertia"]),
+            rotation: le4(&case["input"]["aux"]),
+        };
+        // A zero mass stores: the pin nulled only below zero, and the probe
+        // recorded the value and the full cell for it.
+        let zero_data = from_input(zero);
+        assert_eq!(scene.set_inertia_data(root, &zero_data), Some(root));
+        assert_eq!(
+            scene.changed_ticks_for_test(root),
+            0,
+            "neither set dirties the group, as the recorded flag says"
+        );
+        let view = scene.view(root).expect("root view").part;
+        let stored = &zero["stored"];
+        assert_eq!(
+            view.phys_inertia,
+            Some(PhysicsInertia {
+                mass: le(stored["mass"].as_str().unwrap()),
+                center: le3(&stored["center"]),
+                inertia: le3(&stored["inertia"]),
+                rotation: le4(&stored["aux"]),
+            }),
+            "the zero-mass set stores the recorded value — the boundary is `< 0`, not `<= 0`"
+        );
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(zero["store_cell"].as_str().unwrap()),
+            "the stored cell is the pin's recorded ToXml2 for the zero mass"
+        );
+        // A negative mass clears: the recorded `negative-half` (mass −0.5)
+        // stored null and the empty cell.
+        let half_data = from_input(half);
+        assert!(
+            half_data.mass < 0.0,
+            "the fixture's negative-half input is the clearing mass"
+        );
+        assert_eq!(scene.set_inertia_data(root, &half_data), Some(root));
+        let cleared = scene.view(root).expect("root view").part;
+        assert!(
+            cleared.phys_inertia.is_none(),
+            "the negative-half set clears"
+        );
+        assert!(cleared.raw.phys_inertia.is_none());
+        assert!(half["stored"].is_null(), "the fixture recorded the clear");
+        assert_eq!(half["store_cell"].as_str().unwrap(), "");
+        assert_eq!(scene.changed_ticks_for_test(root), 0);
+    }
+
+    /// The take and copy paths serialize the group the pin serializes:
+    /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+    /// for every part of the take, copy and OAR, and `SceneObjectPart.Copy`'s
+    /// MemberwiseClone carries the field to duplicates. The override lives on
+    /// the root's part, so a take whose next-owner mask narrows the root —
+    /// the branch that replaces the snapshot's root with the view-built part,
+    /// where the old root-keyed overlay was lost — carries it, and the
+    /// narrowed live root the take commits carries it too.
+    #[test]
+    fn a_take_snapshot_keeps_the_stored_override() {
+        let mut root_part = case_part([128.0, 128.0, 27.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        // Mask 0 makes the take narrow the root: PERM_MOVE lands, the part
+        // changes, and the replace branch runs.
+        root_part.next_owner_mask = 0;
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        let data = PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        assert_eq!(scene.set_inertia_data(root, &data), Some(root));
+        let prepared = scene.take_copy_prepare(root).expect("the take prepares");
+        assert_eq!(prepared.group.parts.len(), 1);
+        let part = &prepared.group.parts[0];
+        assert_eq!(part.local_id, root);
+        assert_eq!(
+            part.phys_inertia,
+            Some(data.clone()),
+            "the take snapshot keeps the override"
+        );
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "as the pin's recorded cell text"
+        );
+        let commit = prepared
+            .commit
+            .as_ref()
+            .expect("the narrowed mask takes the replace branch");
+        assert_eq!(commit.root, root);
+        assert_eq!(
+            commit.part.phys_inertia,
+            Some(data),
+            "the committed live root keeps it"
+        );
+    }
+
+    /// The pin's `GetInertiaData` is a group method (`SceneObjectGroup.cs`
+    /// 6547–6571): an address inside a runtime linkset resolves to the group
+    /// and the computed branch walks every member. Q71's `ObjectLink` made
+    /// that state reachable, and the third-pass self-review found the read
+    /// helpers still answering the addressed member alone — the set path
+    /// resolved the member to the group root in the same round while this
+    /// one did not. The link is committed the way Q71's `link_runtime_tests`
+    /// commits one: members built from the live views, as the frame's commit
+    /// path builds them from a plan. Both members carry an actor mass, so
+    /// the whole-group answer differs from any single-part read: the
+    /// member-alone answer would be the 1.0 mass and the 8.0 metre offset
+    /// centre, and the root-alone one the 3.0 mass and the 4.0 metre
+    /// centre, against the group's 4.0 and 5.0.
+    #[test]
+    fn a_get_on_a_linkset_member_answers_the_whole_group() {
+        let mut first = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        first.uuid = Uuid::from_u128(0x5730_0007);
+        let mut second = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        second.uuid = Uuid::from_u128(0x5730_0008);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let member_id = scene.groups[1].parts[0].local_id;
+        let member = |id: u32| {
+            let view = scene.view(id).expect("live view");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(scene.commit_link(
+            vec![member(root_id), member(member_id)],
+            (Uuid::nil(), None)
+        ));
+        assert_eq!(
+            scene.group_locals(member_id).as_deref(),
+            Some([root_id, member_id].as_slice()),
+            "the worker-read list is the link order, root first"
+        );
+        let mut states = HashMap::new();
+        states.insert(
+            root_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            member_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        // The member address resolves the group: the whole-group weighted
+        // answer, and the same answer the root address gives.
+        let got = scene
+            .inertia_data(member_id, &states)
+            .expect("the member resolves its group");
+        let at_root = scene.inertia_data(root_id, &states).expect("the root");
+        assert_eq!(got, at_root, "one group, one answer");
+        assert_eq!(
+            bits(got.mass),
+            bits(4.0),
+            "the summed mass over both members"
+        );
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over both actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
+    /// A rezzed part has no stored copy: the edit lands on the part itself,
+    /// parsed and as the exact `ToXml2` cell text the backup writer persists.
+    #[test]
+    fn a_rezzed_part_takes_the_edit_directly() {
+        let mut part = case_part([128.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        part.uuid = Uuid::from_u128(0x5730_0003);
+        part.local_id = 0x5730_0003;
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, part.local_id, false);
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        scene.insert_runtime(part, update, FULL_UPDATE, false);
+        let data = PhysicsInertia {
+            mass: 2.5,
+            center: [1.0, 2.0, 3.0],
+            inertia: [0.0; 3],
+            rotation: [0.0; 4],
+        };
+        assert_eq!(
+            scene.set_inertia_data(0x5730_0003, &data),
+            Some(0x5730_0003)
+        );
+        let view = scene.view(0x5730_0003).expect("rezzed part").part;
+        assert_eq!(view.phys_inertia, Some(data));
+        // The recorded showcase cell, byte for byte.
+        let fixture = fixture();
+        let showcase = fixture["xml"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "showcase")
+            .unwrap();
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            showcase["text"].as_str(),
+            "the cell text is the recorded ToXml2"
+        );
+    }
+}
+
+#[cfg(test)]
+mod link_runtime_tests {
+    use super::*;
+
+    /// A two-part group and a solo, admitted with sequential local ids from
+    /// 10: the group owns 10 and 11, the solo owns 12.
+    fn scene_with_linkset_and_solo() -> (StoredScene, u32, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        let mut solo = crate::xml::blank_part();
+        solo.uuid = Uuid::from_u128(3);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xF1),
+                    rez_parameter: Some("rez param".to_owned()),
+                    parts: vec![solo],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let solo_id = scene.groups[1].parts[0].local_id;
+        (scene, root_id, child_id, solo_id)
+    }
+
+    /// A commit member from the live view: the part with its block and word,
+    /// as the frame's commit path builds it from a plan.
+    fn member(scene: &StoredScene, local_id: u32) -> LinkMember {
+        let view = scene.view(local_id).expect("live view");
+        LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: FULL_UPDATE,
+        }
+    }
+
+    /// A commit member carrying live edits to the admitted part: what a frame
+    /// commit holds once an update has landed on the part (Q71).
+    fn live_member(
+        scene: &StoredScene,
+        local_id: u32,
+        edit: impl FnOnce(&mut ObjectPart),
+    ) -> LinkMember {
+        let mut live = member(scene, local_id);
+        edit(&mut live.part);
+        live
+    }
+
+    #[test]
+    fn a_committed_linkset_shadows_its_admitted_groups() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        assert_eq!(scene.live_prim_count(), 3);
+        let meta = (Uuid::from_u128(0xB0), Some("rez param".to_owned()));
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (meta.0, meta.1.clone())));
+
+        // Every reader resolves through the runtime layer.
+        let facts = scene.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, root_id);
+        assert!(!facts.is_root);
+        assert!(scene.describe(root_id).expect("root facts").is_root);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("child ids"),
+            vec![root_id, child_id]
+        );
+        let live = scene.live_linkset(root_id).expect("live linkset");
+        assert_eq!(live.root.local_id, root_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+
+        // The snapshot merges the runtime order with the commit metadata, and
+        // the metadata reads back for the root.
+        let snapshot = scene.snapshot_group(root_id).expect("snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        assert_eq!(snapshot.parts[0].local_id, root_id);
+        assert_eq!(snapshot.parts[1].local_id, child_id);
+        assert_eq!(snapshot.from_item_id, meta.0);
+        assert_eq!(snapshot.rez_parameter.as_deref(), meta.1.as_deref());
+        assert_eq!(scene.group_meta(root_id), meta);
+
+        // The counts read the runtime set once: the shadowed admitted entries
+        // do not double.
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // A runtime linkset is not culled, as a rezzed group is not; the
+        // untouched admitted group still culls.
+        assert!(scene.cull_group_at(0).is_none());
+        assert!(scene.cull_group_at(1).is_some());
+    }
+
+    #[test]
+    fn a_committed_solo_leaves_its_linkset() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // Then take the child out: the delink commit makes it a solo carrying
+        // the nil metadata a fresh C# group starts with.
+        assert!(scene.commit_solo(member(&scene, child_id), (Uuid::nil(), None)));
+        let facts = scene.describe(child_id).expect("child facts");
+        assert!(facts.is_root);
+        assert_eq!(facts.root_local_id, child_id);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("ids"),
+            vec![child_id]
+        );
+        assert_eq!(scene.group_meta(child_id), (Uuid::nil(), None));
+
+        // The old linkset keeps only its root, and the counts stay at three.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert!(live.children.is_empty());
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The backup's snapshot belongs to a group's own root: a committed
+    /// runtime linkset member has none, as an admitted member has none, so a
+    /// member id can never write its part out as a standalone prim (Q71).
+    #[test]
+    fn a_runtime_linkset_member_has_no_snapshot_of_its_own() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        // The member addresses the root's group, never a solo of its own.
+        assert!(scene.snapshot_group(child_id).is_none());
+        // The untouched solo still snapshots, as its admitted branch reads.
+        let solo = scene.snapshot_group(solo_id).expect("the solo's snapshot");
+        assert_eq!(solo.parts.len(), 1);
+    }
+
+    #[test]
+    fn a_link_commit_splits_a_linkset_it_no_longer_holds() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![
+            member(&scene, root_id),
+            member(&scene, child_id),
+            member(&scene, solo_id),
+        ];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The delink re-link commits the remainder whose old root is not in
+        // the list: the commit dissolves the old structure and the root stays
+        // behind as a solo (Q71).
+        assert!(scene.commit_link(
+            vec![member(&scene, child_id), member(&scene, solo_id)],
+            (Uuid::nil(), None)
+        ));
+        let live = scene.live_linkset(child_id).expect("remainder live");
+        assert_eq!(live.root.local_id, child_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, solo_id);
+        let facts = scene.describe(root_id).expect("left-behind root");
+        assert!(facts.is_root);
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The affected-group commit then takes the left-behind root as a solo
+        // carrying the group's metadata.
+        let meta = (Uuid::from_u128(0xC0), None);
+        assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
+        assert_eq!(scene.group_meta(root_id), meta);
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The point byte a seated runtime root carries, and the lift that clears
+    /// it. `AttachmentPoint`'s setter writes `IsAttachment` and `Shape.State`
+    /// together (`SceneObjectGroup.cs` 453–457), and `attachment_point` reads
+    /// that byte back as `ParentGroup.AttachmentPoint` — the terse block's byte
+    /// 4 — for a member as well as for its root. The attach's other field writes
+    /// are P2.13c's (`AttachToAgent` 1144–1150) and `LastAttachPoint` is the
+    /// detach's save (863), so this test asserts those two do not move either.
+    #[test]
+    fn seating_a_runtime_root_writes_the_point_byte_and_lifting_it_clears_it() {
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+
+        scene.set_attachment(root_id, 4);
+        let root = scene.view(root_id).expect("root").part;
+        assert_eq!(root.shape.state, 4, "the setter's one-byte write");
+        assert_eq!(scene.attachment_point(root_id), 4);
+        assert_eq!(
+            scene.attachment_point(child_id),
+            4,
+            "a member reads its root's byte"
+        );
+        assert_eq!(
+            root.shape.last_attach_point, 0,
+            "the detach saves it (863), the attach does not"
+        );
+        assert_eq!(
+            root.attached_pos,
+            [0.0, 0.0, 0.0],
+            "AttachToAgent writes it (1147), which is P2.13c's"
+        );
+
+        scene.clear_attachment(root_id);
+        assert!(!scene.is_attachment(root_id));
+        assert!(!scene.is_attachment(child_id));
+        assert_eq!(scene.attachment_point(root_id), 0);
+        assert_eq!(scene.attachment_point(child_id), 0);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.shape.state,
+            0,
+            "the lift undoes the byte the setter wrote"
+        );
+    }
+
+    /// The writer's full update carries the cached block, so the seat and the
+    /// lift must rebuild it with the live fact (Q571a, the review's second
+    /// finding). The pin schedules a group update right after the seat
+    /// (`AttachmentsModule.cs` 1175) and its full update reads the live part
+    /// whose `Shape.State` 1146 just wrote; Ferroan's full update reads the
+    /// cache, so `set_attachment` and `clear_attachment` revise it. Driven
+    /// through the real dequeue — the block `ViewerUpdate::Full` carries —
+    /// because a seat that revises nothing leaves the pre-seat state byte in
+    /// the block the next full update sends, and the seated leg here reads 0
+    /// instead of 4.
+    #[test]
+    fn seating_rebuilds_the_block_the_full_update_sends() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+        use crate::terse::{AvatarBoard, ViewerFeed, ViewerUpdate};
+
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        let scene = Arc::new(scene);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([0.0, 0.0, 0.0], 16.0);
+        let viewer = ViewerPermissions {
+            agent: Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: None,
+            membership: None,
+        };
+
+        // Control: the block the commit left carries the admitted state byte.
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the unseated block carries the world prim's byte"
+        );
+
+        // Seated: the byte the writer sends is the seated point.
+        scene.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            4,
+            "the writer's block follows the seat"
+        );
+
+        // Lifted: the world prim's byte is back.
+        scene.clear_attachment(root_id);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the lift restores the world prim's byte"
+        );
+    }
+
+    /// The same rebuild on an admitted root, whose stored byte is immutable:
+    /// the block must carry the registry's seated point, not the stored zero,
+    /// because at the pin both halves read `Shape.State`, which the setter
+    /// wrote on a mutable part (`SceneObjectGroup.cs` 453–457). The runtime
+    /// writer test above cannot see this — a runtime root's byte is rewritten
+    /// in place by `set_attachment` — while an admitted root's block is
+    /// revised from the stored snapshot, so without the registry read the
+    /// seated leg here sends the stored 0 while the terse block already sends
+    /// the registry's 4 (Q571a, the review's second finding).
+    #[test]
+    fn seating_an_admitted_root_rebuilds_the_block_with_the_seated_point() {
+        use crate::client_flags::{PermissionMode, ViewerPermissions};
+        use crate::terse::{AvatarBoard, ViewerFeed, ViewerUpdate};
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(57);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        let mut next = 10u32;
+        let scene = Arc::new(StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ));
+        let root_id = scene.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([0.0, 0.0, 0.0], 16.0);
+        let viewer = ViewerPermissions {
+            agent: Uuid::from_u128(0x999),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            friend_grant_from: None,
+            membership: None,
+        };
+
+        // Control: the admitted block carries the stored zero byte.
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the unseated block carries the stored byte"
+        );
+
+        // Seated: the byte the writer sends is the registry's seated point,
+        // over the stored zero the admitted half can never write.
+        scene.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            4,
+            "the writer's block follows the seat on an admitted root"
+        );
+
+        // Lifted: the stored byte is back.
+        scene.clear_attachment(root_id);
+        feed.begin_update_pass();
+        feed.offer_full(4, root_id);
+        let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+            panic!("the root's full update is missing");
+        };
+        assert_eq!(
+            update
+                .as_ref()
+                .as_ref()
+                .expect("update")
+                .block_for(viewer)
+                .state,
+            0,
+            "the lift restores the stored byte"
+        );
+    }
+
+    /// The runtime branch of `describe` reads the same registry the admitted
+    /// branch does (Q571a). A group seated once it is a runtime prim reports
+    /// `IsAttachment` through the facts the deletor refusal and the backup
+    /// suppression read, and a member reports its root's.
+    #[test]
+    fn the_runtime_branch_of_describe_reports_an_injected_attachment() {
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        assert!(!scene.describe(root_id).expect("admitted facts").attachment);
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        assert!(!scene.describe(root_id).expect("runtime facts").attachment);
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert!(
+            scene.is_attachment(child_id),
+            "a member resolves to its root"
+        );
+        assert!(scene.describe(root_id).expect("runtime facts").attachment);
+        assert!(
+            scene.describe(child_id).expect("member facts").attachment,
+            "a member reports its root's flag"
+        );
+        scene.clear_attachment(root_id);
+        assert!(!scene.describe(root_id).expect("runtime facts").attachment);
+    }
+
+    #[test]
+    fn removing_a_runtime_linkset_drops_every_member() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // A member id alone is not a root: the removal refuses.
+        assert!(!scene.remove_group(child_id));
+        // The root leaves the whole runtime linkset, and its admitted-origin
+        // members hide with it so the startup entries do not resurface.
+        assert!(scene.remove_group(root_id));
+        assert!(scene.view(root_id).is_none());
+        assert!(scene.view(child_id).is_none());
+        // The untouched admitted solo stays.
+        assert!(scene.view(solo_id).is_some());
+        assert_eq!(scene.live_prim_count(), 1);
+    }
+
+    /// The runtime branch retires the mark too, and with it the point byte the
+    /// setter wrote into the root's `Shape.State` (Q571a). A seated runtime root
+    /// that leaves the region must not leave an `IsAttachment` entry behind for
+    /// the next group handed that local id: the ids come from one region-wide
+    /// allocator (`frame.rs` `LocalIds`), and the readers — `is_attachment`,
+    /// `attachment_check_full`, `describe` and the terse block's byte 4 — all
+    /// read that one map.
+    #[test]
+    fn removing_a_seated_runtime_root_leaves_no_attachment_mark() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+        scene.set_attachment(root_id, 4);
+        assert!(scene.is_attachment(root_id));
+        assert!(scene.is_attachment(child_id), "a member reads its root");
+
+        assert!(scene.remove_group(root_id));
+
+        assert!(
+            !scene.is_attachment(root_id),
+            "the runtime branch retires the mark with the part"
+        );
+        assert!(
+            !scene.is_attachment(child_id),
+            "a member resolves to its root, and the root holds nothing"
+        );
+        assert!(
+            !scene.is_attachment(solo_id),
+            "the untouched solo never held a mark"
+        );
+    }
+
+    #[test]
+    fn a_malformed_link_commit_changes_nothing() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // A single member is not a linkset.
+        assert!(!scene.commit_link(vec![member(&scene, root_id)], (Uuid::nil(), None)));
+        // A hidden member refuses the whole commit: the removed solo is hidden.
+        let blocked = vec![member(&scene, root_id), member(&scene, solo_id)];
+        assert!(scene.remove_group(solo_id));
+        assert!(!scene.commit_link(blocked, (Uuid::nil(), None)));
+        // The refused commits left the admitted groups alone.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+        assert_eq!(scene.live_prim_count(), 2);
+    }
+
+    /// A committed runtime member or solo answers the speaker lookup with its
+    /// live state — the root-turned position against the live root, the live
+    /// name and the live owner — not the stale admitted part (Q71).
+    #[test]
+    fn a_speaker_reads_the_committed_runtime_state() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // Live values differ from the admitted blanks at every field the
+        // tuple reads. The member's own group position is a value its answer
+        // must never use: the member resolves against the linkset root.
+        let live_root = live_member(&scene, root_id, |part| {
+            part.group_position = [70.0, 70.0, 42.0];
+            // 180° about z turns the member's [1, 0, 0] offset to [-1, 0, 0]
+            // exactly in f32.
+            part.rotation = [0.0, 0.0, 1.0, 0.0];
+            part.name = "live root".to_owned();
+            part.owner_id = Uuid::from_u128(77);
+        });
+        let live_child = live_member(&scene, child_id, |part| {
+            part.group_position = [900.0, 900.0, 900.0];
+            part.offset = [1.0, 0.0, 0.0];
+            part.name = "live child".to_owned();
+            part.owner_id = Uuid::from_u128(88);
+        });
+        let live_solo = live_member(&scene, solo_id, |part| {
+            part.group_position = [80.0, 80.0, 43.0];
+            part.name = "live solo".to_owned();
+            part.owner_id = Uuid::from_u128(99);
+        });
+        assert!(scene.commit_link(vec![live_root, live_child], (Uuid::nil(), None)));
+        assert!(scene.commit_solo(live_solo, (Uuid::nil(), None)));
+
+        // The member: the live root's group position plus the root-turned
+        // offset — never its own [900, 900, 900], never the unturned
+        // [71, 70, 42], and the live name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(2)).expect("child speaker");
+        assert_eq!(position, [69.0, 70.0, 42.0]);
+        assert_eq!(name, "live child");
+        assert_eq!(owner, Uuid::from_u128(88));
+        // The root: its own live group position, name and owner.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(1)).expect("root speaker");
+        assert_eq!(position, [70.0, 70.0, 42.0]);
+        assert_eq!(name, "live root");
+        assert_eq!(owner, Uuid::from_u128(77));
+        // The solo: its own live values, where the admitted part is blank.
+        let (position, name, owner) = scene.speaker(Uuid::from_u128(3)).expect("solo speaker");
+        assert_eq!(position, [80.0, 80.0, 43.0]);
+        assert_eq!(name, "live solo");
+        assert_eq!(owner, Uuid::from_u128(99));
     }
 }

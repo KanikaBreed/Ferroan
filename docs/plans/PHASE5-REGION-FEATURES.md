@@ -185,9 +185,9 @@ NPC positions that physics integrates use the Phase 3 envelope. The packet ident
 
 ### Risks
 
-- Non-text pixels and the encoding metric wait on section 5 item 1. A row that starts before that choice can record the command parser, the asset id and the codestream properties, and it cannot close on those pixels. The font and text budget are decided: repeated C# draws of one named font, before a row uses that budget as a pass or a fail.
-- `save oar` of a tall region is [TB198](../TRANQUILLITY_BUGS.md). The save row's evidence includes a region whose highest cell is at or above 4095 m, and Pin9 must load the member Ferroan wrote, subject to section 5 item 11.
-- Remote admin can create a region, create a user and run a console command. The rows cover the XML-RPC forms. Binding policy is a question. The evidence uses a local listener and a password set for the test.
+- Non-text pixels and the encoding metric follow section 5 item 1, which the maintainer decided on 10 December 2026: its recommendation stands. A row that records only the command parser, the asset id and the codestream properties can still start, and it cannot close on those pixels. The font and text budget are decided: repeated C# draws of one named font, before a row uses that budget as a pass or a fail.
+- `save oar` of a tall region is [TB198](../TRANQUILLITY_BUGS.md). The save row's evidence includes a region whose highest cell is at or above 4095 m, and Pin9 must load the member Ferroan wrote, as section 5 item 11 decided on 10 December 2026 ([D180](../DECISIONS.md)).
+- Remote admin can create a region, create a user and run a console command. The rows cover the XML-RPC forms. Binding policy is section 5 item 4, decided on 10 December 2026 ([D179](../DECISIONS.md)). The evidence uses a local listener and a password set for the test.
 - Bot navigation is a 500 ms poll with a 60 s teleport fallback. P5.46 and P5.46a split the poll, the waypoints and the fallback. Path events are P5.47b.
 - An NPC walk that is only the Phase 2 stand-in will not match a Pin9 capture taken with Jolt. P5.42 proves the module's refusals and the movement call. Position samples wait on the Phase 3 character.
 - Experience caps and key-value are proven against Pin9's Robust experience service on MySQL. That service is the first profile, decided 27 November 2026. A region cap proven against a stub is not that service. P1.12 remains the Ferroan service.
@@ -310,31 +310,31 @@ The maintainer decided the following. They are not questions.
 
 ## 5. Questions
 
-Each item below has a recommendation and is not decided. Items 2, 3 and 16 were decided on 27 November 2026 and are recorded above. Items 8 and 10 from the first draft are withdrawn: NPC enablement is the parity in P5.40, and the map image service process is P1.7.
+Each item below has a recommendation, and every one was decided by the maintainer on 10 December 2026: each item carries that decision, and its recommendation text is unchanged. Items 2, 3 and 16 were decided on 27 November 2026 and are recorded above. Items 8 and 10 from the first draft are withdrawn: NPC enablement is the parity in P5.40, and the map image service process is P1.7.
 
-1. **Image tolerance, and the encoders.** C# draws with Skia and stores map tiles and URL images as JPEG, quality 100 or 95 as section 3 says. Vector drawings are JPEG 2000 from CoreJ2K. [D8](../DECISIONS.md) does not allow Skia. [PLAN.md](../PLAN.md) already names tiny-skia, a font crate, and the `j2k` crate. The font and text budget are decided (27 November 2026). Recommendation: keep those three crates, and confirm the remaining tolerances. The drawing tolerance compares the pre-encode bitmap from a compiled C# call. Flat fills match channel for channel. Other non-text pixels pass when each channel is within 2, and fail when any channel differs by more than 2. The encoding tolerance decodes the Pin9 asset and the Ferroan asset with one decoder. For JPEG 2000, the codestream is also one tile, 9/7 irreversible, 5 levels, LRCP, 3 layers, and a raw codestream with no JP2 wrapper (`VectorRenderModule.cs` 87–94). The decoded metric is a mean absolute error of at most 3 per channel, for JPEG and for JPEG 2000. The compressed bytes are not required to match. Rows: P5.57, P5.57a, P5.58, P5.59, P5.60a, P5.60b, P5.61, P5.61a, P5.62.
+1. **Image tolerance, and the encoders.** C# draws with Skia and stores map tiles and URL images as JPEG, quality 100 or 95 as section 3 says. Vector drawings are JPEG 2000 from CoreJ2K. [D8](../DECISIONS.md) does not allow Skia. [PLAN.md](../PLAN.md) already names tiny-skia, a font crate, and the `j2k` crate. The font and text budget are decided (27 November 2026). Recommendation: keep those three crates, and confirm the remaining tolerances. The drawing tolerance compares the pre-encode bitmap from a compiled C# call. Flat fills match channel for channel. Other non-text pixels pass when each channel is within 2, and fail when any channel differs by more than 2. The encoding tolerance decodes the Pin9 asset and the Ferroan asset with one decoder. For JPEG 2000, the codestream is also one tile, 9/7 irreversible, 5 levels, LRCP, 3 layers, and a raw codestream with no JP2 wrapper (`VectorRenderModule.cs` 87–94). The decoded metric is a mean absolute error of at most 3 per channel, for JPEG and for JPEG 2000. The compressed bytes are not required to match. Rows: P5.57, P5.57a, P5.58, P5.59, P5.60a, P5.60b, P5.61, P5.61a, P5.62. Decided by the maintainer on 10 December 2026: the recommendation.
 
-4. **Remote admin exposure.** The shipped file leaves the plugin off and sets the password to a well-known word. Recommendation: stay off unless `enabled` is true, and refuse to bind while the password is empty or still that shipped word. That is a config-compatibility change, and the decision is recorded before P5.74 binds a listener. The evidence for P5.74 sets its own password. Rows: P5.74. Section 6.
+4. **Remote admin exposure.** The shipped file leaves the plugin off and sets the password to a well-known word. Recommendation: stay off unless `enabled` is true, and refuse to bind while the password is empty or still that shipped word. That is a config-compatibility change, and the decision is recorded before P5.74 binds a listener. The evidence for P5.74 sets its own password. Rows: P5.74. Section 6. Decided by the maintainer on 10 December 2026: the recommendation. Recorded as [D179](../DECISIONS.md).
 
-5. **Hypergrid world map.** Every hypergrid grid in the shipped includes sets `WorldMapModule` to `HGWorldMap`, and Phase 1 includes hypergrid. P5.55b is that module. Recommendation: keep the lettered row. Rows: P5.55b.
+5. **Hypergrid world map.** Every hypergrid grid in the shipped includes sets `WorldMapModule` to `HGWorldMap`, and Phase 1 includes hypergrid. P5.55b is that module. Recommendation: keep the lettered row. Rows: P5.55b. Decided by the maintainer on 10 December 2026: the recommendation.
 
-6. **Linkset account past 131072.** A write is refused only once `BytesFree` is at or below 0. A write that still sees a positive `BytesFree` is stored, and the account is then clamped, so one write can pass 131072 and return success. A later shrinking update of that key is refused because the limit is tested first (`LinksetData.cs` 131–156, 385–391). A script can see the return code. Recommendation: match the pin's return codes, so a script that fills the store sees the same success and the same later refusal. The defect is recorded in section 6. A corrected account, which subtracts the old cost first and refuses a write that would pass 131072, is the alternative. Rows: P5.48.
+6. **Linkset account past 131072.** A write is refused only once `BytesFree` is at or below 0. A write that still sees a positive `BytesFree` is stored, and the account is then clamped, so one write can pass 131072 and return success. A later shrinking update of that key is refused because the limit is tested first (`LinksetData.cs` 131–156, 385–391). A script can see the return code. Recommendation: match the pin's return codes, so a script that fills the store sees the same success and the same later refusal. The defect is recorded in section 6. A corrected account, which subtracts the old cost first and refuses a write that would pass 131072, is the alternative. Rows: P5.48. Decided by the maintainer on 10 December 2026: the recommendation.
 
-7. **World-map Y size.** `WorldMapModule.cs` 168 copies `RegionSizeX` into `m_regionSizeY`. Items (385) and the map export (1279) read that field. `MapBlockFromGridRegion` (1137–1138) writes `SizeY` from the grid region's `RegionSizeY`. The grid record has `sizeY` (`crates/ferroan-region/src/grid.rs` 543). Recommendation: set the field from `RegionSizeY`. A square region hides the copy. Rows: P5.55a, P5.56. Section 6.
+7. **World-map Y size.** `WorldMapModule.cs` 168 copies `RegionSizeX` into `m_regionSizeY`. Items (385) and the map export (1279) read that field. `MapBlockFromGridRegion` (1137–1138) writes `SizeY` from the grid region's `RegionSizeY`. The grid record has `sizeY` (`crates/ferroan-region/src/grid.rs` 543). Recommendation: set the field from `RegionSizeY`. A square region hides the copy. Rows: P5.55a, P5.56. Section 6. Decided by the maintainer on 10 December 2026: the recommendation.
 
-9. **Where the code lives.** [ARCHITECTURE.md](../../ARCHITECTURE.md) puts map and dynamic textures in `ferroan-modules`. The other modules in this file have no crate named. Recommendation: map and dynamic textures go in `ferroan-modules`. NPCs, linkset data, Experiences, archives, media, sound, remote admin and the stat values stay in the region and scene crates that already hold presence, archives and status. No new crate. Rows: all of section 4.
+9. **Where the code lives.** [ARCHITECTURE.md](../../ARCHITECTURE.md) puts map and dynamic textures in `ferroan-modules`. The other modules in this file have no crate named. Recommendation: map and dynamic textures go in `ferroan-modules`. NPCs, linkset data, Experiences, archives, media, sound, remote admin and the stat values stay in the region and scene crates that already hold presence, archives and status. No new crate. Rows: all of section 4. Decided by the maintainer on 10 December 2026: the recommendation.
 
-11. **Record a decision for the TB198 deviation.** [TB198](../TRANQUILLITY_BUGS.md) already assigns the gate to the save row. The pin writes a terrain member of length zero when a cell is at or above 4095 m, and that archive fails to load. A Ferroan member Pin9 can load is a deviation from the bytes the pin writes. [AGENTS.md](../../AGENTS.md) §1 records that kind of deviation as a decision. Recommendation: record the decision, and let P5.64's evidence be Pin9 loading the member Ferroan wrote. The bug is not refiled. Rows: P5.64.
+11. **Record a decision for the TB198 deviation.** [TB198](../TRANQUILLITY_BUGS.md) already assigns the gate to the save row. The pin writes a terrain member of length zero when a cell is at or above 4095 m, and that archive fails to load. A Ferroan member Pin9 can load is a deviation from the bytes the pin writes. [AGENTS.md](../../AGENTS.md) §1 records that kind of deviation as a decision. Recommendation: record the decision, and let P5.64's evidence be Pin9 loading the member Ferroan wrote. The bug is not refiled. Rows: P5.64. Decided by the maintainer on 10 December 2026: the recommendation. Recorded as [D180](../DECISIONS.md).
 
-12. **How Ferroan treats a null parent group on a sound.** Section 6, TB223. `PlayAttachedSound` evaluates both sides of a non-short-circuit or. `TriggerSound` and `TriggerCollisionSound` use `ParentGroup` with no test. Recommendation: record the pin's throw in the fixture, and skip the send when the group is null. The alternative is to throw where the pin throws. Rows: P5.73a, P5.72.
+12. **How Ferroan treats a null parent group on a sound.** Section 6, TB223. `PlayAttachedSound` evaluates both sides of a non-short-circuit or. `TriggerSound` and `TriggerCollisionSound` use `ParentGroup` with no test. Recommendation: record the pin's throw in the fixture, and skip the send when the group is null. The alternative is to throw where the pin throws. Rows: P5.73a, P5.72. Decided by the maintainer on 10 December 2026: the recommendation.
 
-13. **How many scenes the experience module keeps.** Section 6, TB227. The module stores one scene, the last region added, and `RemoveRegion` assigns its parameter to null. The reference run is two regions in one process, decided 27 November 2026. Recommendation: one scene per region, so caps and estate lookups follow the region that registered them. The alternative is the pin's single field. Rows: P5.51b, P5.52a.
+13. **How many scenes the experience module keeps.** Section 6, TB227. The module stores one scene, the last region added, and `RemoveRegion` assigns its parameter to null. The reference run is two regions in one process, decided 27 November 2026. Recommendation: one scene per region, so caps and estate lookups follow the region that registered them. The alternative is the pin's single field. Rows: P5.51b, P5.52a. Decided by the maintainer on 10 December 2026: the recommendation.
 
-14. **Whether remote admin logs the console command.** `XmlRpcConsoleCommandMethod` (`RemoteAdminPlugin.cs` 1969–1981) logs that a command request arrived and that it completed. The command text is not in those lines. Recommendation: keep the pin's two log lines and leave the command text out of the log. The alternative is to log the command when remote admin is on. Rows: P5.77b.
+14. **Whether remote admin logs the console command.** `XmlRpcConsoleCommandMethod` (`RemoteAdminPlugin.cs` 1969–1981) logs that a command request arrived and that it completed. The command text is not in those lines. Recommendation: keep the pin's two log lines and leave the command text out of the log. The alternative is to log the command when remote admin is on. Rows: P5.77b. Decided by the maintainer on 10 December 2026: the recommendation.
 
-15. **Whether a linkset pattern match is bounded.** `FindLinksetDataKeys`, `LinksetDataCountMatches` and `LinksetDataMultiDelete` (`LinksetData.cs` 208, 257, 280) build `new Regex(pattern, RegexOptions.CultureInvariant)` from a script-supplied pattern, with no match timeout. [D131](../DECISIONS.md)'s 250 ms is the `os` regex calls, P4.34 through P4.34f, and those calls do not cover this pattern. Recommendation: add a match timeout, record it as a new [LIMITS.md](../LIMITS.md) id when P5.49 lands, and keep the pin's unbounded match in the fixture. The alternative is to match the pin and leave the match unbounded. Rows: P5.49.
+15. **Whether a linkset pattern match is bounded.** `FindLinksetDataKeys`, `LinksetDataCountMatches` and `LinksetDataMultiDelete` (`LinksetData.cs` 208, 257, 280) build `new Regex(pattern, RegexOptions.CultureInvariant)` from a script-supplied pattern, with no match timeout. [D131](../DECISIONS.md)'s 250 ms is the `os` regex calls, P4.34 through P4.34f, and those calls do not cover this pattern. Recommendation: add a match timeout, record it as a new [LIMITS.md](../LIMITS.md) id when P5.49 lands, and keep the pin's unbounded match in the fixture. The alternative is to match the pin and leave the match unbounded. Rows: P5.49. Decided by the maintainer on 10 December 2026: the recommendation.
 
-17. **Linkset keys dropped when a merge fills the destination.** `MergeLinksetData` (`LinksetData.cs` 329–346) stops the copy when `LinksetDataOverLimit` is true, then clears the whole incoming store, including keys the copy never visited (349–353). A script can tell a stopped copy, a source that kept the uncopied keys, and a copy that finished. This is separate from the single-write clamp in item 6. Recommendation: match the pin, so the copy stops at the cap and the incoming store is then cleared, and record that loss. A corrected merge that keeps the uncopied source keys is the alternative. Rows: P5.50, P5.50a.
+17. **Linkset keys dropped when a merge fills the destination.** `MergeLinksetData` (`LinksetData.cs` 329–346) stops the copy when `LinksetDataOverLimit` is true, then clears the whole incoming store, including keys the copy never visited (349–353). A script can tell a stopped copy, a source that kept the uncopied keys, and a copy that finished. This is separate from the single-write clamp in item 6. Recommendation: match the pin, so the copy stops at the cap and the incoming store is then cleared, and record that loss. A corrected merge that keeps the uncopied source keys is the alternative. Rows: P5.50, P5.50a. Decided by the maintainer on 10 December 2026: the recommendation.
 
 ## 6. Proposed bug rows
 
@@ -369,3 +369,83 @@ The row count is the forty numbers P5.40 through P5.79 plus thirty-four letter s
 [PLAN.md](../PLAN.md) gives the whole of Phase 5 as 24 to 47 person-months. This file's figure is coder-days for this half. It does not estimate the land half.
 
 If each day needs its own number, this half needs thirty-four further ids past P5.79; P5.80 through P5.82 are allocated (the accepted rows of section 4) and thirty-one, P5.83 through P5.113, are not. This file does not allocate the rest. The evidence for every row is a C# recording, a compiled C# method, a capture or a store compare.
+
+## Open questions (added by Q582)
+
+10 December 2026. Q582 gave the 74 rows of section 4 that were not already accepted a
+queue id from Q600 up in [WORK_QUEUE.md](../../WORK_QUEUE.md) and a row in
+[TASKS.md](../../TASKS.md). P5.80, P5.81 and P5.82 were accepted on 9 December 2026 and
+are already Q569, Q570 and Q572, so this change does not touch them. The questions below
+are what that pass found. None of them changes a row's scope. The maintainer
+decided questions 1 to 5 on 10 December 2026 and each of those carries the
+decision. Question 6 is a record Q582 left unchanged and carries no mark,
+because it states no question. The heading keeps its name because [WORK_QUEUE.md](../../WORK_QUEUE.md) and
+[Q582](../found/Q582.md) cite it.
+
+1. **The line numbers in this plan are Pin9; the TASKS.md rows are now Pin10.** Section 1 of this plan states that its line numbers are the file as it is at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. [REFERENCES.md](../REFERENCES.md) names Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` for everything but the Jolt oracles, and Q582 was asked to put the C# files and lines at Pin10 on each row. Measured across the 101 distinct files the two Phase 5 plans cite: 89 are byte-identical at the two pins, so their numbers are already Pin10 numbers, and 12 differ. Of the 130 cited ranges in those 12, 75 move. Q582 re-based every moved number through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited; 115 of 115 moves agree, so the cited code is unchanged and only its line number moved. The per-file deltas and the full method are in [Q582](../found/Q582.md). **Question:** should this plan and [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) be re-based to Pin10 as well, or stay at Pin9 as they declare? Q582 left both plans at Pin9 and re-based only the TASKS.md rows, so a reader who compares a row with its plan sees two different numbers for the same citation. Decided by the maintainer on 10 December 2026: the recommendation. Both plans stay at Pin9 as they
+declare, and the TASKS.md rows stay at Pin10, which is what Q582 did.
+
+2. **P5.55b depends on P6.47, which has no row.** P5.55b (Q670, hypergrid world map)
+lists "P5.55. P6.47." as its dependency. P6.47 is not in [TASKS.md](../../TASKS.md) and
+no Phase 6 row is queued, so that half of the dependency cannot be satisfied today.
+**Question:** does P6.47 get a row, or is P5.55b held until Phase 6 is queued? Q582
+queued P5.55b on P5.55 (Q645) alone and recorded the P6.47 gap here. Decided by the maintainer on 10 December 2026: the recommendation. P5.55b stays queued on P5.55
+(Q645) alone, as `WORK_QUEUE.md` Q670 already reads, and P6.47 gets no row until Phase 6 is
+queued.
+
+3. **Four rows depend on a question this plan has not answered.** P5.57 (Q672), P5.61
+(Q602), P5.61a (Q603) and P5.60a (Q605) each name "Section 5 item 1" as a dependency.
+Item 1 is "Image tolerance, and the encoders", which section 5 listed as undecided with a
+recommendation when Q582 wrote it and which the maintainer has since decided. None of the four is gated on that question in the queue, because a
+question is not a row: Q672 reads a plain `READY`, and Q602, Q603 and Q605 each carry
+an `after` list from dependencies that do resolve (Q333, Q602 and Q604). **Question:** are those four held until item 1 is answered,
+or worked with the recommendation as section 5 states it? Decided by the maintainer on 10 December 2026: the recommendation. Item 1 is answered, so the four
+rows are worked with its recommendation and none of the four is held.
+
+4. **Fifteen rows state a prerequisite in prose, with no queue id for it.**
+P5.40 (Q627) "The Phase 2 presence."; P5.42 (Q629) "Phase 3 for position
+samples."; P5.48 (Q600) "The existing linkset JSON parser."; P5.55 (Q645) "The
+grid region record."; P5.56a (Q671) "The C# grid name lookup."; P5.57 (Q672)
+"The terrain heightmap."; P5.59 (Q675) "Pin9's map service."; P5.61 (Q602)
+"The texture entry and the asset cache."; P5.64 (Q678) "P2.0e4 terrain and
+object load."; P5.65 (Q679) "The asset service."; P5.67 (Q682) "The inventory
+service."; P5.70 (Q608) "The media face the object reader already stores.";
+P5.72 (Q610) "The sound asset."; P5.74 (Q688) "The region HTTP server.";
+P5.76a (Q694) "Pin9's account service." Seven of the fifteen carry only that
+prose and so read `READY` with no `after` in the queue: P5.40, P5.48, P5.55,
+P5.57, P5.70, P5.72 and P5.74. The other eight also have a dependency that
+resolves to a queue id, so they carry an `after` list and only their prose
+half is unchecked: Q629 after Q628, Q671 after Q645, Q675 after Q674,
+Q602 after Q333, Q678 after Q676, Q679 after Q678, Q682 after Q218 and
+Q694 after Q688. P5.43 (Q630) is not in that list: its prerequisite is P4.7,
+which the row gives with its queue id (Q241), and the phrase "for the listen
+the script row will use" is a gloss on it rather than a second prerequisite.
+P5.67's other fragment, "P2.0e4.5a for the owner rewrite", is likewise given
+with Q218, so it too is gated. Queue rule 1 also requires a row's TASKS.md
+dependencies to be DONE, so a prose prerequisite that is a real row does gate
+the work, but one that is not a row cannot be checked at all. **Question:**
+resolve each to a queue id, or leave the prose? Q582 left them as this plan
+writes them. Decided by the maintainer on 10 December 2026: the recommendation. The fifteen prose prerequisites
+stay as this plan writes them, and none is resolved to a queue id here.
+
+5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
+row cites and the number of distinct outcomes its evidence names, the largest are P5.51a
+(Q641, 284 cited lines across seven files), P5.75c (Q692, 278), P5.63 (Q676, 230 and nine
+closures, and the tar and gzip writer is new on that row), P5.53 (Q642, 203), P5.78 (Q699,
+201), P5.60b (Q606, 193), P5.77a (Q734, 185) and P5.77b (Q698, 181 and nine closures).
+P5.51a, P5.75c, P5.60b, P5.77a and P5.77b already carry a letter suffix and their stems
+have that letter taken, so a further split of any of them needs the numeric form Q581 used
+for P1.14a (P5.51a1, P5.51a2); P5.63 has P5.63a taken and P5.63b free; P5.53 and P5.78
+have P5.53a and P5.78a free. Section 7 of this plan reserves "thirty-one further ids,
+P5.83 through P5.113" and does not allocate them. **Question:** split any of these eight,
+and under which id? Q582 split none: section 7 counts "seventy-four day-sized rows" and
+records that twelve were already split with letter suffixes and five more by later
+reviews. Decided by the maintainer on 10 December 2026: the recommendation. None of the eight is split
+further, and no new row id is taken.
+
+6. **One range in this plan is a line past its method.** P5.76b cites
+`RemoteAdminPlugin.XmlRpcResetLand` 2271-2315. At Pin9, which this plan declares, 2271 is
+the declaration and the method closes at 2314, so the end is one line past. At Pin10 the
+declaration is 2265 and the method closes at 2308, and the re-based row therefore reads
+2265-2309. Q582 recorded the measurement rather than editing the plan's range, because the
+range is this plan's and the lane that closes the row should read what the plan says.

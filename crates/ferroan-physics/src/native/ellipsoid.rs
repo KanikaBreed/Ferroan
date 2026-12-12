@@ -123,11 +123,17 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// `massVolume`: the real volume, at the size, a part cooked as cells
 /// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
 /// other cook. It is the `double` `_massVolume` keeps (`JoltPrim.cs` 369),
-/// not its `float` cast: every use in Pin9 casts where it casts.
+/// not its `float` cast: every use in Pin9 casts where it casts. The third
+/// value is `HullCount` (`JoltPrim.cs` 266, 422): the winning candidate's
+/// cell count for a cells cook, else 1, as `CookPrimShape`'s one-shape paths
+/// leave it. The fourth is the kind the winning cook made, not the kind asked
+/// for: `CookMeshShapeCore`'s cells arm falls through to `hull(mesher)`
+/// when the split gives no usable candidate (`JoltScene.cs` 1691–1712),
+/// and that fallback's part is a hull.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
-) -> Option<(*mut JPH_Shape, Option<f64>)> {
+) -> Option<(*mut JPH_Shape, Option<f64>, u32, super::PrimCookKind)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -149,10 +155,9 @@ pub(super) fn cook_profile(
         return None;
     }
     let shape = match cook {
-        ProfileCook::Mesh { two_sided } => {
-            mesh(&points, &faces, two_sided).map(|shape| (shape, None))
-        }
-        ProfileCook::Hull => hull(&points).map(|shape| (shape, None)),
+        ProfileCook::Mesh { two_sided } => mesh(&points, &faces, two_sided)
+            .map(|shape| (shape, None, 1, super::PrimCookKind::Mesh)),
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, None, 1, super::PrimCookKind::Hull)),
         ProfileCook::Cells => {
             // `CookPrimCellsShared`: the cells of the unit shape, scaled to
             // the size. `ScaleReusable` holds once every side is at least
@@ -163,12 +168,22 @@ pub(super) fn cook_profile(
             } else {
                 (rings.clone(), [1.0; 3])
             };
+            // `CookPrimCells` 1903-1904 and the one-hull fallback: a build that
+            // did not succeed or won one cell keeps one hull of the mesher's
+            // points, which weighs no mass volume.
             physical(&unit, volume(&unit), signed_volume(&unit), scale)
-                .map(|(shape, cost)| (shape, cost.mass_volume))
-                .or_else(|| hull(&points).map(|shape| (shape, None)))
+                .map(|(shape, cost)| {
+                    (
+                        shape,
+                        cost.mass_volume,
+                        cost.count,
+                        super::PrimCookKind::Cells,
+                    )
+                })
+                .or_else(|| hull(&points).map(|shape| (shape, None, 1, super::PrimCookKind::Hull)))
         }
     };
-    shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
+    shape.map(|(shape, mass_volume, hulls, kind)| (shape.into_raw(), mass_volume, hulls, kind))
 }
 
 /// `CookPrimCellsCopy` (`JoltScene.cs` 1463–1495): the cells of the unit shape
@@ -1163,8 +1178,9 @@ mod tests {
                 } else {
                     ProfileCook::Cells
                 };
-                let (shape, mass) =
+                let (shape, mass, cell_count, _kind) =
                     cook_profile(&profile, cook).expect("the scene cook gives a shape");
+                assert_eq!(cell_count as usize, hulls, "{local}: hull count");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
                     volume_bits,
@@ -1365,7 +1381,7 @@ mod tests {
                         path_revolutions: 0,
                         size,
                     };
-                    let (shape, mass) =
+                    let (shape, mass, _hulls, _kind) =
                         cook_profile(&profile, ProfileCook::Cells).expect("the cells cook");
                     assert_eq!(
                         mass.map(f64::to_bits).unwrap_or(0),
@@ -1555,7 +1571,8 @@ mod tests {
             // leaves a part whose sides are at least `MesherMinSide` the unit
             // cells scaled to it (`CookPrimCellsShared`, `JoltScene.cs`
             // 1418-1431), and two metres is one of those.
-            let (shape, mass) = cook_profile(&profile, ProfileCook::Cells).expect("the cells cook");
+            let (shape, mass, _hulls, _kind) =
+                cook_profile(&profile, ProfileCook::Cells).expect("the cells cook");
             let mass = mass.expect("the recorded part weighs a volume");
             assert_eq!(mass.to_bits(), recorded.volume_bits, "_massVolume bits");
             // SAFETY:
@@ -1752,7 +1769,7 @@ mod tests {
                 size: [1.0; 3],
                 ..profile
             };
-            let (unit, unit_mass) =
+            let (unit, unit_mass, _hulls, _kind) =
                 cook_profile(&unit_profile, ProfileCook::Cells).expect("the unit cells cook");
             // SAFETY:
             // Ownership: this wrapper owns the one reference the cook returned
@@ -1968,7 +1985,7 @@ mod tests {
                         case.name
                     );
                 }
-                let (shape, mass) = cook_profile(&case.profile, ProfileCook::Cells)
+                let (shape, mass, _hulls, _kind) = cook_profile(&case.profile, ProfileCook::Cells)
                     .expect("the scene cook gives a shape");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),

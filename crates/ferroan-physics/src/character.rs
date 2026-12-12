@@ -14,7 +14,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Capsule, mass, jump latch, movement intent and the marker descriptor.
+//! Capsule, mass, jump latch, movement intent, the marker descriptor and the
+//! terrain-edit un-bury decision.
 //!
 //! `JoltCharacter.cs` 115–153 builds the capsule and the mass. 183–211 applies
 //! one drain, including the latch release. 221–234 keeps the avatar inside the
@@ -91,7 +92,7 @@ fn capsule_volume(size: [f32; 3]) -> f32 {
 }
 
 /// `MathF.Max`. A NaN on either side is returned. `Max(-0, +0)` is `+0`.
-fn at_least(floor: f32, value: f32) -> f32 {
+pub(crate) fn at_least(floor: f32, value: f32) -> f32 {
     if floor != value {
         if !floor.is_nan() {
             if value < floor { floor } else { value }
@@ -106,7 +107,7 @@ fn at_least(floor: f32, value: f32) -> f32 {
 }
 
 /// `MathF.Min`. A NaN on either side is returned. `Min(-0, +0)` is `-0`.
-fn lesser(left: f32, right: f32) -> f32 {
+pub(crate) fn lesser(left: f32, right: f32) -> f32 {
     if left != right {
         if !left.is_nan() {
             if left < right { left } else { right }
@@ -250,6 +251,35 @@ fn clamp_axis(value: f32, min: f32, max: f32) -> f32 {
         max
     } else {
         value
+    }
+}
+
+/// `TerrainUnburyEps` (`JoltScene.cs` 3619): the distance in metres a capsule
+/// centre must be below its seat before a terrain edit treats it as buried and
+/// lifts it. Small enough that any real raise lifts, large enough to ignore
+/// float noise and an avatar resting exactly at its seat.
+pub const TERRAIN_UNBURY_EPS: f32 = 0.05;
+
+/// `TryComputeUnbury` (`JoltScene.cs` 3629-3633), the pure un-bury decision:
+/// the seat is the new surface plus the capsule's stand half plus the avatar's
+/// feet offset, and the answer is that seat when the centre is below it by more
+/// than `eps`, and `None` — leave it — when it is at or above. A lowered
+/// terrain never triggers a snap, so an avatar is never pulled down, and a
+/// prim-stander high above the ground is never yanked down. A NaN on either
+/// side makes the comparison false, as in C#, and leaves the avatar.
+#[must_use]
+pub fn try_compute_unbury(
+    current_z: f32,
+    terrain_z: f32,
+    stand_half: f32,
+    feet_offset: f32,
+    eps: f32,
+) -> Option<f32> {
+    let seat = terrain_z + stand_half + feet_offset;
+    if current_z < seat - eps {
+        Some(seat)
+    } else {
+        None
     }
 }
 

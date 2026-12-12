@@ -5,11 +5,14 @@
  * an integer result, then free. A separate entry runs one default script.
  * A trio of entries opens one fresh region start of a loaded prim's LSL
  * item, keeps that instance on the calling thread and drives its
- * continuations one bounded drive at a time. Separate entries read the
- * memory account. Another entry runs one quanta slice on the calling
- * thread. A pair of entries keeps that script and resumes it one window at
- * a time. The Resident policy checks the injected clock at the engine's
- * safepoint.
+ * continuations one bounded drive at a time. A save entry serializes a kept
+ * start's thread and a restore entry rebuilds one from its asset and payload
+ * through the engine's own serializeState and restoreState. A set of entries
+ * restores one script outside the region sessions and dispatches, resumes,
+ * captures and re-saves it. Separate entries read the memory account.
+ * Another entry runs one quanta slice on the calling thread. A pair of
+ * entries keeps that script and resumes it one window at a time. The
+ * Resident policy checks the injected clock at the engine's safepoint.
  */
 #ifndef FERROAN_EXECUTOR_H
 #define FERROAN_EXECUTOR_H
@@ -36,6 +39,59 @@ extern "C" {
 
 /* Keep this equal to SNAPSHOT_BYTES in src/snapshot.rs. */
 #define FERROAN_EXECUTOR_SNAPSHOT_BYTES 8388608
+
+/* The ran-event array one drive copies out: a drive runs at most one slice
+ * per event, so the list never passes the slice cap. Keep this equal to
+ * FERROAN_EXECUTOR_REGION_START_SLICES. */
+#define FERROAN_EXECUTOR_RAN_EVENTS 8
+
+/* Caps on a posted listen event's name and message bytes. The pin's listen
+ * path bounds neither — PhloxListenManager's PostListenEvent passes both as
+ * strings — so these are Ferroan's own bounds on outside input, taking the
+ * pin's chat numbers: SendChatMessage's 255-byte name field and CapChatBytes'
+ * 1,024-byte message. The Rust side refuses a longer event before the call and
+ * reports it under script.chat-name / script.chat-bytes; the call refuses these
+ * caps too as the boundary's own bound. Keep these equal to POST_NAME_BYTES and
+ * POST_MESSAGE_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_NAME_BYTES 255
+#define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 1024
+
+/* The posted event kinds a drive is handed (the head of the session's
+ * posted queue, P4.6). */
+#define FERROAN_HEAD_NONE 0
+#define FERROAN_HEAD_TIMER 1
+#define FERROAN_HEAD_LISTEN 2
+
+/* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
+ * delivered to its handler, 2 the current state has no handler for it and it
+ * is dropped, 3 a timer request recorded during this drive removed it
+ * (RemovePendingTimerEvent) before it could run. */
+#define FERROAN_HEAD_STAYS 0
+#define FERROAN_HEAD_DELIVERED 1
+#define FERROAN_HEAD_DROPPED 2
+#define FERROAN_HEAD_REPLACED 3
+
+/* The ran-event codes, the Phlox event names the recording's trace spells:
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN. */
+#define FERROAN_RAN_STATE_ENTRY 1
+#define FERROAN_RAN_STATE_EXIT 2
+#define FERROAN_RAN_CHANGED 3
+#define FERROAN_RAN_TIMER 4
+#define FERROAN_RAN_LISTEN 5
+
+/* Bytes one saved thread payload may carry, saved out and restored in. Keep
+ * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
+ * object carries at (MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY
+ * (PhloxEngine.cs MaxCarriedStateBytes); the Luau payload shares that order
+ * of magnitude, and Ferroan's own blob caps are 8 MiB
+ * (yengine.object-bytes, yengine.migrate-bytes). */
+#define FERROAN_EXECUTOR_STATE_BYTES 8388608
+
+/* Bytes one restored asset (compiled bytecode) may carry. Keep this equal to
+ * ASSET_BYTES in src/executor.rs. The asset comes from compiling a source
+ * the script.chunk-bytes cap (1,048,576) already bounds; the compiled size
+ * stays inside this cap for sources at that bound. */
+#define FERROAN_EXECUTOR_ASSET_BYTES 8388608
 
 typedef struct FerroanExecutor FerroanExecutor;
 
@@ -91,14 +147,20 @@ typedef struct FerroanRegion FerroanRegion;
  * of this drive did not fit and the outbox stopped, *trunc_says or
  * *trunc_bytes names the cap, and *trunc_observed is the observed quantity
  * in that cap's unit. sim_fps and time_dilation are what
- * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
+ * GetRegionFPS and GetRegionTimeDilation return inside the run.
+ * *timer_requested is 1 when the drive recorded an llSetTimerEvent request;
+ * *timer_seconds is its raw LSL seconds (the last request of the drive, the
+ * host applies it after the drive). *ran_count arrives as the length of the
+ * *ran_kinds array — the capacity crosses the boundary the way says_cap and
+ * err_cap do — and leaves as how many of the drive's completed events were
+ * written into it, at most FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event
+ * codes above) and never more than the array's length, in order. Null on a
  * compile error or a fault (text in err); *killed is 1 when the fault is
  * the script being killed by an unhandled error, as the pin's
  * TerminateWithError kills it, and err then carries the engine's message
  * (Q336); *compile_refused is 1 only when the compiler refused the source,
  * so the compile phase is told from a fault after it. The source is not
- * read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES.
+ * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -107,36 +169,181 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            int *killed, int *compile_refused, char *err, size_t err_cap);
+                                            int *killed, int *timer_requested,
+                                            double *timer_seconds, int *ran_count,
+                                            int *ran_kinds, int *compile_refused,
+                                            char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
- * served, resumes any handler in flight, commits a pending state change and
- * runs the pending state bits and the posted changed. The outputs have the
- * shape of ferroan_executor_region_open's, and the says are this drive's. Returns 0 when the drive ran,
+ * served, resumes any handler in flight, commits a pending state change, runs
+ * the pending state bits and the posted changed, and delivers the posted head
+ * event when the session reaches its delivery point. The head is the front of
+ * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER or
+ * _LISTEN; a listen head carries its four arguments (head_channel, the name
+ * bytes, the 16-byte key, the message bytes), each pointer valid for the call
+ * and its length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
+ * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. *head_outcome reports what the drive
+ * did with the head (the codes above). The other outputs have the shape of
+ * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
  * (Q336); err then carries the engine's message.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
+                                     int head_kind, int32_t head_channel,
+                                     const uint8_t *head_name, size_t head_name_len,
+                                     const uint8_t *head_key, const uint8_t *head_message,
+                                     size_t head_message_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
                                      int *queued_changed, int *ran_state_entry,
                                      int *ran_changed, float *sleep, int *finished,
-                                     char *err, size_t err_cap);
+                                     int *head_outcome, int *timer_requested,
+                                     double *timer_seconds, int *ran_count,
+                                     int *ran_kinds, char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
+
+/* Longest OSSL gate denial text, in bytes. Keep this equal to
+ * OSSL_DENIAL_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_OSSL_DENIAL_BYTES 1024
+
+/*
+ * The OSSL gate's master switch for every script the calling thread runs
+ * from now on (Q418). len 0: the switch is on, and an `os*` placeholder
+ * answers. Otherwise text is the gate's denial: an `os*` call that no row
+ * has bound kills the script with exactly that message, as Phlox's tick
+ * catch stops a script on the gate's VMException. The bytes are copied.
+ * Returns 1, and changes nothing, when len is above
+ * FERROAN_EXECUTOR_OSSL_DENIAL_BYTES or text is null with len above 0.
+ */
+int ferroan_executor_set_ossl_denial(const char *text, size_t len);
+
+/*
+ * Serializes the kept region start's thread: the engine's serializeState
+ * over the script it holds. The script must not be inside an execute call;
+ * the shim refuses while one of its own drives is in flight, and the script
+ * thread only calls this between drives. Writes the payload packed as the
+ * engine wrote it, at most cap bytes; *out_len is the full payload length
+ * even when it does not fit. Returns 0 on success, 1 when the engine refuses
+ * (text in err) or the script has no instance, 2 when the payload does not
+ * fit cap, and 3 when the serialised payload is past
+ * FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before *out_len is
+ * written or anything is copied, since the engine's own materialisation is
+ * uncapped, and *big_len (when not null) carries the observed length the
+ * refusal does not hand over as *out_len. The payload is the executor state
+ * only: sleep, memory limit, fault, state registers and the thread blob.
+ * Host state is not in it.
+ */
+int ferroan_executor_region_save(FerroanRegion *region, uint8_t *out, size_t cap, size_t *out_len,
+                                 size_t *big_len, char *err, size_t err_cap);
+
+/*
+ * Restores one saved thread onto a fresh instance: the engine's restoreState
+ * over a script instantiated from the item's own LSL source, compiled the
+ * same way ferroan_executor_region_open compiles it. The source is not read
+ * when len is above FERROAN_EXECUTOR_CHUNK_BYTES, nor the payload when
+ * state_len is above FERROAN_EXECUTOR_STATE_BYTES; both are refused before
+ * the engine reads them. The restored session keeps the payload's registers:
+ * a handler in flight resumes where it stopped, a pending state change is
+ * still pending, and a sleep the payload carries parks the session until the
+ * host serves it. The returned handle drives through
+ * ferroan_executor_region_continue like a fresh start's, and the same close
+ * frees it. *sleep is the sleep the payload carries and *finished says the
+ * restored script has no work left. *memory_limit receives the memory limit
+ * the payload carried and the engine applied, written when the payload
+ * parsed; a restored session whose limit is above the engine default
+ * (kDefaultMemoryLimit, 131072) is refused, because Ferroan's runtime never
+ * allows more than that, and the refusal names the limit on
+ * script.restored-memory. Null on a refusal (text in err),
+ * including a payload the engine refuses as truncated, of another version,
+ * of another flavor, or naming a state the asset lacks.
+ */
+FerroanRegion *ferroan_executor_region_restore(const uint8_t *source, size_t len,
+                                               const uint8_t *state, size_t state_len,
+                                               float sim_fps, float time_dilation,
+                                               float *sleep, int *finished,
+                                               int64_t *memory_limit, char *err, size_t err_cap);
+
+typedef struct FerroanSaved FerroanSaved;
+
+/*
+ * Opens one restored script outside the region sessions: builds the image
+ * from `asset`, instantiates the script and restores `state` onto it, the
+ * same restoreState the region path uses. The caps are the restore entry's.
+ * Writes the restored registers: the handler in flight and the sticky
+ * handler (bit masks, 0 between handlers), the events awaiting dispatch, the
+ * current state, whether a handler is resumable, the sleep the payload
+ * carries, and the memory limit the payload carried and the engine applied
+ * (refused above the engine default, as the region restore entry refuses
+ * it). The script's prints are captured from here on, capped as the quanta
+ * session's are. Null on a refusal (text in err).
+ */
+FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_t asset_len,
+                                          const uint8_t *state, size_t state_len,
+                                          int64_t *current_handler, int64_t *sticky_handler,
+                                          int64_t *current_events, int *current_state,
+                                          int *handler_active, float *sleep,
+                                          int64_t *memory_limit, char *err, size_t err_cap);
+
+/*
+ * Dispatches one event at the restored script and runs it in one bounded
+ * window, the shape the engine's own fixture test dispatches with. The event
+ * is a registry index (1 through the last known event); an unknown index is
+ * refused before the engine sees it. A script with a handler in flight is
+ * refused with that state, as the engine refuses a dispatch over a resumable
+ * handler. Writes the run's HandlerRunStatus, the handler and sleep state
+ * after the run, and every print the script has made since the open, one
+ * line each. A faulted script reports HandlerRunStatus::Fault. Returns 0
+ * when the run answered, 1 on a refusal (text in err), 2 when the prints do
+ * not fit printed_cap.
+ */
+int ferroan_executor_saved_dispatch(FerroanSaved *saved, int event, int *status,
+                                    int *handler_active, float *sleep,
+                                    uint8_t *printed, size_t printed_cap, size_t *printed_len,
+                                    char *err, size_t err_cap);
+
+/*
+ * Resumes the handler in flight (or the staged main) in one bounded window,
+ * the engine's resumeEventHandler. Writes the run's HandlerRunStatus, the
+ * handler and sleep state after the run, and every print since the open. A
+ * faulting resume reports HandlerRunStatus::Fault through *status and still
+ * returns 0, as the dispatch entry does. Returns 0 when the run answered, 1
+ * on a refusal (text in err), 2 when the prints do not fit printed_cap.
+ */
+int ferroan_executor_saved_resume(FerroanSaved *saved, int *status,
+                                  int *handler_active, float *sleep,
+                                  uint8_t *printed, size_t printed_cap, size_t *printed_len,
+                                  char *err, size_t err_cap);
+
+/*
+ * Serializes the restored script's thread again, the engine's serializeState
+ * into at most cap bytes; *out_len is the full length even when it does not
+ * fit. Returns 0 on success, 1 when the engine refuses, 2 when the payload
+ * does not fit cap, and 3 when the serialised payload is past
+ * FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before *out_len is
+ * written or anything is copied, and *big_len (when not null) carries the
+ * observed length the refusal does not hand over as *out_len.
+ */
+int ferroan_executor_saved_save(FerroanSaved *saved, uint8_t *out, size_t cap, size_t *out_len,
+                                size_t *big_len, char *err, size_t err_cap);
+
+/* Frees the restored script. A null pointer does nothing. */
+void ferroan_executor_saved_close(FerroanSaved *saved);
 
 /*
  * Like ferroan_executor_run_script, but records every say in order, up to
  * the two caps passed here. Each say is written into out as a
  * little-endian int32 channel, a little-endian uint32 byte length, then the
- * message bytes. *says is the count and *out_len the bytes written. The
- * recorded says are written even when the script faulted or a cap stopped
- * it. Returns 0 finished, 1 the script or a say failed (text in err),
- * 2 the buffer is too small (*out_len is the size it needs), 3 a say
+ * message bytes. *says is the count and *out_len the bytes written. When
+ * sleep_ms is non-null it receives the milliseconds of the last ScriptSleep
+ * a pure function wrote during the run (0 when none did), on every return
+ * path. The recorded says are written even when the script faulted or a cap
+ * stopped it. Returns 0 finished, 1 the script or a say failed (text in
+ * err), 2 the buffer is too small (*out_len is the size it needs), 3 a say
  * passed the line cap, 4 a say passed the byte cap. Under 3 and 4 *say_over
  * is the value that crossed: the line count including the say past the line
  * cap, or the message-byte total including the say past the byte cap. The
@@ -145,7 +352,7 @@ void ferroan_executor_region_close(FerroanRegion *region);
 int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                      float sim_fps, float time_dilation, size_t say_count_cap, size_t say_bytes_cap,
                                      uint8_t *out, size_t out_cap, size_t *out_len, size_t *says, uint64_t *say_over,
-                                     char *err, size_t err_cap);
+                                     int32_t *sleep_ms, char *err, size_t err_cap);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

@@ -172,9 +172,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (#353) |
 | Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (#428) |
 | Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (#435) |
-| Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
+| Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | DONE (#583) |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | DONE (#504) |
-| Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
+| Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | DONE (#606) |
 | Q53 | P2.4a1: object model and SQLite load of prims and shapes, `tools/regionstore-oracle` | SPLIT into Q53a to Q53c (#187) |
 | Q53a | P2.4a1a: `tools/regionstore-oracle` and the scalar prim and shape load from SQLite, link numbers as `LoadObjects` leaves them | DONE (#193) |
 | Q53b | P2.4a1b: the structured payloads (`KeyframeMotion` and `SOPVehicle` split off first if still more than a day) | DONE (#201) |
@@ -227,11 +227,11 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
 | Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (#464) |
 | Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | DONE (#469) |
-| Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | READY after Q211 |
+| Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | DONE (#615) |
 | Q72 | P2.8d: take and delete to trash, `take: pass` | BLOCKED (split into Q212–Q213) |
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | DONE (#546) |
-| Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
-| Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
+| Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | DONE (#579) |
+| Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | DONE (#613) |
 | Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. |  DONE (#470) |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (#396) |
@@ -248,7 +248,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (#359) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
-| Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
+| Q222 | P2.0e4.7: OAR region, environment and estate settings | DONE (#598) |
 | Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (#445) |
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | DONE (#553) |
@@ -258,7 +258,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (#423) |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (#285) |
 | Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (#398) |
-| Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | READY after Q76, Q57, Q69 and Q18c |
+| Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | DONE (#568) |
 | Q78 | P2.10c: object crossing, C# to Ferroan, no held crossing (D39). A refusal keeps the source. A successful create deletes it | READY after Q77 and Q58 |
 | Q79 | P2.11a: Ferroan opens a child on the C# neighbour, the neighbour in view (D38) | DONE (split into Q79a–Q79c, all done) |
 | Q79a | P2.11a1: capture a viewer observing a C# neighbour while rooted at home | DONE (#295) |
@@ -309,28 +309,28 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (#386) |
 | Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (#425) |
 | Q28 | P1.5: inventory and the library | SPLIT into Q28a to Q28g (issue #68) |
-| Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | READY after Q24 |
-| Q28b | P1.5b: MySQL inventory store with a two-way C# cross-read | READY after Q28a |
-| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (unquoted mixed-case columns bug) | READY after Q28a |
-| Q28d | P1.5d: inventory service reads and their `POST /xinventory` forms | READY after Q28a |
-| Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (Lost And Found parent-walk bug) | READY after Q28d |
-| Q28f | P1.5f: the library from `ferroan-robust` | READY after Q24 |
+| Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | DONE (#569) |
+| Q28b | P1.5b: MySQL inventory store with a two-way C# cross-read | DONE (#605) |
+| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (unquoted mixed-case columns bug) | DONE (#584) |
+| Q28d | P1.5d: inventory service reads and their `POST /xinventory` forms | DONE (#585) |
+| Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (Lost And Found parent-walk bug) | DONE (#618) |
+| Q28f | P1.5f: the library from `ferroan-robust` | DONE (#556) |
 | Q28g | P1.5g: `live compare inventory`, `--rust inventory` and the 10,000-item fetch | READY after Q28b, Q28c and Q28e |
 | Q29 | P1.6: grid service | SPLIT into Q29a to Q29f (issue #69) |
-| Q29a | P1.6a: regions store on MySQL and the Null provider, `tools/grid-oracle` and the cross-read | READY after Q24 |
-| Q29b | P1.6b: PostgreSQL regions store with a two-way C# cross-read | READY after Q29a |
-| Q29c | P1.6c: `POST /grid` registration and the id lookups | READY after Q29a |
+| Q29a | P1.6a: regions store on MySQL and the Null provider, `tools/grid-oracle` and the cross-read | DONE (#570) |
+| Q29b | P1.6b: PostgreSQL regions store with a two-way C# cross-read | DONE (#621) |
+| Q29c | P1.6c: `POST /grid` registration and the id lookups | DONE (#643) |
 | Q29d | P1.6d: name lookups and `RegionURI` | READY after Q29c |
 | Q29e | P1.6e: region lists, flags and grid info | READY after Q29c |
 | Q29f | P1.6f: `live compare grid` and `--rust grid` | READY after Q29b, Q29d and Q29e |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
-| Q31 | P1.8: friends and the mute list | IN PROGRESS (`feat/q31-friends-mute-list`, issue #71) |
+| Q31 | P1.8: friends and the mute list | DONE (#562) |
 | Q32 | P1.9: offline IM | IN PROGRESS (`feat/q32-offline-im`, issue #72) |
 | Q33 | P1.10: Groups V2 | SPLIT into Q33a to Q33f (issue #73) |
-| Q33a | P1.10a: groups store on SQLite, `tools/groups-oracle` and the cross-read | READY after Q24 |
+| Q33a | P1.10a: groups store on SQLite, `tools/groups-oracle` and the cross-read | DONE (#561) |
 | Q33b | P1.10b: MySQL groups store with a two-way C# cross-read | READY after Q33a |
-| Q33c | P1.10c: PostgreSQL groups store with a two-way C# cross-read | READY after Q33a |
-| Q33d | P1.10d: groups service reads and their `POST /groups` forms | READY after Q33a |
+| Q33c | P1.10c: PostgreSQL groups store with a two-way C# cross-read | DONE (#571) |
+| Q33d | P1.10d: groups service reads and their `POST /groups` forms | DONE (#659) |
 | Q33e | P1.10e: groups service writes and their `POST /groups` forms | READY after Q33d |
 | Q33f | P1.10f: change notices, `live compare groups`, `--rust groups` and the bot scenarios | READY after Q33b, Q33c and Q33e |
 | Q34 | P1.11: profiles and search | SPLIT into Q34a to Q34f (issue #74) |
@@ -383,14 +383,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q391 | P3.3e: Native scene, hull and mesh cooks | DONE (#532) |
 | Q392 | P3.3f: Native scene, contacts | DONE (#539) |
 | Q393 | P3.3g: Native scene, forces and step listeners | READY after Q389 |
-| Q394 | P3.3h: Native scene, character | READY after Q389 |
+| Q394 | P3.3h: Native scene, character | DONE (#612) |
 | Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` |  DONE (#390) |
 | Q105 | P3.1: Bind `oxijolt-sys` | DONE (#323) |
 | Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (#326) |
 | Q107 | P3.2c: `[Jolt]` config, and one warning when `[Startup] physics` is not Jolt | DONE (#331) |
 | Q108 | P3.29: Limits and native-boundary fuzz |  DONE (#327) |
 | Q108a | P3.29a: the step-cap guard and `physics.steps-per-frame` | DONE (#327) |
-| Q108b | P3.29b: the remaining physics bounds and native-boundary fuzz | READY after Q118, Q135, Q193, Q157, Q122, Q123, Q115 and Q156 |
+| Q108b | P3.29b: the remaining physics bounds and native-boundary fuzz | DONE (#629) |
 | Q109 | P3.13a: Capsule, marker and intent | BLOCKED (split into Q109a and Q109b) |
 | Q109a | P3.13a1: Capsule, mass, latch, intent and descriptor | DONE (#350) |
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
@@ -407,7 +407,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (#380) |
 | Q118 | P3.5: Create-time body flags | DONE (#448) |
 | Q119 | P3.18a: Actor-set collision replay | DONE (#385) |
-| Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
+| Q186 | P3.66: Engine drop, box against terrain and box against box | DONE (#624) |
 | Q120 | P3.6: Gravity command matrix | DONE (#384) |
 | Q185 | P3.65: Three falling boxes | DONE (#444) |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (#481) |
@@ -420,30 +420,30 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q128 | P3.47: Prim move-to-target, hover and ground repel |  DONE (#478) |
 | Q129 | P3.48: Look-at | READY after Q118 and Q393 |
 | Q130 | P3.49: Keyframed motion | DONE (#548) |
-| Q131 | P3.50: Materials | READY after Q120 and Q107 and Q118 and Q389 |
+| Q131 | P3.50: Materials | DONE (#540) |
 | Q132 | P3.7a: Profile and path rings |  DONE (#450) |
-| Q187 | P3.67: Ray through the cut | READY after Q132 and Q117 and Q390 and Q391 |
+| Q187 | P3.67: Ray through the cut | DONE (#542) |
 | Q133 | P3.7b: Straight extrusions |  DONE (#471) |
 | Q188 | P3.68: Circular extrusions, including a torus |  DONE (#473) |
 | Q189 | P3.69: Hollow and cut seams |  DONE (#474) |
 | Q190 | P3.70: Profile and path parameter sweep |  DONE (#475) |
-| Q134 | P3.8: One hull: convex type, and the cell fallback | READY after Q132 and Q118 and Q391 |
-| Q192 | P3.72: Single-hull fallback after failed cells | READY after Q134, Q191, Q193 and Q139 |
+| Q134 | P3.8: One hull: convex type, and the cell fallback | DONE (#543) |
+| Q192 | P3.72: Single-hull fallback after failed cells | DONE (#591) |
 | Q135 | P3.9: Cell candidates |  DONE (#476) |
 | Q191 | P3.71: Hole stays open | DONE (#550) |
-| Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
-| Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
-| Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
+| Q136 | P3.40b: Toggle that re-cooks a cut prim | DONE (#646) |
+| Q137 | P3.41b: Resize and reshape a cut prim | DONE (#596) |
+| Q138 | P3.51: Physics shape type | DONE (#661) |
 | Q139 | P3.10a: Sculpt vertices | DONE (#476) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
 | Q141 | P3.11b: Hull-list and triangle selection | DONE (#485) |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | DONE (#523) |
-| Q142 | P3.12: Linkset of uncut boxes | READY after Q118 and Q391 |
-| Q143 | P3.12b: Cells in a compound | READY after Q142 and Q191 |
-| Q144 | P3.18b: Linkset struck child | READY after Q186 and Q142 |
-| Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 and Q394 |
+| Q142 | P3.12: Linkset of uncut boxes | DONE (#560) |
+| Q143 | P3.12b: Cells in a compound | DONE (#573) |
+| Q144 | P3.18b: Linkset struck child | DONE (#637) |
+| Q145 | P3.13b: Walk and run | DONE (#625) |
 | Q146 | P3.13c: Fly | READY after Q145 |
-| Q147 | P3.14a: Fall, land, jump | READY after Q145 and Q114 |
+| Q147 | P3.14a: Fall, land, jump | DONE (#654) |
 | Q148 | P3.14b: Stairs, slope and a loose object | READY after Q147 and Q113 |
 | Q195 | P3.75: Moving, stopping and dropping support | READY after Q148 and Q130 |
 | Q149 | P3.14c: Avatar push | READY after Q147 and Q126 |
@@ -452,10 +452,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q152 | P3.18c: Avatar feet and avatar pairs | READY after Q147 and Q186 |
 | Q153 | P3.15: Jolt live selection before the stand-in is removed | READY after Q145 and Q118 and Q152 |
 | Q196 | P3.76: Remove the walking stand-in | READY after Q153 |
-| Q154 | P3.16: Arrival landing ray | READY after Q109a and Q118 and Q115 and Q390 |
-| Q155 | P3.16b: Rez ray | READY after Q154 and Q68 |
+| Q154 | P3.16: Arrival landing ray | DONE (#533) |
+| Q155 | P3.16b: Rez ray | DONE (#582) |
 | Q156 | P3.17: Camera ray |  DONE (#491) |
-| Q157 | P3.17b: Ray budgets and the sit query | READY after Q154 and Q142 |
+| Q157 | P3.17b: Ray budgets and the sit query | DONE (#603) |
 | Q158 | P3.56: Ordinary-prim crossing failure and out of bounds |  DONE (#455) |
 | Q204 | P3.84: Motor-stop on a vehicle | READY after Q158 and Q161 |
 | Q159 | P3.19: Vehicle parameter store |  DONE (#455) |
@@ -474,7 +474,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q171 | P3.24a: Motorcycle | READY after Q165 and Q161 |
 | Q197 | P3.77: Sailboat | READY after Q171, Q170 and Q161 |
 | Q172 | P3.24b: Saved `VehicleData` | READY after Q197 |
-| Q173 | P3.25: Untargeted actor ray and callback statuses | READY after Q157 and Q142 |
+| Q173 | P3.25: Untargeted actor ray and callback statuses | DONE (#619) |
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
@@ -482,11 +482,11 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
 | Q178 | P3.58: `PhysicsEnabled` off | DONE (#468) |
 | Q179 | P3.59: `PhysicsEnabled` on |  DONE (#477) |
-| Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
+| Q180 | P3.60: Fast body and a sensor between samples | DONE (#577) |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |
-| Q182 | P3.62: Terrain diagnostic probe | READY after Q112 and Q175 |
-| Q200 | P3.80: Sensor diagnostic query | READY after Q118 and Q175 |
-| Q201 | P3.81: Avatar diagnostic query | READY after Q145 and Q175 |
+| Q182 | P3.62: Terrain diagnostic probe | DONE (#588) |
+| Q200 | P3.80: Sensor diagnostic query | DONE (#580) |
+| Q201 | P3.81: Avatar diagnostic query | DONE (#649) |
 | Q202 | P3.82: Sit diagnostic query | READY after Q199 and Q175 |
 | Q203 | P3.83: Vehicle diagnostic query | READY after Q161 and Q175 |
 | Q230 | P4.1a: Crate and script thread |  DONE (#404) |
@@ -499,7 +499,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q237 | P4.3: Park and wake |  DONE (#467) |
 | Q238 | P4.4: Memory account |  DONE (#461) |
 | Q239 | P4.5: Detect parameters | READY after Q234 and Q257 |
-| Q240 | P4.6: Timers | READY after Q234, Q237 and Q258 |
+| Q240 | P4.6: Timers | DONE (#581) |
 | Q241 | P4.7: Listens | READY after Q234, Q259 and Q233 |
 | Q242 | P4.8: Sensors | READY after Q239 and Q260 |
 | Q243 | P4.9: Link messages | READY after Q234, Q239 and Q261 |
@@ -513,23 +513,24 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q251 | P4.14: Write `<Variables>` | READY after Q248, Q249 and Q250 |
 | Q252 | P4.15: Refuse the Phlox protobuf | READY after Q247 |
 | Q253 | P4.16: OSSL gate, no functions | DONE (#530) |
+| Q418 | P4.16a: OSSL and `iw*` routing in the pinned SLua compiler | DONE (#601) |
 | Q254 | P4.17: Script stats on the wire |  DONE (#489) |
 | Q255 | P4.18: Bounds and native-boundary fuzz | DONE (#544) |
 | Q256 | P4.19: Script oracle | DONE (#507) |
 | Q257 | P4.19a: Oracle: detect | READY after Q256 |
-| Q258 | P4.19b: Oracle: timers | READY after Q256 |
+| Q258 | P4.19b: Oracle: timers | DONE (#563) |
 | Q259 | P4.19c: Oracle: listens | READY after Q256 |
-| Q260 | P4.19d: Oracle: sensors | READY after Q256 |
-| Q261 | P4.19e: Oracle: link messages | READY after Q256 |
+| Q260 | P4.19d: Oracle: sensors | DONE (#604) |
+| Q261 | P4.19e: Oracle: link messages | DONE (#666) |
 | Q262 | P4.19f: Oracle: minimum event delay | DONE (#536) |
 | Q263 | P4.19g: Oracle: reset and state change | DONE (#515) |
 | Q264 | P4.19h: Oracle: permission grants | DONE (#519) |
-| Q265 | P4.19i: Oracle: `<Variables>` globals | READY after Q256 |
+| Q265 | P4.19i: Oracle: `<Variables>` globals | DONE (#617) |
 | Q266 | P4.19j: Oracle: restored queue | READY after Q256 and Q265 |
 | Q267 | P4.19k: Oracle: listens, timer, sensors, delay | READY after Q256 and Q265 |
-| Q268 | P4.19l: Oracle: restored permissions | READY after Q256, Q264 and Q265 |
+| Q268 | P4.19l: Oracle: restored permissions | DONE (#647) |
 | Q269 | P4.19m: Oracle: touch and collision | READY after Q256 |
-| Q270 | P4.19n: Oracle: service-call lane | READY after Q256 |
+| Q270 | P4.19n: Oracle: service-call lane | DONE (#628) |
 | Q271 | P4.19o: Oracle: function sleeps | READY after Q256 |
 | Q272 | P4.20: Touch and collision posts | READY after Q239, Q269 and Q119 |
 | Q273 | P4.21: Service-call lane | READY after Q237 and Q270 |
@@ -545,7 +546,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q283 | P4.25b: Write the snapshot wrapper | READY after Q282, Q279 and Q276 |
 | Q284 | P4.25c: Live compare of a YEngine write | READY after Q283 and Q251 |
 | Q285 | P4.26: Portable LLSD state | BLOCKED (the C# LLSD spec is not in Pin8) |
-| Q286 | P4.27a: Save and restore a Luau thread | READY after Q231, Q232 and Q237 |
+| Q286 | P4.27a: Save and restore a Luau thread | DONE (#600) |
 | Q287 | P4.27b: Save and restore the host section | READY after Q286, Q234, Q240, Q241, Q242 and Q246 |
 | Q288 | P4.28a1: Conformance: values and UUID helpers | DONE (#538) |
 | Q289 | P4.28a2: Conformance: integers and base64 | DONE (#547) |
@@ -553,7 +554,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q291 | P4.28a4: Conformance: events, timers and prims | READY after Q288 |
 | Q292 | P4.28a5: Conformance: memory | READY after Q288 and Q238 |
 | Q293 | P4.28b: `slua`'s own conformance file | READY after Q231 |
-| Q294 | P4.29: Refuse a script only YEngine can compile | READY after Q232 |
+| Q294 | P4.29: Refuse a script only YEngine can compile | DONE (#525) |
 | Q295 | P4.S1: replaced by P4.F1.1–P4.F1.10 | BLOCKED (replaced) |
 | Q296 | P4.S2: replaced by P4.F2.1–P4.F2.7 | BLOCKED (replaced) |
 | Q297 | P4.S3: replaced by P4.F3.1–P4.F3.6 | BLOCKED (replaced) |
@@ -596,13 +597,13 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q334 | P4.33: inbound URL module |  DONE (#452) |
 | Q335 | P4.F1.1: libm and absolute value | READY after Q232 and Q256 |
 | Q336 | P4.F1.2: integer conversion and modular power | DONE (#526) |
-| Q337 | P4.F1.3: vector length, distance and angle | READY after Q232, Q253 and Q256 |
+| Q337 | P4.F1.3: vector length, distance and angle | DONE (#537) |
 | Q338 | P4.F1.4: rotations, first half | READY after Q232 and Q256 |
 | Q339 | P4.F1.5: rotations, second half, and slerp | READY after Q232, Q253 and Q256 |
 | Q340 | P4.F1.6: random numbers and keys | READY after Q232 and Q256 |
 | Q341 | P4.F1.7: string length, case, and ranges | DONE (#534) |
-| Q342 | P4.F1.8: base64 and URL escape | READY after Q232 and Q256 |
-| Q343 | P4.F1.9: hashes | READY after Q232, Q253 and Q256 |
+| Q342 | P4.F1.8: base64 and URL escape | DONE (#635) |
+| Q343 | P4.F1.9: hashes | DONE (#623) |
 | Q344 | P4.F1.10: RSA and colour | READY after Q232, Q253 and Q256 |
 | Q345 | P4.F1.11: numeric helpers | READY after Q232, Q253 and Q256 |
 | Q346 | P4.F1.12: plain string helpers | READY after Q232, Q253 and Q256 |
@@ -612,17 +613,17 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q350 | P4.F1.14b: codec hashes | READY after Q232, Q256 and Q349 |
 | Q351 | P4.F1.14c: gzip and ascii-zip | READY after Q232, Q256 and Q349 |
 | Q352 | P4.F1.14d: AES and the AES key | READY after Q232, Q256 and Q349 |
-| Q353 | P4.F1.15: `osAES` | READY after Q232, Q253 and Q256 |
+| Q353 | P4.F1.15: `osAES` | DONE (#636) |
 | Q354 | P4.F2.1: list accessors | READY after Q232, Q253 and Q256 |
 | Q355 | P4.F2.2: structural list edits | READY after Q232, Q253 and Q256 |
 | Q356 | P4.F2.3: list search | READY after Q232, Q253 and Q256 |
 | Q357 | P4.F2.4: list sort | READY after Q232, Q253 and Q256 |
 | Q358 | P4.F2.4b: list statistics and randomize | READY after Q232 and Q256 |
 | Q359 | P4.F2.5: list text | READY after Q232 and Q256 |
-| Q360 | P4.F2.6: JSON getters | READY after Q232 and Q256 |
-| Q361 | P4.F2.7: JSON setters | READY after Q232 and Q256 |
+| Q360 | P4.F2.6: JSON getters | DONE (#528) |
+| Q361 | P4.F2.7: JSON setters | DONE (#587) |
 | Q362 | P4.F2.8: `iwParseString2List` | DONE (#535) |
-| Q363 | P4.F2.9: list match and edit | READY after Q232 and Q256 |
+| Q363 | P4.F2.9: list match and edit | DONE (#616) |
 | Q364 | P4.F3.1: whisper, say and shout | READY after Q232, Q233, Q241 and Q256 |
 | Q365 | P4.F3.2: region say, region say to, and owner say | READY after Q232, Q233, Q241 and Q256 |
 | Q366 | P4.F3.3: listen handles and `osListenRegex` | READY after Q232, Q241, Q253, Q256, Q259 and Q327 |
@@ -636,25 +637,26 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q374 | P4.F3.10: HTTP response and content type | READY after Q232, Q253, Q256, Q334 and Q373 |
 | Q375 | P4.F3.11: async notecard reads | READY after Q232, Q234, Q256 and Q271 |
 | Q376 | P4.F3.12: synchronous and `os` notecard reads | READY after Q232, Q253, Q256, Q270, Q273 and Q327 |
-| Q440 | P4.G4.1: Write, read, count and reset | BLOCKED (waits on P5.48 and P5.49, not queued); then READY after Q232, Q256 and Q432 |
-| Q441 | P4.G4.2: Protected entries and delete | BLOCKED (waits on P5.48 and P5.49, not queued); then READY after Q232, Q256, Q432 and Q440 |
-| Q442 | P4.G4.3: Find, list and delete found | BLOCKED (waits on P5.49, not queued); then READY after Q232, Q256, Q432, Q325 and Q440 |
+| Q432c | Phase 4: the script-to-scene bridge for generated bindings, the third part after Q432 and Q432b | DONE (#653) |
+| Q440 | P4.G4.1: Write, read, count and reset | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256 and Q432 |
+| Q441 | P4.G4.2: Protected entries and delete | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256, Q432 and Q440 |
+| Q442 | P4.G4.3: Find, list and delete found | BLOCKED (waits on P5.49 (Q601)); then READY after Q232, Q256, Q432, Q325 and Q440 |
 | Q443 | P4.G5.1: Remote-data channel | READY after Q232, Q256, Q432, Q333 and Q568 |
-| Q444 | P4.G5.2: Experience permission and details | BLOCKED (waits on P5.51a, P5.52 and P5.52a, not queued); then READY after Q232, Q256, Q432, Q246, Q273, Q270 and Q35 |
-| Q445 | P4.G5.3: Key-value create, read and update | BLOCKED (waits on P5.51a and P5.53, not queued); then READY after Q232, Q256, Q432, Q273 and Q270 |
-| Q446 | P4.G5.4: Key-value delete, count, keys, size and clear | BLOCKED (waits on P5.51a and P5.53, not queued); then READY after Q232, Q256, Q432, Q273, Q270 and Q445 |
+| Q444 | P4.G5.2: Experience permission and details | BLOCKED (waits on P5.51a (Q641), P5.52 (Q644) and P5.52a (Q721)); then READY after Q232, Q256, Q432, Q246, Q273, Q270 and Q35 |
+| Q445 | P4.G5.3: Key-value create, read and update | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273 and Q270 |
+| Q446 | P4.G5.4: Key-value delete, count, keys, size and clear | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273, Q270 and Q445 |
 | Q447 | P4.G6.1: Inventory getters | READY after Q232, Q256, Q432 and Q54 |
 | Q448 | P4.G6.2: Inventory edits and the inventory data request | READY after Q232, Q256, Q432, Q54 and Q74 |
-| Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32, P5.33 and P5.35, not queued); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
+| Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32 (Q625), P5.33 (Q626) and P5.35 (Q666)); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
 | Q450 | P4.G6.4: Rez | READY after Q232, Q256, Q432, Q273, Q270, Q73 and Q235 |
-| Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32, not queued); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |
+| Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32 (Q625)); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |
 | Q452 | P4.G6.6: Remote script load | READY after Q232, Q256, Q432, Q54, Q74 and Q235 |
-| Q453 | P4.G7.1: Parcel getters | BLOCKED (waits on P5.12c and P5.12f, not queued); then READY after Q232, Q256, Q432, Q60 and Q61 |
-| Q454 | P4.G7.2: Ban and pass lists | BLOCKED (waits on P5.4 and P5.4c, not queued); then READY after Q232, Q256 and Q432 |
-| Q455 | P4.G7.3: Eject, estate access and parcel sale | BLOCKED (waits on P5.9, P5.10, P5.14, P5.15, P5.16a and P5.16b, not queued); then READY after Q232, Q256, Q432, Q273 and Q270 |
-| Q456 | P4.G7.4: Return objects | BLOCKED (waits on P5.8, not queued); then READY after Q232, Q256 and Q432 |
+| Q453 | P4.G7.1: Parcel getters | BLOCKED (waits on P5.12c (Q655) and P5.12f (Q656)); then READY after Q232, Q256, Q432, Q60 and Q61 |
+| Q454 | P4.G7.2: Ban and pass lists | BLOCKED (waits on P5.4 (Q651) and P5.4c (Q653)); then READY after Q232, Q256 and Q432 |
+| Q455 | P4.G7.3: Eject, estate access and parcel sale | BLOCKED (waits on P5.9 (Q658), P5.10 (Q659), P5.14 (Q617), P5.15 (Q618), P5.16a (Q619) and P5.16b (Q620)); then READY after Q232, Q256, Q432, Q273 and Q270 |
+| Q456 | P4.G7.4: Return objects | BLOCKED (waits on P5.8 (Q657)); then READY after Q232, Q256 and Q432 |
 | Q457 | P4.G7.5: Ground and water | READY after Q232, Q256, Q432, Q14, Q56 and Q79 |
-| Q458 | P4.G7.6: Ground textures and terrain edits | BLOCKED (waits on P5.18a, P5.18d and P5.18k, not queued); then READY after Q232, Q256 and Q432 |
+| Q458 | P4.G7.6: Ground textures and terrain edits | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256 and Q432 |
 | Q459 | P4.G7.7: Region identity and flags | READY after Q232, Q256, Q432, Q56, Q60 and Q254 |
 | Q460 | P4.G7.8: Simulator data and environment strings | READY after Q232, Q256, Q432, Q273, Q270 and Q79 |
 | Q461 | P4.G7.9: Sun, moon and day | READY after Q232, Q256, Q432, Q226 and Q569c |
@@ -669,12 +671,12 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q470 | P4.G8.7: Keyframed motion | READY after Q232, Q256, Q432 and Q130 |
 | Q471 | P4.G8.8: Cast ray | READY after Q232, Q256, Q432, Q157 and Q187 |
 | Q472 | P4.G8.9: Vehicle parameters | READY after Q232, Q256, Q432, Q159 and Q161 |
-| Q473 | P4.G8.10: Pathfinding | BLOCKED (waits on P5.41, P5.42, P5.45, P5.46 and P5.46a, not queued); then READY after Q232, Q256 and Q432 |
+| Q473 | P4.G8.10: Pathfinding | BLOCKED (waits on P5.41 (Q628), P5.42 (Q629), P5.45 (Q631), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256 and Q432 |
 | Q474 | P4.G8.11: Damage and health | READY after Q232, Q256, Q432, Q273, Q270, Q272 and Q572 |
 | Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432 and Q246 |
 | Q476 | P4.G9.2: Avatar animation and overrides | READY after Q232, Q256, Q432, Q246 and Q50 |
 | Q477 | P4.G9.3: Object animation | READY after Q232, Q256, Q432 and Q65 |
-| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246 and Q571 |
+| Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246, Q571a, Q571c and Q571d |
 | Q479 | P4.G9.5: Sit targets and unsit | READY after Q232, Q256, Q432, Q198 and Q199 |
 | Q480 | P4.G9.6: Camera | READY after Q232, Q256, Q432 and Q246 |
 | Q481 | P4.G9.7: Game control, floaters and point-at | READY after Q232, Q256 and Q432 |
@@ -682,50 +684,50 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q483 | P4.G9.9: Agent information | READY after Q232, Q256, Q432, Q31 and Q52 |
 | Q484 | P4.G9.10: Names | READY after Q232, Q256, Q432, Q273, Q270 and Q84 |
 | Q485 | P4.G9.11: Agent data and user key | READY after Q232, Q256, Q432, Q273, Q270, Q31 and Q34e |
-| Q486 | P4.G9.12: Money and pay price | BLOCKED (waits on P5.36a and P5.36b, not queued); then READY after Q232, Q256, Q432, Q246 and Q38 |
-| Q487 | P4.G10.1: Play, loop, trigger and stop | BLOCKED (waits on P5.72, P5.73 and P5.73a, not queued); then READY after Q232, Q256 and Q432 |
-| Q488 | P4.G10.2: Master and slave sound, collision sound | BLOCKED (waits on P5.72, P5.72a and P5.73, not queued); then READY after Q232, Q256 and Q432 |
-| Q489 | P4.G10.3: Link sound | BLOCKED (waits on P5.73 and P5.73a, not queued); then READY after Q232, Q256, Q432 and Q487 |
-| Q490 | P4.G10.4: Prim media | BLOCKED (waits on P5.70 and P5.70a, not queued); then READY after Q232, Q256 and Q432 |
-| Q491 | P4.G10.5: Parcel media and music | BLOCKED (waits on P5.71, not queued); then READY after Q232, Q256 and Q432 |
+| Q486 | P4.G9.12: Money and pay price | BLOCKED (waits on P5.36a (Q614) and P5.36b (Q615)); then READY after Q232, Q256, Q432, Q246 and Q38 |
+| Q487 | P4.G10.1: Play, loop, trigger and stop | BLOCKED (waits on P5.72 (Q610), P5.73 (Q612) and P5.73a (Q613)); then READY after Q232, Q256 and Q432 |
+| Q488 | P4.G10.2: Master and slave sound, collision sound | BLOCKED (waits on P5.72 (Q610), P5.72a (Q611) and P5.73 (Q612)); then READY after Q232, Q256 and Q432 |
+| Q489 | P4.G10.3: Link sound | BLOCKED (waits on P5.73 (Q612) and P5.73a (Q613)); then READY after Q232, Q256, Q432 and Q487 |
+| Q490 | P4.G10.4: Prim media | BLOCKED (waits on P5.70 (Q608) and P5.70a (Q609)); then READY after Q232, Q256 and Q432 |
+| Q491 | P4.G10.5: Parcel media and music | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256 and Q432 |
 | Q492 | P4.G10.6: Prim URL and particle bursts | READY after Q232, Q256, Q432 and Q65 |
 | Q493 | P4.G11.1: Detected identity | READY after Q232, Q256, Q432, Q239, Q242 and Q272 |
 | Q494 | P4.G11.2: Detected pose and touch geometry | READY after Q232, Q256, Q432, Q239 and Q272 |
-| Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208 and Q74 |
-| Q496 | P4.G12.2: Object details, permission masks and bounds | READY after Q232, Q256, Q432 and Q211 |
-| Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69 and Q123 |
-| Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210 and Q122 |
-| Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432 and Q210 |
-| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210 and Q54 |
-| Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122 and Q123 |
-| Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501 and Q210 |
-| Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210 and Q65c3b |
-| Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198 and Q474 |
-| Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b and Q210 |
-| Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208 and Q210 |
-| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71 and Q246 |
-| Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213 and Q450 |
-| Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235 and Q238 |
-| Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432 and Q237 |
+| Q495 | P4.G12.1: Names, keys and link numbers | READY after Q232, Q256, Q432, Q53, Q208, Q74 and Q432c |
+| Q496 | P4.G12.2: Object details, permission masks and bounds | READY after Q232, Q256, Q432, Q211 and Q432c |
+| Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69, Q123 and Q432c |
+| Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210, Q122 and Q432c |
+| Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432, Q210 and Q432c |
+| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54 and Q432c |
+| Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122, Q123 and Q432c |
+| Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501, Q210 and Q432c |
+| Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210, Q65c3b and Q432c |
+| Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198, Q474 and Q432c |
+| Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b, Q210 and Q432c |
+| Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208, Q210 and Q432c |
+| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246 and Q432c |
+| Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213, Q450 and Q432c |
+| Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
+| Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432, Q237 and Q432c |
 | Q511 | P4.G14.1: Teleports | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q18c |
-| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270 and Q571 |
-| Q513 | P4.G14.3: Kick, avatar animation and forced sit | BLOCKED (waits on P5.19, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q50 and Q198 |
+| Q512 | P4.G14.2: Attachments | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q571a, Q571c, Q571d and Q571e |
+| Q513 | P4.G14.3: Kick, avatar animation and forced sit | BLOCKED (waits on P5.19 (Q726)); then READY after Q232, Q256, Q432, Q253, Q418, Q50 and Q198 |
 | Q514 | P4.G14.4: Avatar lists, names and details | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q84 and Q37 |
 | Q515 | P4.G14.5: Save appearance | READY after Q232, Q256, Q432, Q253, Q418, Q52 and Q537 |
-| Q516 | P4.G14.6: Group invite and eject | BLOCKED (waits on P5.26 and P5.27, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
-| Q517 | P4.G15.1: Parcel details, join and subdivide | BLOCKED (waits on P5.1c, P5.2, P5.3 and P5.12b, not queued); then READY after Q232, Q256, Q432, Q253, Q418 and Q60 |
-| Q518 | P4.G15.2: Region notice, restart, water and map | BLOCKED (waits on P5.13e, P5.18b, P5.19 and P5.55a, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a, P5.18d and P5.18k, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
-| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13, not queued); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
-| Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q516 | P4.G14.6: Group invite and eject | BLOCKED (waits on P5.26 (Q760) and P5.27 (Q761)); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
+| Q517 | P4.G15.1: Parcel details, join and subdivide | BLOCKED (waits on P5.1c (Q648), P5.2 (Q649), P5.3 (Q650) and P5.12b (Q654)); then READY after Q232, Q256, Q432, Q253, Q418 and Q60 |
+| Q518 | P4.G15.2: Region notice, restart, water and map | BLOCKED (waits on P5.13e (Q664), P5.18b (Q622), P5.19 (Q726) and P5.55a (Q646)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
+| Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13 (Q616)); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
+| Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q524 | P4.G16.3: Dynamic texture data and string size | BLOCKED (waits on P5.60, P5.60b, P5.61, P5.61a and P5.62, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q525 | P4.G16.4: Dynamic texture URL | BLOCKED (waits on P5.60a and P5.60b, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q526 | P4.G17.1: Create, remove and list | BLOCKED (waits on P5.41, P5.44 and P5.45, not queued); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
-| Q527 | P4.G17.2: Appearance and profile | BLOCKED (waits on P5.47a and P5.47c, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q528 | P4.G17.3: Movement | BLOCKED (waits on P5.42, P5.46 and P5.46a, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q529 | P4.G17.4: Chat, sit, animation and touch | BLOCKED (waits on P5.42, P5.43, P5.47 and P5.47a, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q524 | P4.G16.3: Dynamic texture data and string size | BLOCKED (waits on P5.60 (Q604), P5.60b (Q606), P5.61 (Q602), P5.61a (Q603) and P5.62 (Q607)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q525 | P4.G16.4: Dynamic texture URL | BLOCKED (waits on P5.60a (Q605) and P5.60b (Q606)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q526 | P4.G17.1: Create, remove and list | BLOCKED (waits on P5.41 (Q628), P5.44 (Q652) and P5.45 (Q631)); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
+| Q527 | P4.G17.2: Appearance and profile | BLOCKED (waits on P5.47a (Q637) and P5.47c (Q638)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q528 | P4.G17.3: Movement | BLOCKED (waits on P5.42 (Q629), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q529 | P4.G17.4: Chat, sit, animation and touch | BLOCKED (waits on P5.42 (Q629), P5.43 (Q630), P5.47 (Q636) and P5.47a (Q637)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q530 | P4.G18.1: Inertia | READY after Q232, Q256, Q432, Q253, Q418, Q118 and Q573 |
 | Q531 | P4.G18.2: Volume detect and engine name | READY after Q232, Q256, Q432, Q253, Q418 and Q121 |
 | Q532 | P4.G18.3: Health and damage | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q474 and Q572 |
@@ -734,8 +736,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q535 | P4.G19.1: Inventory names and keys | READY after Q232, Q256, Q432, Q253, Q418 and Q54 |
 | Q536 | P4.G19.2: Link inventory | READY after Q232, Q256, Q432, Q253, Q418, Q54 and Q74 |
 | Q537 | P4.G19.3: Make a notecard | READY after Q232, Q256, Q432, Q253, Q418, Q273, Q270, Q54 and Q74 |
-| Q538 | P4.G20.1: Play, loop and stop on a link | BLOCKED (waits on P5.73 and P5.73a, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q539 | P4.G20.2: Trigger, volume, radius and collision sound | BLOCKED (waits on P5.72, P5.72a and P5.73, not queued); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q538 | P4.G20.1: Play, loop and stop on a link | BLOCKED (waits on P5.73 (Q612) and P5.73a (Q613)); then READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q539 | P4.G20.2: Trigger, volume, radius and collision sound | BLOCKED (waits on P5.72 (Q610), P5.72a (Q611) and P5.73 (Q612)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q540 | P4.G21.1: Prim params and projection | READY after Q232, Q256, Q432, Q253, Q418, Q501, Q502, Q503 and Q504 |
 | Q541 | P4.G21.2: Forced link and counts | READY after Q232, Q256, Q432, Q253, Q418 and Q507 |
 | Q542 | P4.G21.3: Sit ranges and stand targets | READY after Q232, Q256, Q432, Q253, Q418, Q198 and Q199 |
@@ -745,48 +747,239 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q546 | P4.G23.1: Creation stamps and Pacific wall clock | READY after Q232, Q256, Q432, Q253, Q418 and Q56 |
 | Q547 | P4.G23.2: Apparent time | READY after Q232, Q256, Q432, Q253, Q418 and Q461 |
 | Q548 | P4.G26.0: Route the `bot` table | READY after Q232, Q256, Q432 and Q418 |
-| Q549 | P4.G26.1: Create, remove and identity | BLOCKED (waits on P5.45, not queued); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
-| Q550 | P4.G26.2: Persistence | BLOCKED (waits on P5.45a and P5.45b, not queued); then READY after Q232, Q256, Q432 and Q548 |
-| Q551 | P4.G26.3: Tags | BLOCKED (waits on P5.47c, not queued); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
-| Q552 | P4.G26.4: Outfits | BLOCKED (waits on P5.47c, not queued); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
-| Q553 | P4.G26.5: Movement | BLOCKED (waits on P5.46 and P5.46a, not queued); then READY after Q232, Q256, Q432 and Q548 |
-| Q554 | P4.G26.6: Chat, IM, typing, listen and link message | BLOCKED (waits on P5.47, not queued); then READY after Q232, Q256, Q432, Q548, Q273, Q270, Q331, Q241 and Q243 |
-| Q555 | P4.G26.7: Sit, stand, touch, animation and give | BLOCKED (waits on P5.47 and P5.47a, not queued); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
-| Q556 | P4.G26.8: Profile, events and sensors | BLOCKED (waits on P5.47a and P5.47b, not queued); then READY after Q232, Q256, Q432, Q548 and Q242 |
+| Q549 | P4.G26.1: Create, remove and identity | BLOCKED (waits on P5.45 (Q631)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
+| Q550 | P4.G26.2: Persistence | BLOCKED (waits on P5.45a (Q632) and P5.45b (Q633)); then READY after Q232, Q256, Q432 and Q548 |
+| Q551 | P4.G26.3: Tags | BLOCKED (waits on P5.47c (Q638)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
+| Q552 | P4.G26.4: Outfits | BLOCKED (waits on P5.47c (Q638)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
+| Q553 | P4.G26.5: Movement | BLOCKED (waits on P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256, Q432 and Q548 |
+| Q554 | P4.G26.6: Chat, IM, typing, listen and link message | BLOCKED (waits on P5.47 (Q636)); then READY after Q232, Q256, Q432, Q548, Q273, Q270, Q331, Q241 and Q243 |
+| Q555 | P4.G26.7: Sit, stand, touch, animation and give | BLOCKED (waits on P5.47 (Q636) and P5.47a (Q637)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
+| Q556 | P4.G26.8: Profile, events and sensors | BLOCKED (waits on P5.47a (Q637) and P5.47b (Q639)); then READY after Q232, Q256, Q432, Q548 and Q242 |
 | Q557 | P4.G27.1: Link inventory getters | READY after Q232, Q256, Q432, Q418 and Q54 |
 | Q558 | P4.G27.2: Inventory and link search, and link inventory remove | READY after Q232, Q256, Q432, Q418, Q54 and Q74 |
 | Q559 | P4.G27.3: Give and deliver | READY after Q232, Q256, Q432, Q418 and Q449 |
 | Q560 | P4.G27.4: Rez | READY after Q232, Q256, Q432, Q418 and Q450 |
 | Q561 | P4.G27.5: Notecard and remote script | READY after Q232, Q256, Q432, Q418, Q537 and Q452 |
 | Q562 | P4.G27.6: Agent queries | READY after Q232, Q256, Q432, Q418, Q483, Q484 and Q485 |
-| Q563 | P4.G27.7: Groups, parcel powers, money and teleport | BLOCKED (waits on P5.30, not queued); then READY after Q232, Q256, Q432, Q418, Q482, Q486 and Q516 |
+| Q563 | P4.G27.7: Groups, parcel powers, money and teleport | BLOCKED (waits on P5.30 (Q752)); then READY after Q232, Q256, Q432, Q418, Q482, Q486 and Q516 |
 | Q564 | P4.G27.8: Link animation, stand target and link spin | READY after Q232, Q256, Q432, Q418, Q476, Q542 and Q467 |
 | Q565 | P4.G27.9: Readouts | READY after Q232, Q256, Q432, Q418, Q465, Q496 and Q457 |
-| Q566 | P4.G27.10: Wind and ground edits | BLOCKED (waits on P5.18k, not queued); then READY after Q232, Q256, Q432, Q418 and Q463 |
-| Q567 | P4.G27.11: Local time | READY after Q232, Q256, Q432 and Q418 |
-| Q568 | P4.36: XML-RPC remote-data module | READY after Q333 |
+| Q566 | P4.G27.10: Wind and ground edits | BLOCKED (waits on P5.18k (Q624)); then READY after Q232, Q256, Q432, Q418 and Q463 |
+| Q567 | P4.G27.11: Local time | DONE (#650) |
+| Q568 | P4.36: XML-RPC remote-data module | DONE (#620) |
 | Q569 | P5.80: Environment module | SPLIT into Q569a to Q569g (P5.80 closes on those DONE; P5.13b owns the AdvEnv refresh branch, which stays outstanding) |
-| Q569a | P5.80a: the sky and water frames | READY |
+| Q569a | P5.80a: the sky and water frames | DONE (#622) |
 | Q569b | P5.80b: the environment cell, the day cycle and the sun and moon geometry | READY after Q226 and Q569a |
 | Q569c | P5.80c: the module's gates, the stored row, the lookup and the getters | READY after Q226 and Q569b |
 | Q569d | P5.80d: the capability word and the light-share push | READY after Q569b and Q569c |
 | Q569e | P5.80e: the 2.5 s viewer-time delivery and the parcel-entry refresh | READY after Q569b, Q569c and Q569d |
 | Q569f | P5.80f: the EnvironmentSettings and ExtEnvironment cap registrations and handlers | READY after Q569b, Q569c and Q569d |
 | Q569g | P5.80g: the environment live compare | READY after Q569a to Q569f |
-| Q570 | P5.81: Wind module | READY |
-| Q571 | P2.13: Attachments module | READY |
-| Q572 | P5.82: Avatar health and damage | READY after Q432 |
-| Q573 | P3.86: Inertia overrides | READY after Q118 |
-| Q574 | P3.87: Avatar speed overrides | READY after Q145 |
-| Q575 | P3.88: Float on water | READY after Q114 and Q118 |
+| Q570 | P5.81: Wind module | DONE (#638) |
+| Q571 | P2.13: Attachments module | SPLIT into Q571a to Q571g |
+| Q571a | P2.13a: the presence attachment list and the group fields it writes | DONE (#668) |
+| Q571b | P2.13b: the `[Attachments]` config section, the disable gate and the console commands | READY after Q571a |
+| Q571c | P2.13c: attach (`Client_OnObjectAttach` and `AttachObjectInternal`) | READY after Q571a, Q571b and Q571d |
+| Q571d | P2.13d: detach to ground and to inventory, the appearance write and `tools/attachments-oracle` | READY after Q571a and Q571b |
+| Q571e | P2.13e: rez from inventory, the arrival rez and the appearance rows to the region | READY after Q571a, Q571b, Q571c and Q73 |
+| Q571f | P2.13f: the logout derez, the scene delete and both copy directions | READY after Q571a, Q571b, Q571c and Q571d |
+| Q571g | P2.13g: the harness scenario and the capture compare | READY after Q571c, Q571d, Q571e and Q571f |
+| Q572 | P5.82: Avatar health and damage | DONE (#631) |
+| Q573 | P3.86: Inertia overrides | DONE (#626) |
+| Q574 | P3.87: Avatar speed overrides | DONE (#663) |
+| Q575 | P3.88: Float on water | DONE (#602) |
+| Q600 | P5.48: Linkset write, read, password and the byte account | DONE (#641) |
+| Q601 | P5.49: Linkset find, list, delete and reset | READY after Q322, Q325 and Q600 |
+| Q602 | P5.61: Draw-command parameters | READY after Q333 |
+| Q603 | P5.61a: Vector JPEG 2000 and the font | READY after Q602 |
+| Q604 | P5.60: Dynamic-texture asset on the face | READY after Q603 |
+| Q605 | P5.60a: URL image fetch | READY after Q333 and Q604 |
+| Q606 | P5.60b: Blend onto the existing face texture | READY after Q604 |
+| Q607 | P5.62: Dynamic-texture reuse, expiry and string size | READY after Q603 |
+| Q608 | P5.70: Prim media get and the version string | DONE (#657) |
+| Q609 | P5.70a: Prim media update, permissions and whitelist | READY after Q608 |
+| Q610 | P5.72: Triggered sound and the viewer sound trigger | READY |
+| Q611 | P5.72a: Collision sounds | READY after Q119 and Q610 |
+| Q612 | P5.73: Loop sound and gain change | READY after Q610 |
+| Q613 | P5.73a: Attached sound, preload, stop and queue | READY after Q612 |
+| Q614 | P5.36a: Which money module, economy data, balance | DONE (#632) |
+| Q615 | P5.36b: Pay price reply | DONE (#651) |
+| Q616 | P5.13: Viewer region-info write | READY after Q14 |
+| Q616a | P5.13a: Live estate model, region flags and the RegionInfo packet | DONE (#658) |
+| Q617 | P5.14: Estate managers | READY after Q616 |
+| Q618 | P5.15: Estate bans | READY after Q617 |
+| Q619 | P5.16a: Estate allow list | READY after Q618 |
+| Q620 | P5.16b: Estate allowed groups | READY after Q619 |
+| Q621 | P5.18a: Viewer terrain textures, PBR and heights | READY after Q616 |
+| Q622 | P5.18b: Viewer water | READY after Q621 |
+| Q623 | P5.18d: Texture commit | READY after Q621 |
+| Q624 | P5.18k: Terrain point brush | READY after Q217, Q382 and Q621 |
+| Q625 | P5.32: Give one item, recipient here | READY |
+| Q626 | P5.33: Give a folder | READY after Q625 |
+| Q627 | P5.40: NPC module enablement, the cap, and a presence with no viewer circuit | DONE (#640) |
+| Q628 | P5.41: Create and delete an NPC | DONE (#662) |
+| Q629 | P5.42: Move, sit and stand | READY after Q628 |
+| Q630 | P5.43: NPC say, shout, whisper and broadcast | READY after Q241 and Q628 |
+| Q631 | P5.45: Bot session in memory | READY after Q628 |
+| Q632 | P5.45a: Bot persistence file, schema and caps | READY after Q631 |
+| Q633 | P5.45b: Bot respawn, cleanup, position save and console | READY after Q632 |
+| Q634 | P5.46: Bot navigation points and follow | READY after Q629 and Q631 |
+| Q635 | P5.46a: Wander, pause, speed and the teleport fallback | READY after Q634 |
+| Q636 | P5.47: Bot chat, IM, sit, stand and touch | READY after Q630 and Q634 |
+| Q637 | P5.47a: Give, animation and profile | READY after Q614, Q631 and Q636 |
+| Q638 | P5.47c: Bot outfits and tags | READY after Q631, Q632 and Q636 |
+| Q639 | P5.47b: Path events and collision registration | READY after Q119, Q634 and Q636 |
+| Q640 | P5.51: Enable Pin9's experience connector on MySQL | DONE (#648) |
+| Q641 | P5.51a: Region experience connector | READY after Q640 |
+| Q642 | P5.53: Experience key-value from the region | READY after Q641 |
+| Q643 | P5.51b: Experience read caps | READY after Q641 |
+| Q644 | P5.52: Experience permission cache | READY after Q643 |
+| Q645 | P5.55: World-map blocks | READY |
+| Q646 | P5.55a: Map layer, region image, blacklist and export keys | READY after Q645 |
+| Q647 | P5.1a: Parcel properties, UDP | READY after Q61 |
+| Q648 | P5.1c: Parcel store, default parcel | READY after Q74 and Q647 |
+| Q649 | P5.2: Subdivide | READY after Q647 |
+| Q650 | P5.3: Join | READY after Q649 |
+| Q651 | P5.4: Access and ban lists | READY after Q647 |
+| Q652 | P5.44: NPC permissions and who senses the NPC | READY after Q628 and Q651 |
+| Q653 | P5.4c: Ban and access enforcement | READY after Q651 |
+| Q654 | P5.12b: Dwell | READY after Q647 |
+| Q655 | P5.12c: Object owners | READY after Q647 |
+| Q656 | P5.12f: Parcel prim counts | READY after Q61 and Q647 |
+| Q657 | P5.8: Return objects | READY after Q212 and Q647 |
+| Q658 | P5.9: Eject, freeze, set home | READY after Q647 |
+| Q659 | P5.10: Land buy | READY after Q614 and Q647 |
+| Q660 | P5.1b: Parcel properties, cap | READY after Q647 |
+| Q661 | P5.71: Parcel media packets | READY after Q660 |
+| Q662 | P5.4b: Parcel experience entries | READY after Q651 |
+| Q663 | P5.17b: Estate handler | READY after Q616 |
+| Q664 | P5.13e: Estate and region messages | READY after Q616 and Q663 |
+| Q665 | P5.34: Accept and decline | READY after Q625 and Q626 |
+| Q666 | P5.35: Recipient not in the region | READY after Q331 and Q665 |
+| Q667 | P5.50: Linkset merge and the SQLite prim column | DONE (#665) |
+| Q668 | P5.50a: Linkset column on MySQL and PostgreSQL | READY after Q75, Q383 and Q667 |
+| Q669 | P5.51c: Experience write caps | READY after Q643 |
+| Q670 | P5.55b: Hypergrid world map | READY after Q645 |
+| Q671 | P5.56a: Map name search | READY after Q645 |
+| Q672 | P5.57: Shaded and textured terrain | READY |
+| Q673 | P5.57a: Legacy prim pass | READY after Q672 |
+| Q674 | P5.58: Terrain and parcel map assets | READY after Q672 and Q673 |
+| Q675 | P5.59: Map upload client | READY after Q674 |
+| Q676 | P5.63: Save OAR control file and layout | DONE (#652) |
+| Q677 | P5.63a: Save OAR publish and home | READY after Q57 and Q676 |
+| Q678 | P5.64: Save OAR objects and terrain | READY after Q676 |
+| Q679 | P5.65: Save OAR object assets | READY after Q678 |
+| Q680 | P5.65a: Save OAR terrain, environment and parcel-media assets | READY after Q679 |
+| Q681 | P5.66: Save OAR parcels and region settings | READY after Q220, Q221, Q222 and Q676 |
+| Q682 | P5.67: Load IAR folders and items | DONE (#664) |
+| Q683 | P5.67a: Load IAR from a URI, and the client update | READY after Q682 |
+| Q684 | P5.68: Save IAR folders and the control file | READY after Q682 |
+| Q685 | P5.68a: Save IAR filters and assets | READY after Q684 |
+| Q686 | P5.69: Archive asset rewrite | READY after Q679 and Q682 |
+| Q687 | P5.69a: One composed archive, both directions | READY after Q384, Q680 and Q681 |
+| Q688 | P5.74: Remote-admin listener and auth | READY |
+| Q689 | P5.75: Remote-admin create region | READY after Q688 |
+| Q690 | P5.75a: Remote-admin delete, close, modify and query | READY after Q689 |
+| Q691 | P5.75b: Remote-admin alert, broadcast, dialog and version | READY after Q688 |
+| Q692 | P5.75c: Remote-admin shutdown and restart | READY after Q690 |
+| Q693 | P5.76: Remote-admin agents and teleport | READY after Q688 |
+| Q694 | P5.76a: Remote-admin users | READY after Q688 |
+| Q695 | P5.76c: Remote-admin default avatars | READY after Q694 |
+| Q696 | P5.76b: Remote-admin reset land | READY after Q647 and Q688 |
+| Q697 | P5.77: Remote-admin OAR load and save | READY after Q384, Q678, Q681 and Q688 |
+| Q698 | P5.77b: Remote-admin access list, estate reload and map refresh | READY after Q617, Q618, Q619, Q620, Q675 and Q688 |
+| Q699 | P5.78: Sim stats packet | DONE (#671) |
+| Q700 | P5.79: Monitor and managed-stat values | READY after Q12 and Q699 |
+| Q701 | P5.11: Remote parcel request and parcel info | SPLIT into Q701a to Q701c |
+| Q701a | P5.11a: the cap `parcel_id` resolution | DONE (#644) |
+| Q701b | P5.11b: the `ParcelInfoReply` packet and the 30 s cache (open question 4: keep the maturity byte's three sources distinct) | READY after Q701a |
+| Q701c | P5.11c: the remote parcel branches | READY after Q701b, the land-service connector and Q29c |
+| Q702 | P5.4d: Parcel store, other parcels | READY after Q224, Q649 and Q651 |
+| Q703 | P5.12a: Land console | READY after Q649 |
+| Q704 | P5.12d: Ban-line config | READY after Q653 |
+| Q705 | P5.12e: Select objects on a valid parcel | READY after Q647 |
+| Q706 | P5.7: God force owner and god mark | READY after Q647 |
+| Q707 | P5.8b: Parcel autoreturn | READY after Q647 and Q657 |
+| Q708 | P5.36c: Upload cap price | DONE (#655) |
+| Q709 | P5.39: Currency endpoints and the feature key | READY after Q614 |
+| Q710 | P5.37b: Object sale info | DONE (#634) |
+| Q711 | P5.37: Object buy | READY after Q614 and Q710 |
+| Q712 | P5.5: Buy a pass | READY after Q614 and Q651 |
+| Q713 | P5.38: Land-buy money and pay | READY after Q614 and Q659 |
+| Q714 | P5.13b: Region info request | READY after Q616 |
+| Q715 | P5.13c: Estate getinfo | READY after Q616 |
+| Q716 | P5.13f: Estate flag write | READY after Q616 and Q715 |
+| Q717 | P5.13g: Region-settings reopen | READY after Q225 and Q616 |
+| Q718 | P5.13d: EstateAccess cap | READY after Q616 |
+| Q719 | P5.16c: All-estates fan-out | READY after Q620 |
+| Q720 | P5.16d: Estate experience lists | READY after Q719 |
+| Q721 | P5.52a: Experience grant revocation and detach | READY after Q644, Q662 and Q720 |
+| Q722 | P5.54: Region experience allow lists | READY after Q643, Q662 and Q720 |
+| Q723 | P5.16e: Estate-settings reopen | READY after Q227, Q617 and Q716 |
+| Q724 | P5.17: Covenant | READY after Q616 |
+| Q725 | P5.17c: Estate connector | READY after Q663 and Q724 |
+| Q726 | P5.19: Restart, teleport home, kick | READY after Q617, Q663 and Q725 |
+| Q727 | P5.18c: Estate console | READY after Q621 |
+| Q728 | P5.18l: Terrain parcel flood | READY after Q624 |
+| Q729 | P5.18m: Terrain image formats | READY after Q621 |
+| Q730 | P5.18n: Terrain JPEG and TIFF | READY after Q621 |
+| Q731 | P5.18o: Terrain LLRAW | READY after Q621 |
+| Q732 | P5.18p: Terrain Terragen | READY after Q621 |
+| Q733 | P5.18i: Terrain file formats | READY after Q729, Q730, Q731 and Q732 |
+| Q734 | P5.77a: Remote-admin XML and heightmap | READY after Q57, Q215, Q688 and Q733 |
+| Q735 | P5.18j: Xfer download | READY after Q621 |
+| Q736 | P5.18q: Xfer upload | READY after Q621 |
+| Q737 | P5.18e: Terrain download | READY after Q733 and Q735 |
+| Q738 | P5.18g: Terrain upload | READY after Q736 and Q737 |
+| Q739 | P5.18h: Terrain bake | READY after Q621 |
+| Q740 | P5.18f: Map visibility refresh | READY after Q616 |
+| Q741 | P5.20: Debug region | READY after Q616 |
+| Q742 | P5.21: Land stat | READY after Q616 |
+| Q743 | P5.22: Telehub | READY after Q616 and Q658 |
+| Q744 | P5.56: World-map items | READY after Q645, Q647 and Q743 |
+| Q745 | P5.23: Groups module load | DONE (#633) |
+| Q746 | P5.6: Deed, reclaim, abandon | READY after Q647 and Q745 |
+| Q747 | P5.23b: Groups service store | READY after Q33 and Q745 |
+| Q748 | P5.23d: Groups and roles in the service | READY after Q747 |
+| Q749 | P5.23i: Region FindGroups | READY after Q745 and Q748 |
+| Q750 | P5.23f: Notices and bans in the service | READY after Q748 |
+| Q751 | P5.23e: Members and invites in the service | READY after Q748 and Q750 |
+| Q752 | P5.30: Group powers the land tools read | READY after Q649, Q657, Q746 and Q751 |
+| Q753 | P5.23c: Group chat session | READY after Q745 and Q751 |
+| Q754 | P5.23g: Group chat in this process | READY after Q753 |
+| Q755 | P5.23h: Group chat on another region | READY after Q331 and Q754 |
+| Q756 | P5.23j: Hypergrid group arrival | READY after Q32, Q331 and Q745 |
+| Q757 | P5.6b: Deed an object to a group | READY after Q745 and Q751 |
+| Q758 | P5.24a: Activate, names, profile | READY after Q745 and Q751 |
+| Q759 | P5.24c: Create and group update | READY after Q614 and Q758 |
+| Q760 | P5.26: Invite, accept, decline | READY after Q751 and Q759 |
+| Q761 | P5.27: Eject, leave, join | READY after Q760 |
+| Q762 | P5.24b: Members | READY after Q758 |
+| Q763 | P5.25: Roles | READY after Q759 |
+| Q764 | P5.27b: Group bans | READY after Q750 and Q759 |
+| Q765 | P5.26b: Group invite message | READY after Q331 and Q760 |
+| Q766 | P5.27c: Eject notice to another region | READY after Q331 and Q761 |
+| Q767 | P5.28: Notices | READY after Q750 and Q759 |
+| Q768 | P5.28b: Notices outside this process | READY after Q331 and Q767 |
+| Q769 | P5.31a: Remote connector forms | READY after Q33 and Q763 |
+| Q770 | P5.31b: Remote cache and change notice | READY after Q769 |
+| Q771 | P5.29: Notice attachments | READY after Q625 and Q767 |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
 
 Q206 to Q228 are the Phase 2 rows from the gate map: the P2.5b, P2.5c, P2.8b2 and P2.8d splits, the P2.0e4 load and its four store writers, and the Ferrobot harness. Q66, Q67, Q70 and Q72 are blocked on those splits. Q68 waits on Q208, so rez-and-select starts after properties and does not wait for culling. Q71 and Q74 wait on Q211, the flags part. Q73 waits on Q212, the take part, and does not wait for delete. Q230 to Q294 are Phase 4 stage 1, from [the Phase 4 plan](docs/plans/PHASE4-SCRIPTING.md). Q295 to Q321 are the stage 2 placeholders. The pure-function plan and the communication plan replace P4.S1, P4.S2, P4.S3, P4.S13, P4.S24 and P4.S25, and they narrow P4.S4, P4.S5, P4.S6, P4.S19 and P4.S27. A replaced placeholder does not start. Q322 to Q376 are those rows. A row is READY only when every dependency is already DONE. The others are READY after the items named in the status.
 
-Q440 to Q567 are the Phase 4 stage-2 function rows (Q431, 9 December 2026), split from the 21 P4.S placeholders by [docs/plans/PHASE4-FUNCTIONS-STAGE2.md](docs/plans/PHASE4-FUNCTIONS-STAGE2.md). Every row waits on Q432, the registration-table refactor. Rows with `os` or `iw` names also wait on Q418, and the `bot` rows wait on Q548, which routes `bot` names. A row that needs a Phase 5 module is BLOCKED until that P5 row is queued. The plan's last section lists the open questions.
+Q440 to Q567 are the Phase 4 stage-2 function rows (Q431, 9 December 2026), split from the 21 P4.S placeholders by [docs/plans/PHASE4-FUNCTIONS-STAGE2.md](docs/plans/PHASE4-FUNCTIONS-STAGE2.md). Every row waits on Q432, the registration-table refactor. Rows with `os` or `iw` names also wait on Q418, and the `bot` rows wait on Q548, which routes `bot` names. A row that needs a Phase 5 module was BLOCKED until that P5 row was queued; Q582 (10 December 2026) queued all of them as Q600 to Q771, and each of those rows' BLOCKED note now names the queue numbers. They stay BLOCKED until the maintainer accepts them. The plan's last section lists the open questions.
 
 Q568 to Q575 are the rows the maintainer's 9 December 2026 answers to those open questions added (Q435, section 24): the XML-RPC module (P4.36, Phase 4 beside P4.30 through P4.33), the environment module (P5.80) and the wind module (P5.81) in the Phase 5 region-features plan, the attachments module (P2.13) as the Phase 2 follow-on, avatar health and damage (P5.82, Phase 5), and the three physics overrides (P3.86 to P3.88, Phase 3). The rows that waited on questions 1 to 5 now name those rows or the answers in their `READY after` lists; no row waits on a question any more.
+
+Q600 to Q771 are the Phase 5 rows the two plans define (Q582, 10 December 2026): the 98 rows of [docs/plans/PHASE5-LAND-ESTATES-GROUPS.md](docs/plans/PHASE5-LAND-ESTATES-GROUPS.md) and the 74 remaining rows of [docs/plans/PHASE5-REGION-FEATURES.md](docs/plans/PHASE5-REGION-FEATURES.md). P5.80 to P5.82 were already queued as Q569, Q570 and Q572 and are not repeated. The maintainer approved drafting them on 10 December 2026 and the pull request needs the maintainer's approval before it merges, so every row is a proposal with an allocated queue number and no status says more than the plans do.
+
+The order is dependency order with the stage-2 blockers first. The 45 stage-2 rows from Q440 to Q567 that read `BLOCKED (waits on P5.x, not queued)` name 63 distinct Phase 5 rows, and those 63 are numbered ahead of the other 109 wherever their own prerequisites allow: 56 of the 63 fall in Q600 to Q662. The other seven are later because each depends on a row that is not itself a stage-2 blocker - P5.13e on P5.17b, P5.35 on P5.34, P5.52a on P5.16d, P5.19 on P5.17c, P5.30 on P5.6 and P5.23e, P5.26 on P5.23e and P5.24c, and P5.27 on P5.26. Each of those 45 rows' BLOCKED note now names the queue numbers instead of "not queued". Their `then READY after` lists are unchanged: the queue gates on the TASKS.md dependency as well as on this column, and turning a row READY is the manager's call once the maintainer accepts it. The plans are already split into day-sized rows - the region plan says "seventy-four day-sized rows" and splits twelve of them with letter suffixes, and the land plan sizes the slice at 1.3 to 1.6 days a row with the terrain formats, the Xfer pair and the Local groups front already split - so no row here is split again; the rows that measure largest are left to the maintainer under Open questions below.
+
+The plans declare their line numbers at Pin9 `41f18f983b`. The TASKS.md rows carry them at Pin10 `7dbaf74dd6`, the pin [REFERENCES.md](docs/REFERENCES.md) names for everything but the Jolt oracles. 89 of the 101 files the two plans cite are byte-identical at the two pins, so their numbers are already Pin10 numbers; 12 differ, and of the 130 cited ranges in those 12, 75 move. Every move was re-based through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited: 115 of 115 agree. The plan files themselves are left at Pin9, as they declare.
+
+Open for the manager: whether the plans are re-based to Pin10 as well, or stay at Pin9 as they declare; whether the rows that measure largest against their cited span and their number of closures are split further, which needs an id neither plan allocates - the region plan reserves P5.83 to P5.113 without using them, and the letter suffixes inside a stem are often already taken (P5.51a to P5.51c, P5.55a and P5.55b, P5.63a, P5.70a, P5.77a and P5.77b on the region side; P5.18a to P5.18q, P5.23b to P5.23j and P5.27b and P5.27c on the land side) - so a further split needs the numeric form Q581 used for P1.14a; whether the prose prerequisites the plans state for fifteen region rows ("The asset service.", "Pin9's map service.", "The grid region record.", "The Phase 2 presence.", and the rest listed in the region plan's Open questions) are resolved to queue ids before those rows are briefed, since seven of them read `READY` with no `after` and their only prerequisite is prose on the TASKS.md row, while the other eight carry an `after` list from a dependency that does resolve and leave only that prose unchecked; whether P5.55b's dependency P6.47 gets a row, since Phase 6 has none in TASKS.md; whether the four rows that depend on the region plan's own unresolved "section 5 item 1" encoding metric (P5.57, P5.61, P5.61a and P5.60a) are held until that question is answered; and whether the region plan's P5.64 dependency on "P2.0e4 terrain and object load" and the land plan's P5.13 dependency on the parent id "P2.0e" are re-pointed at the rows that own them. The two plans' own Open questions sections carry the rest.
 
 Q1: [PR #20](https://github.com/KanikaBreed/Ferroan/pull/20).
 
@@ -1490,6 +1683,16 @@ The `after` column names the parts' real dependencies, not the old order link to
 The Pin3 note is satisfied by the pin, with the commits that carry it: the standalone gatekeeper's in-process simulation service (`18b31edbd9`; `GatekeeperService.cs` 78 and 87–88), AllowPrivateGrids authorizing private gatekeeper destinations (`1407e26ffb`; `GatekeeperService.cs` 76 and GridServer.HG.ini.example 245), script-marked XML-RPC callers untrusted (`5e1e9979c0`; the control-plane access the HG groups handler runs through, Q433's Rust port), and the HG connector constructors receiving the actual HTTP server (GridServer.HG.ini.example 152–158). The four commits the rows cite are ancestors of Pin10: the visitor alert (`ab9cad0b7d`, `HGInventoryAccessModule.cs` and the two config examples), LocateUser's equivalent URIs (`0fff3fb2cf`, `UserAgentService.cs`), the gatekeeper's offline IM answered as delivered (`6604a4c8d5`, `HGInstantMessageService.cs` 164–165) and the group-proxy origin checks (`ffbe10d008`, `HGGroupsService.cs`, `GroupsSecretKey.cs` and the two Robust/Remote connectors). Fourteen commits touch the hypergrid surface since Pin3 `40432e0f83`; the rows name what each part consumes.
 
 Open for the manager: whether Q38 and Q514 are retargeted to the last part or stay after the parent (Q429 left Q30 after Q29); the Q580 section's open question about retargeting Q37 to Q36g is superseded for Q37 itself by this split — the row now reads SPLIT, and the parts' login dependency is Q36d on Q37b3; the Hypergrid V2 rows' dependencies on P1.14a, P1.14c, P1.14d and P1.14e (HG1a's is the gatekeeper's link-region pair — Q37a2 — and the harness — Q37a1; HG0b, HG2a, HG3a, HG3c, HG3d and AS12 name the parts or their parents); the stock OpenSimulator revision P1.14a1's baseline names, which the row cites none of; whether the Q429 open question about `AllowHypergridMapSearch = true` before P1.14 is answered by Q37a2, which is the row that turns the linker on; and whether the standalone hypergrid grid (`StandaloneHypergrid.ini`, `HypergridServiceInConnectorModule.cs` 123–129) gets a row — the parts cover the grid-mode Robust path the harness runs. Shared files: `GatekeeperService.cs`, `GatekeeperServerConnector.cs` and `GatekeeperServiceConnector.cs` span Q37a2 and Q37b1 (the link-region pair and the arrival side), and the queue gates the order: Q37b1 after Q37a2, the arrival part extending the minimal gatekeeper surface the link-region part provides — the parts cannot be built independently, the pin's connector constructor building the handlers and registering the pair (88–90); the "switch one component at a time behind C# regions" rule governs how each part is validated, not the landing order.
+
+### Q571 split (Q571)
+
+**9 December 2026.** Q571 (P2.13, the attachments module) was reported as more than a day by the lane that scoped it: the row names the whole of `AttachmentsModule.cs` at Pin10 `7dbaf74dd6` — 1546 lines and 44 declared methods, of which its six cited ranges carry 21 — and none of the module's observable surface exists in Ferroan. It is split the way Q429 split the Phase 1 rows: each part about a day, its own acceptance, its Pin10 files and lines on its TASKS.md row, and the issue stays on the parent. The parts are Q571a to Q571g (P2.13a to P2.13g), and Q571 is marked SPLIT.
+
+The `after` lines name real dependencies, re-read from the bodies rather than carried from the scoping note, which proposed that rows 3 to 7 wait on row 1 alone. Four corrections: the `attachments show` report reads the presence list (`GetAttachmentsReport`, 231), so Q571b waits on Q571a; `AttachObjectInternal` removes a wear-replaced attachment through `DetachSingleAttachmentToInv` (721), so Q571c waits on Q571d, not the reverse; the two `osForceAttach...FromInventory` calls rez through `RezSingleAttachmentFromInventory`, so Q512 waits on Q571e as well; and the crossing receiver in Q571f calls `AttachObject`, which is P2.13c's path, so Q571f reads after Q571c too — the fourth came from this item's own review, after the split was written. The receiver's bound was then traced to the same cap, and that trace does not hold: the cap decides what stays attached, not what one payload decodes or lands, so Q571f carries its own count bound, `region.cross-attachments`, on the decoded `AttachmentObjects` length. The region-side appearance write (`SetAttachment`/`DetachAttachment` and the avatar factory's `QueueAppearanceSave`) is missing from `crates/`, and Q571d builds it because detach lands first; Q571c reuses it for `SetAttachment`; the per-part oracle starts in the same part. The rez-from-inventory subsystem is Q73's (P2.8e, whose cited `RezObject` overloads at `InventoryAccessModule.cs:902` and `:944` are exactly the two the module calls), so Q571e calls it rather than re-porting it. Q478 (P4.G9.4) and Q512 (P4.G14.2) are retargeted from the parent to the parts each script body really calls, read at the pin in `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`: Q478 waits on Q571a, Q571c and Q571d, Q512 on Q571a, Q571c, Q571d and Q571e.
+
+One packet correction: 398 (`CreateNewOutfitAttachments`) is not the module's — at the pin `LLClientView.cs:11671` handles it in the unimplemented-handlers region and only raises `OnMoveItemsAndLeaveCopy`, an inventory move — so the module has six client handlers (1429, 1445, 1454, 1505, 1518, 1537), not seven, and the compare covers 112, 113, 114, 395, 396 and 397.
+
+Open for the manager: whether Q571e should carry the two `RezObject` overloads itself if Q73 slips, its row naming Q73 as the owner; whether the per-part oracle evidence — a `tools/attachments-oracle` started in Q571d in the `tools/take-oracle` pattern (D13), extended per part — or the Q77-style harness-only compare is the closing shape for the family, P2.13g carrying the harness compare either way; and the two reference behaviours to carry into whichever part takes them: the `MaxAgentAttachments` bound (703), which refuses when what would remain already reaches 38, so a presence holds at most 38, and which reports as the limit `region.attachments` — Q571c adds its `docs/LIMITS.md` row and its `crates/ferroan-diag/src/catalog.rs` const and asserts the readout, while Q571a names the id so the list it creates cannot grow behind it through a second writer, a restore, a copy or a load path — and the attachment point is a one-byte `Shape.State`, so a point above 255 truncates before the `LastValid` test (671) can see it.
 
 ## Found while working
 

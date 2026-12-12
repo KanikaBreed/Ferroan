@@ -38,6 +38,13 @@
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs
 //   Source/OpenSim.Region.ClientStack.LindenCaps/FetchInventory2Module.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The upload cap's money path follows
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//     (`NewAgentInventoryRequest` 510–514, 543, 546–585 and 634,
+//      `UploadCompleteHandler` 688–697 and 1158–1171)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (`AddUploadedInventoryItem` 588–593)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -51,6 +58,15 @@
 //! nothing. The name is shortened to 64 characters and the description to
 //! 128, which is what the inventory columns keep. The stored asset's
 //! description is empty. The capability body stays on the 8 MiB bound.
+//!
+//! An upload's price is the money module's `UploadCharge` (Q708): 0 on the
+//! shipped module, and 0 with no module registered at all, the two null
+//! paths the pin takes. A priced upload whose module answers not-covered is
+//! refused at the offer (`BunchOfCaps.cs` 570) and again when the bytes
+//! arrive (692), and the module's `ApplyUploadCharge` runs after the asset
+//! stores and before the inventory item is added
+//! (`Scene.Inventory.cs` 591). The mesh fee keeps its zero price: the pin
+//! prices a mesh through `MeshModelCost`, which this stub does not compute.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -61,6 +77,7 @@ use ferroan_diag::{
     self, INVENTORY_FETCH_FOLDERS, INVENTORY_FETCH_ITEMS, INVENTORY_FETCH_LLSD, Kind,
 };
 use ferroan_llsd::{Llsd, from_xml, to_xml};
+use ferroan_scene::money::{MoneyModule, UploadMoney};
 use ferroan_services::{Asset, content_type};
 use uuid::Uuid;
 
@@ -144,6 +161,11 @@ struct PendingUpload {
     storing: bool,
     /// The fee request. The later POST answers an error and stores nothing.
     mesh: bool,
+    /// The price the offer read from the money module and the POST carries:
+    /// the `AssetUploader`'s `m_cost` (`BunchOfCaps.cs` 2412), which the
+    /// completion's covered recheck (692) and `ApplyUploadCharge`
+    /// (`Scene.Inventory.cs` 591) take. A mesh stub prices 0.
+    cost: i32,
 }
 
 pub struct FetchCaps {
@@ -156,6 +178,11 @@ pub struct FetchCaps {
     /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
     /// before the asset service, so a bake fetch never leaves the region.
     local: std::sync::OnceLock<Arc<crate::viewer_bakes::BakeUploads>>,
+    /// The region's money module, when `[Economy]` registered one
+    /// (`AddRegion`'s guard, `SampleMoneyModule.cs` 132): the upload cap's
+    /// `IMoneyModule` (`BunchOfCaps.cs` 510 and 688). `None` is the pin's
+    /// null module: the price stays 0 and neither covered check runs.
+    money: Option<Arc<dyn UploadMoney>>,
     public_base: String,
 }
 
@@ -187,6 +214,15 @@ impl FetchCaps {
             ),
             None => (None, None),
         };
+        // The module the `[Economy]` section registered (Q614): `AddRegion`'s
+        // guard (`SampleMoneyModule.cs` 132) registers `IMoneyModule` only
+        // when the module is enabled, and `BunchOfCaps` reads the registered
+        // module or none (`BunchOfCaps.cs` 510).
+        let money: Option<Arc<dyn UploadMoney>> = if config.money.enabled {
+            Some(Arc::new(MoneyModule::new(config.money.clone())))
+        } else {
+            None
+        };
         Self {
             inventory,
             assets,
@@ -195,8 +231,17 @@ impl FetchCaps {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money,
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
         }
+    }
+
+    /// The in-process library, for the rez worker's `LibraryService.GetItem`
+    /// fallback (Q73): `InventoryAccessModule.RezObject` asks the library
+    /// when the user inventory has no such item
+    /// (`InventoryAccessModule.cs` 908–914 at Pin10).
+    pub fn library(&self) -> &Library {
+        &self.library
     }
 
     /// Register uploader paths on the agent that asked for them.
@@ -642,6 +687,27 @@ impl FetchCaps {
         let Some((asset_code, inv_code)) = kind else {
             return upload_error("this upload type is not served by this capability");
         };
+        // The pin's money block (508–595) runs for these asset types only
+        // (479–483); any other type leaves its `cost` at 0 (468) and never
+        // consults the module. Ferroan serves no other type past the refusal
+        // above, but an empty `asset_type` served through an
+        // `inventory_type` is one such request.
+        let priced = matches!(
+            asset_type,
+            "texture" | "animation" | "animatn" | "mesh" | "sound"
+        );
+        // 510–514: the module the scene registered and its charge; a null
+        // module leaves the base cost 0. 518–544: mesh prices through
+        // `MeshModelCost`, which this stub does not compute, so a mesh stub
+        // prices 0; every other priced type is the base cost.
+        let cost = if priced && !mesh_fee {
+            match self.money.as_ref() {
+                Some(mm) => mm.upload_charge(),
+                None => 0,
+            }
+        } else {
+            0
+        };
         let path = format!("/{}", Uuid::new_v4());
         let asset_id = Uuid::new_v4();
         let item_id = Uuid::new_v4();
@@ -664,6 +730,7 @@ impl FetchCaps {
             expires: Instant::now() + UPLOAD_TTL,
             storing: false,
             mesh: mesh_fee,
+            cost,
         };
         let mut slots = self
             .upload
@@ -675,6 +742,21 @@ impl FetchCaps {
             .any(|slot| slot.agent_id == exchange.agent_id && slot.storing)
         {
             return upload_error("Uploader busy processing previous request");
+        }
+        // 546–585: a priced upload checks the module's covered answer after
+        // the busy state (441–467 runs first) and before the uploader path
+        // exists (605), so a refusal leaves no slot behind. The pin's
+        // test-upload branches inside (550–565) read `ForceFreeTestUpload`
+        // and `AllowFreeTestUpload`, both false on the shipped config, and
+        // are not ported; with them off the covered check (567–584) is the
+        // block's whole behaviour. 573's spelling is the pin's own, and the
+        // refusal answers the pin's field set: 576–579's fresh response
+        // with the class's default `upload_price` 0.
+        if cost > 0
+            && let Some(mm) = self.money.as_ref()
+            && !mm.upload_covered(exchange.agent_id, cost)
+        {
+            return upload_error_funds("Insuficient funds");
         }
         if mesh_fee {
             self.drop_waiting_mesh_fees(&mut slots, exchange.agent_id);
@@ -717,7 +799,8 @@ impl FetchCaps {
         let mut map = Llsd::new_map();
         map.insert("uploader", format!("{}{path}", self.public_base));
         map.insert("state", "upload");
-        map.insert("upload_price", 0);
+        // 634: `uploadResponse.upload_price = (int)cost;`
+        map.insert("upload_price", cost);
         if mesh_fee {
             map.insert("data", mesh_fee_data());
         }
@@ -758,6 +841,19 @@ impl FetchCaps {
             caps: self,
             path: pending.path.clone(),
         };
+        // 688–697: the completion rechecks the module's covered answer
+        // before anything stores, and the path is already consumed, as the
+        // pin's uploader removes its handler before it calls the upload
+        // handler (2483–2484, then 2497). The recheck runs for every type,
+        // priced or not, on the cost the offer carried; 694's spelling is
+        // the pin's own, the refusal stores nothing, and it answers the
+        // field set 2505–2535 serialises: the class-default ids, the raw
+        // request masks and the item id as the error's identifier.
+        if let Some(mm) = self.money.as_ref()
+            && !mm.upload_covered(pending.agent_id, pending.cost)
+        {
+            return upload_failed_funds(&pending, "Insufficient funds.");
+        }
         if pending.mesh {
             return upload_error("mesh upload is not stored");
         }
@@ -815,6 +911,14 @@ impl FetchCaps {
             sale_type: 0,
             creation_date: created,
         };
+        // `AddUploadedInventoryItem` (Scene.Inventory.cs 588–593): the
+        // charge is the call that follows the stored bytes and precedes the
+        // item add — 591 then 593 — so a module that debits has charged
+        // before the add can fail, as the pin's does. The shipped module's
+        // `ApplyUploadCharge` (208–210) is empty and moves nothing.
+        if let Some(mm) = self.money.as_ref() {
+            mm.apply_upload_charge(pending.agent_id, pending.cost, "Asset upload");
+        }
         let added = match &self.inventory {
             Some(client) => client.add_item(&item).await.unwrap_or(false),
             None => false,
@@ -911,6 +1015,7 @@ fn clone_pending(pending: &PendingUpload) -> PendingUpload {
         expires: pending.expires,
         storing: pending.storing,
         mesh: pending.mesh,
+        cost: pending.cost,
     }
 }
 
@@ -1013,6 +1118,51 @@ fn upload_failed(pending: &PendingUpload, message: &str) -> CapAnswer {
     map.insert("state", "failed");
     map.insert("new_inventory_item", pending.item_id);
     map.insert("error", error);
+    llsd_ok(map)
+}
+
+/// 573–579 answer the offer's funds refusal with a fresh
+/// `LLSDAssetUploadResponse`: `uploader` "", `state` "error" and the error
+/// map (`identifier` UUID.Zero, 574), while `upload_price` keeps the class
+/// default 0 — 634 writes the price only to the passing response — and
+/// `data` stays null, which `SerializeOSDType` leaves out. The
+/// pre-existing `upload_error` callers keep the reduced shape until their
+/// alignment row (D191).
+fn upload_error_funds(message: &str) -> CapAnswer {
+    let mut error = Llsd::new_map();
+    error.insert("message", message);
+    error.insert("identifier", Uuid::nil());
+    let mut map = Llsd::new_map();
+    map.insert("uploader", "");
+    map.insert("state", "error");
+    map.insert("upload_price", 0);
+    map.insert("error", error);
+    llsd_ok(map)
+}
+
+/// 692–695 set `m_error` and return before anything else runs, so
+/// `uploaderCaps` serialises the refusal (2505–2535) from the
+/// `LLSDAssetUploadComplete` the class defaults and the request left:
+/// `new_asset` "" and `new_inventory_item` UUID.Zero — 2511–2512 write the
+/// ids only on the success path — `state` "failed", the error map with the
+/// message and the item id as its `identifier` (2528–2531), the three
+/// request masks the constructor stored (2457–2459) and the early return
+/// left unchanged (2505–2507), and `inventory_item_flags` 0. The
+/// pre-existing `upload_failed` callers keep the reduced shape until their
+/// alignment row (D191).
+fn upload_failed_funds(pending: &PendingUpload, message: &str) -> CapAnswer {
+    let mut error = Llsd::new_map();
+    error.insert("message", message);
+    error.insert("identifier", pending.item_id);
+    let mut map = Llsd::new_map();
+    map.insert("new_asset", "");
+    map.insert("new_inventory_item", Uuid::nil());
+    map.insert("state", "failed");
+    map.insert("error", error);
+    map.insert("new_next_owner_mask", pending.next_owner as i32);
+    map.insert("new_group_mask", pending.group_mask as i32);
+    map.insert("new_everyone_mask", pending.everyone_mask as i32);
+    map.insert("inventory_item_flags", 0);
     llsd_ok(map)
 }
 
@@ -1292,6 +1442,18 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
     if end > 0 { Some((start, end)) } else { None }
 }
 
+/// Serialises the two tests that share the process-global
+/// `region.agent-uploads` counter: `tests::one_agent_cannot_fill_every_upload_path`
+/// asserts its own refusal is that counter's exact delta, while `caps_fuzz`'s
+/// corpus offers, fresh offers and refused pairs raise the same counter by
+/// design (a full agent is covered refusal coverage). Cargo runs one binary's
+/// tests on parallel threads, and a process-global counter is only sound for
+/// a delta assertion while no concurrent test raises the same id — without
+/// this lock a fuzz refusal landing in the delta window fails the assertion
+/// (seen once in this branch's `cargo xtask check`: left 6, right 5).
+#[cfg(test)]
+static AGENT_UPLOAD_PROOF: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1309,6 +1471,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
@@ -1363,6 +1526,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
@@ -1473,6 +1637,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: "http://127.0.0.1:9".into(),
         };
         let root = Uuid::parse_str("00000112-000f-0000-0000-000100bba000").unwrap();
@@ -1543,7 +1708,69 @@ mod tests {
         to_xml(&map)
     }
 
+    /// `offer_fields` with explicit request masks: the completion's funds
+    /// refusal echoes the request's raw masks (`BunchOfCaps.cs` 2457–2459,
+    /// 2505–2507), and zero masks cannot tell that echo from the class
+    /// defaults or from the processed permissions the success path answers.
+    fn offer_body_with_masks(name: &str, next_owner: i32, group: i32, everyone: i32) -> Vec<u8> {
+        let mut map = Llsd::new_map();
+        map.insert("asset_type", "texture");
+        map.insert("inventory_type", "texture");
+        map.insert("name", name);
+        map.insert("description", "synthetic");
+        map.insert("folder_id", Uuid::nil());
+        map.insert("next_owner_mask", next_owner);
+        map.insert("group_mask", group);
+        map.insert("everyone_mask", everyone);
+        to_xml(&map)
+    }
+
+    /// The completion's funds refusal: the eight fields
+    /// `LLSDAssetUploadComplete` declares, every one of them — `SerializeOSDType`
+    /// writes every non-null public field. The ids are the class defaults
+    /// (2511–2512 write them only on the success path), the error carries
+    /// the message and the item id as its identifier (2528–2531), the three
+    /// masks are the raw request values, and `inventory_item_flags` is 0.
+    fn assert_funds_failed(map: &Llsd, item_id: Uuid, next_owner: i32, group: i32, everyone: i32) {
+        for key in [
+            "new_asset",
+            "new_inventory_item",
+            "state",
+            "error",
+            "new_next_owner_mask",
+            "new_group_mask",
+            "new_everyone_mask",
+            "inventory_item_flags",
+        ] {
+            assert!(map.has(key), "the refusal is missing {key}");
+        }
+        assert_eq!(map.len(), 8);
+        assert_eq!(map.get("new_asset").as_str(), "");
+        assert_eq!(map.get("new_inventory_item").as_uuid(), Uuid::nil());
+        assert_eq!(map.get("state").as_str(), "failed");
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insufficient funds."
+        );
+        assert_eq!(map.get("error").get("identifier").as_uuid(), item_id);
+        assert_eq!(map.get("error").len(), 2);
+        assert_eq!(map.get("new_next_owner_mask").as_i32(), next_owner);
+        assert_eq!(map.get("new_group_mask").as_i32(), group);
+        assert_eq!(map.get("new_everyone_mask").as_i32(), everyone);
+        assert_eq!(map.get("inventory_item_flags").as_i32(), 0);
+    }
+
     fn offer_harness(agent: Uuid, seed: &str) -> Arc<FetchCaps> {
+        offer_harness_with(agent, seed, None)
+    }
+
+    /// `offer_harness` over a money module: `None` is the pin's null module
+    /// (no module registered), `Some` the registered one (Q708).
+    fn offer_harness_with(
+        agent: Uuid,
+        seed: &str,
+        money: Option<Arc<dyn UploadMoney>>,
+    ) -> Arc<FetchCaps> {
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -1552,12 +1779,46 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money,
             public_base: "http://127.0.0.1:9".into(),
         });
         let registry = ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
         registry.register_agent(seed, agent).unwrap();
         caps
+    }
+
+    /// A money module the test drives: the charge and the covered answer it
+    /// gives, and every call the upload cap makes through it, recorded with
+    /// its arguments (Q708) — `price` for the charge read, `covered <agent>
+    /// <amount>` for each covered check and `charge <agent> <amount> <text>`
+    /// for the applied charge.
+    struct UploadDouble {
+        charge: i32,
+        covered: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl UploadMoney for UploadDouble {
+        fn upload_charge(&self) -> i32 {
+            self.calls.lock().unwrap().push("price".to_owned());
+            self.charge
+        }
+
+        fn upload_covered(&self, agent: Uuid, amount: i32) -> bool {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("covered {agent} {amount}"));
+            self.covered.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        fn apply_upload_charge(&self, agent: Uuid, amount: i32, text: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("charge {agent} {amount} {text}"));
+        }
     }
 
     /// `FetchInventory2` is a `SimpleOSDMapHandler("POST")` that stays
@@ -1578,6 +1839,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1695,6 +1957,501 @@ mod tests {
         }
     }
 
+    /// The offer prices the upload from the module's `UploadCharge`
+    /// (`BunchOfCaps.cs` 510–514, 543, 634), and only for the asset types
+    /// the pin's money block runs over (479–483): a mesh keeps the stub's
+    /// zero price, and an unpriced type never consults the module. The null
+    /// module and the shipped module both price 0.
+    #[test]
+    fn an_offer_prices_the_upload_from_the_money_module() {
+        let agent = Uuid::from_u128(0x708);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let money: Arc<dyn UploadMoney> = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        let caps = offer_harness_with(agent, "/CAPS/00000007080000/", Some(money));
+        let priced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("priced"),
+        ));
+        let map = from_xml(&priced.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        assert_eq!(map.get("upload_price").as_i32(), 7);
+
+        // 479–483: the money block runs for these asset types only. An
+        // empty `asset_type` served through an `inventory_type` leaves the
+        // pin's cost at 0.
+        let mut unpriced_request = Llsd::new_map();
+        unpriced_request.insert("asset_type", "");
+        unpriced_request.insert("inventory_type", "texture");
+        unpriced_request.insert("name", "unpriced");
+        let unpriced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            to_xml(&unpriced_request),
+        ));
+        assert_eq!(
+            from_xml(&unpriced.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+
+        // The mesh keeps the stub's zero price and zero breakdown: the pin
+        // prices a mesh through `MeshModelCost` (519–541), which this stub
+        // does not compute.
+        let mesh = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            mesh_fee_body("model"),
+        ));
+        let mesh_map = from_xml(&mesh.body).unwrap();
+        assert_eq!(mesh_map.get("upload_price").as_i32(), 0);
+        assert!(mesh_map.get("data").as_map().is_some());
+
+        // The null module prices 0: `baseCost` stays 0 with no module
+        // (512–514), as the shipped module's `UploadCharge` does.
+        let none = offer_harness_with(agent, "/CAPS/00000070800000/", None);
+        let null_module = none.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("null-module"),
+        ));
+        assert_eq!(
+            from_xml(&null_module.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+        let shipped = offer_harness_with(
+            agent,
+            "/CAPS/00000708000000/",
+            Some(Arc::new(MoneyModule::default())),
+        );
+        let shipped_offer = shipped.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("shipped"),
+        ));
+        assert_eq!(
+            from_xml(&shipped_offer.body)
+                .unwrap()
+                .get("upload_price")
+                .as_i32(),
+            0
+        );
+        // Only the priced offer touches the module at all, and the covered
+        // check carries the requesting agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`); the unpriced, mesh and null-module
+        // offers add no entry, and no charge is applied.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["price".to_owned(), format!("covered {agent} 7"),],
+            "the offer records the charge read and the covered check, and no charge call"
+        );
+    }
+
+    /// 546–585: a priced upload the module does not cover is refused at the
+    /// offer in the pin's own spelling (573), and the refusal leaves no slot
+    /// behind — the slot list is empty right after it, asserted directly;
+    /// the same offer passes once the module covers it. An unpriced upload
+    /// and a zero-charge upload never reach the check.
+    #[test]
+    fn an_uncovered_upload_is_refused_at_the_offer() {
+        let agent = Uuid::from_u128(0x709);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        let caps = offer_harness_with(agent, "/CAPS/00000007090000/", Some(double));
+        let refused = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("poor"),
+        ));
+        let map = from_xml(&refused.body).unwrap();
+        // 573–579 answer the refusal with a fresh `LLSDAssetUploadResponse`:
+        // `uploader` "", `state` "error" and the error map with the spelling
+        // and UUID.Zero — and `upload_price` keeps the class default 0, 634
+        // having written the price only to the passing response. `data` stays
+        // null, which `SerializeOSDType` leaves out, so the refusal carries
+        // exactly these four fields.
+        assert_eq!(map.get("state").as_str(), "error");
+        assert_eq!(map.get("uploader").as_str(), "");
+        assert_eq!(map.get("upload_price").as_i32(), 0);
+        assert_eq!(
+            map.get("error").get("message").as_str(),
+            "Insuficient funds"
+        );
+        assert_eq!(map.get("error").get("identifier").as_uuid(), Uuid::nil());
+        for key in ["uploader", "state", "upload_price", "error"] {
+            assert!(map.has(key), "the refusal is missing {key}");
+        }
+        assert!(!map.has("data"));
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get("error").len(), 2);
+
+        // The refusal leaves no slot behind, asserted directly: the pin's
+        // covered check runs before the uploader path exists (605) and the
+        // refusal returns before the slot push the same way. The offers
+        // below cannot carry the claim — the busy gate tolerates existing
+        // non-storing slots and the agent limit is 8 — so the list is
+        // checked here, the way the completion test checks the passed
+        // offer's single slot.
+        {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert!(slots.is_empty(), "the refused offer left a slot behind");
+        }
+        // The same offer passes once the module covers it.
+        covered.store(true, std::sync::atomic::Ordering::Relaxed);
+        let passed = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("poor-again"),
+        ));
+        assert_eq!(
+            from_xml(&passed.body).unwrap().get("state").as_str(),
+            "upload"
+        );
+
+        // An unpriced upload never reaches the check: covered false, the
+        // empty `asset_type` still offers.
+        covered.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut unpriced_request = Llsd::new_map();
+        unpriced_request.insert("asset_type", "");
+        unpriced_request.insert("inventory_type", "texture");
+        unpriced_request.insert("name", "unpriced");
+        let unpriced = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            to_xml(&unpriced_request),
+        ));
+        assert_eq!(
+            from_xml(&unpriced.body).unwrap().get("state").as_str(),
+            "upload"
+        );
+
+        // Each priced offer — refused or passed — read the charge and ran
+        // the covered check with the requesting agent and the priced cost
+        // (570 `client.AgentId`, `(int)cost`); the unpriced offer added
+        // nothing.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+            ],
+            "the refused and passed offers both check the agent against the priced cost"
+        );
+
+        // A zero charge never reaches the check either: 546 gates on
+        // `cost > 0`. Its own recording proves the price was read and the
+        // covered check never ran.
+        let free_agent = Uuid::from_u128(0x710);
+        let free_calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let free = UploadDouble {
+            charge: 0,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&free_calls),
+        };
+        let free_caps =
+            offer_harness_with(free_agent, "/CAPS/00000007100000/", Some(Arc::new(free)));
+        let offered = free_caps.upload_offer(&exchange(
+            free_agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body("free"),
+        ));
+        let map = from_xml(&offered.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        assert_eq!(map.get("upload_price").as_i32(), 0);
+        assert_eq!(
+            *free_calls.lock().unwrap(),
+            vec!["price".to_owned()],
+            "the zero-charge offer reads the price but never reaches the covered check"
+        );
+    }
+
+    /// 688–697: the completion rechecks the module's covered answer on the
+    /// cost the offer carried, before anything stores, in the pin's own
+    /// spelling (694) and field set (2505–2535). The recheck runs for every
+    /// type: a mesh POST whose module does not cover is a funds refusal, not
+    /// the stub's refusal.
+    #[tokio::test]
+    async fn the_completion_rechecks_covered_before_storing() {
+        let agent = Uuid::from_u128(0x70b);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let covered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::clone(&covered),
+            calls: Arc::clone(&calls),
+        });
+        // No asset or inventory client: a refusal before the store answers
+        // with the funds message, and a store attempt would answer with
+        // "asset store failed" instead.
+        let caps = offer_harness_with(agent, "/CAPS/000000070b0000/", Some(double));
+        // The request masks are values outside the permission bits: the
+        // refusal must echo the raw request masks (2457–2459, 2505–2507),
+        // which tells it apart from the class defaults 0 and from the
+        // processed permissions the success path answers.
+        let offer = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            offer_body_with_masks("priced", 0x0101, 0x0202, 0x0404),
+        ));
+        assert_eq!(
+            from_xml(&offer.body).unwrap().get("upload_price").as_i32(),
+            7
+        );
+        let (path, item_id) = {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(slots.len(), 1);
+            (slots[0].path.clone(), slots[0].item_id)
+        };
+        covered.store(false, std::sync::atomic::Ordering::Relaxed);
+        let refused = caps
+            .upload_complete(&exchange(agent, "", &path, b"priced".to_vec()))
+            .await;
+        let map = from_xml(&refused.body).unwrap();
+        assert_funds_failed(&map, item_id, 0x0101, 0x0202, 0x0404);
+        // The offer recorded the exchange agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`), and the completion the pending
+        // agent with the same carried cost (692 `m_HostCapsObj.AgentID`,
+        // `(int)cost`); the refusal charged nothing — no applied-charge
+        // entry.
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                format!("covered {agent} 7"),
+            ],
+            "nothing charged"
+        );
+
+        // The refusal consumed the path: the pin's uploader removed its
+        // handler before calling the upload handler (2483–2484), and the
+        // slot is gone.
+        let missed = caps
+            .upload_complete(&exchange(agent, "", &path, b"again".to_vec()))
+            .await;
+        assert!(!missed.handled);
+
+        // A mesh POST rechecks too, before the stub's refusal. The mesh
+        // offer still succeeds while uncovered: the stub's mesh cost is 0,
+        // and the offer's check runs only for `cost > 0` (546).
+        let mesh_offer = caps.upload_offer(&exchange(
+            agent,
+            "NewFileAgentInventory",
+            "/seed",
+            mesh_fee_body("model"),
+        ));
+        let map = from_xml(&mesh_offer.body).unwrap();
+        assert_eq!(map.get("state").as_str(), "upload");
+        let (mesh_path, mesh_item_id) = {
+            let slots = caps
+                .upload
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            slots
+                .iter()
+                .find(|slot| slot.mesh)
+                .map(|slot| (slot.path.clone(), slot.item_id))
+                .expect("the mesh slot")
+        };
+        let mesh_refused = caps
+            .upload_complete(&exchange(agent, "", &mesh_path, b"model".to_vec()))
+            .await;
+        let map = from_xml(&mesh_refused.body).unwrap();
+        // The same eight-field refusal rides the carried-cost path. The
+        // mesh request's masks are 0, so its echo is the indistinguishable
+        // one — the texture refusal above is what proves the raw echo.
+        assert_funds_failed(&map, mesh_item_id, 0, 0, 0);
+
+        // The mesh recheck carried the pending upload's own cost — the
+        // stub's 0, not the module's 7 — with the pending agent (692
+        // `m_HostCapsObj.AgentID`, `(int)cost`): the completion rechecks
+        // every type on the carried cost.
+        let recorded = calls.lock().unwrap();
+        assert_eq!(
+            recorded.last().map(String::as_str),
+            Some(format!("covered {agent} 0").as_str()),
+            "the mesh completion rechecks the carried cost, not the module's charge"
+        );
+    }
+
+    /// The whole path over the wire: the offer carries the module's price,
+    /// the bytes store, and the charge is the call that follows the stored
+    /// bytes and precedes the item add (`Scene.Inventory.cs` 591, then
+    /// 593) — the order the pin's `AddUploadedInventoryItem` runs.
+    #[tokio::test]
+    async fn the_charge_is_the_call_that_follows_the_stored_bytes() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log_assets = Arc::clone(&log);
+        let log_item = Arc::clone(&log);
+        let assets = axum::Router::new()
+            .route(
+                "/assets/",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let log_assets = Arc::clone(&log_assets);
+                    async move {
+                        let text = String::from_utf8_lossy(&body);
+                        let id = text
+                            .split("<ID>")
+                            .nth(1)
+                            .and_then(|rest| rest.split("</ID>").next())
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned();
+                        log_assets.lock().unwrap().push("asset".to_owned());
+                        (
+                            StatusCode::OK,
+                            format!(
+                                "<?xml version=\"1.0\" encoding=\"utf-8\"?><string xmlns=\"http://schemas.microsoft.com/2003/10/Serialization/\">{id}</string>"
+                            ),
+                        )
+                    }
+                }),
+            )
+            .route("/xinventory", axum::routing::post(move || {
+                let log_item = Arc::clone(&log_item);
+                async move {
+                    log_item.lock().unwrap().push("item".to_owned());
+                    r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"#
+                }
+            }));
+        let asset_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let asset_base = format!("http://{}", asset_listener.local_addr().unwrap());
+        let assets_task = tokio::spawn(async move {
+            axum::serve(asset_listener, assets).await.unwrap();
+        });
+        let caps_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let agent = Uuid::from_u128(0x70c);
+        // The double records its calls into the same log the two
+        // service endpoints write, so the assertion reads one order.
+        let double = Arc::new(UploadDouble {
+            charge: 7,
+            covered: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            calls: Arc::clone(&log),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: crate::inventory::InventoryClient::new(&asset_base, http.clone()),
+            assets: crate::remote_asset::AssetClient::new(&asset_base, http.clone()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            money: Some(Arc::clone(&double) as Arc<dyn UploadMoney>),
+            public_base: caps_base.clone(),
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{caps_base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000070c0000/";
+        registry.register_agent(seed, agent).unwrap();
+        let app = registry.router();
+        let caps_task = tokio::spawn(async move { axum::serve(caps_listener, app).await.unwrap() });
+
+        let cap = seed_cap(&http, &caps_base, seed).await;
+        let offer = post_llsd(&http, &cap, &offer_body("priced")).await;
+        assert_eq!(offer.get("state").as_str(), "upload");
+        assert_eq!(offer.get("upload_price").as_i32(), 7);
+        let uploader = offer.get("uploader").as_str().to_owned();
+        let (status, bytes) = post_bytes(&http, &uploader, b"priced-bytes").await;
+        assert_eq!(status, 200);
+        let complete = from_xml(&bytes).unwrap();
+        assert_eq!(complete.get("state").as_str(), "complete");
+        // The offer checked the exchange agent with the priced cost (570
+        // `client.AgentId`, `(int)cost`), the completion the pending agent
+        // with the same carried cost (692 `m_HostCapsObj.AgentID`), and the
+        // charge follows the stored bytes and precedes the item add
+        // (`Scene.Inventory.cs` 591, then 593).
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "price".to_owned(),
+                format!("covered {agent} 7"),
+                format!("covered {agent} 7"),
+                "asset".to_owned(),
+                format!("charge {agent} 7 Asset upload"),
+                "item".to_owned(),
+            ],
+            "the offer and the completion each check the agent and the cost, and the charge follows the stored bytes and precedes the item add"
+        );
+        caps_task.abort();
+        assets_task.abort();
+    }
+
+    /// `FetchCaps::new` holds the module `[Economy]` registered and none
+    /// when the section names another module: `AddRegion`'s guard
+    /// (`SampleMoneyModule.cs` 132), which `BunchOfCaps` reads per request
+    /// (510, 688).
+    #[test]
+    fn the_caps_hold_the_registered_module_and_none_when_disabled() {
+        let server = |economy: &str| {
+            ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n{economy}"
+            ))
+            .unwrap()
+        };
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server(""), &regions).unwrap();
+        assert!(config.money.enabled);
+        assert!(FetchCaps::new(&config).money.is_some());
+        let disabled =
+            RegionConfig::from_configs(&server("[Economy]\nEconomyModule = None\n"), &regions)
+                .unwrap();
+        assert!(!disabled.money.enabled);
+        assert!(FetchCaps::new(&disabled).money.is_none());
+    }
+
     #[tokio::test]
     async fn two_agents_keep_their_own_uploads() {
         let stored = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1760,6 +2517,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1912,6 +2670,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1980,6 +2739,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2053,6 +2813,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2119,6 +2880,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2223,6 +2985,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2287,6 +3050,14 @@ mod tests {
             .await
             .unwrap();
         let caps_base = format!("http://{}", caps_listener.local_addr().unwrap());
+        // The exact-delta assertion below is sound only while no concurrent
+        // test raises `region.agent-uploads`; caps_fuzz holds this lock for
+        // its whole run (see the lock's comment). The lock is taken after
+        // the test's only await point, so the guard is never held across
+        // one; everything from here to the end of the test is synchronous.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let caps = Arc::new(FetchCaps {
             inventory: None,
             assets: None,
@@ -2295,6 +3066,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2367,6 +3139,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2526,6 +3299,7 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
+            money: None,
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -2718,5 +3492,768 @@ mod tests {
         assert_eq!(slots.len(), 1);
         assert!(slots[0].mesh);
         assert_eq!(slots[0].description, "synthetic model");
+    }
+}
+
+/// Deterministic, bounded fuzz of the CAPS request-body handlers (Q584).
+///
+/// The handlers in this file are what the region runs on a viewer's CAPS
+/// POST: the LLSD body is decoded with `from_xml` and the fields read with
+/// the `Llsd` accessors, the asset query and range come from the request
+/// line. The contract is the one AGENTS.md section 6 sets for anything from
+/// outside: every input, valid or not, gets a structured answer, and nothing
+/// panics, hangs, loops without end or grows past the bounds this file and
+/// `docs/LIMITS.md` already carry (`region.cap-body-bytes` bounds the body
+/// at the listener, `inventory.fetch-folders`, `inventory.fetch-items` and
+/// the upload caps bound what a body can build here).
+///
+/// The inputs are the oracle LLSD XML captures under
+/// `fixtures/oracle/llsd`, realistic viewer bodies for each capability, and
+/// fuzzed query and range strings, mutated with a fixed-seed PRNG: byte
+/// flips, inserts, deletes, truncations, span duplications and splices. The
+/// seed, the corpus and the iteration count are fixed, so the run replays
+/// identically. A failure prints the input as hex for replay. A local bake
+/// stands in for the asset service on the fixture UUID the query corpus
+/// addresses, so the asset exchanges reach the range slicer through the
+/// region cache, and the run asserts a 206 answer to prove the slicer ran.
+/// No network: the inventory and asset clients are absent, the asset
+/// service is never reached, and the uploader registry is local.
+#[cfg(test)]
+mod caps_fuzz {
+    use super::*;
+
+    /// Fixed seed: the same inputs on every run and every machine.
+    const FUZZ_SEED: u64 = 0x5184_0584_0000_0002;
+    /// Handler invocations, each through one capability name.
+    const FUZZ_ITERS: usize = 2_000;
+    /// One handler call past this is a hang and fails the test.
+    const FUZZ_PER_CALL: Duration = Duration::from_secs(10);
+    /// Bodies and strings past this are cut: the listener's own cap is far
+    /// larger, and a smaller bound keeps the run fast without losing the
+    /// edge cases the corpus carries.
+    const FUZZ_MAX_BYTES: usize = 64 * 1024;
+
+    /// Bytes that mean something to LLSD XML or to the query and range
+    /// syntax, plus the encodings and control bytes the readers
+    /// special-case.
+    const FUZZ_ALPHABET: &[u8] = &[
+        0x00, 0x09, 0x0a, 0x0d, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x2b, 0x2d, 0x2e, 0x2f,
+        0x30, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x5b, 0x5d, 0x61, 0x62, 0x64, 0x69, 0x6b, 0x6c,
+        0x72, 0x73, 0x74, 0x75, 0x7b, 0x7d, 0x80, 0xc3, 0xa9, 0xef, 0xbb, 0xbf, 0xff, 0xfe,
+    ];
+
+    /// SplitMix64: deterministic, dependency free.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            if n == 0 {
+                0
+            } else {
+                (self.next_u64() % n as u64) as usize
+            }
+        }
+
+        fn byte(&mut self) -> u8 {
+            (self.next_u64() >> 32) as u8
+        }
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        const HEAD: usize = 512;
+        let head = &bytes[..bytes.len().min(HEAD)];
+        let head: String = head.iter().map(|byte| format!("{byte:02x}")).collect();
+        if bytes.len() > HEAD {
+            format!("{head}… ({} bytes)", bytes.len())
+        } else {
+            head
+        }
+    }
+
+    /// One mutation of `base`, the same operation set the LLSD fuzz uses.
+    fn mutate(rng: &mut FuzzRng, base: &[u8], all: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = base.to_vec();
+        if out.is_empty() {
+            let n = 1 + rng.below(8);
+            for _ in 0..n {
+                out.push(FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+            }
+            return out;
+        }
+        let ops = 1 + rng.below(4);
+        for _ in 0..ops {
+            match rng.below(11) {
+                0 => {
+                    let i = rng.below(out.len());
+                    out[i] = FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())];
+                }
+                1 => {
+                    let i = rng.below(out.len() + 1);
+                    out.insert(i, FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+                }
+                2 => {
+                    let i = rng.below(out.len());
+                    out.remove(i);
+                }
+                3 => {
+                    let n = rng.below(out.len() + 1);
+                    out.truncate(n);
+                }
+                4 => {
+                    let a = rng.below(out.len());
+                    let b = a + 1 + rng.below(out.len() - a);
+                    let span = out[a..b].to_vec();
+                    let at = rng.below(out.len() + 1);
+                    out.splice(at..at, span);
+                }
+                5 => {
+                    let n = rng.below(17);
+                    for _ in 0..n {
+                        out.push(rng.byte());
+                    }
+                }
+                6 => {
+                    let i = rng.below(out.len());
+                    out[i] = out[i].wrapping_add(if rng.next_u64() & 1 == 0 { 1 } else { 0xff });
+                }
+                7 => {
+                    let a = rng.below(out.len());
+                    let b = a + 1 + rng.below(out.len() - a);
+                    for slot in &mut out[a..b] {
+                        *slot = 0;
+                    }
+                }
+                8 => {
+                    let a = rng.below(out.len());
+                    let b = rng.below(out.len());
+                    out.swap(a, b);
+                }
+                9 => {
+                    let src = &all[rng.below(all.len())];
+                    if src.is_empty() {
+                        continue;
+                    }
+                    let a = rng.below(out.len() + 1);
+                    let take = rng.below(src.len() + 1);
+                    let span = src[..take].to_vec();
+                    out.splice(a..a, span);
+                }
+                _ => {
+                    let src = &all[rng.below(all.len())];
+                    if src.is_empty() {
+                        continue;
+                    }
+                    let cut = rng.below(src.len() + 1);
+                    out = src[..cut].to_vec();
+                }
+            }
+            if out.len() > FUZZ_MAX_BYTES {
+                out.truncate(FUZZ_MAX_BYTES);
+            }
+            if out.is_empty() {
+                out.push(FUZZ_ALPHABET[rng.below(FUZZ_ALPHABET.len())]);
+            }
+        }
+        out
+    }
+
+    /// A folder request body of the shape `FetchInventoryDescendents2`
+    /// takes from a viewer.
+    fn folders_body(count: usize, folder: u128) -> Vec<u8> {
+        let mut folders = Llsd::new_array();
+        for i in 0..count {
+            let mut one = Llsd::new_map();
+            one.insert("folder_id", Uuid::from_u128(folder.wrapping_add(i as u128)));
+            one.insert("owner_id", Uuid::from_u128(7));
+            one.insert("fetch_folders", i % 2 == 0);
+            one.insert("fetch_items", i % 3 == 0);
+            folders.push(one);
+        }
+        let mut map = Llsd::new_map();
+        map.insert("folders", folders);
+        to_xml(&map)
+    }
+
+    /// An item request body of the shape `FetchInventory2` takes.
+    fn items_body(count: usize) -> Vec<u8> {
+        let mut items = Llsd::new_array();
+        for i in 0..count {
+            let mut one = Llsd::new_map();
+            one.insert("item_id", Uuid::from_u128(0x1000 + i as u128));
+            items.push(one);
+        }
+        let mut map = Llsd::new_map();
+        map.insert("items", items);
+        to_xml(&map)
+    }
+
+    /// An upload offer body of the shape `NewFileAgentInventory` takes.
+    fn offer_body(asset_type: &str, name_len: usize) -> Vec<u8> {
+        let mut map = Llsd::new_map();
+        map.insert("asset_type", asset_type);
+        map.insert("inventory_type", "");
+        map.insert("name", "n".repeat(name_len));
+        map.insert("description", "d".repeat(name_len));
+        map.insert("folder_id", Uuid::from_u128(9));
+        map.insert("next_owner_mask", 0x0008_e000u32 as i32);
+        map.insert("group_mask", 0);
+        map.insert("everyone_mask", 0);
+        to_xml(&map)
+    }
+
+    /// The corpus: oracle XML captures, the realistic bodies above, and the
+    /// upload-complete body of an accepted offer.
+    fn corpus() -> Vec<Vec<u8>> {
+        let mut seeds: Vec<Vec<u8>> = Vec::new();
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/llsd/xml");
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        fn walk(dir: &std::path::PathBuf, paths: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, paths);
+                } else {
+                    paths.push(path);
+                }
+            }
+        }
+        walk(&dir, &mut paths);
+        paths.sort();
+        let mut oracle_read = 0usize;
+        for path in paths {
+            if let Ok(bytes) = std::fs::read(&path)
+                && bytes.len() <= FUZZ_MAX_BYTES
+            {
+                seeds.push(bytes);
+                oracle_read += 1;
+            }
+        }
+        // The module doc and docs/found/Q584.md say the run drives the
+        // handlers with the oracle XML captures. `walk` returns silently
+        // when the directory is missing and unreadable files are skipped,
+        // and the synthetic bodies below are pushed unconditionally, so
+        // without this count a missing fixture tree would shrink the corpus
+        // to the synthetic bodies and the run would report a pass over less
+        // coverage than it claims.
+        assert!(
+            oracle_read > 0,
+            "no oracle LLSD XML captures could be read from {}; the run must \
+             not silently continue with only the synthetic bodies",
+            dir.display()
+        );
+        seeds.push(folders_body(1, 0x21));
+        seeds.push(folders_body(70, 0x21));
+        seeds.push(folders_body(1, u128::MAX));
+        seeds.push(items_body(1));
+        seeds.push(items_body(300));
+        seeds.push(offer_body("texture", 4));
+        seeds.push(offer_body("mesh", 4));
+        seeds.push(offer_body("sound", 200));
+        seeds.push(offer_body("", 0));
+        seeds.push(b"<llsd><map><key>folders</key></map></llsd>".to_vec());
+        seeds.push(b"<llsd><map><key>items</key><integer>1</integer></map></llsd>".to_vec());
+        seeds.push(b"<llsd><array><map><key>item_id</key><uuid>97f4aeca-88a1-42a1-b385-b97b18abb255</uuid></map></array></llsd>".to_vec());
+        seeds
+    }
+
+    /// Query and range strings the asset handler reads, valid and broken.
+    fn query_corpus() -> Vec<String> {
+        let id = Uuid::from_u128(0xba4e).to_string();
+        [
+            format!("texture_id={id}"),
+            format!("mesh_id={id}&x=1"),
+            "texture_id=".to_owned(),
+            "texture_id=%00".to_owned(),
+            "texture_id[]=1&texture_id[]=2".to_owned(),
+            "unknown_id=1".to_owned(),
+            "texture_id=not-a-uuid".to_owned(),
+            format!("texture_id={}&", "a".repeat(5_000)),
+            "a=1&a=2&a=3".to_owned(),
+            "%".to_owned(),
+            "texture_id=97f4aeca-88a1-42a1-b385-b97b18abb255%00".to_owned(),
+            String::new(),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    fn range_corpus() -> Vec<String> {
+        [
+            "bytes=0-0".to_owned(),
+            "bytes=1-3".to_owned(),
+            "bytes=24-".to_owned(),
+            "bytes=40-50".to_owned(),
+            "bytes=-5".to_owned(),
+            "bytes=5-".to_owned(),
+            "bytes=a-b".to_owned(),
+            "bytes=99999999999999999999-".to_owned(),
+            "bytes=0-0,2-2".to_owned(),
+            "items=0-1".to_owned(),
+            "bytes=0-0 bytes=1-1".to_owned(),
+            String::new(),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    /// The capability names the region serves from this file.
+    const NAMES: &[&str] = &[
+        "FetchInventoryDescendents2",
+        "FetchLibDescendents2",
+        "FetchInventory2",
+        "FetchLib2",
+        "GetTexture",
+        "GetMesh",
+        "GetMesh2",
+        "ViewerAsset",
+        "NewFileAgentInventory",
+        "",
+    ];
+
+    /// The harness's one worker thread for guarded calls, addressed by the
+    /// sender the calling thread holds. The worker exits when the sender
+    /// goes away at thread end.
+    struct GuardWorker {
+        sender: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    }
+
+    thread_local! {
+        static GUARD_WORKER: std::cell::RefCell<Option<GuardWorker>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Run one job on the worker thread, starting the worker when this is
+    /// the harness's first call.
+    fn send_guard_job(job: Box<dyn FnOnce() + Send>) {
+        GUARD_WORKER.with(|worker| {
+            let mut worker = worker.borrow_mut();
+            if worker.is_none() {
+                let (send, receive) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+                std::thread::spawn(move || {
+                    while let Ok(job) = receive.recv() {
+                        job();
+                    }
+                });
+                *worker = Some(GuardWorker { sender: send });
+            }
+            // The send fails only when the worker is gone, which cannot
+            // happen while this thread holds the sender; the receive in
+            // `guarded_call` reports that shape as the hang it would be.
+            let _ = worker
+                .as_ref()
+                .expect("the worker was set above")
+                .sender
+                .send(job);
+        });
+    }
+
+    /// One handler call under the wall-clock guard, with the input named on
+    /// a panic so the finding replays.
+    ///
+    /// The call runs on the harness's single reusable worker thread:
+    /// `catch_unwind` and an after-the-fact `elapsed` only measure a call
+    /// that returns, so a handler that never returns would hang the suite
+    /// instead of failing it. The worker reports its outcome and its
+    /// measured time; when the wait times out at `FUZZ_PER_CALL` the test
+    /// prints the input for replay and aborts the process, because the
+    /// worker cannot be cancelled and would otherwise keep running —
+    /// holding the runtime handle alive through the remaining tests —
+    /// after the failure. The worker is one thread for the whole run, not
+    /// one per call: a burst of microsecond calls that spawned and dropped
+    /// a thread each accumulates exiting threads — the reply is sent
+    /// before the child's OS teardown ends — against a host with a thread
+    /// limit. It is test-only and dies with the calling thread: the sender
+    /// it holds goes away at thread end and the worker exits.
+    fn guarded_call(
+        label: &str,
+        name: &str,
+        body: &[u8],
+        call: impl FnOnce() -> CapAnswer + Send + 'static,
+    ) -> CapAnswer {
+        let (tx, rx) = std::sync::mpsc::channel();
+        send_guard_job(Box::new(move || {
+            let started = Instant::now();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+            let _ = tx.send((outcome, started.elapsed()));
+        }));
+        let (outcome, elapsed) = match rx.recv_timeout(FUZZ_PER_CALL) {
+            Ok(pair) => pair,
+            Err(error) => {
+                // The worker cannot be cancelled: it is inside the loop
+                // that failed to end. Print the replay input, then abort so
+                // a stuck worker cannot outlive the failure — left running
+                // it would burn a core through the rest of the lib test
+                // binary and hold the runtime handle alive past the failed
+                // test's unwind.
+                eprintln!(
+                    "{label} {name}: one call did not finish within {FUZZ_PER_CALL:?} ({error}); \
+                     an unbounded loop or allocation. Body: {} bytes, {}",
+                    body.len(),
+                    hex_of(body)
+                );
+                std::process::abort()
+            }
+        };
+        assert!(
+            elapsed < FUZZ_PER_CALL,
+            "{label} {name}: one call took {elapsed:?}, past the {:?} limit. Body: {} bytes, {}",
+            FUZZ_PER_CALL,
+            body.len(),
+            hex_of(body)
+        );
+        match outcome {
+            Ok(answer) => answer,
+            Err(payload) => panic!(
+                "{label} {name} panicked on {} bytes: {}\npayload: {payload:?}",
+                body.len(),
+                hex_of(body)
+            ),
+        }
+    }
+
+    /// The worker's call for one handler: the runtime handle and the
+    /// handler instance, both cheap to clone, with the exchange moved in.
+    fn worker_call(
+        handle: tokio::runtime::Handle,
+        caps: &Arc<FetchCaps>,
+        exchange: CapExchange,
+    ) -> impl FnOnce() -> CapAnswer + Send + 'static {
+        let caps = Arc::clone(caps);
+        move || handle.block_on(caps.handle(exchange))
+    }
+
+    /// Extract the uploader path the offer answer carries, so a later
+    /// iteration can drive `upload_complete` against a real pending slot.
+    /// The path comes from this handler's own answer; the test only uses it
+    /// as a request address, never as an expected value.
+    fn offered_path(answer: &CapAnswer) -> Option<String> {
+        if !answer.status.is_success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&answer.body);
+        let start = text.find("http://127.0.0.1:9")? + "http://127.0.0.1:9".len();
+        let rest = text.get(start..)?.split('<').next()?.trim_end_matches('/');
+        if rest.is_empty() {
+            None
+        } else {
+            Some(rest.to_owned())
+        }
+    }
+
+    #[test]
+    fn the_caps_body_handlers_survive_seeded_fuzzing() {
+        // Hold the agent-upload proof lock for the whole run: the corpus
+        // offers, the fresh offers and the refused pairs raise the
+        // process-global `region.agent-uploads` counter by design, and
+        // `tests::one_agent_cannot_fill_every_upload_path` asserts its own
+        // refusal is that counter's exact delta.
+        let _proof = super::AGENT_UPLOAD_PROOF
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a current-thread runtime for the fuzz run");
+        // The handle is what the fuzz worker thread carries; it is cheap to
+        // clone and outlives every call made through it.
+        let handle = runtime.handle();
+        // Four agents: the per-agent caps (64 grants, 8 waiting uploads)
+        // are bounds the handlers must keep, so one agent alone would stop
+        // offering after the first batches. Rotating keeps the offer and
+        // completion paths live for the whole run, and the refusals a full
+        // agent draws are themselves covered.
+        let agents: Vec<Uuid> = (1..=4u128)
+            .map(|i| Uuid::from_u128(0x584_0000 + i))
+            .collect();
+        // A local bake for the fixture UUID the query corpus addresses. The
+        // asset handler answers a region-cache hit before it asks the asset
+        // service (`RegionAssetConnectorModule.Get`), so the corpus's valid
+        // `texture_id` and `mesh_id` queries reach `slice_range` through
+        // the cache instead of stopping at the 503 a missing asset service
+        // returns, and the run stays network-free. The bytes are fuzz
+        // input, not a decoded expectation; only the range slicer's own
+        // structure is asserted below.
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id: Uuid::from_u128(0xba4e),
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body-0123456789-abcdef".to_vec(),
+        });
+        let caps = Arc::new(FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            money: None,
+            public_base: "http://127.0.0.1:9".into(),
+        });
+        let registry =
+            ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a local registry");
+        caps.bind_uploader_routes(registry.uploader_routes());
+        caps.bind_local_assets(Arc::clone(&bakes));
+        for agent in &agents {
+            registry
+                .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), *agent)
+                .expect("each fuzz agent registers");
+        }
+
+        // corpus() fails the test itself when the oracle XML fixture tree
+        // is missing or empty, so a pass always includes the oracle
+        // captures alongside the synthetic bodies.
+        let seeds = corpus();
+        let queries = query_corpus();
+        let ranges = range_corpus();
+        // Answers that came back 206 Partial Content: the proof that
+        // `slice_range` ran, asserted at the end of the test.
+        let mut partial = 0usize;
+
+        let ask = |agent: Uuid,
+                   name: &'static str,
+                   method: &'static str,
+                   query: String,
+                   range: Option<String>,
+                   path: String,
+                   body: Vec<u8>| CapExchange {
+            name: name.to_owned(),
+            path,
+            method: method.to_owned(),
+            query,
+            range,
+            body,
+            agent_id: agent,
+            peer: None,
+        };
+        // An unmutated offer for `agent`; the path it carries, when the
+        // handler accepts it.
+        let fresh_offer = |agent: Uuid| -> Option<String> {
+            let offer = ask(
+                agent,
+                "NewFileAgentInventory",
+                "POST",
+                String::new(),
+                None,
+                "/seed".into(),
+                offer_body("texture", 4),
+            );
+            let body_for_label = offer.body.clone();
+            let answer = guarded_call(
+                "offer",
+                "NewFileAgentInventory",
+                &body_for_label,
+                worker_call(handle.clone(), &caps, offer),
+            );
+            offered_path(&answer)
+        };
+
+        // Every corpus document through every name, as it is, on its own
+        // handler instance so the mutation loop starts with empty slots and
+        // an empty grant list.
+        {
+            let corpus_caps = Arc::new(FetchCaps {
+                inventory: None,
+                assets: None,
+                library: Library::absent(),
+                bad: Mutex::new(Vec::new()),
+                upload: Mutex::new(Vec::new()),
+                routes: std::sync::OnceLock::new(),
+                local: std::sync::OnceLock::new(),
+                money: None,
+                public_base: "http://127.0.0.1:9".into(),
+            });
+            let corpus_registry =
+                ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a registry");
+            corpus_caps.bind_uploader_routes(corpus_registry.uploader_routes());
+            corpus_caps.bind_local_assets(Arc::clone(&bakes));
+            let agent = agents[0];
+            corpus_registry
+                .register_agent(&format!("/CAPS/{}/0000/", agent.simple()), agent)
+                .expect("the corpus agent registers");
+            for doc in &seeds {
+                for name in NAMES {
+                    let exchange = ask(
+                        agent,
+                        name,
+                        "POST",
+                        String::new(),
+                        None,
+                        "/seed".into(),
+                        doc.clone(),
+                    );
+                    let answer = guarded_call(
+                        "corpus",
+                        name,
+                        doc,
+                        worker_call(handle.clone(), &corpus_caps, exchange),
+                    );
+                    let _ = answer;
+                }
+            }
+            // The asset handler also reads the query and the range: every
+            // query against the three selected ranges, once each. These
+            // exchanges carry an empty body and read no corpus document,
+            // so nesting them inside the document loop only repeated the
+            // same calls once per document.
+            for query in &queries {
+                for range in [&ranges[0], &ranges[4], &ranges[7]] {
+                    let exchange = ask(
+                        agent,
+                        "GetTexture",
+                        "GET",
+                        query.clone(),
+                        (!range.is_empty()).then_some(range.clone()),
+                        "/texture".into(),
+                        Vec::new(),
+                    );
+                    let answer = guarded_call(
+                        "corpus-query",
+                        "GetTexture",
+                        query.as_bytes(),
+                        worker_call(handle.clone(), &corpus_caps, exchange),
+                    );
+                    if answer.status == StatusCode::PARTIAL_CONTENT {
+                        partial += 1;
+                    }
+                    // The fixture query with a parseable range must reach
+                    // `slice_range`: the local bake answers it, so the
+                    // status is 206 and not the 503 a missing asset service
+                    // would return before the slicer. Of the three selected
+                    // ranges only `bytes=-5` parses into one here: the end
+                    // of 0 in `bytes=0-0` is the full-body rule
+                    // `ranges_follow_the_asset_handler` pins, and the huge
+                    // start in `bytes=99999999999999999999-` does not fit
+                    // an i32.
+                    if query == &queries[0] && *range == ranges[4] {
+                        assert_eq!(
+                            answer.status,
+                            StatusCode::PARTIAL_CONTENT,
+                            "texture_id for the fixture bake with bytes=-5 \
+                             must be served as partial content, not refused \
+                             before the range slicer"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Seeded mutations through one name each. Every fourth iteration is
+        // an offer-and-completion pair on one rotating agent: the mutated
+        // body posts to the path the unmutated offer of the same iteration
+        // carries, so `upload_complete` runs against a live slot every time
+        // the handler accepts the pair, and the completion revokes both the
+        // slot and the grant, keeping the bounds clear for the next pair.
+        // A refused pair (a full agent) is a covered refusal, not a skip.
+        let mut rng = FuzzRng(FUZZ_SEED);
+        let mut pending: Vec<(Uuid, String)> = Vec::new();
+        // The query and range strings the asset branch mutates, collected
+        // once before the loop: collecting them consumes no rng, so the
+        // seeded stream is unchanged by the hoist.
+        let query_seeds: Vec<Vec<u8>> = queries.iter().map(|q| q.as_bytes().to_vec()).collect();
+        let range_seeds: Vec<Vec<u8>> = ranges.iter().map(|r| r.as_bytes().to_vec()).collect();
+        for index in 0..FUZZ_ITERS {
+            let base = &seeds[rng.below(seeds.len())];
+            let body = mutate(&mut rng, base, &seeds);
+            let pair = index % 4 == 3;
+            let agent = agents[index / 4 % agents.len()];
+            let exchange = if pair {
+                let path = match pending.pop() {
+                    Some((owner, path)) if owner == agent => Some(path),
+                    _ => fresh_offer(agent),
+                };
+                match path {
+                    Some(path) => {
+                        // The upload completion of an earlier offer.
+                        ask(agent, "", "POST", String::new(), None, path, body)
+                    }
+                    None => {
+                        // The agent is full; the refusal is the coverage.
+                        ask(agent, "", "POST", String::new(), None, "/seed".into(), body)
+                    }
+                }
+            } else if rng.below(4) == 0 {
+                // An asset fetch with a mutated query and range.
+                let pick = rng.below(query_seeds.len());
+                let query = mutate(&mut rng, &query_seeds[pick], &query_seeds);
+                let pick = rng.below(range_seeds.len());
+                let range = mutate(&mut rng, &range_seeds[pick], &range_seeds);
+                let method = if rng.next_u64() & 1 == 0 {
+                    "GET"
+                } else {
+                    "POST"
+                };
+                let name = NAMES[rng.below(NAMES.len())];
+                ask(
+                    agent,
+                    name,
+                    method,
+                    String::from_utf8_lossy(&query).into_owned(),
+                    Some(String::from_utf8_lossy(&range).into_owned()),
+                    "/texture".into(),
+                    body,
+                )
+            } else {
+                let name = NAMES[rng.below(NAMES.len())];
+                ask(
+                    agent,
+                    name,
+                    "POST",
+                    String::new(),
+                    None,
+                    "/seed".into(),
+                    body,
+                )
+            };
+            let label = format!("mutation #{index}");
+            let body_for_label = exchange.body.clone();
+            let offered_name = exchange.name.clone();
+            let offer_agent = exchange.agent_id;
+            let answer = guarded_call(
+                &label,
+                &offered_name,
+                &body_for_label,
+                worker_call(handle.clone(), &caps, exchange),
+            );
+            if answer.status == StatusCode::PARTIAL_CONTENT {
+                partial += 1;
+            }
+            if offered_name == "NewFileAgentInventory"
+                && let Some(path) = offered_path(&answer)
+            {
+                pending.push((offer_agent, path));
+                // The handler bounds this list far lower; the harness
+                // keeps at most one per agent so a pair always finds one.
+                if pending.len() > agents.len() {
+                    pending.remove(0);
+                }
+            }
+        }
+        // The run must actually reach the range slicer: at least one 206
+        // Partial Content across the corpus and the mutations. Before the
+        // fixture bake and the predicate fix this count was zero — every
+        // valid query stopped at the 503 a missing asset service returns.
+        assert!(
+            partial > 0,
+            "no asset fetch reached slice_range: zero 206 Partial Content \
+             answers in the whole run"
+        );
     }
 }

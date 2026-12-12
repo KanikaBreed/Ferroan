@@ -59,9 +59,13 @@
 //! the session on the thread's own sleep heap, unfinished work goes back on
 //! its own run queue, a parcel-paused session is never driven, every drive's
 //! says go to the session's [`RegionSink`] once, and
-//! [`ScriptThread::region_state`] reads the last drive's record. A command
-//! is refused once 64 are already waiting, and the source is copied only
-//! after the queue accepts it. An evaluation, the default script and a
+//! [`ScriptThread::region_state`] reads the last drive's record. A fired
+//! timer wake posts the session's `timer` event (P4.6),
+//! [`ScriptThread::post_listen`] posts a listen event to a held session,
+//! [`ScriptThread::session_state`] reads the timer state back, and
+//! [`ScriptThread::set_region_clock`] freezes the clock for verification. A
+//! command is refused once 64 are already waiting, and the source is copied
+//! only after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
@@ -112,12 +116,15 @@ mod events;
 mod executor;
 mod functions;
 mod json;
+mod link_message;
 mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
 mod permissions;
 mod routing;
+mod scene;
+mod sensors;
 mod slots;
 mod snapshot;
 mod stats;
@@ -126,20 +133,54 @@ mod timers;
 mod tokenize;
 mod write;
 
+// The `script.replace-chars` refusal counter is process-global, and two
+// tests drive a refusal past that cap: the entry test in `functions` and
+// the engine-path test in `executor`. Each holds this lock across the
+// read-call-read of the counter, so the delta either asserts is its own
+// and neither can be moved by the other's refusal. A poisoned hold is
+// taken as it stands: the test that panicked under it has already failed,
+// and the next one still gets its own delta.
+#[cfg(test)]
+static REPLACE_REFUSAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
+    REPLACE_REFUSAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun,
-    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
-    PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RegionStart,
-    SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
-    admit_source_len,
+    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
+    HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
+    MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
+    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
+    STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
+/// The golden-fixture harness over the engine's `restoreState`: test-only,
+/// behind the crate's `golden-fixtures` feature, so an ordinary library
+/// consumer has no off-thread entry to the engine (D6 keeps it on the
+/// script thread). [`ScriptThread`] reaches the saved-thread entries through
+/// its own command loop.
+#[cfg(feature = "golden-fixtures")]
+pub use executor::{
+    EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
+    RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
+};
 
 pub use error::Failure;
-pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
-pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use events::{
+    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
+};
+pub use functions::{
+    IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list,
+};
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
@@ -154,6 +195,17 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
+pub use scene::{
+    ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue,
+};
+/// The scene-call function ids (Q432c), generated from the binding markers
+/// by build.rs from the one scan the pure ids and the shim's enums come
+/// from. The region frame's scene-call handler matches on these, and the
+/// generated dispatch in the executor module reads them through the same
+/// module, so the frame and the shim cannot drift from the markers.
+pub mod scene_ids {
+    include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
+}
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
@@ -162,13 +214,15 @@ pub use stats::{
     VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES,
     VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS,
     VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
-    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS,
-    script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM,
+    VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks,
+    script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, PERMS_SESSIONS, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink,
-    RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME,
-    TICK_FREQUENCY, ThreadError, Wake,
+    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
+    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
+    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
