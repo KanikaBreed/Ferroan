@@ -149,6 +149,7 @@ pub const OBJECT_MEDIA_UPDATE_BYTES: &str = "region.object-media-update-bytes";
 pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-bytes";
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
+pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";

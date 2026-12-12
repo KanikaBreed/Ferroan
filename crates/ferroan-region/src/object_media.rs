@@ -65,7 +65,7 @@ use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget}
 use ferroan_config::Config;
 use ferroan_diag::{
     self, Kind, OBJECT_MEDIA_LLSD, OBJECT_MEDIA_UPDATE_BYTES, OBJECT_MEDIA_UPDATE_FACES,
-    OBJECT_MEDIA_URL_BYTES, OBJECT_MEDIA_WHITELIST_BYTES,
+    OBJECT_MEDIA_URL_BYTES, OBJECT_MEDIA_WHITELIST_BYTES, OBJECT_MEDIA_WHITELIST_ENTRIES,
 };
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml_spaced};
 use ferroan_scene::{MediaFacts, MediaWrite, TerrainFrame, media_face_osd, media_face_wire};
@@ -134,6 +134,18 @@ const MAX_URL_BYTES: usize = 16 * 1024;
 /// so the handler refuses the count before the copy spends a per-entry
 /// vector the refusal discards.
 const MAX_UPDATE_FACES: usize = 9;
+/// One face's whitelist entry count. The text charge above sees nothing in
+/// an empty entry — `to_osd_string` of an empty string is empty — so a list
+/// of some hundred thousand `<string></string>` entries, inside
+/// `region.cap-body-bytes`, charges zero bytes against both the whitelist's
+/// and the update's bound while the copy into a `MediaFace` spends a vector
+/// the text never bounded, the navigate's whitelist walk then runs over
+/// every stored entry, and the stored list is re-read by every later get.
+/// The count is the other half of the text bound: a real whitelist is a
+/// handful of domains, and a thousand entries per face is far past any
+/// viewer's list, so the bound bites only on entries too small to carry
+/// text — the shape the charge cannot see.
+const MAX_WHITELIST_ENTRIES: usize = 1024;
 
 /// `MoapModule.Initialise` (55–67). The field starts true, so an absent
 /// section leaves the module on. A section that exists reads `Enabled` through
@@ -350,6 +362,19 @@ impl ObjectMedia {
                         OBJECT_MEDIA_WHITELIST_BYTES,
                         MAX_WHITELIST_BYTES,
                         list_total,
+                        &exchange.name,
+                    );
+                }
+                if list.len() > MAX_WHITELIST_ENTRIES {
+                    // The text charge sees nothing in an empty entry, so the
+                    // count is all that bounds the vector the copy spends —
+                    // the last gate before it, as the face count's is for the
+                    // cleared entries, and the navigate's walk over the stored
+                    // list is bounded by the same number.
+                    return refuse_bound(
+                        OBJECT_MEDIA_WHITELIST_ENTRIES,
+                        MAX_WHITELIST_ENTRIES,
+                        list.len(),
                         &exchange.name,
                     );
                 }
@@ -2049,6 +2074,122 @@ mod tests {
         let (version, urls) = read_back(&media, uuid).await;
         assert_eq!(version, "x-mv:0000000001/old");
         assert!(urls.iter().all(Option::is_none));
+    }
+
+    /// One face's whitelist entry count: an empty entry's string is empty,
+    /// so the text charge sees nothing in it, and the count is all that
+    /// bounds the vector the copy into a `MediaFace` spends — the same gap
+    /// `region.object-media-update-faces` closes for the cleared faces.
+    /// 1025 empty strings charge zero bytes against the whitelist's and the
+    /// update's bounds alike, inside the cap layer's 8 MiB, and only this id
+    /// can fire; the refusal leaves the stored list and version untouched.
+    /// The six-face list matches the stored one's length, so the only reason
+    /// for the bad request is the bound and not the write's own gate.
+    #[tokio::test]
+    async fn an_update_whitelist_past_the_entry_count_is_refused_and_reported() {
+        let agent = Uuid::from_u128(320);
+        let uuid = Uuid::from_u128(321);
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000001/old",
+            &[],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        // 1025 empty strings: 19 475 bytes of body and zero charged bytes —
+        // the face's own URL stays under its bound and the total under the
+        // update's, so only the entry count can fire.
+        let list = "<string></string>".repeat(1025);
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>\
+             <map><key>current_url</key><string>https://update.example/0</string>\
+             <key>whitelist</key><array>{list}</array></map>\
+             <undef /><undef /><undef /><undef /><undef /></array></map></llsd>"
+        );
+        let before = ferroan_diag::metrics();
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body)).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.handled);
+        assert_eq!(
+            refuse_count(&after, OBJECT_MEDIA_WHITELIST_ENTRIES),
+            refuse_count(&before, OBJECT_MEDIA_WHITELIST_ENTRIES) + 1,
+            "the refusal crossed the entry-count bound and was not reported"
+        );
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, "x-mv:0000000001/old");
+        assert!(urls.iter().all(Option::is_none));
+    }
+
+    /// The boundary the count sets from the other side: 1024 empty entries
+    /// pass it — the write applies, stores the list and reads every entry
+    /// back through the frame's own media read — and no id fires. A thousand
+    /// entries per face is far past the handful of domains a real whitelist
+    /// carries; the bound's job is the copy's vector and the navigate's
+    /// walk, not the whitelist's usefulness.
+    #[tokio::test]
+    async fn an_update_whitelist_at_the_entry_count_is_stored_and_read_back() {
+        let agent = Uuid::from_u128(322);
+        let uuid = Uuid::from_u128(323);
+        // Face 0 carries the texture's MediaFlags from the start, the way
+        // the write test's part does: the completed walk's put-back restores
+        // the pre-loop texture, so a face the seed never flagged would read
+        // null in the get and the compare would test the nulling, not the
+        // stored list.
+        let frame = write_frame(write_part(
+            agent,
+            uuid,
+            Some(vec![None, None, None, None, None, None]),
+            "x-mv:0000000001/old",
+            &[0],
+        ));
+        let media = Arc::new(ObjectMedia::new());
+        media.bind_scene(Arc::clone(&frame));
+        let list = "<string></string>".repeat(1024);
+        let body = format!(
+            "<llsd><map><key>verb</key><string>UPDATE</string>\
+             <key>object_id</key><uuid>{uuid}</uuid>\
+             <key>object_media_data</key><array>\
+             <map><key>current_url</key><string>https://update.example/0</string>\
+             <key>whitelist</key><array>{list}</array></map>\
+             <undef /><undef /><undef /><undef /><undef /></array></map></llsd>"
+        );
+        let answer = media.handle(cap_call(MEDIA_CAP, agent, &body)).await;
+        // The status alone is the boundary's proof: a bound one entry lower,
+        // or a `>=` where the bound is `>`, answers the bad request instead,
+        // and the refusal id's readout is the refusal test's — the two tests
+        // share the id, so a counter delta between them would race under
+        // the suite's parallel threads.
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(answer.handled);
+        // The write applied: the version bumped with the agent's id and the
+        // face's URL stands — the get answers the stored list.
+        let (version, urls) = read_back(&media, uuid).await;
+        assert_eq!(version, format!("x-mv:0000000002/{agent}"));
+        assert_eq!(urls[0].as_deref(), Some("https://update.example/0"));
+        // And every entry came back through the frame's own media read: the
+        // stored list carries the whole count, not a truncated copy.
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the frame holds the part");
+        let entries = facts.entries.expect("the stored list");
+        assert_eq!(
+            entries
+                .first()
+                .and_then(|entry| entry.as_ref())
+                .and_then(|face| face.whitelist.as_ref())
+                .map(Vec::len),
+            Some(1024),
+            "the stored whitelist did not carry every entry back"
+        );
     }
 
     /// The update's face count: a list of cleared entries carries no text
