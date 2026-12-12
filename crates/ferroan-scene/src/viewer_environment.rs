@@ -919,9 +919,26 @@ pub(crate) fn convert_to_angles(sky: &crate::sky::SkyData) -> (f32, f32, [f32; 4
 
 /// `Utils.ApproxEqual(a, b, tolerance)`, the three-argument form
 /// `AzAlToRot` 133 and 139 call. The pin's overload takes a fourth
-/// `reltolerance` argument defaulting to `1E-45`; measured against
-/// `OpenMetaverse.Types` 1.2.9 the three-argument form is `|a - b| <=
-/// tolerance`, and a `NaN` or an infinite difference compares false.
+/// `reltolerance` argument defaulting to `1E-45`, and measured against
+/// `OpenMetaverse.Types` 1.2.9 the three-argument call is **two clauses**:
+/// `|a - b| <= tolerance || |a - b| <= max(|a|, |b|) * reltolerance`. Its
+/// 48-byte body calls `MathF.Abs` three times, and over the fourteen pairs
+/// recorded in `docs/found/Q569b.md` that expression is the pin on every one
+/// where the absolute clause alone is not.
+///
+/// The two clauses part company at an infinite operand and this port answers
+/// only the first. `|a - b|` is infinite for `(+inf, 0.0)` and for
+/// `(+inf, -inf)`, and so is `max(|a|, |b|) * 1E-45`, so `inf <= inf` answers
+/// **true** there and the pin takes `AzAlToRot`'s first arm; the absolute
+/// clause answers `inf <= 1e-3`, false, and this port falls to the generic arm
+/// and answers NaN components. A `NaN` difference answers false on both, and so
+/// does `(+inf, +inf)`, whose difference is `NaN` — the row
+/// `approx_equal_is_the_absolute_form` asserts, and one of the fourteen where
+/// the two clauses agree. The divergence is the one `docs/found/Q569b.md`
+/// records under the review's first DISCUSS: closing it moves `AzAlToRot`,
+/// `convertFromAngles` and every WindLight frame's rotation at once and needs a
+/// row of its own with its own recording, so the port keeps the absolute clause
+/// and this comment now says which clause it keeps and which one the pin answers.
 pub(crate) fn approx_equal(a: f32, b: f32, tolerance: f32) -> bool {
     (a - b).abs() <= tolerance
 }
