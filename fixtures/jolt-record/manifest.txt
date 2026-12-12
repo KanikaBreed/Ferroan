@@ -64,6 +64,10 @@ avatar-guard
 avatar-jump
 avatar-jump-air
 terrain-lift
+avatar-fly-up
+avatar-fly-down
+avatar-fly-to-walk
+avatar-mass
 sit-ray
 inertia
 fast-body
