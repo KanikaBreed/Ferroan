@@ -4857,6 +4857,645 @@
           "op": "over-limit"
         }
       ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131070,
+          "bytes_used": 2,
+          "keys": [
+            "i"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131068,
+          "bytes_used": 4,
+          "keys": [
+            "i",
+            "I"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131065,
+          "bytes_used": 7,
+          "keys": [
+            "i",
+            "I",
+            "\u0130"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131062,
+          "bytes_used": 10,
+          "keys": [
+            "i",
+            "I",
+            "\u0130",
+            "\u0131"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131060,
+          "bytes_used": 12,
+          "keys": [
+            "i",
+            "I",
+            "\u0130",
+            "\u0131",
+            "k"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "keys": [
+            "i",
+            "I",
+            "\u0130",
+            "\u0131",
+            "k"
+          ],
+          "op": "order"
+        },
+        {
+          "keys": [
+            "i",
+            "I"
+          ],
+          "op": "find"
+        },
+        {
+          "keys": [
+            "i",
+            "I"
+          ],
+          "op": "find"
+        },
+        {
+          "keys": [
+            "i",
+            "I",
+            "k"
+          ],
+          "op": "find"
+        },
+        {
+          "keys": [
+            "\u0130"
+          ],
+          "op": "find"
+        },
+        {
+          "keys": [
+            "i"
+          ],
+          "op": "find"
+        },
+        {
+          "count": 2,
+          "op": "count-matches"
+        },
+        {
+          "count": 2,
+          "op": "count-matches"
+        },
+        {
+          "count": 3,
+          "op": "count-matches"
+        },
+        {
+          "count": 1,
+          "op": "count-matches"
+        },
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "deleted": 2,
+          "deleted_keys": [
+            "i",
+            "I"
+          ],
+          "keys": [
+            "\u0130",
+            "\u0131",
+            "k"
+          ],
+          "not_deleted": 0,
+          "op": "multi-delete"
+        },
+        {
+          "keys": [
+            "\u0130",
+            "\u0131",
+            "k"
+          ],
+          "op": "order"
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "deleted": 1,
+          "deleted_keys": [
+            "k"
+          ],
+          "keys": [
+            "\u0130",
+            "\u0131"
+          ],
+          "not_deleted": 0,
+          "op": "multi-delete"
+        },
+        {
+          "keys": [
+            "\u0130",
+            "\u0131"
+          ],
+          "op": "order"
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "deleted": 1,
+          "deleted_keys": [
+            "\u0130"
+          ],
+          "keys": [
+            "\u0131"
+          ],
+          "not_deleted": 0,
+          "op": "multi-delete"
+        },
+        {
+          "bytes_free": 131069,
+          "bytes_used": 3,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022\\u0131\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022}},\u0022BytesFree\u0022:131069,\u0022BytesUsed\u0022:3}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022\\u0131\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022}},\u0022BytesFree\u0022:131069,\u0022BytesUsed\u0022:3}",
+          "reload": {
+            "bytes_free": 131069,
+            "bytes_used": 3,
+            "entries": [
+              {
+                "key": "\u0131",
+                "password": "",
+                "value": "4"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "case-invariant-i-family",
+      "steps": [
+        {
+          "op": "write",
+          "key": "i",
+          "value": "1",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "I",
+          "value": "2",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u0130",
+          "value": "3",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u0131",
+          "value": "4",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "k",
+          "value": "5",
+          "pass": ""
+        },
+        {
+          "op": "order"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "(?i)i"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "(?i)I"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "(?i)[a-z]"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "(?i)\u0130"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "i"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "(?i)i"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "(?i)I"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "(?i)[a-z]"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "(?i)\u0130"
+        },
+        {
+          "op": "multi-delete",
+          "pass": "",
+          "pattern": "(?i)i"
+        },
+        {
+          "op": "order"
+        },
+        {
+          "op": "multi-delete",
+          "pass": "",
+          "pattern": "(?i)[a-z]"
+        },
+        {
+          "op": "order"
+        },
+        {
+          "op": "multi-delete",
+          "pass": "",
+          "pattern": "(?i)\u0130"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 61071,
+          "bytes_used": 70001,
+          "keys": [
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            }
+          ],
+          "op": "write-long",
+          "ret": 0
+        },
+        {
+          "bytes_free": 61068,
+          "bytes_used": 70004,
+          "keys": [
+            "LL",
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            }
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 61065,
+          "bytes_used": 70007,
+          "keys": [
+            "LL",
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            },
+            "zz"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "length": 70143,
+          "op": "json-length"
+        },
+        {
+          "keys": [
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            }
+          ],
+          "op": "find"
+        },
+        {
+          "keys": [
+            "LL",
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            }
+          ],
+          "op": "find"
+        },
+        {
+          "count": 1,
+          "op": "count-matches"
+        },
+        {
+          "count": 2,
+          "op": "count-matches"
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "deleted": 1,
+          "deleted_keys": [
+            {
+              "sha256": "36cb06946377a00e8b322dfc5fca28dedbd8dbb9070db419d4b11cae2806a2de",
+              "units": 70000
+            }
+          ],
+          "keys": [
+            "LL",
+            "zz"
+          ],
+          "not_deleted": 0,
+          "op": "multi-delete"
+        },
+        {
+          "bytes_free": 131066,
+          "bytes_used": 6,
+          "op": "over-limit",
+          "over": false
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022LL\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022zz\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131066,\u0022BytesUsed\u0022:6}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022LL\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022},\u0022zz\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u0022v\u0022}},\u0022BytesFree\u0022:131066,\u0022BytesUsed\u0022:6}",
+          "reload": {
+            "bytes_free": 131066,
+            "bytes_used": 6,
+            "entries": [
+              {
+                "key": "LL",
+                "password": "",
+                "value": "v"
+              },
+              {
+                "key": "zz",
+                "password": "",
+                "value": "v"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "key-past-the-subject-cap",
+      "steps": [
+        {
+          "op": "write-long",
+          "value": "v",
+          "pass": "",
+          "units": 70000,
+          "body": "L",
+          "tail": "Z"
+        },
+        {
+          "op": "write",
+          "key": "LL",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "zz",
+          "value": "v",
+          "pass": ""
+        },
+        {
+          "op": "json-length"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "Z"
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "^L"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "Z"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "^L"
+        },
+        {
+          "op": "multi-delete",
+          "pass": "",
+          "pattern": "Z"
+        },
+        {
+          "op": "over-limit"
+        },
+        {
+          "op": "json"
+        }
+      ]
+    },
+    {
+      "log": [
+        {
+          "bytes_free": 131068,
+          "bytes_used": 4,
+          "keys": [
+            "\u0130i"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131064,
+          "bytes_used": 8,
+          "keys": [
+            "\u0130i",
+            "\u0130I"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131061,
+          "bytes_used": 11,
+          "keys": [
+            "ii",
+            "\u0130i",
+            "\u0130I"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "bytes_free": 131058,
+          "bytes_used": 14,
+          "keys": [
+            "ii",
+            "\u0130i",
+            "\u0130I",
+            "zz"
+          ],
+          "op": "write",
+          "ret": 0
+        },
+        {
+          "keys": [],
+          "op": "find"
+        },
+        {
+          "count": 0,
+          "op": "count-matches"
+        },
+        {
+          "bytes_free": 131058,
+          "bytes_used": 14,
+          "deleted": 0,
+          "deleted_keys": [],
+          "keys": [
+            "ii",
+            "\u0130i",
+            "\u0130I",
+            "zz"
+          ],
+          "not_deleted": 0,
+          "op": "multi-delete"
+        },
+        {
+          "keys": [
+            "ii",
+            "\u0130i",
+            "\u0130I",
+            "zz"
+          ],
+          "op": "order"
+        },
+        {
+          "document": "{\u0022Data\u0022:{\u0022ii\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022},\u0022\\u0130i\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022},\u0022\\u0130I\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00222\u0022},\u0022zz\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022}},\u0022BytesFree\u0022:131058,\u0022BytesUsed\u0022:14}",
+          "op": "json",
+          "ordinal": "{\u0022Data\u0022:{\u0022ii\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00223\u0022},\u0022zz\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00224\u0022},\u0022\\u0130I\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00222\u0022},\u0022\\u0130i\u0022:{\u0022Password\u0022:\u0022\u0022,\u0022Value\u0022:\u00221\u0022}},\u0022BytesFree\u0022:131058,\u0022BytesUsed\u0022:14}",
+          "reload": {
+            "bytes_free": 131058,
+            "bytes_used": 14,
+            "entries": [
+              {
+                "key": "ii",
+                "password": "",
+                "value": "3"
+              },
+              {
+                "key": "zz",
+                "password": "",
+                "value": "4"
+              },
+              {
+                "key": "\u0130I",
+                "password": "",
+                "value": "2"
+              },
+              {
+                "key": "\u0130i",
+                "password": "",
+                "value": "1"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "case-invariant-backreference",
+      "steps": [
+        {
+          "op": "write",
+          "key": "\u0130i",
+          "value": "1",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "\u0130I",
+          "value": "2",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "ii",
+          "value": "3",
+          "pass": ""
+        },
+        {
+          "op": "write",
+          "key": "zz",
+          "value": "4",
+          "pass": ""
+        },
+        {
+          "op": "find",
+          "count": 0,
+          "start": 0,
+          "pattern": "(?i)(\u0130)\\1"
+        },
+        {
+          "op": "count-matches",
+          "pattern": "(?i)(\u0130)\\1"
+        },
+        {
+          "op": "multi-delete",
+          "pass": "",
+          "pattern": "(?i)(\u0130)\\1"
+        },
+        {
+          "op": "order"
+        },
+        {
+          "op": "json"
+        }
+      ]
     }
   ],
   "culture": "",
