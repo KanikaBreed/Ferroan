@@ -105,6 +105,46 @@ stored 0 both parse to false. A SQL NULL is `{"$null": true}`, because the JSON
 object indexer drops a null.
 
 ```sh
+# The same six tables on the shared MySQL server, scoped to the ids the run
+# owns through stdin.
+FERROAN_PROFILES_BACKEND=mysql FERROAN_PROFILES_ADO='Server=127.0.0.1;Port=13306;...' \
+  echo '{"owned": ["<uuid>", ...]}' | dotnet .../ProfilesOracle.dll dump
+```
+
+With `FERROAN_PROFILES_BACKEND=mysql` the `dump` reads through
+`MySqlConnector`, the driver the pinned MySQL plugin opens, and takes the body
+`{"owned": [ids]}` on stdin: at least one id, at most 256 non-empty strings of
+at most 64 characters each. Each table's statement is scoped by its owner
+column — `creatoruuid` for `classifieds` and `userpicks`, `UserId` for
+`userdata`, `useruuid` for `usernotes`, `userprofile` and `usersettings` — with
+one bound parameter per id, so neither the ids nor the column names are ever
+spliced into the statement text. The scope is what a shared server needs: the
+run's rows live beside other lanes' rows. Every cell is recorded with the CLR
+type the driver materialised it as — what decides the plugin's hard `(string)`
+and `(int)` casts and the connector's Guid handling: strings, numbers and bools
+plain, a `byte[]` as `{"$blob": base64}`, a SQL NULL as `{"$null": true}`, and
+everything else as `{"$type": FullName, "$text": ToString()}`, so a `char(36)`
+cell reads as `{"$type": "System.Guid", "$text": ...}`. The bounds are the
+SQLite dump's (64 rows, 32 columns, 4,096 bytes a cell) and each row carries
+`$clr` the same way.
+
+```sh
+# One classifieds fill replayed statement by statement, recording each cell's
+# CLR type and value or the throw that ended it.
+FERROAN_PROFILES_ADO='Server=127.0.0.1;Port=13306;...' \
+  echo '{"id": "<classifieduuid>"}' | dotnet .../ProfilesOracle.dll mysql-fill
+```
+
+`mysql-fill` replays `GetClassifiedInfo`'s fill one statement at a time under
+its own guard, because the plugin's catch swallows the exception that stops the
+fill and the return value cannot show which statement stopped it; the record
+names each statement, the cell's CLR type and value, and the throw that ended
+it. The `FormatException` a malformed `char(36)` Guid raises in the reader —
+before the plugin's own conversion code runs — is what this mode measures
+(`docs/found/Q34b.md`'s P8). The body is `{"id": ...}`, a non-empty string of
+at most 64 characters.
+
+```sh
 # The .NET grammar the store's conversions follow, over inputs it reads on stdin.
 dotnet .../ProfilesOracle.dll conv < inputs.json
 ```
@@ -168,8 +208,22 @@ not skip: the task builds the oracle before it runs cargo and reads a zero exit 
 the cross-read having run, so an oracle path that is unset, empty or not a file
 fails the test rather than reporting a read that never happened.
 
-`cargo xtask profiles cross mysql` and `cross postgres` are refused by name:
-those two stores are P1.11b and P1.11c.
+`cargo xtask profiles cross mysql` does the same against the pinned
+`MySQLUserProfilesData` on the shared MySQL server the other database
+cross-reads use: the task builds this project, sets `FERROAN_PROFILES_ORACLE`,
+`FERROAN_PROFILES_MYSQL_CROSS=1`, `FERROAN_MYSQL_URL` and
+`FERROAN_PROFILES_ADO_MYSQL`, and runs the `profiles_mysql` filter, which
+matches both `profiles_mysql_cross_read` and
+`profiles_mysql_list_bounds_refuse_instead_of_truncating` — the second needs
+the server but no oracle and seeds 4,097 rows for the row bound and 3,604 rows
+at 255-character names for the byte bound. The connection string the task sets
+carries no `Old Guids` key and the cross-read refuses one that does: the run
+measures the connector's default Guid mode, which is the mode the pin's own
+reads run in. Both tests hold the profiles module's bounds mutex the SQLite
+bounds tests share, because the `ferroan-diag` refuse counters are
+process-global. `docs/found/Q34b.md` records what the phases compare.
+
+`cargo xtask profiles cross postgres` is refused by name: that store is P1.11c.
 
 ## Pending
 
