@@ -62,7 +62,9 @@ use crate::objects::ObjectPart;
 const PHYSICS: u32 = 1;
 const PHANTOM: u32 = 0x400;
 const VOLUME_DETECT: u32 = 0x4000;
-const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+/// `PrimFlags.TemporaryOnRez`. `oar::save_bodies` reads the root part's bit
+/// the same way `SceneObjectGroup.IsTemporary` does.
+pub(crate) const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 /// `PhysShapeType.prim`, `.none` and `.convex`.
 const PHYS_PRIM: u8 = 0;
 const PHYS_NONE: u8 = 1;
