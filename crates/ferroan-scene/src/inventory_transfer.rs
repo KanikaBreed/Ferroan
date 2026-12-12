@@ -1357,10 +1357,37 @@ mod replay {
         /// the only place the recording observes what a stock region carries.
         default_parent_estate_id: u32,
         enums: Enums,
+        /// The two byte conversions the bucket reads and writes, over the
+        /// fixture's fixed id: what `FixedId.ToBytes(bucket, 1)` wrote at offset
+        /// 1, what `new UUID(bucket, 1)` read back out of those bytes, and the
+        /// zero id's pair beside them. `the_recorded_uuid_block_is_the_pins_bucket_byte_order`
+        /// is the only reader; until it existed nothing did, and the replay's own
+        /// bucket comparison substitutes Rust's bytes into the pin's template.
+        uuid: FixtureUuid,
         crc: FixtureCrc,
         text: TextCuts,
         field_to_string: FieldToStringCuts,
         cases: Vec<Case>,
+    }
+
+    /// The recording's `uuid` block, written by `tools/give-oracle/Program.cs`'s
+    /// `UuidBytes()` (884-901) over the fixture's fixed id.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureUuid {
+        /// The seventeen bytes the pin wrote: the asset type at 0 and
+        /// `FixedId.ToBytes(bucket, 1)`'s sixteen at 1 (886-888).
+        write: String,
+        /// `bucket.Length` (895), seventeen.
+        write_length: usize,
+        /// The text `new UUID(bucket, 1)` read back out of them (889, 896).
+        parse: String,
+        /// The oracle's own `round == FixedId` (897).
+        parse_round_trip: bool,
+        /// `UUID.Zero.ToBytes(zero, 1)` over seventeen zeroes (890-891, 899).
+        zero_write: String,
+        /// `new UUID(zero, 1).ToString()` (900).
+        zero_parse: String,
     }
 
     /// The two text fields the rewritten message carries, cut by the pin's own
@@ -1605,6 +1632,156 @@ mod replay {
             DEFAULT_PARENT_ESTATE_ID, recorded,
             "the frame installs the recording's number and nothing on the region side assigns it"
         );
+    }
+
+    /// The recording's `uuid` block, read against the two conversions the
+    /// packet's bucket makes.
+    ///
+    /// `tools/give-oracle/README.md` 22 names this block as what pins them, and
+    /// until this test read it nothing did. The replay's own bucket comparison is
+    /// self-consistent by construction: it substitutes `copy.id.as_bytes()` into
+    /// the pin's template at `ID_HEX` and compares the result, so a Rust byte
+    /// order that differed from the pin's would pass every test while misreading
+    /// a live viewer's item id. The block is the one place the recording observes
+    /// the pin's own `FixedId.ToBytes(bucket, 1)` and `new UUID(bucket, 1)` over
+    /// a known id, and what it says is checked here in both directions and then
+    /// driven through both halves of the production path: `plan_offer` with the
+    /// pin's own recorded bytes, and `instant_message` with a copy whose id is
+    /// the recording's fixed id, so the bucket Ferroan writes is compared with
+    /// the bucket the pin wrote rather than with itself.
+    #[test]
+    fn the_recorded_uuid_block_is_the_pins_bucket_byte_order() {
+        let fixture = fixture();
+        let recorded = &fixture.uuid;
+        let written = unhex(&recorded.write);
+        assert_eq!(
+            written.len(),
+            recorded.write_length,
+            "the block's own length, which 895 records"
+        );
+        assert_eq!(written.len(), BUCKET_MIN, "163-164's seventeen bytes");
+        // 887: the asset type byte the oracle wrote, named by the recording's own
+        // `enums` block rather than by a literal beside this test.
+        assert_eq!(
+            i32::from(written[0]),
+            fixture.enums.asset_type["Object"]
+                .parse::<i32>()
+                .expect("the recorded enum"),
+            "the bucket's type byte is the pin's `AssetType.Object`"
+        );
+        let id = Uuid::parse_str(&recorded.parse).expect("the recording's own text");
+        assert_eq!(id, fixed_id(), "the block is over the fixture's fixed id");
+        // 164-165: `new UUID(im.binaryBucket, 1)` reads the sixteen bytes at
+        // offset 1 "in the hyphenated text's own order", which is the order
+        // `Uuid::as_bytes` gives. The pin's write and the pin's read are the same
+        // bytes, so a port that rearranges them fails here and not only in a
+        // round trip with itself.
+        assert_eq!(
+            id.as_bytes(),
+            &written[1..BUCKET_MIN],
+            "the bytes the pin wrote are the canonical order Rust reads"
+        );
+        assert_eq!(
+            Uuid::from_bytes(written[1..BUCKET_MIN].try_into().expect("sixteen bytes")).to_string(),
+            recorded.parse,
+            "and the bytes Rust would write are the text the pin read back"
+        );
+        // 890-891 and 899-900: the zero id's pair, which the `zero-item-id` case
+        // drives at 219-223. The oracle zeroes seventeen bytes and writes the
+        // zero id at offset 1, so byte 0 is not an asset type here.
+        let zero = unhex(&recorded.zero_write);
+        assert_eq!(zero.len(), BUCKET_MIN, "the oracle zeroes the whole bucket");
+        assert_eq!(
+            &zero[1..],
+            Uuid::nil().as_bytes(),
+            "the zero id's own bytes"
+        );
+        assert_eq!(
+            Uuid::parse_str(&recorded.zero_parse).expect("the zero text"),
+            Uuid::nil(),
+            "and `new UUID(zero, 1)` reads `UUID.Zero` back out of them"
+        );
+        assert!(
+            recorded.parse_round_trip,
+            "the oracle's own `round == FixedId` at 897, which the two \
+             conversions above reproduce independently"
+        );
+        // The production path, driven with the pin's recorded bytes and compared
+        // with the pin's recorded text: 163-223's decision over this bucket, and
+        // the zero branch's over the same bucket with the id cleared.
+        assert_eq!(plan_offer(&written), Offer::Item(id));
+        let mut cleared = written.clone();
+        cleared[1..].fill(0);
+        assert_eq!(plan_offer(&cleared), Offer::ZeroItem);
+
+        // The write direction, through the packet's own builder: a copy whose id
+        // is the recording's fixed id and a job whose asset type is the byte the
+        // oracle wrote produce the recorded bucket byte for byte. This is the
+        // half `every_recorded_offer_replays` cannot see, because it substitutes
+        // `copy.id.as_bytes()` into the pin's template at `ID_HEX` and compares
+        // that with what `instant_message` wrote, so Rust's bytes sit on both
+        // sides of the comparison. 252 is `copyID.ToBytes(im.binaryBucket, 1)`.
+        let source = GiveSource {
+            asset_id: source_asset(),
+            name: "Given Item".to_owned(),
+            description: String::new(),
+            asset_type: 6,
+            inv_type: 6,
+            current_permissions: 0x0009_e000,
+            next_permissions: PERM_MOVE | PERM_TRANSFER,
+            everyone_permissions: 0,
+            base_permissions: 0x0009_e000,
+            group_permissions: 0,
+            flags: 0,
+            creator_id: creator().to_string(),
+            creator_data: String::new(),
+            owner: sender(),
+        };
+        let draw = CopyInput {
+            recipient: recipient(),
+            sender: sender(),
+            folder: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            id: fixed_id(),
+            creation_date: 1_700_000_123,
+        };
+        let copy = copy_item(&source, &draw).expect("a copyable item is given");
+        assert_eq!(
+            copy.id,
+            fixed_id(),
+            "the copy carries the id the frame supplied"
+        );
+        let job = GiveJob {
+            offer: InventoryOffer {
+                sender: sender(),
+                recipient: recipient(),
+                from_name: "Giver Resident".to_owned(),
+                message: String::new(),
+                position: [0.0, 0.0, 0.0],
+                from_group: false,
+            },
+            asset_type: u8::try_from(written[0]).expect("the recorded type byte"),
+            item_id: source_item(),
+            timestamp: 1_700_000_456,
+        };
+        let sent = instant_message(&job, &copy, Uuid::nil(), DEFAULT_PARENT_ESTATE_ID);
+        assert_eq!(
+            sent.message_block.binary_bucket, written,
+            "250-252: the seventeen bytes the pin wrote, and the order they are in"
+        );
+    }
+
+    /// The recording's hex, decoded. [`upper_hex`] is the encode beside it and is
+    /// what the element and bucket comparisons use.
+    fn unhex(text: &str) -> Vec<u8> {
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let ascii = std::str::from_utf8(pair).expect("the recording's hex is ascii");
+                u8::from_str_radix(ascii, 16).expect("the recording's hex is valid")
+            })
+            .collect()
     }
 
     /// The packet's binary bucket, as the oracle builds it.
