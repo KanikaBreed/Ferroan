@@ -937,7 +937,6 @@ fn pick_one_model(second: bool) -> UserProfilePick {
         global_pos: alt(second, "<1,2,3>", "<7,8,9>").to_string(),
         gatekeeper: alt(second, "gate", "gate second").to_string(),
         sort_order: alt(second, 3, 9),
-        ..UserProfilePick::new()
     }
 }
 
@@ -997,7 +996,6 @@ fn preferences_model() -> UserPreferences {
         im_via_email: true,
         visible: false,
         email: "SomeOne@Example.COM".to_string(),
-        ..UserPreferences::new()
     }
 }
 
@@ -2144,7 +2142,6 @@ async fn profiles_mysql_cross_read() {
         im_via_email: true,
         visible: false,
         email: L_EMAIL.to_string(),
-        ..UserPreferences::new()
     };
     assert!(
         store.update_user_preferences(&pref).await.unwrap(),
@@ -2223,8 +2220,8 @@ async fn profiles_mysql_cross_read() {
         rust_prefs.email, L_USER_TWO_EMAIL,
         "the read answers the stored email as it stands"
     );
-    assert_eq!(rust_prefs.im_via_email, true, "the seeded enum member");
-    assert_eq!(rust_prefs.visible, false, "the seeded enum member");
+    assert!(rust_prefs.im_via_email, "the seeded enum member");
+    assert!(!rust_prefs.visible, "the seeded enum member");
     let pin_prefs = pin_get(&oracle, &ado, &json!({ "user": L_USER_TWO }))["preferences"].clone();
     assert_eq!(
         pin_prefs["fields"]["EMail"],

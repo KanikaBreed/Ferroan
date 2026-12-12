@@ -1019,10 +1019,10 @@ async fn run_bound(pool: &SqlitePool, sql: &str, values: &[String]) -> Result<()
     query.execute(pool).await.map(|_| ())
 }
 
-/// A C# `bool` bound into a column, as the driver stores it: the integer 0 or
-/// 1. On SQLite that is the column's integer form; on MySQL the two `binary(1)`
-/// publish columns hold the byte `0x30`/`0x31` for the text (P1 measured
-/// `HEX(profileAllowPublish)` = 30), which this same text binds.
+/// A C# `bool` bound into a column, as the driver stores it: the integers
+/// zero and one. On SQLite that is the column's integer form; on MySQL the
+/// two `binary(1)` publish columns hold the byte `0x30`/`0x31` for the text
+/// (P1 measured `HEX(profileAllowPublish)` = 30), which this same text binds.
 pub(super) fn flag(value: bool) -> String {
     i64::from(value).to_string()
 }
