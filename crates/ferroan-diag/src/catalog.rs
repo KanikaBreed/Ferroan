@@ -446,6 +446,12 @@ pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
 /// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
 pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
 
+/// Step force providers one scene may attach: the box slots, the body cap
+/// less the terrain's. C#'s provider list does not cap
+/// (`JoltPhysicsBackend.StepProviders.cs` 57); Ferroan bounds it before it
+/// grows, at the cap a region's body count already stops at.
+pub const PHYSICS_STEP_PROVIDERS: &str = "physics.step-providers";
+
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 

@@ -54,12 +54,28 @@ pub(super) const APP_DATA_INSERT_FAILURE: &str =
 /// .NET 10.0.15 throws `System.InvalidCastException` with exactly this message,
 /// and `(string)null` throws nothing, which is what makes a SQL NULL — which is
 /// `DBNull.Value` and never a CLR null — the one value that reaches those casts.
-/// The pin's side is read at the lines named. What is **not** done is the
-/// oracle's `get` over a seeded NULL row, which would record the plugin's own
-/// `result` string beside this constant; `docs/found/Q34a.md` carries why and
-/// what it would take.
+/// The pin's side is read at the lines named, and for the MySQL plugin it is
+/// now measured too: the oracle's `get` over a seeded NULL `DataKey` row and a
+/// seeded NULL `DataVal` row each record the plugin's own `result` as exactly
+/// this text under MySqlConnector 2.6.2 (Q34b probe P4), so the same constant
+/// serves both backends' 842-843 and 966-967. `docs/found/Q34a.md` carries why
+/// the recording was left to Q34b and what it would take.
 pub(super) const APP_DATA_NULL_CAST_FAILURE: &str =
     "Unable to cast object of type 'System.DBNull' to type 'System.String'.";
+
+/// `GetUserAppData` on MySQL answers this for a key the table does not hold.
+/// The miss branch at 969-981 builds its INSERT but runs it inside the SELECT's
+/// reader `using` block without closing the connection, so MySqlConnector throws
+/// its conn-reuse refusal, the catch at 987-992 copies the message into
+/// `result` and the method answers false with nothing written — the mechanism
+/// differs from the SQLite plugin's TB315 (a `CommandText` never assigned) and
+/// the answer differs from the MySQL preference read's, which closes and reopens
+/// before its INSERT and works (TB324). The text is measured, not recalled: the
+/// pinned plugin through the oracle records exactly this string (Q34b probe P1,
+/// MySqlConnector 2.6.2), and the empty `userdata` table beside it says the row
+/// was never written.
+pub(super) const APP_DATA_CONNECTION_REUSE_FAILURE: &str =
+    "This MySqlConnection is already in use. See https://mysqlconnector.net/conn-reuse";
 
 /// One column value as `System.Data.SQLite` materialises it.
 ///
