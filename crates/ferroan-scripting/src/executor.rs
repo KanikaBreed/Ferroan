@@ -39,8 +39,6 @@ use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
     SceneExpect, SceneOwner, SceneValue,
 };
-#[cfg(feature = "conformance")]
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW,
@@ -48,6 +46,11 @@ use ferroan_diag::{
     SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
     SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
     SCRIPT_STATE_BYTES, drop_bound, hit, refuse,
+};
+#[cfg(feature = "conformance")]
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
 };
 
 /// Bytes one chunk may contain.
@@ -2532,6 +2535,85 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// Bytes one conformance script name may hold (P4.28a4). The bare VM names
+/// each chunk after the case's script file with no cap; the shim builds
+/// "=" + the name into a stack buffer of this size for `luau_load`, so Rust
+/// refuses a longer name before the call, on `script.conformance-name`.
+/// `FERROAN_CONFORMANCE_NAME_BYTES` in `ferroan_executor.h` is the same
+/// number.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_NAME_BYTES: usize = 256;
+
+/// Refuse an overlong conformance script name on `script.conformance-name`,
+/// before the name is copied anywhere (P4.28a4 re-review). The script
+/// thread's queued command copies the caller's name into the command before
+/// the worker's own check runs, so the bound fires at the ownership boundary
+/// too: [`ScriptThread::run_conformance`](crate::ScriptThread::run_conformance)
+/// refuses a longer name before it builds the command, and this stays as the
+/// worker-side bound before the native call.
+#[cfg(feature = "conformance")]
+pub(crate) fn admit_conformance_name(name: &str) -> Result<(), ExecError> {
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > CONFORMANCE_NAME_BYTES as u64 {
+        refuse(
+            SCRIPT_CONFORMANCE_NAME,
+            Kind::Hard,
+            CONFORMANCE_NAME_BYTES as u64,
+            name_len,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "the conformance script name is too long".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Wall milliseconds the conformance resume loop may take (P4.28a4 review
+/// fix). The bare VM's loop has no interrupt and no bound; the windowed host
+/// this entry replaced ran each slice under a one-second window and cut a
+/// script that never completed after eight windows. The direct resume runs
+/// outside the engine's handler scope, where its interrupt callback returns
+/// early, so the shim installs its own deadline interrupt callback around the
+/// loop and cuts the run at the next safepoint past this bound, on
+/// `script.conformance-run-milliseconds`. `kConformanceRunSeconds` (8.0) in
+/// the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
+
+/// Bytes of script heap a conformance run may retain (P4.28a4 re-review).
+/// The bare VM ran the conformance scripts with no limit, so the host
+/// configures the script's limit at instantiation; the engine's allocation
+/// callback enforces it only inside the engine's own execution scopes, which
+/// the direct resume does not enter, so the shim installs its own allocation
+/// callback around the resume loop and re-implements the engine's accounting
+/// against the public used-memory API. A growth past this bound is refused at
+/// the allocating instruction, on `script.conformance-memory-bytes`, and the
+/// guard also measures the initial charge — the same walk and charged
+/// bytecode — when it arms: a run whose loaded chunk already sits above the
+/// bound is refused before the first resume on the same id, with the initial
+/// total as the observed value (P4.28a4 third re-review).
+/// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
+
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review; the nested-chain budget is the fix-check review's). The
+/// helper recurses once per unit of its count argument — a direct C++ call
+/// the deadline hook cannot cut in its frame chain — and a script passing a
+/// large count, or one nesting full chains through a callback at a chain's
+/// bottom, would drive the script thread's stack to a fault, a process abort
+/// rather than a reported limit. The shim refuses a count past this bound
+/// before the first descent, and refuses the level that would push the run's
+/// live helper frames past one full in-limit chain (this bound plus the
+/// count's `n = 0` sentinel, 1,025 frames), on
+/// `script.conformance-recursion-depth`, with the refused count — or, on a
+/// nesting hit, the live-frame count that crossed the budget — as the
+/// observed value. `kConformanceRecursionDepthLimit` (1,024) in the shim is
+/// the same bound; the corpus's deepest recursion is 10.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RECURSION_DEPTH: u64 = 1024;
+
 /// The value `tests/SLConformance.test.cpp` at the pin requires every case
 /// to return (344).
 #[cfg(feature = "conformance")]
@@ -2627,41 +2709,125 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
+/// Which pinned suite case a conformance run carries (P4.28a4).
+///
+/// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
+/// registration beyond the test-only part's defaults; the other five carry
+/// the registrations their pinned setups make, through the test-only part of
+/// the shim.
+#[cfg(feature = "conformance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceCase {
+    /// The values, UUID, integer, base64, require and Ares cases.
+    Value,
+    /// LLEvents (1076).
+    LLEvents,
+    /// LLTimers (1097).
+    LLTimers,
+    /// Lyieldable (1740).
+    Lyieldable,
+    /// llprim (1155).
+    Llprim,
+    /// llparticle (1836).
+    Llparticle,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceCase {
+    /// The `FERROAN_CONFORMANCE_CASE_*` value in `ferroan_executor.h`.
+    fn as_i32(self) -> c_int {
+        match self {
+            Self::Value => 0,
+            Self::LLEvents => 1,
+            Self::LLTimers => 2,
+            Self::Lyieldable => 3,
+            Self::Llprim => 4,
+            Self::Llparticle => 5,
+        }
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
-/// `luau_compile_asset`, builds the image, instantiates the script and runs
-/// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's last returned value is
-/// the result, as the pinned suite checks the last value on the stack. A
-/// fault is an `ExecError::Engine` carrying the engine's fault text; the
-/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// `luau_compile_asset`, builds the image and instantiates the script, with
+/// the test-only helpers of the conformance paragraph registered and the
+/// `case`'s own registrations added. `name` is the case's script file name;
+/// the shim compiles the source a second time as raw bytecode, loads it
+/// under the bare VM's name for the case ("=" + the file name, which the
+/// lltimers case reads back through debug.info), stages it in place of the
+/// image main and resumes that chunk directly — the bare VM's own loop
+/// (`tests/SLConformance.test.cpp` 331-338), with no wrapper frame between
+/// the resume and the chunk. The script's last returned value is the
+/// result, read off the completed thread's stack as the pinned suite checks
+/// the last value there. A run that did not complete is an `ExecError::Engine`
+/// carrying the error text the bare VM's status check would report; the
+/// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
+/// on `script.conformance-name`, a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it.
+/// before the shim copies it, a run whose resume loop passes
+/// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
+/// refused on `script.conformance-run-milliseconds`, a run past
+/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
+/// before the first resume, or a growth during the run — is refused on
+/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// descent is refused on `script.conformance-recursion-depth` when a chain's
+/// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
+/// when nested chains would push the run's live helper frames past one full
+/// in-limit chain.
 #[cfg(feature = "conformance")]
-pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+pub(crate) fn run_conformance(
+    source: &[u8],
+    name: &str,
+    case: ConformanceCase,
+) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
+    admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment, image and script and
-    // frees them before returning. `source` is borrowed for the call.
-    // `result` and `err` are ours.
-    // Lifetime: the shim does not keep `source`, `result` or `err`. The
-    // record the wrapper writes lives in this call's frame.
-    // Threading: the script thread is the caller. The Resident policy checks
-    // the clock on this thread and does not start a watchdog, and no other
-    // thread reaches this environment.
+    // frees them before returning. `source` and `name` are borrowed for the
+    // call. `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
+    // The conformance record it writes lives in its frame for this call.
+    // Threading: the script thread is the caller and the resume runs on it.
+    // The shim installs a deadline interrupt callback and an allocation
+    // callback around the resume loop and puts the VM's own callbacks back
+    // before returning; the callback table is per-VM, this call's VM belongs
+    // to it alone, and the bounds' state — the deadline clock, the memory
+    // accounting, the recursion hit and the run's live-frame counter — is
+    // thread-local like the case's clock and ABI state, so no other thread
+    // reaches it and no watchdog thread starts. The engine's own allocation
+    // callback enforces the script's memory limit only inside the engine's
+    // execution scopes, which the direct resume does not enter; the shim's
+    // callback re-implements that accounting against the public used-memory
+    // API and is what bounds the run's retained heap, beside the wall-time
+    // bound.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
-    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
-    // capacities the shim writes, including the trailing NUL in `err`. The
-    // shim writes at most `result.len()` bytes into `result`; on the cap
-    // refusal it writes nothing and reports the full length in `result_len`.
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
+    // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
+    // `script.conformance-name` before the call, and the shim bounds it at
+    // FERROAN_CONFORMANCE_NAME_BYTES, refuses NUL bytes and empty names
+    // without reading past them. `result.len()` and `err.len()`
+    // are the capacities the shim writes, including the trailing NUL in
+    // `err`. The shim writes at most `result.len()` bytes into `result`; on
+    // the cap refusal it writes nothing and reports the full length in
+    // `result_len`, on the time-bound refusal it writes nothing into
+    // `result` and reports the elapsed milliseconds in `result_len`, and on
+    // the memory-bound refusal it writes nothing into `result` and reports
+    // the bytes that crossed the bound in `result_len`. `case`
+    // is one of the six values the shim accepts; it validates the range and
+    // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
             source.len(),
+            name.as_ptr().cast::<c_char>(),
+            name.len(),
+            case.as_i32(),
             result.as_mut_ptr(),
             result.len(),
             &mut result_len,
@@ -2681,6 +2847,60 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
         );
         return Err(ExecError::Engine(
             "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if code == 3 {
+        // The shim's deadline hook cut the run: the elapsed milliseconds are
+        // the observed value that crossed the bound. This runs before the
+        // result_len sanity check below, which the elapsed time (8,000+) does
+        // not satisfy against the 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+            Kind::Hard,
+            CONFORMANCE_RUN_MILLIS,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its time bound".to_owned(),
+        ));
+    }
+    if code == 4 {
+        // The shim's allocation callback refused a growth past the script's
+        // memory bound: the bytes that crossed the bound are the observed
+        // value. This runs before the result_len sanity check below, which
+        // the observed size (524,288+) does not satisfy against the
+        // 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_MEMORY_BYTES,
+            Kind::Hard,
+            CONFORMANCE_MEMORY_BYTES as u64,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its memory bound".to_owned(),
+        ));
+    }
+    if code == 5 {
+        // The shim's recursive yieldable helper refused a descent past the
+        // depth bound: the refused count is the observed value, or on a
+        // nesting hit the live-frame count that crossed the run's budget.
+        // This runs before the result_len sanity check below, which the
+        // observed count need not satisfy against the 4,096-byte result
+        // buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+            Kind::Hard,
+            CONFORMANCE_RECURSION_DEPTH,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "yieldable recursion exceeds the depth bound".to_owned(),
         ));
     }
     if result_len > result.len() {
@@ -3037,6 +3257,9 @@ unsafe extern "C" {
     fn ferroan_executor_conformance(
         source: *const u8,
         len: usize,
+        name: *const c_char,
+        name_len: usize,
+        conformance_case: c_int,
         result: *mut u8,
         result_cap: usize,
         result_len: *mut usize,
