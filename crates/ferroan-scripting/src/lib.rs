@@ -73,14 +73,16 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
-//! host and records the script's last returned value (P4.28a1), and
-//! `set_conformance_coroutine_finally` sets the process-wide coroutine-finally
-//! flag the pinned suite's second require configuration runs under (P4.28a3).
-//! The record is private: `ConformanceRun::passes` is the verdict, the
-//! comparison the pinned suite makes, which reads the value up to its first
-//! NUL byte, and `ConformanceRun::value` hands out the whole record for a
-//! probe. The default library carries neither the command nor the native
-//! entries, and neither does that type.
+//! host and records the script's last returned value (P4.28a1); the
+//! `ConformanceCase` argument carries the pinned case whose registrations the
+//! run adds (P4.28a4), and `set_conformance_coroutine_finally` sets the
+//! process-wide coroutine-finally flag the pinned suite's second require
+//! configuration runs under (P4.28a3). The record is private:
+//! `ConformanceRun::passes` is the verdict, the comparison the pinned suite
+//! makes, which reads the value up to its first NUL byte, and
+//! `ConformanceRun::value` hands out the whole record for a probe. The
+//! default library carries neither the command nor the native entries, and
+//! neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! Refusals stand at the native boundary (Q255). A memory grow request past
@@ -129,6 +131,7 @@ mod slots;
 mod snapshot;
 mod stats;
 mod thread;
+mod throttles;
 mod timers;
 mod tokenize;
 mod write;
@@ -159,7 +162,7 @@ pub use executor::{
     STATE_BYTES, admit_asset_len, admit_memory_grow, admit_source_len, admit_state_len,
 };
 #[cfg(feature = "conformance")]
-pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
+pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
 /// The golden-fixture harness over the engine's `restoreState`: test-only,
 /// behind the crate's `golden-fixtures` feature, so an ordinary library
 /// consumer has no off-thread entry to the engine (D6 keeps it on the
@@ -177,9 +180,10 @@ pub use events::{
     POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
 };
 pub use functions::{
-    IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
-    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
-    iw_reverse_list,
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
+    LslValue, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_parse_string2_list, iw_reverse_list,
+    os_format_string,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -224,6 +228,7 @@ pub use thread::{
     SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
     StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
+pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };

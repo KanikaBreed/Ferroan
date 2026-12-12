@@ -91,6 +91,7 @@
 //! case against it.
 
 mod dotnet_tables;
+mod formatstrings;
 mod lists;
 mod local_time;
 mod net;
@@ -109,6 +110,14 @@ mod ossl_aes;
 // body here and re-exports it, and nothing else.
 mod strings;
 
+/// The walk's throttle sleep, re-exported for the binding's unit test (the
+/// port's own tests name it directly).
+#[cfg(test)]
+pub(crate) use formatstrings::THROTTLE_SLEEP_MS;
+pub use formatstrings::{
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
+};
+pub(crate) use formatstrings::{engine_now_ms, transcode_text};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
     ossl_aes_encrypt_to_entry,

@@ -310,6 +310,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
+    // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
+    // `RegionConfig::from_configs` reads the two ini keys and refuses a region
+    // that names one, because nothing serves the asset yet: the settings row's
+    // map tile id is P5.58 (Q674)'s to write and the grid region record's
+    // `regionMapTexture` is P5.55 (Q645)'s to fill from the stored
+    // `TerrainImageID`. The refusal's own comment names both, and
+    // `docs/found/Q672.md` records what the full install needs.
     // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
     // item is fetched, compiled and started here, before the region
     // advertises itself. A fetch failure skips the item, as the pin's

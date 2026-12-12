@@ -4,6 +4,21 @@
 // C++ shim over Linden's Executor. This is the D13 exception in D123.
 // It is MIT, like the engine it links. The Rust crate calls only the
 // functions in ferroan_executor.h.
+//
+// The test-only conformance section ports code from Linden's SLua at
+// a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md):
+// tests/SLConformance.test.cpp (the test closures and helpers) and
+// VM/include/lyieldablemacros.h (the four yield status macros that
+// section redefines). Those files carry the notice
+// "This file is part of the Luau programming language and is licensed
+// under MIT License; see LICENSE.txt for details", and the tree's
+// LICENSE.txt copyright lines:
+// Copyright (c) 2025 Linden Lab
+// Copyright (c) 2019-2026 Roblox Corporation
+// Copyright (c) 1994–2019 Lua.org, PUC-Rio.
+// The licence text ships at licenses/slua-MIT.txt; NOTICE.md records
+// the port. The ported sections keep their upstream notice at the
+// section header below.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -34,6 +49,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/Script.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2112,6 +2128,16 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// The format row's kill marker (Q348): the text of the last pin throw a
+// bound format body raised on this thread — the gate's denial
+// (`OsslGate.cs` 121-128) or the composite format's `FormatException`
+// message. The text is the signal and the payload the way `t_ossl_denial`
+// is for the placeholder's kill: every producer of these texts is a kill,
+// so a later Unknown fault whose text equals the last one is that kill's
+// own producer again. The binding sets it beside `setFault`, before the
+// raise.
+thread_local std::string t_format_kill;
+
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
 // kill (Q353); `handler_killed` below reads it back off the fault beside the
 // divide-by-zero constant and the gate denial.
@@ -2121,6 +2147,7 @@ bool handler_killed(Script *script) {
     }
     const auto &fault = script->getFaultString();
     return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+           (!t_format_kill.empty() && fault == t_format_kill) ||
            (!t_host_kill.empty() && fault == t_host_kill);
 }
 
@@ -2646,6 +2673,443 @@ void register_ossl(lua_State *L) {
     }
 }
 
+// ── The format strings of P4.F1.13b (Q348) ─────────────────────────────────
+//
+// `osFormatString` (`LSLSystemAPI.cs` 12324-12327) and `iwFormatString`
+// (15733-15766). The logic is Rust: the composite format port in
+// `ferroan-format` for the os body, the replacement walk in
+// `functions::formatstrings` for the iw body; the entries below marshal the
+// format text and the member list and turn the answers into the push, the
+// kill, the over-limit shout and the sleep the pin produces. The structs
+// mirror the Rust ones field for field, and the statuses and tags are the
+// `FORMAT_*` constants of executor.rs.
+//
+// A kill is the pin's throw: the gate's denial or the `FormatException`
+// message, carried in `err` by `FERROAN_FORMAT_KILL`. The binding marks the
+// fault first so the engine keeps it (the `ll_modpow` order), raises the
+// same text, and `handler_killed` reads it back through `t_format_kill`;
+// the region pair reports the kill as its own code and the host speaks the
+// pin's shout with the message (Q336's path). A Ferroan bound — the member
+// list past `script.format-bytes`, a text the boundary cannot transcode, a
+// format limit — raises a plain fault with its text, the way the JSON and
+// replace refusals answer.
+
+/// Mirrors `FerroanFormatMember` in executor.rs. `tag` is one of the
+/// `FERROAN_FORMAT_MEMBER_*` values, `str_ptr`/`str_len` the text of a
+/// `FERROAN_FORMAT_MEMBER_TEXT` member (null only with a zero length),
+/// `int_value` the integer of a `FERROAN_FORMAT_MEMBER_INT` member and
+/// `float_bits` the raw f32 bits of the numeric members: one for SINGLE,
+/// three in order for VECTOR, four in order for QUATERNION. The bytes live
+/// for the call.
+struct FerroanFormatMember {
+    uint8_t tag;
+    const uint8_t *str_ptr;
+    size_t str_len;
+    int32_t int_value;
+    uint32_t float_bits[4];
+};
+
+/// Mirrors `FerroanFormatOut` in executor.rs: the result block the entry
+/// writes (a heap block the shim frees with `ferroan_format_free_string`
+/// after the push copied the bytes), the over-limit flag and the call's last
+/// sleep in milliseconds, `-1` for none.
+struct FerroanFormatOut {
+    uint8_t *result_ptr;
+    size_t result_len;
+    size_t result_cap;
+    int32_t over_limit;
+    int32_t sleep_ms;
+};
+
+static_assert(sizeof(FerroanFormatMember) == 48, "the entries charge mirrors the block size");
+static_assert(sizeof(FerroanFormatOut) == 32, "the out block matches the Rust struct");
+
+/// The bodies `ferroan_format_call` runs, matching `FORMAT_OS`/`FORMAT_IW`
+/// in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_OS = 0,
+    FERROAN_FORMAT_IW = 1,
+};
+
+/// The member tags, matching `FORMAT_MEMBER_*` in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_MEMBER_TEXT = 0,
+    FERROAN_FORMAT_MEMBER_INT = 1,
+    FERROAN_FORMAT_MEMBER_SINGLE = 2,
+    FERROAN_FORMAT_MEMBER_VECTOR = 3,
+    FERROAN_FORMAT_MEMBER_QUATERNION = 4,
+};
+
+/// The statuses the entries return, matching `FORMAT_*` in executor.rs. `1`
+/// is unused: the pure entries spend it on a string-status result, and the
+/// format entries name their block through `FerroanFormatOut`.
+enum : int32_t {
+    FERROAN_FORMAT_OK = 0,
+    FERROAN_FORMAT_THROW = 2,
+    FERROAN_FORMAT_INTERNAL = 3,
+    FERROAN_FORMAT_KILL = 4,
+};
+
+extern "C" {
+/// One format body. The Rust side reads the format text and the member
+/// blocks for the duration of the call and writes the answer through `out`;
+/// a kill or a refusal carries its text in `err`. A null pointer is only
+/// passed with a zero length or count.
+int32_t ferroan_format_call(int32_t func, const uint8_t *format, size_t format_len,
+                            const FerroanFormatMember *members, int32_t member_count,
+                            FerroanFormatOut *out, char *err, size_t err_cap);
+/// Frees a result block a format call wrote. A null pointer does nothing.
+void ferroan_format_free_string(uint8_t *ptr, size_t len, size_t cap);
+/// The call's charge check (docs/LIMITS.md, script.format-bytes): returns 1
+/// when `entries` member blocks carrying `text` bytes of texts between them
+/// stay inside the budget, 0 when they do not — the `script.format-bytes`
+/// refusal is reported before the 0 comes back, so the marshalling's
+/// readout exists at the site that would allocate.
+int32_t ferroan_format_entries_ok(uint64_t entries, uint64_t text_bytes);
+/// Writes the over-limit shout text into `out` (the capacity includes the
+/// trailing NUL): returns 0 when it fits, `-1` when it does not and nothing
+/// was written. The text has the one source the port keeps it in
+/// (`IW_FORMAT_OVER_LIMIT_SHOUT` in executor.rs).
+int32_t ferroan_format_over_limit_shout(char *out, size_t cap);
+}
+
+// Releases the marshalling before a raise. `luaL_error` is the VM's longjmp
+// and skips destructors, so the file's order — nothing heap-owning alive
+// across a longjmp the shim does not control, `pure_invoke`'s comment —
+// releases the vector's buffer and the rendered texts here, at the two
+// points this binding controls: the budget's refusal and every raise after
+// the Rust call has read the marshalling. The marshal's own raising calls
+// (a wrong-typed element, the cast's memory refusal) are the JSON marshal's
+// pre-existing class and stay with it.
+void release_format_marshalling(std::vector<FerroanFormatMember> &members,
+                                std::deque<std::string> &rendered) {
+    members = std::vector<FerroanFormatMember>{};
+    rendered = std::deque<std::string>{};
+}
+
+// A protected call's refusal left the VM's error object on the stack. Read
+// its text, restore the stack, free the block — the release the longjmp
+// would skip, and with it the in-flight charge — and re-raise the VM's own
+// error, so the script dies as the engine's memory error kills it and not
+// as a new failure of the shim's.
+[[noreturn]] void raise_format_refusal(lua_State *L, int top, const FerroanFormatOut &out,
+                                       const char *fallback) {
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : fallback);
+}
+
+// Read the member list into the flat blocks the Rust call takes. A missing
+// or nil list is empty — an LSL call always carries one, and an SLua call
+// that passes none gets the empty-list answer. A non-table is the caller's
+// error to raise. A key renders through the engine's cast into `rendered`,
+// whose deque keeps the bytes alive: the cast's text is a new string the
+// stack no longer references, and a slot may point into it for the whole
+// call. A deque reference stays valid when later elements are added.
+//
+// The charge starts at the format text's own bytes, which join the member
+// blocks and texts against `script.format-bytes`; `format_len` rides in so
+// the two sides charge the same call. Returns false when the charge passes
+// the budget (docs/LIMITS.md): the refusal is reported by
+// ferroan_format_entries_ok before the false comes back, and the caller
+// answers it without handing the list to Rust.
+bool marshal_format_members(lua_State *L, int index, size_t format_len,
+                            std::vector<FerroanFormatMember> &out, std::deque<std::string> &rendered) {
+    if (lua_isnoneornil(L, index)) {
+        return true;
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return true;
+    }
+    uint64_t text = static_cast<uint64_t>(format_len);
+    if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "format members");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanFormatMember slot = {};
+        // Whether this element's charge already ran in the case body (the
+        // key/list cast path charges before its copy) and whether that charge
+        // crossed the budget; both settle at the loop tail, after the pop, so
+        // the stack stays balanced on either answer.
+        bool charged = false;
+        bool refuse = false;
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_FORMAT_MEMBER_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            float narrow = static_cast<float>(value);
+            std::memcpy(&slot.float_bits[0], &narrow, sizeof(float));
+            slot.tag = FERROAN_FORMAT_MEMBER_SINGLE;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            slot.str_ptr = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                std::memcpy(&slot.float_bits[k], &vector[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                std::memcpy(&slot.float_bits[k], &quaternion[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY):
+        case static_cast<uint8_t>(LSLIType::LST_LIST):
+        case static_cast<uint8_t>(LSLIType::LST_ERROR): {
+            // Phlox's lists hold keys as strings (16128-16129): the cast
+            // renders the element's text and the format bodies see that
+            // string. A failed cast answers the engine helper's default, ""
+            // (lll.cpp 187-190), as the JSON cast does. The cast consumes
+            // the element and leaves its result on the stack, which the pop
+            // below removes in either case. The charge runs before the copy:
+            // the element's text joins the running total and the budget
+            // answers before the text enters `rendered`, so a refused call
+            // leaves the deque holding nothing the refusal passed — this
+            // loop's one copy is made only after every check on it.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            if (str != nullptr) {
+                charged = true;
+                uint64_t next = text + str_len;
+                if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), next)) {
+                    refuse = true;
+                } else {
+                    text = next;
+                    rendered.emplace_back(str, str_len);
+                    const std::string &kept = rendered.back();
+                    slot.str_ptr = reinterpret_cast<const uint8_t *>(kept.data());
+                    slot.str_len = kept.size();
+                }
+            }
+            break;
+        }
+        default:
+            // LST_NULL, and any kind the switch cannot name: the pin renders
+            // a null member as the empty string (.NET `string.Format` writes
+            // null as ""), and Phlox's lists hold no kind the bodies cannot
+            // read.
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            break;
+        }
+        lua_pop(L, 1);
+        if (refuse) {
+            return false;
+        }
+        if (!charged && slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
+        out[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+// The shared body of the two bindings: read the format and the member list,
+// run the Rust entry, and answer the pin's shapes — the result push through
+// the guarded push, the kill with the fault marked first (the `ll_modpow`
+// order, so the engine keeps the text and `handler_killed` reads it back),
+// the over-limit shout through this environment's own `ll.Say` on
+// DEBUG_CHANNEL (the placeholder's shout path; an environment without one
+// drops it), and the call's last sleep set on the script — the pin's
+// `ScriptSleep` (241-250) replaces `NextWakeup`, so this sets the sleep the
+// way `llSleep`'s binding writes it, without the add.
+int format_invoke(lua_State *L, int32_t func) {
+    const char *name = func == FERROAN_FORMAT_OS ? "osFormatString" : "iwFormatString";
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s: expected a string format", name);
+    }
+    size_t format_len = 0;
+    const char *format = lua_tolstring(L, 1, &format_len);
+    if (format == nullptr || format_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        luaL_error(L, "%s: format is not a usable string", name);
+    }
+    // The closure goes on before the marshalling, not merely before the Rust
+    // call: the VM can refuse the push with LUA_ERRMEM — the closure's own
+    // allocation runs the script's `beforeallocate` check (luaF_newCclosure
+    // through luaM_newgco_, lfunc.cpp 166-168, lmem.cpp 725-729) and the
+    // debug name's interning runs the same refusal (lstring.cpp 201-206) —
+    // and that refusal is the VM's longjmp, which skips C++ destructors. The
+    // marshalled containers below are heap-owning, so the push has to fire
+    // while only Lua stack values are live. The member list is read by
+    // absolute index 2, so the earlier push does not disturb it; the
+    // marshal's own raising calls — the JSON class recorded in
+    // docs/found/Q348.md — cross only the closure, a GC object the VM owns;
+    // and the stack is back at the closure by the result push, the marshal
+    // and the shout path both being net-zero on it. `top` stays the height
+    // found before the push, so the refusal helper's restore is unchanged.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+    std::vector<FerroanFormatMember> members;
+    std::deque<std::string> rendered;
+    if (!marshal_format_members(L, 2, format_len, members, rendered)) {
+        // The budget refused the call; the refusal is reported in the
+        // marshalling. A plain fault: the pin builds its lists with no cap.
+        // The half-marshalled containers are released before the raise: the
+        // longjmp would skip their destructors.
+        release_format_marshalling(members, rendered);
+        luaL_error(L, "%s: the call is over the script.format-bytes budget", name);
+        return 0;
+    }
+    FerroanFormatOut out = {};
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_format_call(
+        func, reinterpret_cast<const uint8_t *>(format), format_len,
+        members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out, err,
+        sizeof(err));
+    // The call has read the marshalling, and every path below raises or runs
+    // a VM call the memory limit can refuse — so the containers go here:
+    // nothing heap-owning stays alive across a longjmp the shim does not
+    // control.
+    release_format_marshalling(members, rendered);
+    if (status == FERROAN_FORMAT_KILL) {
+        // The pin's throw: mark the fault first so the engine keeps it
+        // (Script.cpp setLuaFaultFromStatus does not clobber an existing
+        // fault), set the kill marker, then raise the same text. The engine's
+        // `luaL_error` is a void longjmp (lualib.h 7).
+        t_format_kill.assign(err);
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (status != FERROAN_FORMAT_OK) {
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (out.over_limit != 0) {
+        // The iw over-limit path (15751-15754): `LSLError` shouts on
+        // DEBUG_CHANNEL (277, 658-662) and `ChatSleep` writes its 15, which
+        // the Rust side answers as the call's last sleep. The shout goes
+        // before the result push, the way the pin's runs inside the call,
+        // and protected the way the push is: the call frame is the VM's
+        // allocation, a memory refusal at the script's limit is a longjmp,
+        // and the result block plus its in-flight charge must not outlive
+        // the call — so a refused shout frees the block and re-raises the
+        // VM's own error.
+        char shout[512];
+        if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
+            lua_getglobal(L, "ll");
+            if (lua_istable(L, -1)) {
+                lua_rawgetfield(L, -1, "Say");
+                if (lua_isfunction(L, -1)) {
+                    luaSL_pushnativeinteger(L, kDebugChannel);
+                    lua_pushlstring(L, shout, std::strlen(shout));
+                    int shouted = lua_pcall(L, 2, 0, 0);
+                    if (shouted != 0) {
+                        raise_format_refusal(L, top, out, "format over-limit shout failed");
+                    }
+                } else {
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    if (out.sleep_ms >= 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setSleep(static_cast<float>(out.sleep_ms) / 1000.0f);
+        }
+    }
+    // The result push runs inside a protected call, the way `pure_invoke`
+    // runs it: a result larger than the script's whole memory limit is
+    // refused before it is copied, and the block is freed on the refusal too
+    // so nothing Rust-owned outlives the call.
+    PurePushBlock block{out.result_ptr, out.result_len, out.result_cap};
+    lua_pushlightuserdata(L, &block);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua string owns its own copy; the block is free.
+        ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. The helper reads
+    // its text, restores the stack, frees the block — the release the
+    // longjmp would skip — and re-raises the VM's own error, so the script
+    // dies as the engine's memory error kills it and not as a new failure of
+    // the shim's.
+    raise_format_refusal(L, top, out, "format result push failed");
+    return 0;
+}
+
+int format_os_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_OS);
+}
+
+int format_iw_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_IW);
+}
+
+// Binds the two bodies at the three populate sites, beside the placeholder
+// installation: `osFormatString` on `ossl` under its full name (the compiler
+// imports every `os*` call under the full name, D167), and `iwFormatString`
+// on `iw` under both the cut name and the full name, the way `register_iw`
+// binds the four string functions. `register_ossl` keeps a name a row has
+// bound, so this runs before it and the placeholder never overwrites the
+// body. Both tables are made when missing, as `register_ossl` makes them.
+void register_formatstrings(lua_State *L) {
+    for (const char *table : {"ossl", "iw"}) {
+        lua_getglobal(L, table);
+        bool missing = !lua_istable(L, -1);
+        lua_pop(L, 1);
+        if (missing) {
+            lua_createtable(L, 0, 0);
+            lua_setglobal(L, table);
+        }
+    }
+    lua_getglobal(L, "ossl");
+    lua_pushcfunction(L, format_os_string, "osFormatString");
+    lua_rawsetfield(L, -2, "osFormatString");
+    lua_pop(L, 1);
+    lua_getglobal(L, "iw");
+    pure_set(L, "FormatString", format_iw_string);
+    pure_set(L, "iwFormatString", format_iw_string);
+    lua_pop(L, 1);
+}
+
 // The F1.2 family installs into both builtin tables from this one setup
 // (Q336), at the same three sites the say and memory bindings install: the
 // default-script run, the region start and the quanta sessions, so a
@@ -3017,6 +3481,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -3874,6 +4339,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_game_control(environment, L);
     populate_json(L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -6603,6 +7069,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_scene(L, "ll");
     register_iw(L);
     populate_json(L);
+    register_formatstrings(L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
@@ -7325,16 +7792,92 @@ extern "C" void ferroan_executor_saved_close(FerroanSaved *handle) {
 // Test-only conformance host (P4.28a1).
 //
 // The functions in this section are ported from tests/SLConformance.test.cpp
-// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. That file's
-// notice: "This file is part of the Luau programming language and is licensed
-// under MIT License; see LICENSE.txt for details". The tree is MIT, named by
-// its LICENSE.txt (NOTICE.md). These run only for the conformance cases of
+// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1, and the four
+// yield status macros redefined below from that tree's
+// VM/include/lyieldablemacros.h at the same revision. Those files' notice:
+// "This file is part of the Luau programming language and is licensed under
+// MIT License; see LICENSE.txt for details". The tree is MIT, named by its
+// LICENSE.txt (the copyright lines are in the file header; NOTICE.md). These
+// run only for the conformance cases of
 // the Phase 4 plan's conformance paragraph, on Ferroan's Executor host
 // through this shim, and are not part of the region host. The build defines
 // FERROAN_CONFORMANCE only for the crate's `conformance` feature, so the
 // default library carries neither this section nor the entry point.
 // ---------------------------------------------------------------------------
 #ifdef FERROAN_CONFORMANCE
+// The yieldable closure framework and the ruleset builder, both public
+// headers of the pinned tree (VM/include). They carry the P4.28a4 Lyieldable
+// and llparticle cases' test-only code below.
+#include "llruleset_builder.h"
+#include "lyieldablemacros.h"
+
+// The pinned macros read the thread's status field directly, `(L)->status`,
+// which needs the complete lua_State of the VM-internal lstate.h
+// (SLConformance.test.cpp 26). The shim does not include VM internals, so
+// the four status-touching macros are redefined below to read the same
+// field through the engine's public lua_status (lua.h 363, whose body is
+// `return L->status;`, lapi.cpp 1348-1351). Every other line of the four
+// bodies is the pinned header's own. The closures copied below call the
+// macros by name and are the pinned bodies apart from the exceptions
+// each closure's own comment lists — the checked 32-bit arithmetic in the
+// accumulations, the loop increment and the range end, and, in the
+// recursive helper, the per-chain count check and the run-wide live-frame
+// guard.
+#undef YIELD_STATUS_CHECK
+#define YIELD_STATUS_CHECK(L)                                                       \
+    if (lua_status(L) != LUA_YIELD && lua_status(L) != LUA_BREAK)                   \
+        _yieldable_slots.badStatus()
+
+#undef YIELD_CHECK
+#define YIELD_CHECK(L, phase_name, reason)                                          \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+        if (lua_status(L) == LUA_OK)                                                \
+        {                                                                           \
+            void (*_yc_int)(lua_State *, int) =                                     \
+                Luau::opaque_load(&_yieldable_slots.callbacks->interrupt);          \
+            if (LUAU_LIKELY(!!_yc_int))                                             \
+                _yc_int((L), (reason));                                             \
+        }                                                                           \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            _yieldable_slots.flushForYield(true);                                   \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    _yieldable_label_##phase_name: ;                                                \
+    } while (0)
+
+#undef YIELD_CALL
+#define YIELD_CALL(L, nargs, nresults, phase_name)                                  \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+        lua_call(L, nargs, nresults);                                               \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            _yieldable_slots.flushForYield(false);                                  \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    _yieldable_label_##phase_name: ;                                                \
+    } while (0)
+
+#undef YIELD_HELPER
+#define YIELD_HELPER(L, phase_name, ...)                                            \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+    _yieldable_label_##phase_name:                                                  \
+        __VA_ARGS__;                                                                \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    } while (0)
+
 namespace {
 
 struct ConformanceRecord {
@@ -7356,8 +7899,12 @@ struct ConformanceRecord {
 // host-configured one: instantiateScript keeps whatever ScriptConfig carries,
 // and a first load keeps it. Measured on this host: slfunctions.lua, the
 // largest of the corpus, returns OK at 320 KiB and faults at 256 KiB, so 512
-// KiB is the next power of two above the peak with room over it. A script
-// past the limit faults, and the row sees the fault.
+// KiB is the next power of two above the peak with room over it. The engine's
+// allocation callback enforces this limit only inside the engine's execution
+// scopes, which the direct resume does not enter, so the shim enforces it
+// itself around the resume loop with ConformanceMemoryGuard below: a script
+// past the limit is refused at the allocating growth, and the row sees the
+// refusal on its limit id.
 const int kConformanceMemoryLimit = 512 * 1024;
 
 // lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
@@ -7445,44 +7992,553 @@ int give_quaternion(lua_State *L) {
     return 1;
 }
 
-// conformance_main wraps the staged main chunk. The bare VM resumes the chunk
-// with no result limit and reads the last value off the resumed thread's
-// stack (SLConformance.test.cpp 342-344: REQUIRE(lua_gettop(L)),
-// REQUIRE(lua_isstring(L, -1)), then the compare with "OK"); the Executor
-// drops the values when the handler completes, so the wrapper keeps every
-// returned value and records the last one here. A script error longjmps to
-// the resume's protection point, which is how the engine turns it into a
-// fault, as the bare VM's checkStatus fails the case. The wrapper holds no
-// objects with destructors across the call.
+// ---------------------------------------------------------------------------
+// P4.28a4: the event, timer and prim cases.
 //
-// The record holds the value whole, bytes past an embedded NUL included, and
-// the cap bounds that full length. The compare at 344 builds its std::string
-// from the const char* lua_tolstring hands back and so stops at the first
-// NUL; that read belongs to the verdict, which the caller makes on the record
-// (ConformanceRun::passes), not to what this records.
-int conformance_main(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;
-    lua_pushvalue(L, lua_upvalueindex(1));
-    lua_call(L, 0, LUA_MULTRET);
-    int top = lua_gettop(L);
-    if (record != nullptr && top >= 1) {
-        size_t len = 0;
-        const char *text = lua_tolstring(L, top, &len);
-        if (text != nullptr) {
-            record->result_len = len;
-            // The cap is enforced before the host copy: an overlong value is
-            // never assigned, only its full length is kept for the readout.
-            if (len > record->result_cap) {
-                record->overflow = true;
-            } else {
-                record->result.assign(text, len);
-                record->have_result = true;
-            }
-        }
+// The five cases below register, in the test-only part of the shim, what
+// each case's setup registers on the bare VM (tests/SLConformance.test.cpp):
+// the LLEvents case (1076) the breaker global, the event registration
+// callback that refuses "disallowed" (1082-1089) and the AdjustDamage stub
+// (1071-1074, 1091); the LLTimers case (1097) the breaker global and the
+// setclock, getclock and get_last_interval globals (1102-1124) with the
+// clock provider and the timer event callback; the Lyieldable case (1740)
+// the yieldable closures (1374-1627, 1729-1739) and their registration
+// (1741-1768); the llprim case (1155) the SetLinkPrimitiveParamsFast stub
+// (1140-1153, 1157); and the llparticle case (1836) serialize_particles
+// (1826-1833, 1837-1867). The interrupt-between-handlers case (1161) and
+// LyieldableCheck (1774) stay on P4.28b: the first drives the run through
+// the bare VM's yield hook, and the second replaces
+// lua_callbacks(L)->interrupt (1812), which on the Executor is
+// Script::interruptHandler (Script.cpp 177).
+//
+// The Executor's openVM runs luaopen_sl with expose_internal_funcs false
+// (Executor/src/Executor.cpp 102), so its LLEvents and LLTimers metatables
+// carry no _handleEvent or _tick (lllevents.cpp 752-756, llltimers.cpp
+// 748-752). The bare VM opens the library with the flag true (245), and the
+// LLEvents and LLTimers scripts call both. The two cases below re-open the
+// sl library with the engine's own public luaopen_sl and the flag true, the
+// same pull runConformance makes: it re-creates the module tables and
+// re-pins the two metatables with the internal functions exposed, before
+// the sandbox and the GC fixing openVM runs after the populate callback.
+//
+// The pin keeps the LLTimers clock and the Lyieldable ABI version in file
+// statics. This port keeps them thread-local: the conformance host runs one
+// script per VM on the calling thread, and two ScriptThreads could run the
+// same case at the same time. Everything the callbacks read runs on the
+// script thread that opened the environment.
+// ---------------------------------------------------------------------------
+
+// The AdjustDamage stub, SLConformance.test.cpp 1071-1074, copied as
+// shipped. DetectedEvent:adjustDamage routes through ll.AdjustDamage
+// (lllevents.cpp 71-82).
+static const luaL_Reg test_ll_events_lib[] = {
+    {"AdjustDamage", [](lua_State *L) { return 0; }},
+    {nullptr, nullptr}};
+
+// eventHandlerRegistrationCb, 1082-1089: reject any attempt to work with an
+// event named "disallowed", allow everything else. The bare VM's setup
+// writes it on the SL VM state; the Executor copies HostCallbacks' field
+// into the script's runtime state (Script.cpp 133), the same field
+// lllevents.cpp 265 and 315 consult.
+bool conformance_event_registration(lua_State *, const char *event_name, bool) {
+    if (!std::strcmp(event_name, "disallowed")) {
+        // reject any attempt to work with an event named "disallowed".
+        return false;
     }
-    lua_pop(L, top);
+    return true;
+}
+
+// The LLTimers clock and the last interval, 1094-1095, thread-local for the
+// reason the section header gives. The pinned case resets both before each
+// run (1099-1100); the entry below does the same.
+thread_local double conformance_test_clock_time = 0.0;
+thread_local double conformance_last_timer_interval = -1.0;
+
+// setclock and getclock, 1108-1116, copied as shipped.
+int conformance_setclock(lua_State *L) {
+    conformance_test_clock_time = luaL_checknumber(L, 1);
     return 0;
+}
+
+int conformance_getclock(lua_State *L) {
+    lua_pushnumber(L, conformance_test_clock_time);
+    return 1;
+}
+
+// get_last_interval, 1118-1123, copied as shipped.
+int conformance_get_last_interval(lua_State *L) {
+    lua_pushnumber(L, conformance_last_timer_interval);
+    return 1;
+}
+
+// The clock provider and the timer event callback, 1118-1123's setup. The
+// pinned setup writes performanceClockProvider, clockProvider and
+// setTimerEventCb on the SL VM state; the Executor copies the same three
+// from HostCallbacks into the script's runtime state (Script.cpp 129-133).
+double conformance_timer_clock(lua_State *) {
+    return conformance_test_clock_time;
+}
+
+void conformance_timer_event(lua_State *, double interval) {
+    // In real usage, this would schedule a timer event.
+    // For tests, we manually call _tick() and capture the interval.
+    conformance_last_timer_interval = interval;
+}
+
+// The ABI version the test yieldables write and answer with, so a test can
+// move it between persisting and unpersisting, 1374-1376, thread-local for
+// the reason the section header gives. The pinned Lyieldable setup resets
+// it to 0 before registering (1742).
+thread_local uint8_t conformance_test_abi_version = 0;
+
+// Checked 32-bit arithmetic for the copied yieldable helpers (P4.28a4
+// third re-review). The pinned test code adds script values with plain `+=`
+// and `+` on int32_t (SLConformance.test.cpp 1378-1431, 1433-1470,
+// 1472-1509 and 1511-1553):
+// lua_Integer is `int` at this pin (lua.h 188), so a callback result that
+// pushes the accumulator past the int32 range, or a start/count pair whose
+// sum leaves it, is undefined behavior in C++ — and the helpers run on
+// Ferroan's script thread, where UB is not acceptable. The port keeps the
+// pinned shape and refuses an unrepresentable value as a script error
+// instead, through the same path the section's own helpers use
+// (conformance_integer's luaL_error). The loop increments are guarded for
+// the same reason: `++i` past INT32_MAX is undefined even when the range
+// itself is representable.
+int32_t conformance_checked_add(lua_State *L, int32_t a, int32_t b) {
+    int64_t sum = static_cast<int64_t>(a) + static_cast<int64_t>(b);
+    if (sum < INT32_MIN || sum > INT32_MAX) {
+        luaL_error(L, "yieldable sum overflowed 32 bits");
+    }
+    return static_cast<int32_t>(sum);
+}
+
+int32_t conformance_checked_range_end(lua_State *L, int32_t start, int32_t count) {
+    int64_t end = static_cast<int64_t>(start) + static_cast<int64_t>(count);
+    if (end < INT32_MIN || end > INT32_MAX) {
+        luaL_error(L, "yieldable range end overflowed 32 bits");
+    }
+    return static_cast<int32_t>(end);
+}
+
+// Yieldable C function test using lyieldable.h framework.
+// Takes a callback and a count n, calls callback(i) for i=1..n,
+// accumulates return values and returns the sum, 1378-1431, copied as
+// shipped except the accumulation and the loop increment, which the
+// checked helpers above make defined (P4.28a4 third re-review).
+DEFINE_YIELDABLE(test_yieldable_sum, conformance_test_abi_version)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+
+    // If you want to be able to yield at this function call level,
+    // you need to define names for all the places you might yield.
+    // So we know where to jump to when we resume.
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+    };
+
+    // All slots must be finalized before we do any init code.
+    SlotManager slots(L, is_init, abi_version);
+
+    // Phase storage is explicit
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, i, 1);
+    DEFINE_SLOT(int32_t, n, 0);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+
+    slots.finalize();
+
+    // Args always start at position 2.
+    if (is_init)
+    {
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        n = luaL_checkinteger(L, 3);
+    }
+
+    // Denotes where we can actually begin yielding. Any setup should be
+    // done by this point.
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH_END();
+
+    for (; i <= n;)
+    {
+        // Push callback and argument
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, i);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        // Accumulate the return value
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        // The increment past the last iteration overflows at n ==
+        // INT32_MAX; the loop ends there with the whole range run
+        // (P4.28a4 third re-review).
+        if (i == INT32_MAX)
+        {
+            break;
+        }
+        ++i;
+    }
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// Helper function with chained SlotManager. Calls callback(i) for
+// i=start..start+count-1, accumulates results into the parent's accumulator
+// slot (passed by reference), 1433-1470, copied as shipped except the range
+// end and the accumulation, which the checked helpers make defined (P4.28a4
+// third re-review). The loop increment cannot overflow once the range end is
+// checked: i < end <= INT32_MAX keeps ++i inside the type.
+static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, i, 0);
+    DEFINE_SLOT(int32_t, end, 0);
+    slots.finalize();
+
+    if (slots.isInit()) {
+        // Args: [2: callback] [3: start] [4: count]
+        i = luaL_checkinteger(L, 3);
+        end = conformance_checked_range_end(L, i, luaL_checkinteger(L, 4));
+    }
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH_END();
+
+    for (; i < end; ++i) {
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, i);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    }
+}
+
+// Outer yieldable function that delegates to test_yieldable_inner.
+// Takes (callback, start, count) and returns accumulated sum.
+// Calls callback(0) first (a yieldable call in the parent) before
+// delegating to the helper — this proves that slots.isInit() in the
+// helper returns true even when the parent has already yielded & resumed,
+// 1472-1509, copied as shipped except the accumulation, which the checked
+// helper makes defined (P4.28a4 third re-review).
+DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        PRE_CALL = 1,
+        HELPER_CALL = 2,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(PRE_CALL);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    // Call callback(0) in the parent before entering the helper.
+    // The result is added to accumulator, but callback(0) typically
+    // returns 0 so it doesn't affect the sum.
+    lua_pushvalue(L, 2);
+    lua_pushinteger(L, 0);
+    YIELD_CALL(L, 1, 1, PRE_CALL);
+    accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
+    lua_pop(L, 1);
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_inner(L, slots, accumulator));
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// The recursion depth bound for the copied recursive yieldable helper
+// (P4.28a4 third re-review self-review; the nested-chain budget and the
+// per-frame release are the fix-check review's). test_yieldable_recursive_sum
+// recurses once per
+// unit of n — a direct C++ call whose frame chain the deadline hook
+// cannot cut (the hook fires at VM safepoints, and the frames between
+// resumes are C++) — and a script passing a large count drives the
+// script thread's stack to a fault, a process abort rather than a
+// reported limit. The per-chain check refuses a count past
+// kConformanceRecursionDepthLimit at the read every level's isInit()
+// makes. That check alone does not bound the stack: a callback at a
+// chain's bottom can start another full chain, the engine's own
+// C-call-depth check (nCcalls against LUAI_MAXCCALLS, 200) allows far
+// more nesting than the stack holds, and the fix-check review's probe —
+// eight nested 1,024-count chains under one pcall — overflowed the
+// script thread's stack and aborted the process, where four completed.
+// The second bound therefore counts the run's live helper frames: every
+// frame instance joins the run-wide counter when its
+// ConformanceRecursionFrame guard constructs it, before the frame
+// descends, and the instance that would push the run past
+// kConformanceRecursionFrameBudget is refused. The guard releases the
+// frame on every return path a C++ frame takes — the yield paths
+// included, which return through the copied macros — so a chain that
+// completes releases its frames and any number of sequential in-limit
+// chains fit. Only an error longjmp skips the release, and that
+// over-counts live frames rather than under-counting, so the count never
+// lets a frame past the budget; the entry resets it per run. The budget
+// is one full in-limit chain's frames — a chain of n descends n + 1
+// levels, its count down to 1 and the n = 0 sentinel — so the worst case
+// never passes the one the per-chain check already allows. The flag
+// records the hit for the entry, which reports it through
+// script.conformance-recursion-depth even when the script catches the
+// error, as the memory bound does. The state is thread-local like the
+// section's other conformance statics: the helper runs on the thread
+// resuming the VM, which is the script thread calling the entry, and two
+// script threads can run a case at once. The corpus's deepest recursion
+// is 10 (lyieldable.luau), a hundredfold under the bound; 1,025 frames
+// at a few hundred bytes each stay far inside the script thread's stack
+// on every platform CI builds.
+const int32_t kConformanceRecursionDepthLimit = 1024;
+// One full in-limit chain: a count of kConformanceRecursionDepthLimit
+// descends that many levels plus the n = 0 sentinel (comment above).
+const int32_t kConformanceRecursionFrameBudget = kConformanceRecursionDepthLimit + 1;
+const char kConformanceRecursionBoundMessage[] = "yieldable recursion exceeds the depth bound";
+thread_local int32_t conformance_recursion_depth_hit = 0;
+thread_local int32_t conformance_live_recursion_frames = 0;
+
+// The per-chain count check at the level's isInit() read (comment above).
+void conformance_check_recursion(lua_State *L, int32_t n) {
+    if (n > kConformanceRecursionDepthLimit) {
+        conformance_recursion_depth_hit = n;
+        luaL_error(L, kConformanceRecursionBoundMessage);
+    }
+}
+
+// The run-wide live-frame budget as a per-frame guard (comment above): the
+// constructor joins this frame instance to the run's count, refusing the
+// instance that would push the run past the budget before the frame
+// descends, and the destructor releases it on every return path a C++
+// frame takes — the yield paths included, which return through the copied
+// macros. An error longjmp skips the destructor, so after a caught script
+// error the count over-counts live frames rather than under-counting, and
+// the entry resets it per run. The count belongs to one frame instance:
+// the copy operations are deleted.
+struct ConformanceRecursionFrame {
+    ConformanceRecursionFrame(lua_State *lua) {
+        if (conformance_live_recursion_frames >= kConformanceRecursionFrameBudget) {
+            conformance_recursion_depth_hit = conformance_live_recursion_frames + 1;
+            luaL_error(lua, kConformanceRecursionBoundMessage);
+        }
+        ++conformance_live_recursion_frames;
+    }
+    ~ConformanceRecursionFrame() { --conformance_live_recursion_frames; }
+    ConformanceRecursionFrame(const ConformanceRecursionFrame &) = delete;
+    ConformanceRecursionFrame &operator=(const ConformanceRecursionFrame &) = delete;
+};
+
+// Recursive helper: calls callback(n), accumulates result, then recurses
+// with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
+// 1511-1553, copied as shipped except the accumulation, which the checked
+// helper makes defined, and the depth bound the function above adds: the
+// per-chain count at the read, and the run-wide live-frame guard the
+// frame carries (P4.28a4 third re-review self-review; the nested-chain
+// budget and the per-frame release are the fix-check review's).
+static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+        RECURSE = 2,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, n, 0);
+    slots.finalize();
+
+    if (slots.isInit()) {
+        n = luaL_checkinteger(L, 3);
+        // The per-chain count before the first descent (P4.28a4 third
+        // re-review self-review; the comment above gives the gap).
+        conformance_check_recursion(L, n);
+    }
+    // The run-wide live-frame budget: this frame instance joins the count
+    // before any descent, and the guard releases it on every return path
+    // the copied macros take (the guard type's comment). It sits before
+    // the dispatch switch so a resumed instance — rebuilt here with its
+    // slots restored, isInit() false — joins the count again exactly
+    // once, as its own instance.
+    ConformanceRecursionFrame recursion_guard(L);
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH(RECURSE);
+    YIELD_DISPATCH_END();
+
+    if (n > 0) {
+        // Call callback(n) — callback is at position 2
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, n);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
+        lua_pop(L, 1);
+
+        // Recurse with n-1
+        lua_pushinteger(L, n - 1);
+        lua_replace(L, 3);
+        YIELD_HELPER(L, RECURSE, test_yieldable_recursive_sum(L, slots, accumulator));
+    }
+}
+
+// Outer yieldable: takes (callback, n), returns sum of callback(i) for
+// i=n..1, 1555-1577, copied as shipped.
+DEFINE_YIELDABLE(test_yieldable_recursive, 0)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        HELPER_CALL = 1,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_recursive_sum(L, slots, accumulator));
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// A slot wide enough that two of them across a chain overflow the uint16
+// region offsets. finalize has to refuse the layout, 1579-1583, copied as
+// shipped.
+struct YieldPad {
+    char bytes[40000];
+};
+
+static void test_yieldable_wide_inner(lua_State *L, SlotManager &parentSlots) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(YieldPad, pad, {});
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH_END();
+}
+
+DEFINE_YIELDABLE(test_yieldable_wide, 0)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        HELPER_CALL = 1,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(YieldPad, pad, {});
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_wide_inner(L, slots));
+
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// Runs test_yieldable_sum's continuation over hand-built yield state bytes:
+// (bytes, callback, n, pending callback result) -> whatever the resume
+// returns, 1729-1739, copied as shipped. The length comes from the script's
+// own string; SlotManager::finalize bounds every region it reads and the
+// engine refuses a corrupt buffer, which the script's assertions check.
+static int call_test_sum_k(lua_State *L) {
+    size_t len;
+    const char *bytes = luaL_checklstring(L, 1, &len);
+    void *buffer = lua_newuserdatatagged(L, len, UTAG_YIELD_STATE);
+    std::memcpy(buffer, bytes, len);
+    lua_replace(L, 1);
+    return test_yieldable_sum_k(L, 0);
+}
+
+// set_test_abi_version, 1757-1765, copied as shipped.
+int conformance_set_test_abi_version(lua_State *L) {
+    conformance_test_abi_version = (uint8_t)luaL_checkinteger(L, 1);
+    return 0;
+}
+
+// The SetLinkPrimitiveParamsFast stub, 1140-1153, copied as shipped.
+static const luaL_Reg test_ll_prim_lib[] = {
+    // llprim.ParamSetter:apply() routes through this on the base globals.
+    // We capture its args into Lua globals so the test can verify them.
+    {"SetLinkPrimitiveParamsFast", [](lua_State *L) {
+         luaL_checkinteger(L, 1);
+         luaL_checktype(L, 2, LUA_TTABLE);
+         lua_pushvalue(L, 1);
+         lua_setglobal(L, "captured_apply_link");
+         lua_pushvalue(L, 2);
+         lua_setglobal(L, "captured_apply_rules");
+         return 0;
+     }},
+    {nullptr, nullptr}};
+
+// The llparticle descriptor tables and builder, 1837-1852, copied as
+// shipped. The builder's pointer has process lifetime, as
+// llruleset_builder.h says, and the names are interned into each VM by
+// slua_ruleset_fix_names during that VM's setup.
+static const RulesetParamDescriptor kConformanceParticleDescs[] = {
+    {"flags", 'i', 0},
+    {"color_begin", 'v', 1},
+    {"alpha_begin", 'f', 2},
+    {"burst_rate", 'f', 13},
+};
+static const RulesetFlagDescriptor kConformanceParticleFlagDescs[] = {
+    {"color_interp", 0x1, 0},
+    {"scale_interp", 0x2, 0},
+    {"bounce", 0x4, 0},
+    {"emissive", 0x100, 0},
+};
+
+RulesetBuilderDef *conformance_particle_def() {
+    static RulesetBuilderDef *def = [] {
+        auto *d = ruleset_builder_def_build(kConformanceParticleDescs, std::size(kConformanceParticleDescs));
+        ruleset_builder_def_add_flags(d, kConformanceParticleFlagDescs, std::size(kConformanceParticleFlagDescs));
+        return d;
+    }();
+    return def;
+}
+
+// Expose fn as a global with def as upvalue 1, registerRulesetTestFn,
+// 1826-1833, copied as shipped.
+static void register_ruleset_test_fn(lua_State *L, const char *name, lua_CFunction fn,
+                                     const RulesetBuilderDef *def) {
+    lua_pushlightuserdata(L, (void *)def);
+    lua_pushcclosurek(L, fn, name, 1, nullptr);
+    lua_setglobal(L, name);
+}
+
+// The serialize_particles body, 1861-1865, copied as shipped.
+int conformance_serialize_particles(lua_State *L) {
+    const auto *def = (const RulesetBuilderDef *)lua_tolightuserdata(L, lua_upvalueindex(1));
+    slua_ruleset_serialize(L, 1, def);
+    return 1;
 }
 
 // The conformance environment. The bare VM opens the libraries, then calls
@@ -7491,7 +8547,13 @@ int conformance_main(lua_State *L) {
 // flag, the same pull CLI/src/Harness.cpp makes. The Executor's openVM runs
 // before this callback, and loadDefaultState leaves LLEvents and LLTimers to
 // the Executor. The shim does not set GL->userdata.
-void populate_conformance(IEnvironment &, lua_State *L) {
+// expose_sl_internals re-opens the sl library with the engine's public
+// luaopen_sl and its expose_internal_funcs flag true, for the P4.28a4
+// LLEvents and LLTimers cases, whose scripts call _handleEvent and _tick.
+// luaopen_sl balances its own stack and leaves nothing to pop (llsl.cpp
+// 1876-1877); the bare VM and openVM both call it without a pop (245,
+// Executor.cpp 102).
+void populate_conformance_core(IEnvironment &, lua_State *L, bool expose_sl_internals) {
     // P4.28a3: the Executor's environment withholds two things the bare VM's
     // luaL_openlibs gives every conformance script, and the require and Ares
     // cases read both. open_safe_libs nils getfenv and setfenv (Executor.cpp
@@ -7520,6 +8582,9 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     lua_setglobal(L, "gcinfo");
     luaopen_eris(L);
     lua_pop(L, 1);
+    if (expose_sl_internals) {
+        luaopen_sl(L, true);
+    }
     luaSL_set_constant_globals(L);
     luaopen_ll(L, true);
     lua_pop(L, 1);
@@ -7532,6 +8597,332 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     lua_pushcfunction(L, give_quaternion, "give_quaternion");
     lua_setglobal(L, "give_quaternion");
 }
+
+// The P4.28a1 to P4.28a3 cases: the environment above, nothing else.
+void populate_conformance_values(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+}
+
+// The LLEvents case (1076-1092): the environment with the internal functions
+// exposed, the breaker global (1079-1080) and the AdjustDamage stub (1091),
+// copied as shipped. The registration callback is a HostCallbacks field the
+// entry below sets, not a registration here.
+void populate_conformance_llevents(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, true);
+    lua_pushcfunction(L, lua_break, "breaker");
+    lua_setglobal(L, "breaker");
+    luaL_register_noclobber(L, LUA_LLLIBNAME, test_ll_events_lib);
+}
+
+// The LLTimers case (1097-1124): the environment with the internal
+// functions exposed, the breaker global (1103-1104) and the setclock,
+// getclock and get_last_interval globals (1106-1124), copied as shipped.
+// The clock provider, the performance clock provider and the timer event
+// callback are HostCallbacks fields the entry below sets.
+void populate_conformance_lltimers(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, true);
+    lua_pushcfunction(L, lua_break, "breaker");
+    lua_setglobal(L, "breaker");
+    lua_pushcfunction(L, conformance_setclock, "setclock");
+    lua_setglobal(L, "setclock");
+    lua_pushcfunction(L, conformance_getclock, "getclock");
+    lua_setglobal(L, "getclock");
+    lua_pushcfunction(L, conformance_get_last_interval, "get_last_interval");
+    lua_setglobal(L, "get_last_interval");
+}
+
+// The Lyieldable case (1740-1768): the environment, the ABI version reset
+// (1742) and the four yieldable closures, the version setter and the raw
+// bytes runner (1744-1768), copied as shipped. LyieldableCheck's closures
+// and interrupt replacement stay on P4.28b.
+void populate_conformance_lyieldable(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    conformance_test_abi_version = 0;
+    lua_pushcclosurek(L, test_yieldable_sum, "test_yieldable_sum", 0, test_yieldable_sum_k);
+    lua_setglobal(L, "yieldable_sum");
+    lua_pushcclosurek(L, test_yieldable_chained, "test_yieldable_chained", 0, test_yieldable_chained_k);
+    lua_setglobal(L, "yieldable_chained");
+    lua_pushcclosurek(L, test_yieldable_recursive, "test_yieldable_recursive", 0, test_yieldable_recursive_k);
+    lua_setglobal(L, "yieldable_recursive");
+    lua_pushcclosurek(L, test_yieldable_wide, "test_yieldable_wide", 0, test_yieldable_wide_k);
+    lua_setglobal(L, "yieldable_wide");
+    lua_pushcfunction(L, conformance_set_test_abi_version, "set_test_abi_version");
+    lua_setglobal(L, "set_test_abi_version");
+    lua_pushcfunction(L, call_test_sum_k, "call_test_sum_k");
+    lua_setglobal(L, "call_test_sum_k");
+}
+
+// The llprim case (1155-1159): the environment and the
+// SetLinkPrimitiveParamsFast stub (1157), copied as shipped.
+void populate_conformance_llprim(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    luaL_register_noclobber(L, LUA_LLLIBNAME, test_ll_prim_lib);
+}
+
+// The llparticle case (1836-1867): the environment, the name interning
+// (1860) and serialize_particles (1867), copied as shipped. The pinned
+// REQUIRE that the interned name is fixed (1859) reads VM internals
+// (isfixed, gcvalue, luaA_toobject) and is not copied, as the row says.
+void populate_conformance_llparticle(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    slua_ruleset_fix_names(L, conformance_particle_def());
+    register_ruleset_test_fn(L, "serialize_particles", conformance_serialize_particles,
+                             conformance_particle_def());
+}
+
+// The run bound for the direct resume (P4.28a4 review fix). The bare VM's
+// conformance loop has no interrupt and no bound (SLConformance.test.cpp
+// 331-338), and the windowed host this entry replaced ran each slice under a
+// one-second RunWindow and cut a script that never completed after eight
+// windows. The direct resume runs outside the engine's handler scope, where
+// Script::interruptHandler returns early (Script.cpp 907-915), so the eight
+// resumes alone do not stop a script that loops without breaking: a resume
+// does not return until the chunk completes, yields, breaks or errors. The
+// entry installs its own interrupt callback for the loop instead — a
+// wall-clock deadline on this thread's steady clock, which the case's fake
+// timer clock cannot move, checked at every safepoint the VM fires the
+// callback (lua.h 918: "loop back edges, call/ret, gc"). Past the deadline
+// the hook ends the run the way the engine's own timeout does
+// (Script::tryYield, Script.cpp 1049-1145): at a yieldable safepoint it
+// lua_breaks and the resume returns LUA_BREAK (Script.cpp 1079-1081's own
+// move); deeper than a yieldable point a break would raise "attempt to break
+// across metamethod/C-call boundary" (ldo.cpp 954-959), so it kills
+// uncatchably with the engine's lua_killerror (ldebug.cpp 418-425), which
+// lua_resume catches at its API boundary and returns as LUA_ERRKILL with the
+// message on the stack (ldo.cpp 886-896). The entry tells the cutoff apart
+// from a script's own breaker() by the flag, not the status: both come back
+// LUA_BREAK. Eight seconds is the windowed host's worst case — eight
+// one-second windows — and the pinned corpus finishes in milliseconds. The
+// state is thread-local like the section's other conformance statics: the
+// hook runs on the thread that resumes, which is the script thread calling
+// the entry, and two script threads can run a case at once.
+const double kConformanceRunSeconds = 8.0;
+const char kConformanceTimeBoundMessage[] = "conformance script exceeded its time bound";
+
+struct ConformanceDeadline {
+    bool armed = false;
+    bool cut = false;
+    std::chrono::steady_clock::time_point start;
+};
+thread_local ConformanceDeadline conformance_deadline;
+
+void conformance_deadline_interrupt(lua_State *L, int code) {
+    // The VM fires the callback from GC checks with a non-negative code and
+    // from safepoints with a negative one; Script::interruptHandler treats
+    // the GC firings as not its own (Script.cpp 915-917), and so does this.
+    if (code >= 0 || !conformance_deadline.armed) {
+        return;
+    }
+    auto elapsed = std::chrono::steady_clock::now() - conformance_deadline.start;
+    if (elapsed < std::chrono::duration<double>(kConformanceRunSeconds)) {
+        return;
+    }
+    conformance_deadline.cut = true;
+    if (luaSL_may_interrupt(L) == YieldableStatus::OK) {
+        // The engine's preemption: the resume returns LUA_BREAK, which the
+        // VM_INTERRUPT site turns into a loop exit (lvmexecute.cpp 107-121).
+        lua_break(L);
+    } else {
+        // Not at a yieldable point: kill uncatchably, as the engine's own
+        // timeout kill does. The hook runs under the VM's protection, which
+        // saves the pc for the backtrace and does not catch (lvmexecute.cpp
+        // 65-77), and lua_resume catches the kill at its API boundary.
+        lua_killerror(L, kConformanceTimeBoundMessage);
+    }
+}
+
+// Installs the deadline hook around the resume loop and puts the VM's own
+// callback back when the guard goes out of scope, including on the exception
+// paths the entry catches. The callback table is per-VM (Executor.h build()
+// installs it once per environment), the entry owns this VM exclusively on
+// this thread for the run, and the engine's handler is inert outside a
+// handler scope, so nothing is lost by the swap for the length of the loop
+// and the VM is left as the entry found it.
+class ConformanceDeadlineGuard {
+public:
+    explicit ConformanceDeadlineGuard(lua_State *handler) : m_callbacks(lua_callbacks(handler)) {
+        m_saved = Luau::opaque_load(&m_callbacks->interrupt);
+        m_callbacks->interrupt = conformance_deadline_interrupt;
+        conformance_deadline = ConformanceDeadline {};
+        conformance_deadline.armed = true;
+        conformance_deadline.start = std::chrono::steady_clock::now();
+    }
+    ~ConformanceDeadlineGuard() {
+        conformance_deadline.armed = false;
+        m_callbacks->interrupt = m_saved;
+    }
+    ConformanceDeadlineGuard(const ConformanceDeadlineGuard &) = delete;
+    ConformanceDeadlineGuard &operator=(const ConformanceDeadlineGuard &) = delete;
+
+    // True when the hook cut the run.
+    bool cut() const { return conformance_deadline.cut; }
+    // Milliseconds from the arm to now, for the limit readout's observed
+    // value.
+    uint64_t elapsed_millis() const {
+        auto elapsed = std::chrono::steady_clock::now() - conformance_deadline.start;
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+    }
+
+private:
+    lua_Callbacks *m_callbacks;
+    void (*m_saved)(lua_State *, int);
+};
+
+// The memory bound of the run (P4.28a4 re-review). The engine enforces a
+// script's memory limit through its `beforeallocate` callback
+// (Script::memoryLimitCallback, installed per VM by Script::installVMCallbacks,
+// Script.cpp 173-181), which returns early unless `mInExecution` (Script.cpp
+// 985-987) — a flag only the private ExecutionScope/HandlerScope set, and the
+// direct resume enters neither, so the engine's callback refuses nothing
+// during a conformance run. The engine's execution scopes are not reachable
+// from the host, and the pinned tree is fingerprinted and read-only, so this
+// section re-implements the callback's accounting against the engine's public
+// API instead: `Script::getMemoryLimit` is the live limit field the engine's
+// callback compares against (Script.cpp 1005, 1012, 1032), and the exact-size
+// walk is the engine's own — `lua_userthreadgc` (lua.h 606, the walk
+// GetUsedMemory's stub runs at lll.cpp 968-972) over the image's
+// pristine-pre-fork free-object set (`IImage::getFreeObjects`, Executor.h
+// 373) plus the image's full asset charge (`IImage::getChargedBytecodeSize`,
+// Executor.h 370), the same two inputs Script.cpp 1025 sums. The accounting
+// mirrors Script.cpp 981-1041 line for line: a net shrink is not the
+// script's growth and is ignored (995-999); a single allocation larger than
+// the whole limit is refused without a walk (1003-1006); the running
+// max-possible estimate is re-anchored by the walk when there is no anchor
+// yet or the estimate passes the limit (1008-1035); the re-anchored usage
+// plus the gain past the limit is refused (1031-1033).
+// A refusal fails the allocation the way the engine's does — the VM throws
+// LUA_ERRMEM at the refusing site (lmem.cpp 658-661). What the engine does
+// here and this does not: the window-allocation count and the walk-time
+// exclusion are quanta billing, and this run carries no window.
+//
+// The guard installs the callback around the resume loop and puts the VM's
+// own back when it goes out of scope, including on the exception paths the
+// entry catches, for the same reasons the deadline guard's swap is safe: the
+// callback table is per-VM, the entry owns this VM exclusively on this thread
+// for the run, and the engine's own callback is inert outside a handler
+// scope, so nothing is lost by the swap for the length of the loop. The
+// captured pointers belong to the entry's frame — the script, the image and
+// their instance and handler threads outlive the guard — and the state is
+// thread-local like the deadline's and the section's other conformance
+// statics: the callback fires on the thread resuming this VM, which is the
+// script thread calling the entry, and two script threads can run a case at
+// once, each with its own VM, guard and state.
+const char kConformanceMemoryBoundMessage[] = "conformance script exceeded its memory bound";
+
+struct ConformanceMemory {
+    bool armed = false;
+    bool breached = false;
+    // The bytes that crossed the bound at the refusal, for the limit
+    // readout's observed value.
+    size_t observed = 0;
+    // The engine's running estimate and anchor (mMaxPossibleSize,
+    // mExactSize); exact == 0 is the engine's "no anchor yet".
+    size_t max_possible = 0;
+    size_t exact = 0;
+    // The accounting inputs, captured at the guard's construction.
+    Script *script = nullptr;
+    lua_State *walk_root = nullptr;
+    const lua_OpaqueGCObjectSet *free_objects = nullptr;
+    size_t charged_bytecode = 0;
+};
+thread_local ConformanceMemory conformance_memory;
+
+int conformance_before_allocate(lua_State *L, size_t osize, size_t nsize) {
+    ConformanceMemory &m = conformance_memory;
+    if (!m.armed) {
+        return 0;
+    }
+    // A net shrink is not the script's growth; the engine ignores it for the
+    // same reason (Script.cpp 995-999): freed memory may belong to anything.
+    if (osize >= nsize) {
+        return 0;
+    }
+    size_t net_gain = nsize - osize;
+    // The limit the engine reads live: a script that lowers it through its
+    // limit setter is held to the lowered one, as the engine's callback
+    // holds it (Script.cpp 1005).
+    size_t limit = static_cast<size_t>(m.script->getMemoryLimit());
+    // A single allocation larger than the whole limit can never fit; the
+    // engine refuses it here so its int-typed accounting cannot overflow
+    // (Script.cpp 1003-1006). This port keeps size_t, the refusal is the
+    // same, and the observed value is the refused allocation's size.
+    if (net_gain > limit) {
+        m.breached = true;
+        m.observed = net_gain;
+        return 1;
+    }
+    m.max_possible += net_gain;
+    if (m.exact == 0 || m.max_possible > limit) {
+        // The engine's walk (Script.cpp 1008-1035), anchored before the
+        // comparison exactly as the engine anchors it.
+        size_t current = lua_userthreadgc(m.walk_root, m.free_objects) + m.charged_bytecode;
+        m.exact = m.max_possible = current;
+        size_t new_size = current + net_gain;
+        if (new_size > limit) {
+            m.breached = true;
+            m.observed = new_size;
+            return 1;
+        }
+        m.max_possible = m.exact = new_size;
+    }
+    return 0;
+}
+
+class ConformanceMemoryGuard {
+public:
+    ConformanceMemoryGuard(lua_State *handler, Script *script, const IImage &image)
+        : m_callbacks(lua_callbacks(handler)) {
+        m_saved = Luau::opaque_load(&m_callbacks->beforeallocate);
+        m_callbacks->beforeallocate = conformance_before_allocate;
+        conformance_memory = ConformanceMemory {};
+        conformance_memory.armed = true;
+        conformance_memory.script = script;
+        conformance_memory.walk_root = script->getInstanceState();
+        conformance_memory.free_objects = &image.getFreeObjects();
+        conformance_memory.charged_bytecode = image.getChargedBytecodeSize();
+        // The initial charge, before the first resume (P4.28a4 third
+        // re-review). The engine anchors its accounting on the first
+        // allocation inside a scope (Script.cpp 1008-1035), so a script
+        // that retains a large chunk — a live string literal in its
+        // constants, charged like any other object — and allocates nothing
+        // during the run never fires the callback's anchor, and the
+        // callback alone lets it complete above the bound. This host's
+        // bound is a host bound, so the guard measures the same sum the
+        // callback sums (Script.cpp 1025) when it arms — the walk over the
+        // instance's reachable user allocations and the image's charged
+        // bytecode — and marks the run breached before it resumes when
+        // that initial charge already passes the script's live limit. The
+        // entry reads breached() before the loop and does not resume; the
+        // observed value is the initial total, as at any refusal.
+        size_t initial =
+            lua_userthreadgc(conformance_memory.walk_root, conformance_memory.free_objects) +
+            conformance_memory.charged_bytecode;
+        size_t limit = static_cast<size_t>(conformance_memory.script->getMemoryLimit());
+        if (initial > limit) {
+            conformance_memory.breached = true;
+            conformance_memory.observed = initial;
+        }
+    }
+    ~ConformanceMemoryGuard() {
+        conformance_memory.armed = false;
+        m_callbacks->beforeallocate = m_saved;
+    }
+    ConformanceMemoryGuard(const ConformanceMemoryGuard &) = delete;
+    ConformanceMemoryGuard &operator=(const ConformanceMemoryGuard &) = delete;
+
+    // True when the run is past the bound: the initial charge measured at
+    // the guard's construction, or the callback refused a growth during
+    // the run.
+    bool breached() const { return conformance_memory.breached; }
+    // The bytes that crossed the bound — the initial total, or the growth
+    // at the refusal — for the limit readout's observed value.
+    size_t observed() const { return conformance_memory.observed; }
+
+private:
+    lua_Callbacks *m_callbacks;
+    int (*m_saved)(lua_State *, size_t, size_t);
+};
 
 } // namespace
 
@@ -7553,7 +8944,8 @@ extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
     FFlag::LuauCoroutineFinally.value = set != 0;
 }
 
-extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name,
+                                            size_t name_len, int conformance_case, uint8_t *result,
                                             size_t result_cap, size_t *result_len, char *err,
                                             size_t err_cap) {
     if (result_len == nullptr) {
@@ -7567,6 +8959,18 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
     }
     if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
         write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (conformance_case < FERROAN_CONFORMANCE_CASE_VALUE ||
+        conformance_case > FERROAN_CONFORMANCE_CASE_LLPARTICLE) {
+        write_cstr(err, err_cap, "unknown conformance case");
+        return 1;
+    }
+    // The name is bounded and NUL-free: the entry builds "=" + name into a
+    // stack buffer of that cap for luau_load.
+    if (name == nullptr || name_len == 0 || name_len > FERROAN_CONFORMANCE_NAME_BYTES ||
+        std::memchr(name, 0, name_len) != nullptr) {
+        write_cstr(err, err_cap, "the conformance script name is invalid");
         return 1;
     }
     try {
@@ -7584,16 +8988,69 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             return 1;
         }
 
+        // The pinned LLTimers case resets the clock and the last interval
+        // before each run (1099-1100).
+        if (conformance_case == FERROAN_CONFORMANCE_CASE_LLTIMERS) {
+            conformance_test_clock_time = 0.0;
+            conformance_last_timer_interval = -1.0;
+        }
+
         ConformanceRecord record;
         record.result_cap = result_cap;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
-        callbacks.populateEnvironment = populate_conformance;
+        switch (conformance_case) {
+        case FERROAN_CONFORMANCE_CASE_LLEVENTS:
+            callbacks.eventHandlerRegistrationCb = conformance_event_registration;
+            callbacks.populateEnvironment = populate_conformance_llevents;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLTIMERS:
+            callbacks.clockProvider = conformance_timer_clock;
+            callbacks.performanceClockProvider = conformance_timer_clock;
+            callbacks.setTimerEventCb = conformance_timer_event;
+            callbacks.populateEnvironment = populate_conformance_lltimers;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LYIELDABLE:
+            callbacks.populateEnvironment = populate_conformance_lyieldable;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLPRIM:
+            callbacks.populateEnvironment = populate_conformance_llprim;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLPARTICLE:
+            callbacks.populateEnvironment = populate_conformance_llparticle;
+            break;
+        default:
+            callbacks.populateEnvironment = populate_conformance_values;
+            break;
+        }
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = provisioner->createEnvironment(false, 0);
         if (!environment || environment->getBaseState() == nullptr) {
             write_cstr(err, err_cap, "script environment did not open");
             return 1;
+        }
+
+        // The Lyieldable case persists a coroutine suspended inside a
+        // yieldable call, and the LLTimers case persists the timer manager
+        // (lltimers.lua 486: ares.unpersist(ares.persist(LLTimers))); those
+        // stacks hold closures the serializer must write by value. openVM
+        // turns ares strict mode on after the populate callback (Executor.cpp
+        // 121-127), and strict refuses protos by value (ares.cpp 2195, 2321);
+        // the bare VM runs the engine's default kStrict = false (ares.cpp 94)
+        // and both pinned cases pass under it. These cases restore that
+        // setting through the engine's public eris_set_setting (lua.h 832,
+        // ares.cpp 4562) on the base state, before the image is built: the
+        // setting lives in the registry (get/set_setting, ares.cpp 783-801),
+        // which every thread of the VM shares, so the instance's persist and
+        // unpersist read it. The other cases
+        // keep the Executor's strict configuration, which P4.28a3's cases
+        // pass under.
+        if (conformance_case == FERROAN_CONFORMANCE_CASE_LYIELDABLE ||
+            conformance_case == FERROAN_CONFORMANCE_CASE_LLTIMERS) {
+            lua_State *base = environment->getBaseState();
+            lua_pushboolean(base, false);
+            eris_set_setting(base, "strict", -1);
+            lua_pop(base, 1);
         }
 
         ImageConfig image_config;
@@ -7611,7 +9068,6 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
         }
 
         ScriptConfig script_config;
-        script_config.hostContext = &record;
         script_config.memoryLimit = kConformanceMemoryLimit;
         auto script = provisioner->instantiateScript(image, script_config);
         if (!script || !script->loadDefaultState()) {
@@ -7619,47 +9075,204 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             return 1;
         }
 
-        // loadDefaultState stages the chunk on the handler thread: the
-        // instance stack holds that thread at 1 and the handler holds the
-        // main closure at 1. Replace it with the recording wrapper and keep
-        // that staged shape, which is what the resume expects.
+        // loadDefaultState stages the image's main closure on the handler
+        // thread: the instance stack holds that thread at 1 and the handler
+        // holds the main closure at 1. The named chunk replaces it in the
+        // staged slot, and the resume below runs that chunk as the outermost
+        // frame, which is the shape the bare VM resumes.
         lua_State *instance = script->getInstanceState();
         lua_State *handler = instance != nullptr ? lua_tothread(instance, 1) : nullptr;
         if (handler == nullptr || !lua_isfunction(handler, 1)) {
             write_cstr(err, err_cap, "the staged main is not a function");
             return 1;
         }
-        lua_pushcclosure(handler, conformance_main, "conformance_main", 1);
-
-        // The first resume is the staged main. A conformance script is a
-        // straight-line chunk that finishes in one window; the bound stops a
-        // preempted script from spinning this call.
-        RunResult outcome;
-        for (int slice = 0; slice < 8; slice += 1) {
-            RunWindow window(*script, 1.0);
-            outcome = script->resumeEventHandler();
-            if (outcome.status != HandlerRunStatus::Preempted) {
-                break;
-            }
-        }
-
-        if (outcome.status == HandlerRunStatus::Fault) {
-            const char *fault = script->getFaultString().c_str();
-            if (fault == nullptr || fault[0] == '\0') {
-                fault = "script faulted";
-            }
-            write_cstr(err, err_cap, fault);
+        // The bare VM loads each chunk under "=" + the case's file name
+        // (SLConformance.test.cpp: chunkname = "=" + name), and the lltimers
+        // script reads that name back through debug.info; the Executor's
+        // image load hardcodes "=lua_script" (Executor.cpp 200). Compile the
+        // source again as raw bytecode and load it on the handler thread
+        // under the pinned name; the named chunk takes the staged slot. The
+        // handler thread carries the user memcat (loadDefaultState asserts
+        // it), so the chunk's protos and constants are charged to the
+        // script's memory like the image's are.
+        char chunkname[FERROAN_CONFORMANCE_NAME_BYTES + 2];
+        chunkname[0] = '=';
+        std::memcpy(chunkname + 1, name, name_len);
+        chunkname[name_len + 1] = '\0';
+        size_t raw_len = 0;
+        FreeBuf raw_asset;
+        raw_asset.bytes = luau_compile(text, len, nullptr, &raw_len);
+        if (raw_asset.bytes == nullptr || raw_len == 0 ||
+            static_cast<unsigned char>(raw_asset.bytes[0]) == 0) {
+            write_cstr(err, err_cap, "the conformance source did not compile");
             return 1;
         }
-        if (outcome.status != HandlerRunStatus::Ok) {
-            write_cstr(err, err_cap, "conformance script did not finish");
+        if (luau_load(handler, chunkname, raw_asset.bytes, raw_len, 0) != 0) {
+            const char *msg = lua_tolstring(handler, -1, nullptr);
+            write_cstr(err, err_cap,
+                       msg != nullptr ? msg : "the conformance source did not load");
+            lua_settop(handler, 0);
             return 1;
         }
-        // A chunk whose last value is not a string leaves the record empty;
-        // the bare VM's REQUIRE(lua_isstring) fails that case, and so does a
-        // compare against the expected result. An overlong last value was
-        // never copied; the full length is reported so the caller can refuse
-        // it through its limit id.
+        // The named chunk sits above the image main and takes its slot.
+        lua_replace(handler, 1);
+
+        // The bare VM resumes the chunk itself and loops on LUA_BREAK
+        // (SLConformance.test.cpp 331-338), then reads the last value off
+        // the resumed thread's stack (342-344). The entry mirrors that loop
+        // with the public lua_resume, and no wrapper stands between the
+        // resume and the chunk:
+        // - a wrapper frame would sit one level below the chunk where the
+        //   lltimers debug section expects no frame at all (its debug.info
+        //   walk ends at level 4);
+        // - a C frame between the resume and the chunk adds one nCcalls
+        //   level that lua_break and lua_yield refuse to cross (ldo.cpp
+        //   954-959, 942-952), which faulted the llevents and lltimers
+        //   breaker sections; and
+        // - the Executor's own resume path destroys the handler thread when
+        //   the script completes, taking the returned values with it, while
+        //   a direct resume leaves them on the handler's stack for the
+        //   entry to read.
+        // The loop carries no resume cap (P4.28a4 third re-review): it
+        // resumes after every break, exactly as the pinned loop does, so a
+        // finite script's voluntary breaks never exhaust a bound — the
+        // eight-resume cap this entry carried failed the review's own
+        // scenario, seven breaks passing and eight failing with "conformance
+        // script did not finish". What stops a script that keeps breaking or
+        // never completes is the wall-time bound: lua_resume does not return
+        // until the chunk completes, yields, breaks or errors, and the
+        // engine's interrupt callback is inert outside a handler scope
+        // (Script::interruptHandler returns early, Script.cpp 907-915), so
+        // the windowed host's quanta cutoff is not there to fire. The
+        // deadline guard bounds the loop's wall time: the hook ends a run
+        // that never completes at the next safepoint — a break at a
+        // yieldable point or an uncatchable kill deeper than one — and the
+        // entry reports the cutoff through its own limit id. The memory
+        // guard bounds what the loop retains: its allocation callback
+        // enforces the script's memory limit with the engine's own
+        // accounting, and the entry reports a refused growth through its own
+        // limit id. The run carries no quanta window, as the bare VM's has
+        // none.
+        int status = 0;
+        bool cut = false;
+        uint64_t elapsed_millis = 0;
+        bool memory_breached = false;
+        size_t memory_observed = 0;
+        // The recursive helper's depth bound records its hit here, and its
+        // run-wide live-frame counter starts from zero: a caught error's
+        // longjmp can leave the counter above the frames still live, so
+        // both reset per run (P4.28a4 third re-review self-review; the
+        // counter and its per-frame release are the fix-check review's).
+        conformance_recursion_depth_hit = 0;
+        conformance_live_recursion_frames = 0;
+        {
+            ConformanceMemoryGuard memory_guard(handler, script.get(), *image);
+            ConformanceDeadlineGuard guard(handler);
+            // The guard's initial charge check runs before the first resume
+            // (P4.28a4 third re-review): a run whose loaded chunk already
+            // sits above the bound is refused without resuming, and the
+            // breach reports below with the code the callback's refusals
+            // use.
+            if (!memory_guard.breached()) {
+                // The pinned loop: resume, loop while LUA_BREAK, then read
+                // the last value off the completed thread's stack
+                // (SLConformance.test.cpp 331-344). The loop ends only on a
+                // non-break status or the deadline's cut, so every exit
+                // path reports below.
+                for (;;) {
+                    status = lua_resume(handler, nullptr, 0);
+                    if (guard.cut()) {
+                        // The hook cut this run: any LUA_BREAK it left belongs
+                        // to the deadline, not to the script's breaker, and
+                        // resuming again would only be cut again.
+                        break;
+                    }
+                    if (status != LUA_BREAK) {
+                        break;
+                    }
+                }
+            }
+            cut = guard.cut();
+            elapsed_millis = guard.elapsed_millis();
+            memory_breached = memory_guard.breached();
+            memory_observed = memory_guard.observed();
+        }
+        if (memory_breached) {
+            // The run is past the script's memory bound: the guard's
+            // initial charge at arming, or the allocation callback's refusal
+            // of a growth during the run. The breach reports through
+            // script.conformance-memory-bytes: the observed bytes go out in
+            // result_len, as the record cap and the time bound put their
+            // observed values there, and the return code tells the caller to
+            // refuse the run on that id. A breach reports even when the
+            // script caught the engine's memory error and completed: a limit
+            // hit always leaves a readout. It reports ahead of the time
+            // cutoff, which a caught breach looping to the deadline can also
+            // set.
+            *result_len = memory_observed;
+            write_cstr(err, err_cap, kConformanceMemoryBoundMessage);
+            return 4;
+        }
+        if (cut) {
+            // The cutoff reports through script.conformance-run-milliseconds:
+            // the elapsed time goes out in result_len, as the record cap puts
+            // the overlong length there, and the return code tells the caller
+            // to refuse the run on that id.
+            *result_len = static_cast<size_t>(elapsed_millis);
+            write_cstr(err, err_cap, kConformanceTimeBoundMessage);
+            return 3;
+        }
+        if (conformance_recursion_depth_hit != 0) {
+            // The recursive yieldable helper refused a descent past the depth
+            // bound (P4.28a4 third re-review self-review; the nested-chain
+            // budget is the fix-check review's). The hit reports through
+            // script.conformance-recursion-depth: the refused count — or, on
+            // a nesting hit, the live-frame count that crossed the run's
+            // budget — goes out in result_len, as the other bounds put their
+            // observed values there, and the return code tells the caller to
+            // refuse the run on that id. It reports even when the script
+            // caught the helper's error and completed: a limit hit always
+            // leaves a readout.
+            *result_len = static_cast<size_t>(conformance_recursion_depth_hit);
+            write_cstr(err, err_cap, kConformanceRecursionBoundMessage);
+            return 5;
+        }
+        // A LUA_BREAK status cannot reach this point: the loop above ends
+        // only on a non-break status or the deadline's cut, and the cut
+        // reports ahead of here (P4.28a4 third re-review removed the
+        // resume cap that made "did not finish" reachable).
+        if (status == LUA_YIELD) {
+            write_cstr(err, err_cap, "thread yielded unexpectedly");
+            return 1;
+        }
+        if (status != LUA_OK) {
+            const char *msg = lua_tolstring(handler, -1, nullptr);
+            write_cstr(err, err_cap, msg != nullptr ? msg : "Unknown error");
+            return 1;
+        }
+        // The last value on the completed thread's stack is the record, as
+        // the bare VM reads it (342-344). A chunk that returns nothing, or
+        // whose last value is not a string or a number, leaves the record
+        // empty; the bare VM's REQUIRE(lua_gettop(L)) and REQUIRE(lua_isstring)
+        // fail those cases, and so does a compare against the expected
+        // result. An overlong last value was never copied; the full length
+        // is reported so the caller can refuse it through its limit id.
+        int top = lua_gettop(handler);
+        if (top >= 1) {
+            size_t len = 0;
+            const char *value = lua_tolstring(handler, top, &len);
+            if (value != nullptr) {
+                record.result_len = len;
+                // The cap is enforced before the host copy: an overlong
+                // value is never assigned, only its full length is kept.
+                if (len > record.result_cap) {
+                    record.overflow = true;
+                } else {
+                    record.result.assign(value, len);
+                    record.have_result = true;
+                }
+            }
+        }
         *result_len = record.result_len;
         if (record.overflow) {
             write_cstr(err, err_cap, "result exceeds the conformance record cap");
