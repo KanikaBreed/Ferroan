@@ -34,7 +34,25 @@
 //! asset on the face is P5.60 (Q604), the blend is P5.60b (Q606), reuse and
 //! expiry are P5.62 (Q607), and the map tiles are P5.57 to P5.59 (Q672 to
 //! Q675).
+//!
+//! Every figure in the map tile files is the pinned C#'s, including its quirks: the
+//! integer division that makes the textured renderer's column and row ratios
+//! 0 everywhere but the last line, the dead water-depth computation, and the
+//! unchecked integer arithmetic in the shaded renderer's shadow. Where the pin
+//! has no bound, [docs/LIMITS.md](../../../docs/LIMITS.md) records the
+//! Ferroan bound and its id.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod bitmap;
+pub mod colour;
 pub mod draw;
+pub mod map_tile;
+pub mod noise;
+pub mod shaded;
+pub mod textured;
+
+pub use bitmap::Bitmap;
+pub use colour::{Hsv, Rgba, html_to_rgba};
+pub use map_tile::{Fetch, MapColours, Terrain, TileFailure, create_map_tile};
+pub use textured::Renderer as TexturedRenderer;

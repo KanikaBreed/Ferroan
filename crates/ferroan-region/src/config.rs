@@ -397,9 +397,41 @@ impl RegionConfig {
             return Err(value(
                 "Map",
                 "GenerateMaptiles",
-                "P2.0d requires false; map generation is not implemented",
+                "P5.58 (Q674) generates, encodes and stores the tiles; set false until it lands",
             ));
         }
+        // `Scene.cs` 1105–1118, the `GenerateMaptiles` false branch. The pin
+        // installs the resolved value on `RegionSettings.TerrainImageID`: the
+        // `[Map]`/`[Startup]` `MaptileStaticUUID` when its text is not the zero
+        // UUID and parses, and the region section's own `MaptileStaticUUID`
+        // otherwise (`RegionInfo.cs` 686–691). It logs only the fallback, and
+        // logs it even when that reads zero.
+        //
+        // **Nothing in Ferroan serves that asset**, so a region that names one is
+        // refused rather than started advertising a map texture the store does
+        // not hold. This is the refusal `origin/main` carried before P5.57 read
+        // the key, and the alternative the review offered: installing the value
+        // needs both halves of the pin's chain, the settings row's id — which
+        // P5.58 (Q674) writes — and the grid region record's `regionMapTexture`,
+        // which `grid.rs` sends as the zero UUID for every region and which the
+        // pin fills from the *stored* `TerrainImageID` when no config key names
+        // one (`IGridService.cs` 295 and 428). Sending the config value alone
+        // would fix the configured region and leave the migrated one wrong, so
+        // it is not a half of this row's. P5.57's "installs `MaptileStaticUUID`"
+        // clause therefore stays open, recorded as D196, and
+        // `docs/found/Q672.md` records what the full install needs.
+        //
+        // Refusing either key is the refusal the pin's install would produce:
+        // the installed value is non-nil exactly when the global key is non-nil
+        // or, with it nil, the region section's is. The precedence between the
+        // two keys decides *which* asset a later row installs and has no
+        // observable effect while none does, so it is recorded here and not
+        // carried as code.
+        //
+        // A key that does not parse stops startup here rather than falling back
+        // as the pin does, because Ferroan reports a malformed configuration
+        // value instead of ignoring it (AGENTS.md 6). D196 records the
+        // divergence and `docs/found/Q672.md` its measurement.
         let map_section = if server.get("Startup", "MaptileStaticUUID").is_some() {
             "Startup"
         } else {
@@ -411,7 +443,7 @@ impl RegionConfig {
             return Err(value(
                 name,
                 "MaptileStaticUUID",
-                "P2.0d does not serve static map assets",
+                "P5.57 (Q672) reads the key and nothing serves the asset; P5.58 (Q674) writes the settings row's map tile id",
             ));
         }
         let mut size = [256, 256];
@@ -3485,7 +3517,13 @@ mod tests {
             ("InternalAddress", "host.example.invalid"),
             ("ExternalHostName", "host.example.invalid/path"),
             ("SizeX", "512"),
-            ("MaptileStaticUUID", "00000000-0000-0000-0000-000000000002"),
+            // A value that does not parse stops startup, as every other
+            // configuration UUID does. This key is in the region section, so a
+            // *parsed* non-zero value is refused there too; the two refusals are
+            // different lines and
+            // `the_region_section_is_read_and_a_named_static_tile_is_refused`
+            // covers the second one.
+            ("MaptileStaticUUID", "not-a-uuid"),
         ] {
             let mut regions = regions();
             regions
@@ -3555,22 +3593,43 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    const ZERO_TILE: &str = "00000000-0000-0000-0000-000000000000";
+    const FIRST_TILE: &str = "00000000-0000-0000-0000-000000000001";
+    const SECOND_TILE: &str = "00000000-0000-0000-0000-000000000002";
+
+    fn regions_with_static_tile(tile: &str) -> Config {
+        let mut regions = regions();
+        regions.set("Ferroan Test", "MaptileStaticUUID", tile);
+        regions
+    }
+
+    /// `Scene.cs` 1092 and 1105–1118: `GenerateMaptiles` that is not false stops
+    /// startup, and the false branch's `MaptileStaticUUID` is refused while
+    /// nothing serves the asset.
+    ///
+    /// The pin's precedence between the `[Map]`/`[Startup]` key and the region
+    /// section's own is **not** observable here, and the test does not claim it
+    /// is: both keys are read, either being non-nil is the refusal, and
+    /// `RegionConfigError::Value` carries a `&'static str` reason that cannot
+    /// name which UUID was resolved. Which of two non-nil values the pin would
+    /// have installed is therefore indistinguishable, and `docs/found/Q672.md`
+    /// records the precedence for P5.58 (Q674), the row that installs it.
     #[test]
-    fn startup_overrides_map_section_for_generation_and_static_tile() {
+    fn startup_overrides_map_section_for_generation_and_refuses_a_static_tile() {
+        // The local `server` shadows the helper of that name, so the config with
+        // no map key at all is taken first.
+        let only_map = server();
         let mut server = server();
         server.set("Map", "GenerateMaptiles", "true");
         server.set("Startup", "GenerateMaptiles", "false");
-        server.set(
-            "Map",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000001",
-        );
-        server.set(
-            "Startup",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000000",
-        );
-        assert!(RegionConfig::from_configs(&server, &regions()).is_ok());
+        server.set("Map", "MaptileStaticUUID", FIRST_TILE);
+        server.set("Startup", "MaptileStaticUUID", ZERO_TILE);
+        // Startup's key is present, so it is the section read, and its zero names
+        // no asset. The region section names none either, so the region starts:
+        // this is the half a refusal widened to every region would fail.
+        RegionConfig::from_configs(&server, &regions())
+            .expect("a region that names no static tile starts");
+
         server.set("Map", "GenerateMaptiles", "false");
         server.set("Startup", "GenerateMaptiles", "true");
         assert!(matches!(
@@ -3580,24 +3639,75 @@ mod tests {
                 ..
             })
         ));
+
+        // Startup's non-zero key is the one the pin would install, and the
+        // refusal names the region's own section.
         server.set("Startup", "GenerateMaptiles", "false");
-        server.set(
-            "Map",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000000",
-        );
-        server.set(
-            "Startup",
-            "MaptileStaticUUID",
-            "00000000-0000-0000-0000-000000000001",
-        );
+        server.set("Map", "MaptileStaticUUID", ZERO_TILE);
+        server.set("Startup", "MaptileStaticUUID", FIRST_TILE);
         assert!(matches!(
             RegionConfig::from_configs(&server, &regions()),
+            Err(RegionConfigError::Value {
+                section,
+                key: "MaptileStaticUUID",
+                ..
+            }) if section == "Ferroan Test"
+        ));
+
+        // With no Startup key at all the read falls to Map, and Map's non-zero
+        // key is refused the same way. `server` above still carries one, and
+        // Startup would win.
+        let mut without_startup = only_map;
+        without_startup.set("Map", "MaptileStaticUUID", SECOND_TILE);
+        assert!(matches!(
+            RegionConfig::from_configs(&without_startup, &regions()),
             Err(RegionConfigError::Value {
                 key: "MaptileStaticUUID",
                 ..
             })
         ));
+    }
+
+    /// `Scene.cs` 1113–1116: a `[Map]`/`[Startup]` key that is absent or zero
+    /// falls back to `RegionInfo.MaptileStaticUUID`, the region's own section,
+    /// and a region section that names none leaves the zero UUID. Ferroan starts
+    /// on the two combinations that name no asset and refuses the two that name
+    /// one, from either section.
+    #[test]
+    fn the_region_section_is_read_and_a_named_static_tile_is_refused() {
+        // The local `server` in the other test shadows the helper of that name,
+        // and a closure over one config cannot outlive a write to it, so each
+        // config here is its own binding.
+        let no_key = server();
+        let mut with_zero = server();
+        with_zero.set("Map", "MaptileStaticUUID", ZERO_TILE);
+        let mut with_first = server();
+        with_first.set("Map", "MaptileStaticUUID", FIRST_TILE);
+        let refused = |config: &Config, regions: &Config| {
+            matches!(
+                RegionConfig::from_configs(config, regions),
+                Err(RegionConfigError::Value {
+                    key: "MaptileStaticUUID",
+                    ..
+                })
+            )
+        };
+        let accepted = |config: &Config, regions: &Config| {
+            RegionConfig::from_configs(config, regions)
+                .expect("a region that names no static tile starts");
+        };
+        // A zero `[Map]` key and no region key name no asset.
+        accepted(&with_zero, &regions());
+        // …but the region section's own key is read, and a non-zero one is
+        // refused even though `[Map]` is zero. Without that read this line and
+        // the last would both be accepted and the test would not notice.
+        assert!(refused(&with_zero, &regions_with_static_tile(SECOND_TILE)));
+        // A non-zero `[Map]` key is refused over the region section's.
+        assert!(refused(&with_first, &regions_with_static_tile(SECOND_TILE)));
+        // With no key at all in either section the default holds, and the region
+        // section alone still decides.
+        accepted(&no_key, &regions_with_static_tile(ZERO_TILE));
+        assert!(refused(&no_key, &regions_with_static_tile(FIRST_TILE)));
     }
 
     #[test]
