@@ -119,6 +119,7 @@ mod events;
 mod executor;
 mod functions;
 mod json;
+mod lane;
 mod link_message;
 mod mindelay;
 mod number;
@@ -189,6 +190,11 @@ pub use functions::{
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
+};
+pub use lane::{
+    ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
+    LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
+    SERVICE_THREAD_IDLE_MS,
 };
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
