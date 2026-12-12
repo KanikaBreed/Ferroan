@@ -1,0 +1,19 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine YEngine
+script d266dd38f74058c380bffaee67997d43ae36b91eac125d0641223eaaa703bf21
+section restore
+item 00000000-0000-0000-0000-000000002607
+asset 00000000-0000-0000-0000-000000002608
+requested InWorldz.Phlox
+held YEngine
+document 20dbeb60f8620bcda94a6b059ccee961fb80dce54fec00e29ff0564fb61d286d
+state default
+running true
+min-event-delay 0.75
+listen-count 2
+listen 3 channel 5 name 616c706861 key 00000000-0000-0000-0000-000000000000 message 6f6e65 active true regex 0
+listen 42 channel 6 name 626f62 key 00000000-0000-0000-0000-000000000001 message 74776f active false regex 0
+timer-count 1
+timer interval 18000000000 time-left 36000000000
+sensor-count 1
+sensor interval 3600 name 67616d6d61 key 00000000-0000-0000-0000-000000000002 type 1 range 20 arc 3.1415927
