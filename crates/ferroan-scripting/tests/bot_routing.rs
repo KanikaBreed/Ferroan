@@ -28,7 +28,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ferroan_config::Config;
@@ -51,8 +51,11 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// The gate's master switch off, and the text its stop carries.
 const DENIAL: &str = "OSSL Permission Error: All unsafe OSSL funtions disabled";
 
-fn gate(ini: &str) -> OsslGate {
-    OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads")
+fn gate(ini: &str) -> Arc<OsslGate> {
+    Arc::new(
+        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
+            .expect("the gate reads"),
+    )
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -405,7 +408,7 @@ fn the_gate_does_not_stop_a_bot_call() {
     }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let asset = Uuid::from_u128(0x5480_00aa);
     let (result, notes) = start(&worker, 0x5480_0002, asset, source, true);
@@ -434,7 +437,7 @@ fn the_gate_does_not_stop_a_bot_call() {
 
     // The switch back on: the same thread's next start answers again.
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = true\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = true\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x5480_0003, asset, source, true);
     result.unwrap();
