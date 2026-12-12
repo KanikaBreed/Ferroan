@@ -16,6 +16,7 @@ ferroan-format = { path = "../ferroan-format" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-physics = { path = "../ferroan-physics" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-regex = { path = "../ferroan-regex" }
 ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

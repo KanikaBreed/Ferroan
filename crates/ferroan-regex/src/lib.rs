@@ -25,10 +25,18 @@
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
 //! `Regex.Replace`. [`captures`] and [`captures_timeout`] stop each search at
 //! 250 ms, and a timeout ends the match loop. [`is_match_timeout`] stops after
-//! the first match. [`replace`] and [`replace_timeout`] share one 250 ms
+//! the first match. [`prepare_match`] parses a pattern once and [`MatchClock`]
+//! runs many subjects under one deadline, the shape a linkset key search uses,
+//! and [`prepare_match_with`] takes the [`CaseMapping`] the pin's two option
+//! sets call for: `RegexOptions.None` for the script regex calls and
+//! `RegexOptions.CultureInvariant` for the linkset pattern methods.
+//! [`replace`] and [`replace_timeout`] share one 250 ms
 //! across the whole replacement, and a timeout ends the replace loop. A
-//! subject, a replacement, the copied captures and the replacement text each
-//! stop at 65,536 UTF-16 code units before that text is stored. The gathered
+//! replacement, the copied captures and the replacement text each
+//! stop at 65,536 UTF-16 code units before that text is stored, and a subject
+//! stops at the cap its [`MatchBound`] carries — 65,536 by default, and a
+//! caller whose subjects are bounded elsewhere raises that cap on its own
+//! bound instead of refusing them. The gathered
 //! capture records, including a successful group whose value is empty, stop
 //! at 65,536 records. Those five bounds are Ferroan's. A null pattern is not
 //! representable here; the script wrapper turns a null pattern into an empty
@@ -47,7 +55,10 @@ mod tree;
 
 use parse::Parser;
 
-pub use r#match::{Capture, MatchError, captures, captures_timeout, is_match_timeout};
+pub use r#match::{
+    Capture, MatchBound, MatchClock, MatchError, PreparedMatch, captures, captures_timeout,
+    is_match_bounded, is_match_timeout, prepare_match, prepare_match_with,
+};
 pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 
@@ -78,6 +89,50 @@ pub const CAPTURE_RECORD_LIMIT: u32 = 65_536;
 /// Most UTF-16 code units in a replacement result. .NET has no result cap.
 pub const OUTPUT_CHAR_LIMIT: u32 = 65_536;
 
+/// The case mapping a pattern's `(?i)` folds with.
+///
+/// .NET has two, and the pin uses both: the script regex calls build with
+/// `RegexOptions.None` (`ScriptRegex.cs` 25–26 at Pin10, whose default option
+/// `osMatchString`, `osRegexIsMatch` and `iwMatchString` go through), and the
+/// linkset pattern methods with `RegexOptions.CultureInvariant`
+/// (`LinksetData.cs` 208, 257 and 280). A port has to keep the two apart,
+/// because they answer differently.
+///
+/// Measured on this host's .NET 10 — SDK 10.0.114, `Environment.Version`
+/// 10.0.15, the thread culture en-US — and recorded by the linkset cases
+/// `case-invariant-i-family` and `case-invariant-backreference`, which hold the
+/// pin's own answers. A sweep of 2,381 ordered pairs of characters, every unit
+/// whose casing under the invariant, en-US or tr-TR culture, or under
+/// `char.ToUpperInvariant`/`ToLowerInvariant`, gives it a partner, each pair
+/// asked of the real engine under both options, found one unordered pair that
+/// answers differently: U+0069 against U+0130. The current culture folds `i`,
+/// `I` and U+0130 together and the invariant one folds `i` and `I` only,
+/// leaving U+0130 to match itself, and the sixteen pairs of the family show the
+/// same disagreement from the pattern side: `(?i)`U+0130 matches `i` and `I`
+/// under the current culture and not under the invariant one, while `(?i)`U+0131
+/// matches only itself under both. Setting the thread culture to the invariant
+/// makes every one of those differences disappear, so the difference is the
+/// option and not the host.
+///
+/// Every other fold the two share comes from the Unicode table in this crate's
+/// `case_data` module, which is culture-independent: U+212A against `k`, U+2126
+/// against U+03C9, U+212B against U+00E5, U+1E9E against `ß` and U+00C5 against
+/// U+00E5 all fold under both options. The category patterns read no culture at
+/// all: `\w`, `\W`, `\d`, `\s` and `[\p{L}]` hold 50,419, 15,117, 370, 25 and
+/// 48,973 of the 65,536 units under en-US and under the invariant culture, with
+/// no unit in one set and not the other, and none of the five answers
+/// differently under the two options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaseMapping {
+    /// `RegexOptions.None`: the current culture's mapping, which is the
+    /// non-Turkish `i` mapping on the machine that wrote the atom fixture.
+    #[default]
+    CurrentCulture,
+    /// `RegexOptions.CultureInvariant`: `i` and `I` fold only to each other and
+    /// U+0130 folds to nothing.
+    Invariant,
+}
+
 /// One index of `foreach (Group g in match.Groups)`.
 ///
 /// The collection's `Count` is the number of declared slots. The enumerator
@@ -106,9 +161,16 @@ pub struct Parsed {
     group_numbers: Vec<i32>,
     group_names: Vec<String>,
     enumerated: Vec<EnumeratedGroup>,
+    case: CaseMapping,
 }
 
 impl Parsed {
+    /// The case mapping this tree folded its `(?i)` with. A backreference
+    /// compares at run time, so the mapping has to travel with the tree.
+    pub(crate) fn case_mapping(&self) -> CaseMapping {
+        self.case
+    }
+
     /// UTF-16 code units in the pattern. Offsets in a parse error use the same
     /// index .NET uses, which is not a count of Unicode scalar values.
     #[must_use]
@@ -202,6 +264,9 @@ impl std::error::Error for ParseError {}
 
 /// Parse `pattern` the way `new Regex(pattern)` does under `RegexOptions.None`.
 ///
+/// That is [`CaseMapping::CurrentCulture`]. [`parse_with`] takes the mapping a
+/// caller names, which is what the linkset pattern methods need.
+///
 /// # Errors
 ///
 /// Returns [`ParseError::Invalid`] with .NET's message, [`ParseError::Limit`]
@@ -210,6 +275,18 @@ impl std::error::Error for ParseError {}
 /// tree would be deeper than [`TREE_DEPTH_LIMIT`], or [`ParseError::Internal`]
 /// if the walk cannot continue.
 pub fn parse(pattern: &str) -> Result<Parsed, ParseError> {
+    parse_with(pattern, CaseMapping::CurrentCulture)
+}
+
+/// Parse `pattern` the way `new Regex(pattern, options)` does, where `mapping`
+/// is the case mapping the pattern's `(?i)` folds with.
+///
+/// # Errors
+///
+/// The same as [`parse`]. The mapping is consulted where a `(?i)` folds a
+/// literal or a class at parse time, and where a backreference that ignores case
+/// compares at run time.
+pub fn parse_with(pattern: &str, mapping: CaseMapping) -> Result<Parsed, ParseError> {
     let observed = u64::try_from(pattern.encode_utf16().count()).unwrap_or(u64::MAX);
     if observed > u64::from(PATTERN_CHAR_LIMIT) {
         ferroan_diag::refuse(
@@ -224,7 +301,7 @@ pub fn parse(pattern: &str) -> Result<Parsed, ParseError> {
         });
     }
     let units: Vec<u16> = pattern.encode_utf16().collect();
-    let mut parser = Parser::new(pattern, units);
+    let mut parser = Parser::new(pattern, units, mapping);
     let tree = parser.parse()?;
     let group_numbers = parser.group_numbers();
     let group_names = parser.group_names();
@@ -235,5 +312,6 @@ pub fn parse(pattern: &str) -> Result<Parsed, ParseError> {
         group_numbers,
         group_names,
         enumerated,
+        case: mapping,
     })
 }

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The pinned linkset data store (Q600). This file is new Ferroan code: it
+// The pinned linkset data store (Q600, Q601). This file is new Ferroan code: it
 // compiles the pin's own LinksetData.cs, LoggerProvider.cs and DeferredLogger.cs
 // and drives them, and copies nothing from that checkout into this repository.
 
@@ -17,12 +17,15 @@ using System.Text.Json.Serialization;
 using OpenSim.Region.Framework.Scenes;
 
 /// <summary>
-/// The pinned <c>LinksetData</c> store: <c>AddOrUpdateLinksetDataKey</c> 127–157,
-/// <c>LinksetDataOverLimit</c> 307–312, <c>ReadLinksetData</c> 364–377,
-/// <c>LinksetDataAccountingDelta</c> 385–391, <c>CheckPassword</c> 417–421,
-/// <c>GetCost</c> 440–457 and, from Q667, <c>MergeLinksetData</c> 321–355 at
-/// Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9 <c>41f18f983b</c>, git blob
-/// <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c>.
+/// The pinned <c>LinksetData</c> store: <c>AddOrUpdateLinksetDataKey</c> 127–158,
+/// <c>LinksetDataOverLimit</c> 307–313, <c>ReadLinksetData</c> 364–378,
+/// <c>LinksetDataAccountingDelta</c> 385–392, <c>CheckPassword</c> 417–422,
+/// <c>GetCost</c> 440–461, <c>MergeLinksetData</c> 321–355 and, since Q601,
+/// <c>Clear</c> 42–50, <c>DeleteLinksetDataKey</c> 170–195,
+/// <c>FindLinksetDataKeys</c> 205–221, <c>GetLinksetDataSubList</c> 229–243,
+/// <c>LinksetDataCountMatches</c> 250–268 and <c>LinksetDataMultiDelete</c>
+/// 270–305 at Pin10 <c>7dbaf74dd6</c> — the same bytes as Pin9
+/// <c>41f18f983b</c>, git blob <c>bedc85c3254ec682bd6e33be4df4ac9dd3a53da3</c>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -34,6 +37,19 @@ using OpenSim.Region.Framework.Scenes;
 /// test runs before the blank-key test and before an update's old cost is
 /// removed, the stored password is tested before the value is compared, and an
 /// unchanged value returns 2 without storing the new password.
+/// </para>
+/// <para>
+/// A step whose call threw records the exception's type name under <c>error</c>
+/// and its text under <c>message</c>, and no answer at all. Which of the two a
+/// negative <c>start</c> raises is one of Q601's claims, so the recording keeps
+/// whichever the pin does rather than assuming one; what it holds is measured in
+/// <c>docs/found/Q601.md</c>. The three pattern methods build
+/// <c>new Regex(pattern, RegexOptions.CultureInvariant)</c> at 208, 257 and 280
+/// with no match timeout, and the recording keeps that unbounded match: section 5
+/// item 15 of the Phase 5 plan, decided by the maintainer on 10 December 2026,
+/// has Ferroan bound it under <c>linkset.pattern-match-timeout</c>, and no case
+/// here can show that bound firing, because a case that fired it would be a case
+/// the pin never answers.
 /// </para>
 /// <para>
 /// Two things the recording cannot decide are recorded rather than hidden. The
@@ -70,6 +86,20 @@ static class Program
     /// </summary>
     const int ColumnRecordLimit = 4096;
 
+    /// <summary>
+    /// The longest key the fixture carries as text. A key past the subject cap
+    /// the script regex calls run under is 70,000 code units, and the recording
+    /// would carry it in every key list a step answers — the write, the find,
+    /// the multi-delete's report and its survivors — four times over, in a
+    /// fixture that is 110 KiB today. Past this limit a key is recorded as its
+    /// length in UTF-16 code units and its SHA-256 over its UTF-8 bytes, the
+    /// way a column past <see cref="ColumnRecordLimit"/> is. The Rust replay
+    /// encodes a key the same way from the same bytes, so the comparison is
+    /// between two digests of one key and not between a text and a
+    /// placeholder.
+    /// </summary>
+    const int KeyRecordLimit = 4096;
+
     /// <summary>One recorded step. Null fields are left out of the fixture.</summary>
     sealed class Step
     {
@@ -89,10 +119,20 @@ static class Program
         public string Prefix { get; set; }
         [JsonPropertyName("count")]
         public int? Count { get; set; }
+        [JsonPropertyName("start")]
+        public int? Start { get; set; }
+        [JsonPropertyName("pattern")]
+        public string Pattern { get; set; }
         [JsonPropertyName("bytes")]
         public int? Bytes { get; set; }
         [JsonPropertyName("char")]
         public string Char { get; set; }
+        [JsonPropertyName("units")]
+        public int? Units { get; set; }
+        [JsonPropertyName("body")]
+        public string Body { get; set; }
+        [JsonPropertyName("tail")]
+        public string Tail { get; set; }
     }
 
     static int Main(string[] args)
@@ -588,6 +628,268 @@ static class Program
             S("over-limit"),
             S("json"),
         ]);
+
+        // Q601: DeleteLinksetDataKey 170–195. The blank-key test runs before the
+        // lock and before the empty-store test, so it answers -1 either way; the
+        // password is tested after the lookup, so a missing key answers -1 and a
+        // present one answers 1. An unprotected key is deleted by any pass,
+        // because CheckPassword 417–422 is true whenever the stored password is
+        // empty.
+        yield return ("delete-key",
+        [
+            D("alpha", ""),
+            W("alpha", "1", ""),
+            W("beta", "2", "pw"),
+            W("gamma", "", ""),
+            W("delta", "4", ""),
+            D("", ""),
+            D("   ", ""),
+            D("\t\n", ""),
+            D("epsilon", ""),
+            D("beta", ""),
+            D("beta", "wrong"),
+            D("beta", "pw"),
+            D("alpha", "anything"),
+            D("gamma", ""),
+            S("over-limit"),
+            S("json"),
+            D("delta", ""),
+            S("over-limit"),
+            S("json"),
+            D("delta", ""),
+        ]);
+
+        // Q601: GetLinksetDataSubList 229–243, FindLinksetDataKeys 205–221 and
+        // LinksetDataCountMatches 250–268 over the same eight keys as
+        // key-order, whose cultural and ordinal orders differ, so the recorded
+        // arrays are the pin's and not an assumption. Only whole-list steps are
+        // here: a window picks keys by position, and the two orders put a
+        // different key at the same position, so `find-window` below carries the
+        // windows over a key set whose two orders agree.
+        yield return ("find-and-list",
+        [
+            W("zeta", "1", ""),
+            W("Alpha", "2", ""),
+            W("beta", "3", ""),
+            W("é", "4", ""),
+            W("K0", "5", ""),
+            W("k0", "6", ""),
+            W("a-b", "7", ""),
+            W("a_b", "8", ""),
+            SL(0, 0),
+            SL(0, -1),
+            SL(10, 2),
+            FK("a", 0, 0),
+            FK("^a", 0, 0),
+            FK("^A", 0, 0),
+            FK(".", 0, 0),
+            FK("[ab]", 0, 0),
+            FK("eta", 0, 0),
+            FK("(bad", 0, 0),
+            FK("[", 0, 0),
+            CM("a"),
+            CM("^A"),
+            CM("."),
+            CM("eta"),
+            CM("(bad"),
+            S("order"),
+        ]);
+
+        // Q601: the same three calls over five lowercase keys, whose cultural
+        // and ordinal orders the recording shows to be one order. A window
+        // therefore compares exactly here rather than as a set: `start` and
+        // `count` pick by position, and a position means two different keys
+        // under two orders. A negative `start` is what the row claims throws
+        // from `Skip`; the recording holds whatever the pin does.
+        yield return ("find-window",
+        [
+            W("alpha", "1", ""),
+            W("beta", "2", ""),
+            W("gamma", "3", ""),
+            W("delta", "4", ""),
+            W("zeta", "5", ""),
+            SL(0, 0),
+            SL(0, 2),
+            SL(2, 2),
+            SL(4, 10),
+            SL(5, 2),
+            SL(-1, 2),
+            SL(0, -1),
+            SL(int.MinValue, 2),
+            SL(int.MaxValue, 2),
+            FK("eta", 0, 0),
+            FK("eta", 1, 2),
+            FK("eta", 3, 5),
+            FK("eta", -1, 0),
+            FK("eta", int.MinValue, 0),
+            FK("eta", 4, 1),
+            FK("^a", 0, 0),
+            FK("a$", 0, 0),
+            CM("eta"),
+            CM("^a"),
+            CM("a$"),
+        ]);
+
+        // Q601: the three early returns. Each of the four pattern-bearing
+        // methods answers before it builds its Regex when the store is empty,
+        // except FindLinksetDataKeys, which builds the Regex at 208 whatever the
+        // key list holds, so a pattern the pin refuses throws from an empty
+        // store there and answers 0 or [] from it in the other three.
+        yield return ("pattern-on-empty-store",
+        [
+            CM("(bad"),
+            CM("a"),
+            SL(-1, 3),
+            SL(2, 1),
+            FK("a", 0, 0),
+            MD("(bad", ""),
+            MD("a", ""),
+            FK("(bad", 0, 0),
+            S("json"),
+        ]);
+
+        // Q601: LinksetDataMultiDelete 270–305. A matching key whose stored
+        // password does not match the supplied one stays and is counted in
+        // not_deleted; a matching key with an empty stored password is deleted by
+        // any pass. The account gives each deleted key's cost back.
+        yield return ("multi-delete",
+        [
+            W("key1", "v", ""),
+            W("key2", "v", "pw"),
+            W("key3", "v", ""),
+            W("other", "v", ""),
+            MD("(bad", ""),
+            MD("^key", ""),
+            MD("^other", "wrong"),
+            MD("^(key|other)", "pw"),
+            W("keep", "v", ""),
+            MD("zz", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
+
+        // Q601: Clear 42–50. It assigns the account rather than running
+        // LinksetDataAccountingDelta, so a store that ran past LINKSETDATA_MAX
+        // comes back to exactly 131072 free and 0 used, and a cleared store
+        // serialises to null again.
+        yield return ("clear",
+        [
+            S("over-limit"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            W("a", "1", ""),
+            W("b", "2", "p"),
+            S("over-limit"),
+            S("json"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            S("json-length"),
+            R("a", ""),
+            SL(0, 0),
+            FK("a", 0, 0),
+            CM("a"),
+            W("c", "3", ""),
+            S("json"),
+            S("order"),
+        ]);
+
+        // Q601: a clear of a store that passed the maximum, which is the account
+        // TB224's write leaves behind.
+        yield return ("clear-a-full-store",
+        [
+            F("k", 140, 1_000, "x", ""),
+            S("over-limit"),
+            X(),
+            S("over-limit"),
+            S("json"),
+            W("k0", "s", ""),
+            S("over-limit"),
+        ]);
+        // Q601: the case mapping the pin's three pattern methods build with.
+        // `LinksetData.cs` 208, 257 and 280 pass `RegexOptions.CultureInvariant`,
+        // and the invariant mapping and the current culture's answer differently
+        // on exactly one pair of characters, so the four keys below — `i`, `I`,
+        // U+0130 and U+0131 — and the four patterns are the whole of it. The
+        // sweep that bounded the difference to that one pair, over 2,381 casing
+        // pairs on this host's .NET 10, is recorded in `docs/found/Q601.md`.
+        // A `RegexOptions.CultureInvariant` match does not read the culture, so
+        // the recording does not depend on the culture this oracle pins, and the
+        // last `MD` leaves U+0131 in the store, which is what the `json` step
+        // shows.
+        yield return ("case-invariant-i-family",
+        [
+            W("i", "1", ""),
+            W("I", "2", ""),
+            W("İ", "3", ""),
+            W("ı", "4", ""),
+            W("k", "5", ""),
+            S("order"),
+            FK("(?i)i", 0, 0),
+            FK("(?i)I", 0, 0),
+            FK("(?i)[a-z]", 0, 0),
+            FK("(?i)İ", 0, 0),
+            FK("i", 0, 0),
+            CM("(?i)i"),
+            CM("(?i)I"),
+            CM("(?i)[a-z]"),
+            CM("(?i)İ"),
+            MD("(?i)i", ""),
+            S("order"),
+            MD("(?i)[a-z]", ""),
+            S("order"),
+            MD("(?i)İ", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
+
+        // Q601: a key past the subject cap the script regex calls run under,
+        // `regex.subject-chars` 65,536 UTF-16 code units. The pin caps no
+        // subject, so all three calls answer normally over a 70,000-unit key and
+        // `LinksetDataMultiDelete` 270–305 reports it and gives its cost back.
+        // The key is written through a step that carries its shape rather than
+        // its text, and every key list past `KeyRecordLimit` is carried as a
+        // length and a SHA-256, so the fixture stays small and the comparison is
+        // still between the pin's key and this store's. The tail unit is what
+        // tells a full scan from a bounded one: `Z` is the key's last unit, so a
+        // matcher that stopped at the cap would answer no key to `Z` and 0 from
+        // `LinksetDataCountMatches`, where the pin answers the key and 1.
+        yield return ("key-past-the-subject-cap",
+        [
+            WL(70_000, "L", "Z", "v", ""),
+            W("LL", "v", ""),
+            W("zz", "v", ""),
+            S("json-length"),
+            FK("Z", 0, 0),
+            FK("^L", 0, 0),
+            CM("Z"),
+            CM("^L"),
+            MD("Z", ""),
+            S("over-limit"),
+            S("json"),
+        ]);
+        // Q601: the same mapping at the backreference, which is a comparison the
+        // run makes and not a fold the parse makes. `(?i)(İ)\1` captures U+0130
+        // and then compares it with what follows. Under
+        // `RegexOptions.CultureInvariant` U+0130 folds to nothing, so U+0130 U+0069
+        // and U+0130 U+0049 both answer no match, and `ii` answers none because
+        // the invariant atom is U+0130 alone; under the current culture all three
+        // match, and the recording holds the invariant answer. A run that folded
+        // with the current culture whatever the caller named would answer three
+        // keys and a count of 3 here.
+        yield return ("case-invariant-backreference",
+        [
+            W("İi", "1", ""),
+            W("İI", "2", ""),
+            W("ii", "3", ""),
+            W("zz", "4", ""),
+            FK("(?i)(İ)\\1", 0, 0),
+            CM("(?i)(İ)\\1"),
+            MD("(?i)(İ)\\1", ""),
+            S("order"),
+            S("json"),
+        ]);
     }
 
     static Step W(string key, string value, string pass) => new()
@@ -621,6 +923,30 @@ static class Program
 
     static Step L(string key, string pass) => new() { Op = "read-length", Key = key, Pass = pass };
 
+    // Q601: the delete, the three pattern calls, the list and the reset.
+    static Step X() => new() { Op = "clear" };
+
+    static Step D(string key, string pass) => new() { Op = "delete", Key = key, Pass = pass };
+
+    static Step SL(int start, int count) => new() { Op = "sub-list", Start = start, Count = count };
+
+    static Step FK(string pattern, int start, int count) => new()
+    {
+        Op = "find",
+        Pattern = pattern,
+        Start = start,
+        Count = count,
+    };
+
+    static Step CM(string pattern) => new() { Op = "count-matches", Pattern = pattern };
+
+    static Step MD(string pattern, string pass) => new()
+    {
+        Op = "multi-delete",
+        Pattern = pattern,
+        Pass = pass,
+    };
+
     /// <summary>
     /// <c>count</c> writes of keys <paramref name="prefix"/>0 upward, each with
     /// <paramref name="bytes"/> copies of <paramref name="char"/> as the value.
@@ -636,6 +962,48 @@ static class Program
         Char = character,
         Pass = pass,
     };
+
+    /// <summary>
+    /// One write of a key too long to record as text: <paramref name="units"/>
+    /// UTF-16 code units, the first <c>units - 1</c> of them
+    /// <paramref name="body"/> and the last one <paramref name="tail"/>. The
+    /// tail is the key's last unit, so a matcher that stopped short of the
+    /// end of the subject still sees the body and misses the tail, which is
+    /// what tells a full scan from a bounded one.
+    /// </summary>
+    static Step WL(int units, string body, string tail, string value, string pass) => new()
+    {
+        Op = "write-long",
+        Units = units,
+        Body = body,
+        Tail = tail,
+        Value = value,
+        Pass = pass,
+    };
+
+    /// <summary>The key a <c>write-long</c> step describes.</summary>
+    static string LongKey(Step step)
+    {
+        int units = step.Units
+            ?? throw new InvalidOperationException("a write-long step carries no units");
+        if (units < 1)
+        {
+            throw new InvalidOperationException("a write-long step needs at least one unit");
+        }
+        return new string(Body(step)[0], units - 1) + Tail(step);
+    }
+
+    /// <summary>The unit a <c>write-long</c> step repeats, or its last one.</summary>
+    static string Body(Step step) =>
+        step.Body is { Length: 1 }
+            ? step.Body
+            : throw new InvalidOperationException("a write-long step carries no one-unit body");
+
+    /// <summary>The unit a <c>write-long</c> step ends with.</summary>
+    static string Tail(Step step) =>
+        step.Tail is { Length: 1 }
+            ? step.Tail
+            : throw new InvalidOperationException("a write-long step carries no one-unit tail");
 
     /// <summary>One write into the incoming store the merge takes from.</summary>
     static Step X(string key, string value, string pass) => new()
@@ -691,6 +1059,13 @@ static class Program
             {
                 case "write":
                     log.Add(Accounted("write", store, store.AddOrUpdateLinksetDataKey(step.Key, step.Value, step.Pass)));
+                    break;
+                case "write-long":
+                    log.Add(
+                        Accounted(
+                            "write-long",
+                            store,
+                            store.AddOrUpdateLinksetDataKey(LongKey(step), step.Value, step.Pass)));
                     break;
                 case "write-child":
                     log.Add(Accounted("write-child", incoming, incoming.AddOrUpdateLinksetDataKey(step.Key, step.Value, step.Pass)));
@@ -791,11 +1166,49 @@ static class Program
                     log.Add(new SortedDictionary<string, object>
                     {
                         ["op"] = "order",
-                        ["keys"] = store.Data.Keys.ToList(),
+                        ["keys"] = Keys(store.Data.Keys),
                     });
                     break;
                 case "fill":
                     log.Add(Fill(store, step));
+                    break;
+
+                // Q601. Each of these records the pin's own answer, and a step
+                // whose call threw records the throw instead of an answer: the
+                // type name and the message, because a caller can tell a
+                // `RegexParseException` from an `ArgumentOutOfRangeException`
+                // and the row's claim about `Skip` is one of the two.
+                case "clear":
+                    store.Clear();
+                    log.Add(Accounted("clear", store));
+                    break;
+                case "delete":
+                    log.Add(
+                        Accounted(
+                            "delete",
+                            store,
+                            store.DeleteLinksetDataKey(step.Key, step.Pass)));
+                    break;
+                case "sub-list":
+                    log.Add(Guarded(
+                        "sub-list",
+                        "keys",
+                        () => Keys(store.GetLinksetDataSubList(step.Start ?? 0, step.Count ?? 0))));
+                    break;
+                case "find":
+                    log.Add(Guarded(
+                        "find",
+                        "keys",
+                        () => Keys(store.FindLinksetDataKeys(step.Pattern, step.Start ?? 0, step.Count ?? 0))));
+                    break;
+                case "count-matches":
+                    log.Add(Guarded(
+                        "count-matches",
+                        "count",
+                        () => store.LinksetDataCountMatches(step.Pattern)));
+                    break;
+                case "multi-delete":
+                    log.Add(MultiDelete(store, step));
                     break;
                 default:
                     throw new InvalidOperationException($"unknown step {step.Op}");
@@ -851,7 +1264,7 @@ static class Program
             ["bytes_used"] = store.BytesUsed,
             ["bytes_free"] = store.BytesFree,
             ["count"] = store.Data.Count,
-            ["keys"] = store.Data.Keys.ToList(),
+            ["keys"] = Keys(store.Data.Keys),
         };
     }
 
@@ -877,7 +1290,7 @@ static class Program
     /// </summary>
     static SortedDictionary<string, object> Merge(LinksetData store, LinksetData incoming)
     {
-        var sourceOrder = incoming.Data.Keys.ToList();
+        var sourceOrder = Keys(incoming.Data.Keys);
         var rootBefore = Roots(store);
         var childBefore = Roots(incoming);
         store.MergeLinksetData(incoming);
@@ -905,7 +1318,7 @@ static class Program
     /// <summary>One root's surviving keys, byte account and entry count.</summary>
     static SortedDictionary<string, object> Roots(LinksetData store) => new()
     {
-        ["keys"] = store.Data.Keys.ToList(),
+        ["keys"] = Keys(store.Data.Keys),
         ["bytes_used"] = store.BytesUsed,
         ["bytes_free"] = store.BytesFree,
         ["count"] = store.Data.Count,
@@ -942,7 +1355,7 @@ static class Program
             ["bytes_used"] = back.BytesUsed,
             ["bytes_free"] = back.BytesFree,
             ["count"] = back.Data.Count,
-            ["keys"] = back.Data.Keys.OrderBy(key => key, StringComparer.Ordinal).ToList(),
+            ["keys"] = Keys(back.Data.Keys.OrderBy(key => key, StringComparer.Ordinal)),
         };
     }
 
@@ -955,6 +1368,24 @@ static class Program
         text == null
             ? null
             : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+
+    /// <summary>
+    /// A key list as the fixture carries it: every key as text, or as its
+    /// length and its SHA-256 when it is longer than
+    /// <see cref="KeyRecordLimit"/>. Every list a step answers goes through
+    /// here, so a case that grows a long key later cannot dump it whole.
+    /// </summary>
+    static List<object> Keys(IEnumerable<string> keys) => keys.Select(KeyRecord).ToList();
+
+    /// <summary>One key of a <see cref="Keys"/> list.</summary>
+    static object KeyRecord(string key) =>
+        key.Length <= KeyRecordLimit
+            ? key
+            : (object)new SortedDictionary<string, object>
+            {
+                ["units"] = key.Length,
+                ["sha256"] = Digest(key),
+            };
 
     /// <summary>
     /// What the pin's own later read sees of a serialized document:
@@ -1045,6 +1476,73 @@ static class Program
         };
     }
 
+    /// <summary>
+    /// The account and the key list after a step that answers nothing, which is
+    /// what <c>Clear</c> 42–50 does.
+    /// </summary>
+    static SortedDictionary<string, object> Accounted(string op, LinksetData store) =>
+        new()
+        {
+            ["op"] = op,
+            ["bytes_used"] = store.BytesUsed,
+            ["bytes_free"] = store.BytesFree,
+            ["keys"] = Keys(store.Data.Keys),
+        };
+
+    /// <summary>
+    /// One step's answer under <paramref name="field"/>, or the throw the pin
+    /// raised instead: `error` carries the exception's type name and `message`
+    /// its text, and the answer field is left out. A caller can tell a
+    /// <c>RegexParseException</c> from an <c>ArgumentOutOfRangeException</c>, and
+    /// which of the two a negative <c>start</c> raises is one of this row's
+    /// claims, so the recording keeps both rather than collapsing them.
+    /// </summary>
+    static SortedDictionary<string, object> Guarded(string op, string field, Func<object> call)
+    {
+        var entry = new SortedDictionary<string, object> { ["op"] = op };
+        try
+        {
+            entry[field] = call();
+        }
+        catch (Exception error)
+        {
+            entry["error"] = error.GetType().FullName;
+            entry["message"] = error.Message;
+        }
+        return entry;
+    }
+
+    /// <summary>
+    /// <c>LinksetDataMultiDelete</c> 270–305. The returned array is the deleted
+    /// keys in the order the pin's iteration produced them; the two <c>out</c>
+    /// counts are recorded beside the account, because a matching key whose
+    /// password does not match stays in the store and is counted, and a key the
+    /// pattern never matched is counted by neither. The account and the surviving
+    /// keys are recorded even when the call threw, which is how a pattern the
+    /// pin refuses is shown to have deleted nothing.
+    /// </summary>
+    static SortedDictionary<string, object> MultiDelete(LinksetData store, Step step)
+    {
+        var entry = new SortedDictionary<string, object> { ["op"] = "multi-delete" };
+        try
+        {
+            string[] matches = store.LinksetDataMultiDelete(
+                step.Pattern, step.Pass, out int deleted, out int not_deleted);
+            entry["deleted_keys"] = Keys(matches);
+            entry["deleted"] = deleted;
+            entry["not_deleted"] = not_deleted;
+        }
+        catch (Exception error)
+        {
+            entry["error"] = error.GetType().FullName;
+            entry["message"] = error.Message;
+        }
+        entry["bytes_used"] = store.BytesUsed;
+        entry["bytes_free"] = store.BytesFree;
+        entry["keys"] = Keys(store.Data.Keys);
+        return entry;
+    }
+
     static SortedDictionary<string, object> Accounted(string op, LinksetData store, int ret) =>
         new()
         {
@@ -1052,7 +1550,7 @@ static class Program
             ["ret"] = ret,
             ["bytes_used"] = store.BytesUsed,
             ["bytes_free"] = store.BytesFree,
-            ["keys"] = store.Data.Keys.ToList(),
+            ["keys"] = Keys(store.Data.Keys),
         };
 
     // ---------------------------------------------------------- the root bind

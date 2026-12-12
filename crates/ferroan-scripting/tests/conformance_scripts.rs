@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! P4.28a1, P4.28a2, P4.28a3 and P4.28a4: the conformance cases of the
-//! Phase 4 plan's conformance paragraph, run as shipped on Ferroan's
+//! P4.28a1, P4.28a2, P4.28a3, P4.28a4 and P4.28a5: the conformance cases of
+//! the Phase 4 plan's conformance paragraph, run as shipped on Ferroan's
 //! `Executor` host through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
@@ -15,12 +15,18 @@
 //! The scripts are read from the pinned `slua` tree the build stages under
 //! `OUT_DIR` (`slua-src/tests/conformance`), at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`
 //! (docs/REFERENCES.md). They are not edited. The digest file records what
-//! the pin ships, and the pass is the script's `OK`, which
-//! `tests/SLConformance.test.cpp` at that pin requires of the bare VM. The
-//! host is not that bare VM: the shim's test-only part registers `integer`,
-//! `collectgarbage`, `give_uuid` and `give_quaternion`, the environment
-//! carries the constant globals and the `luaopen_ll` testing helpers, and
-//! `LLEvents` and `LLTimers` stay with the `Executor`.
+//! the pin ships. The pass of every case but Weak Table OoM is the script's
+//! `OK`, which `tests/SLConformance.test.cpp` at that pin requires of the
+//! bare VM — Table Clone OoM's `OK` at its pinned 200-byte limit is the
+//! refused clone the script's own `pcall` catches, the bare VM's result at
+//! that limit; Weak Table OoM's pass is the `not enough memory` fault its
+//! pinned 48,000-byte limit produces on this host, the regime the
+//! engine-default flags leave it in. The host is not that bare VM: the
+//! shim's test-only part registers `integer`, `collectgarbage`, `give_uuid`
+//! and `give_quaternion` for every case, plus the registrations the
+//! P4.28a4 and P4.28a5 cases add, the environment carries the constant
+//! globals and the `luaopen_ll` testing helpers, and `LLEvents` and
+//! `LLTimers` stay with the `Executor`.
 //!
 //! The four P4.28a2 cases (Integer bitwise operations, bit32.s32, llbase64
 //! and llcompat, `tests/SLConformance.test.cpp` 951, 956, 1025 and 1030)
@@ -61,6 +67,18 @@
 //! `lua_callbacks(L)->interrupt` (1812), which on the `Executor` is
 //! `Script::interruptHandler` (`Script.cpp` 177). The `llparticle` setup's
 //! `REQUIRE(isfixed(...))` (1859) reads VM internals and is not copied.
+//!
+//! The four P4.28a5 cases (Memory hygiene, Table Clone OoM, Weak Table OoM
+//! and ruleset_builder_collection, `tests/SLConformance.test.cpp` 1823, 1209,
+//! 1245 and 1870) carry what their pinned setups register and nothing else:
+//! memory hygiene runs the values environment as it stands, the ruleset case
+//! interns the descriptor names and registers `ruleset_apply` and
+//! `ruleset_serialize_rel`, and the two OoM cases add `change_memcat`. The
+//! two OoM cases run at the memory limits their pinned setups charged (1213
+//! and 1251: 200 and 48,000 bytes) rather than at the host's 512 KiB corpus
+//! bound, and neither that bound's initial charge nor its readout applies to
+//! them: the refusal lands on the allocating growth as the engine's own
+//! memory error, which is the case's recorded result.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -78,11 +96,13 @@ use sha2::{Digest, Sha256};
 /// The scripts the conformance cases run, in the order the digest file lists
 /// them: the four P4.28a1 cases, then the four P4.28a2 cases, then the four
 /// P4.28a3 cases, then the five P4.28a4 cases in the order the pinned suite
-/// lists them (1076, 1097, 1155, 1740 and 1836). `uuid.lua` and
-/// `quaternion.lua` call the test-only `give_uuid` and `give_quaternion`;
-/// the other ten copy no C function; the five P4.28a4 cases carry the
-/// registrations their `ConformanceCase` adds.
-const SCRIPTS: [&str; 17] = [
+/// lists them (1076, 1097, 1155, 1740 and 1836), then the four P4.28a5
+/// memory cases. `uuid.lua` and `quaternion.lua` call the test-only
+/// `give_uuid` and `give_quaternion`; the P4.28a2 and P4.28a3 cases and
+/// memory hygiene copy no C function; the five P4.28a4 cases and
+/// `ruleset_builder_collection.lua` carry the registrations their
+/// `ConformanceCase` adds, and the two OoM cases register `change_memcat`.
+const SCRIPTS: [&str; 21] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
@@ -100,6 +120,10 @@ const SCRIPTS: [&str; 17] = [
     "llprim.lua",
     "lyieldable.luau",
     "llprim_particle.lua",
+    "memory_hygiene.lua",
+    "table_clone_oom.lua",
+    "weak_table_oom.lua",
+    "ruleset_builder_collection.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -141,7 +165,8 @@ fn the_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a script beyond the seventeen"
+        "the digest file lists a script past the {}",
+        SCRIPTS.len()
     );
 }
 
@@ -392,10 +417,136 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
     worker.stop().unwrap();
 }
 
-// The fixes below are regression tests the seventeen cases above cannot show
-// on their own: each pinned script returns one `OK`, so none of them tells
-// the first value from the last, and none reaches the result cap, the name
-// cap, the run bound, the memory bound or the integer helper's conversion.
+// The four P4.28a5 memory cases below. Memory hygiene and
+// ruleset_builder_collection expect `OK` at the host's corpus limit (the
+// bare VM ran both with no limit). The two OoM cases run at the limits their
+// pinned setups charged (`SLConformance.test.cpp` 1213, 1251), not at it:
+// Table Clone OoM's clone is refused at 200 bytes and the script's `pcall`
+// catches the refusal, so its `OK` is the bare VM's own result and the
+// refusal's evidence; Weak Table OoM's second fill is refused at 48000 with
+// nothing to catch it — the engine-default flags leave the pinned
+// `SLuaEagerWeakClear` (1247) off, and the script's own comment names the
+// regime ("Before eager weak clearing this OOMs on the second fill") — so it
+// faults with the engine's memory label. A fault's text is the script's own
+// error object, which tells that fault apart from a registration the run
+// never reached: without `change_memcat` the OoM cases would fault on a nil
+// global call, and without the ruleset registrations the collection case
+// would fault the same way instead of returning OK.
+
+/// Memory hygiene (tests/SLConformance.test.cpp 1823). Its pinned setup
+/// registers nothing, so the case runs the values environment as it stands.
+#[test]
+fn memory_hygiene_passes_with_ok() {
+    runs_ok("memory_hygiene.lua", ConformanceCase::MemoryHygiene);
+}
+
+/// ruleset_builder_collection (tests/SLConformance.test.cpp 1870): the
+/// interned and fixed descriptor names (1886) and the two registered
+/// functions (1892-1897 and 1900-1905).
+#[test]
+fn ruleset_builder_collection_passes_with_ok() {
+    runs_ok(
+        "ruleset_builder_collection.lua",
+        ConformanceCase::RulesetBuilderCollection,
+    );
+}
+
+/// Table Clone OoM runs at its pinned 200-byte limit
+/// (`SLConformance.test.cpp` 1213) and passes with the script's `OK`: the
+/// clone's allocation is refused (`Script::memoryLimitCallback`,
+/// `Script.cpp` 981-1040), the script's `pcall` catches the `LUA_ERRMEM`,
+/// `assert(not pcall(table.clone, foo))` holds at line 5, and the chunk
+/// returns "OK" — the bare VM's own result at that limit. The `OK` is the
+/// refusal's evidence: a host that refused nothing (the raised 512 KiB corpus
+/// limit) would let the clone succeed, fail the script's own assert at line
+/// 5, and fault instead.
+#[test]
+fn table_clone_oom_passes_with_ok_at_its_pinned_limit() {
+    let script = pinned_script("table_clone_oom.lua");
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            &script,
+            "table_clone_oom.lua",
+            ConformanceCase::TableCloneOom,
+        )
+        .expect("the refused clone is caught by the script's pcall, so the chunk completes");
+    assert!(
+        run.passes(),
+        "the script passes with its own OK, recorded {:?}",
+        run.value()
+    );
+    worker.stop().unwrap();
+}
+
+/// Weak Table OoM runs at its pinned 48,000-byte limit
+/// (`SLConformance.test.cpp` 1251) and faults with the engine's memory
+/// label: the engine-default flags leave the pinned `SLuaEagerWeakClear`
+/// (1247) off, the dead table's weak entry survives the heap walk, both
+/// fills cannot fit at once, and the second fill's allocation at line 20 is
+/// refused with no `pcall` to catch it — the fault the script's own comment
+/// names. The text is the fault's own, `not enough memory`: a `LUA_ERRMEM`
+/// error object is the engine's pinned label (`luaD_seterrorobj`'s
+/// `LUA_ERRMEM` case, `ldo.cpp` 409-413, the literal at `ldebug.h` 13), not
+/// the script's assert. A host at the raised 512 KiB
+/// limit would refuse nothing, clear nothing, and stop at the script's
+/// line-22 assert instead.
+#[test]
+fn weak_table_oom_faults_with_not_enough_memory() {
+    let script = pinned_script("weak_table_oom.lua");
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(&script, "weak_table_oom.lua", ConformanceCase::WeakTableOom)
+        .expect_err("the 48,000-byte limit refuses the second fill");
+    let text = error.to_string();
+    assert!(
+        text.contains("not enough memory"),
+        "the fault is the refused allocation's, the engine's memory label: {text}"
+    );
+    assert!(
+        !text.contains("assertion failed!"),
+        "the fault is the refusal, not the script's own assert: {text}"
+    );
+    worker.stop().unwrap();
+}
+
+/// A script's own fault reaches the caller as the script's error object: the
+/// entry writes the value off the faulted thread (`LUA_ERRRUN`'s object is
+/// the raised value, `ldo.cpp` 419-425) and only falls back to "Unknown
+/// error" when there is none, so the message tells which line or which
+/// missing registration stopped the run. No pinned case faults on a runtime
+/// error here — Table Clone OoM returns OK at its pinned limit and Weak Table
+/// OoM faults with the memory label, whose object is the engine's own — so
+/// the probe is a test literal: a top-level `error` call with no `pcall` to
+/// catch it. Removing the error-object write would leave "Unknown error" and
+/// fail the assertion below; the OoM tests alone would not see it.
+#[test]
+fn a_script_fault_carries_the_scripts_own_message() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"error(\"probe-message\")\n",
+            "fault-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the chunk faults on its own error call");
+    let text = error.to_string();
+    assert!(
+        text.contains("probe-message"),
+        "the fault carries the script's own message: {text}"
+    );
+    assert!(
+        !text.contains("Unknown error"),
+        "the fault is the script's message, not the entry's fallback: {text}"
+    );
+    worker.stop().unwrap();
+}
+
+// The fixes below are regression tests the pinned cases above cannot show on
+// their own: each pinned script that returns a result returns one `OK`, so
+// none of them tells the first value from the last, and none reaches the
+// result cap, the name cap, the run bound, the memory bound or the integer
+// helper's conversion.
 // The scripts are test literals. `the_record_is_the_last_returned_value` and
 // `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
 // `tests/SLConformance.test.cpp` at the same pin: the compare reads

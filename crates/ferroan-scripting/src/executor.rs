@@ -2903,7 +2903,12 @@ const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 /// guard also measures the initial charge — the same walk and charged
 /// bytecode — when it arms: a run whose loaded chunk already sits above the
 /// bound is refused before the first resume on the same id, with the initial
-/// total as the observed value (P4.28a4 third re-review).
+/// total as the observed value (P4.28a4 third re-review). The two P4.28a5 OoM
+/// cases are the exception: the shim instantiates each at the limit its own
+/// pinned setup charged (200 and 48,000 bytes), neither this bound's initial
+/// charge nor its readout applies to them, and the refusal lands on the
+/// allocating growth as the engine's memory error — the case's recorded
+/// result.
 /// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
 #[cfg(feature = "conformance")]
 const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
@@ -3020,13 +3025,16 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
-/// Which pinned suite case a conformance run carries (P4.28a4).
+/// Which pinned suite case a conformance run carries (P4.28a1, P4.28a4,
+/// P4.28a5).
 ///
 /// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
-/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
-/// registration beyond the test-only part's defaults; the other five carry
-/// the registrations their pinned setups make, through the test-only part of
-/// the shim.
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases and memory
+/// hygiene, which need no registration beyond the test-only part's defaults;
+/// the other eight carry the registrations their pinned setups make, through
+/// the test-only part of the shim, and the two OoM cases among them run at
+/// the memory limit their pinned setup charged (P4.28a5) instead of the
+/// host's corpus limit.
 #[cfg(feature = "conformance")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConformanceCase {
@@ -3042,6 +3050,21 @@ pub enum ConformanceCase {
     Llprim,
     /// llparticle (1836).
     Llparticle,
+    /// Memory hygiene (1823): its pinned setup registers nothing.
+    MemoryHygiene,
+    /// Table Clone OoM (1209): the environment plus `change_memcat` (1215),
+    /// run at the pinned 200-byte limit (1213). The refused clone is caught
+    /// by the script's own `pcall`, so the case passes with `OK`.
+    TableCloneOom,
+    /// Weak Table OoM (1245): the environment plus `change_memcat` (1253),
+    /// run at the pinned 48,000-byte limit (1251). The second fill is
+    /// refused with nothing to catch it, so the case faults with the
+    /// engine's memory label.
+    WeakTableOom,
+    /// ruleset_builder_collection (1870): the environment, the interned and
+    /// fixed descriptor names (1886), `ruleset_apply` (1892-1897) and
+    /// `ruleset_serialize_rel` (1900-1905).
+    RulesetBuilderCollection,
 }
 
 #[cfg(feature = "conformance")]
@@ -3055,6 +3078,10 @@ impl ConformanceCase {
             Self::Lyieldable => 3,
             Self::Llprim => 4,
             Self::Llparticle => 5,
+            Self::MemoryHygiene => 6,
+            Self::TableCloneOom => 7,
+            Self::WeakTableOom => 8,
+            Self::RulesetBuilderCollection => 9,
         }
     }
 }
@@ -3082,7 +3109,11 @@ impl ConformanceCase {
 /// refused on `script.conformance-run-milliseconds`, a run past
 /// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
 /// before the first resume, or a growth during the run — is refused on
-/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// `script.conformance-memory-bytes` (the two P4.28a5 OoM cases are the
+/// exception: each runs at the limit its pinned setup charged, 200 and
+/// 48,000 bytes, and its refusal lands on the script as the engine's memory
+/// error — the case's recorded result, not a readout on that id), and the
+/// recursive yieldable helper's
 /// descent is refused on `script.conformance-recursion-depth` when a chain's
 /// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
 /// when nested chains would push the run's live helper frames past one full
@@ -3130,7 +3161,8 @@ pub(crate) fn run_conformance(
     // `result` and reports the elapsed milliseconds in `result_len`, and on
     // the memory-bound refusal it writes nothing into `result` and reports
     // the bytes that crossed the bound in `result_len`. `case`
-    // is one of the six values the shim accepts; it validates the range and
+    // is one of the FERROAN_CONFORMANCE_CASE_* values the shim accepts; it
+    // validates the range and
     // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
@@ -8963,5 +8995,116 @@ seen = 1
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
+    }
+
+    /// The `FERROAN_CONFORMANCE_CASE_*` defines of `ferroan_executor.h`,
+    /// read from the source so the two copies of the case contract are
+    /// compared as they ship.
+    #[cfg(feature = "conformance")]
+    fn header_case_defines() -> std::collections::HashMap<String, i32> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ferroan_executor.h");
+        let header = std::fs::read_to_string(path).expect("the header reads");
+        let mut cases = std::collections::HashMap::new();
+        for line in header.lines() {
+            let line = line.trim_start();
+            let Some(rest) = line.strip_prefix("#define FERROAN_CONFORMANCE_CASE_") else {
+                continue;
+            };
+            let mut parts = rest.split_whitespace();
+            if let (Some(name), Some(value)) = (parts.next(), parts.next())
+                && let Ok(value) = value.parse()
+            {
+                cases.insert(name.to_owned(), value);
+            }
+        }
+        cases
+    }
+
+    /// The `ConformanceCase` values and the header's defines are two copies
+    /// of one contract, and nothing else binds them: a renumber on one side
+    /// alone would run a case under another case's registrations, and the
+    /// OoM environment is a superset of the values one, so a script can
+    /// return its expected result under the wrong environment and the drift
+    /// stays silent. This compares the two copies.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn the_case_values_match_the_header() {
+        let cases = header_case_defines();
+        for (name, case) in [
+            ("VALUE", ConformanceCase::Value),
+            ("LLEVENTS", ConformanceCase::LLEvents),
+            ("LLTIMERS", ConformanceCase::LLTimers),
+            ("LYIELDABLE", ConformanceCase::Lyieldable),
+            ("LLPRIM", ConformanceCase::Llprim),
+            ("LLPARTICLE", ConformanceCase::Llparticle),
+            ("MEMORY_HYGIENE", ConformanceCase::MemoryHygiene),
+            ("TABLE_CLONE_OOM", ConformanceCase::TableCloneOom),
+            ("WEAK_TABLE_OOM", ConformanceCase::WeakTableOom),
+            (
+                "RULESET_BUILDER_COLLECTION",
+                ConformanceCase::RulesetBuilderCollection,
+            ),
+        ] {
+            assert_eq!(
+                cases.get(name).copied(),
+                Some(case.as_i32()),
+                "FERROAN_CONFORMANCE_CASE_{name} has drifted from ConformanceCase::{name}"
+            );
+        }
+    }
+
+    /// The entry refuses a case outside the header's range before it reads
+    /// the source. The refusal returns before `init_builtins`, the
+    /// environment and any VM call, so this test's thread reaches no engine
+    /// state; the ordinary path stays on the script thread through
+    /// `run_conformance`. The switch's later `default:` arm — which guards
+    /// internal drift, not the caller — refuses with a distinct text, "unwired
+    /// conformance case", so this test pins the early check: without it, a
+    /// refused value reaches the builtins and the compile first and the text
+    /// assertion below fails.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn an_out_of_range_case_is_refused() {
+        let source = b"return 1\n";
+        let name = b"probe.lua";
+        let mut result = [0u8; 16];
+        let mut result_len = 0usize;
+        let mut err = [0u8; 128];
+        // 10 is one past the union's last case (RULESET_BUILDER_COLLECTION,
+        // 9); 5 was Llparticle before P4.28a5's cases joined the range, so
+        // both ends are pinned here.
+        for case in [10, 99, -1, i32::MIN] {
+            // SAFETY:
+            // Ownership: the buffers are this call's locals and live until
+            // the call returns; the refusal writes only `err` and
+            // `*result_len`.
+            // Lifetime: `source` and `name` are borrowed for the call, and
+            // the refusal path reads neither.
+            // Threading: the refusal returns before the engine's builtins,
+            // environment or VM, so no thread affinity is touched here.
+            // Bounds: `source.len()` is below FERROAN_EXECUTOR_CHUNK_BYTES and
+            // `name.len()` below FERROAN_CONFORMANCE_NAME_BYTES; `result` and
+            // `err` are the capacities the entry writes.
+            let code = unsafe {
+                super::ferroan_executor_conformance(
+                    source.as_ptr(),
+                    source.len(),
+                    name.as_ptr().cast::<std::os::raw::c_char>(),
+                    name.len(),
+                    case,
+                    result.as_mut_ptr(),
+                    result.len(),
+                    &mut result_len,
+                    err.as_mut_ptr().cast::<std::os::raw::c_char>(),
+                    err.len(),
+                )
+            };
+            assert_eq!(code, 1, "case {case} must be refused");
+            let text = String::from_utf8_lossy(&err);
+            assert!(
+                text.contains("unknown conformance case"),
+                "the refusal of case {case} names it: {text}"
+            );
+        }
     }
 }

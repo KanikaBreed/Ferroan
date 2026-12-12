@@ -37,8 +37,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::class::{self, contains};
-use crate::parse;
-use crate::{EnumeratedGroup, Node, ParseError, Parsed};
+use crate::{CaseMapping, EnumeratedGroup, Node, ParseError, Parsed, parse_with};
 
 /// One successful `Group` from `Match.Groups`.
 ///
@@ -89,6 +88,59 @@ pub const MATCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 const MATCH_TIMEOUT_MS: u64 = 250;
 
+/// The deadline one match runs under, the limit id and route a timeout reports,
+/// and the subject cap the call's subjects are measured against.
+///
+/// [`MatchBound::DEFAULT`] is [D131]'s 250 ms under `regex.match-timeout`, the bound
+/// the `os` regex calls and `iwMatchString` use. A caller that runs the same
+/// engine under a bound of its own — a linkset pattern match, which
+/// [section 5 item 15](../../../docs/plans/PHASE5-REGION-FEATURES.md) bounds
+/// separately — passes its own id, so the readout names the row that set it
+/// instead of the script calls.
+///
+/// The subject cap travels with the bound for the same reason. .NET has no
+/// subject cap, so the only reason to have one is Ferroan's own, and a caller
+/// whose subjects are already bounded elsewhere — a linkset key, which the
+/// store's own account bounds — needs a cap that does not refuse them. A cap
+/// below what the caller can legitimately hold turns a bound into a divergence
+/// from the pin, and in a call that deletes as it matches, into lost data.
+///
+/// [D131]: ../../../docs/DECISIONS.md
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchBound {
+    /// The `docs/LIMITS.md` id a timeout reports.
+    pub id: &'static str,
+    /// The deadline in milliseconds. The readout's configured value.
+    pub millis: u64,
+    /// The route the readout names.
+    pub route: &'static str,
+    /// Most UTF-16 code units a subject may have before this bound refuses it.
+    /// The readout's configured value.
+    pub subject_units: u32,
+    /// The `docs/LIMITS.md` id a subject refusal reports.
+    pub subject_id: &'static str,
+    /// The route a subject refusal's readout names.
+    pub subject_route: &'static str,
+}
+
+impl MatchBound {
+    /// D131's 250 ms under `regex.match-timeout`, and the 65,536-unit subject
+    /// cap under `regex.subject-chars` that the script regex calls use.
+    pub const DEFAULT: MatchBound = MatchBound {
+        id: ferroan_diag::REGEX_MATCH_TIMEOUT,
+        millis: MATCH_TIMEOUT_MS,
+        route: "regex.match",
+        subject_units: crate::SUBJECT_CHAR_LIMIT,
+        subject_id: ferroan_diag::REGEX_SUBJECT_CHARS,
+        subject_route: "regex.subject",
+    };
+
+    /// The deadline as a [`Duration`].
+    pub const fn duration(self) -> Duration {
+        Duration::from_millis(self.millis)
+    }
+}
+
 const TIME_STEPS: u32 = 1024;
 
 const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to match a pattern to an input string. This can occur for many reasons, including very large inputs or excessive backtracking caused by nested quantifiers, back-references and other factors.";
@@ -129,7 +181,13 @@ pub fn captures_timeout(
     subject: &str,
     start: usize,
 ) -> Result<Vec<Capture>, MatchError> {
-    collect(pattern, subject, start, Some(MATCH_TIMEOUT))
+    collect(
+        pattern,
+        subject,
+        start,
+        Some(MATCH_TIMEOUT),
+        CaseMapping::CurrentCulture,
+    )
 }
 
 /// Whether the first match succeeds, stopped at [`MATCH_TIMEOUT`].
@@ -143,15 +201,146 @@ pub fn captures_timeout(
 /// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
 /// `RegexMatchTimeoutException.Message` when the first search passes 250 ms.
 pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bool, MatchError> {
-    let (parsed, slots) = prepare(pattern)?;
-    let units = encode_subject(subject)?;
+    is_match_bounded(pattern, subject, start, MatchBound::DEFAULT)
+}
+
+/// `Regex.IsMatch` stopped at the caller's own [`MatchBound`].
+///
+/// This is [`is_match_timeout`] with a limit id, a deadline and a route of the
+/// caller's choosing, for a call site that runs the same engine under a bound
+/// registered under its own row. `Regex.IsMatch` semantics are otherwise
+/// identical: the pattern is parsed before the subject, a balancing group is
+/// refused, `startat` is checked against the subject, and the first match
+/// decides the answer.
+///
+/// # Errors
+///
+/// The same errors as [`is_match_timeout`], and [`MatchError::Timeout`] carries
+/// `RegexMatchTimeoutException.Message` when the first search passes the
+/// caller's deadline. A timeout reports `bound.id`, and a subject past
+/// `bound.subject_units` reports `bound.subject_id`.
+pub fn is_match_bounded(
+    pattern: &str,
+    subject: &str,
+    start: usize,
+    bound: MatchBound,
+) -> Result<bool, MatchError> {
+    let prepared = prepare_match(pattern)?;
+    let units = encode_subject_capped(subject, bound)?;
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
         });
     }
-    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT));
-    Ok(next_span(&parsed, &units, slots, start, start, &mut clock)?.is_some())
+    let mut clock = SharedDeadline::start(Some(bound.duration()), bound);
+    Ok(next_span(
+        &prepared.parsed,
+        &units,
+        prepared.slots,
+        start,
+        start,
+        &mut clock,
+    )?
+    .is_some())
+}
+
+/// A pattern [`prepare_match`] accepted: the parse tree and the slot count.
+///
+/// One `Regex` in the pin is built once and asked about many subjects
+/// (`LinksetData.cs` 208, 257 and 280 build one and loop). This is the same
+/// shape on this side, so a caller that matches one pattern against many
+/// subjects parses once instead of once per subject.
+#[derive(Clone, Debug)]
+pub struct PreparedMatch {
+    parsed: Parsed,
+    slots: usize,
+}
+
+/// Parse `pattern` the way `new Regex(pattern)` does under `RegexOptions.None`,
+/// without matching anything.
+///
+/// That is [`CaseMapping::CurrentCulture`]. A linkset pattern method, which the
+/// pin builds with `RegexOptions.CultureInvariant`, uses [`prepare_match_with`].
+///
+/// A pattern the runtime refuses is refused here, before any subject is read,
+/// which is where the pin's constructor throws.
+///
+/// # Errors
+///
+/// The same errors [`is_match_bounded`] raises for its pattern:
+/// [`MatchError::Invalid`] with `RegexParseException.Message`,
+/// [`MatchError::Limit`] for a Ferroan bound, and [`MatchError::Unsupported`]
+/// for a balancing group.
+pub fn prepare_match(pattern: &str) -> Result<PreparedMatch, MatchError> {
+    prepare_match_with(pattern, CaseMapping::CurrentCulture)
+}
+
+/// Parse `pattern` under `mapping`, the case mapping its `(?i)` folds with.
+///
+/// [`CaseMapping::Invariant`] is `RegexOptions.CultureInvariant`, which
+/// `LinksetData.cs` 208, 257 and 280 build with, and [`CaseMapping::CurrentCulture`]
+/// is `RegexOptions.None`, which `ScriptRegex.cs` 25–26 gives the script regex
+/// calls.
+///
+/// # Errors
+///
+/// The same as [`prepare_match`].
+pub fn prepare_match_with(
+    pattern: &str,
+    mapping: CaseMapping,
+) -> Result<PreparedMatch, MatchError> {
+    let (parsed, slots) = prepare_with(pattern, mapping)?;
+    Ok(PreparedMatch { parsed, slots })
+}
+
+/// One deadline for a whole call, shared by every subject it matches.
+///
+/// [`is_match_bounded`] and [`is_match_timeout`] give each search its own
+/// 250 ms, which is right for one match. A call that matches one pattern
+/// against many subjects — a linkset key search — wants one deadline for the
+/// whole call, as [`crate::replace_timeout`] gives one to a replacement: a
+/// pattern that backtracks past it stops the call instead of restarting the
+/// clock on every subject. The clock is read before the first search and again
+/// every 1,024 steps inside one.
+///
+/// # Errors
+///
+/// [`MatchError::Limit`] when a subject passes the bound's `subject_units`,
+/// reporting that bound's `subject_id`, and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` once the call's deadline passes. A
+/// timeout reports the [`MatchBound`] the clock was built with.
+pub struct MatchClock {
+    inner: SharedDeadline,
+}
+
+impl MatchClock {
+    /// A clock with `bound`'s deadline, started now.
+    pub fn new(bound: MatchBound) -> Self {
+        Self {
+            inner: SharedDeadline::start(Some(bound.duration()), bound),
+        }
+    }
+
+    /// `Regex.IsMatch` of one subject, under this call's deadline. `startat` is
+    /// 0, which is what a search of a key list uses. The subject is measured
+    /// against the bound this clock was built with, so a caller whose subjects
+    /// are bounded elsewhere sets that cap here.
+    pub fn is_match(
+        &mut self,
+        prepared: &PreparedMatch,
+        subject: &str,
+    ) -> Result<bool, MatchError> {
+        let units = encode_subject_capped(subject, self.inner.bound)?;
+        let span = next_span(
+            &prepared.parsed,
+            &units,
+            prepared.slots,
+            0,
+            0,
+            &mut self.inner,
+        )?;
+        Ok(span.is_some())
+    }
 }
 
 fn collect(
@@ -159,8 +348,9 @@ fn collect(
     subject: &str,
     start: usize,
     timeout: Option<Duration>,
+    mapping: CaseMapping,
 ) -> Result<Vec<Capture>, MatchError> {
-    let parsed = parse(pattern).map_err(match_parse)?;
+    let parsed = parse_with(pattern, mapping).map_err(match_parse)?;
     let units = encode_subject(subject)?;
     if start > units.len() {
         return Err(MatchError::Argument {
@@ -191,6 +381,8 @@ fn collect(
             deadline,
             started,
             steps: 0,
+            bound: MatchBound::DEFAULT,
+            case: mapping,
         };
         match run.search(&parsed.tree, pos)? {
             None => break,
@@ -273,7 +465,14 @@ pub(crate) struct MatchSpan {
 }
 
 pub(crate) fn prepare(pattern: &str) -> Result<(Parsed, usize), MatchError> {
-    let parsed = parse(pattern).map_err(match_parse)?;
+    prepare_with(pattern, CaseMapping::CurrentCulture)
+}
+
+pub(crate) fn prepare_with(
+    pattern: &str,
+    mapping: CaseMapping,
+) -> Result<(Parsed, usize), MatchError> {
+    let parsed = parse_with(pattern, mapping).map_err(match_parse)?;
     let slots = slot_len(&parsed)?;
     if has_balance(parsed.tree()) {
         return Err(MatchError::Unsupported);
@@ -287,15 +486,17 @@ pub(crate) struct SharedDeadline {
     deadline: Option<Instant>,
     started: Option<Instant>,
     steps: u32,
+    bound: MatchBound,
 }
 
 impl SharedDeadline {
-    pub(crate) fn start(timeout: Option<Duration>) -> Self {
+    pub(crate) fn start(timeout: Option<Duration>, bound: MatchBound) -> Self {
         let (deadline, started) = clock(timeout);
         Self {
             deadline,
             started,
             steps: 0,
+            bound,
         }
     }
 }
@@ -316,7 +517,7 @@ pub(crate) fn next_span(
 ) -> Result<Option<MatchSpan>, MatchError> {
     // A search of a few steps would otherwise never reach the 1,024-step
     // clock read. `Regex.Replace` checks its one deadline across the scan.
-    refuse_if_late(shared.deadline, shared.started)?;
+    refuse_if_late(shared.deadline, shared.started, shared.bound)?;
     let mut run = Run {
         input: units,
         numbers: parsed.group_numbers(),
@@ -328,6 +529,8 @@ pub(crate) fn next_span(
         deadline: shared.deadline,
         started: shared.started,
         steps: shared.steps,
+        bound: shared.bound,
+        case: parsed.case_mapping(),
     };
     let found = run.search(parsed.tree(), from)?;
     shared.steps = run.steps;
@@ -341,7 +544,11 @@ pub(crate) fn next_span(
     }
 }
 
-fn refuse_if_late(deadline: Option<Instant>, started: Option<Instant>) -> Result<(), MatchError> {
+fn refuse_if_late(
+    deadline: Option<Instant>,
+    started: Option<Instant>,
+    bound: MatchBound,
+) -> Result<(), MatchError> {
     let (Some(deadline), Some(started)) = (deadline, started) else {
         return Ok(());
     };
@@ -349,21 +556,24 @@ fn refuse_if_late(deadline: Option<Instant>, started: Option<Instant>) -> Result
     if now < deadline {
         return Ok(());
     }
-    record_timeout(started, now);
+    record_timeout(started, now, bound);
     Err(MatchError::Timeout {
         message: TIMEOUT_MESSAGE.to_owned(),
     })
 }
 
-fn record_timeout(started: Instant, now: Instant) {
+/// Report a stop at `bound`'s deadline: the id, the configured milliseconds and
+/// the route the caller chose, and the elapsed milliseconds as the observed
+/// value.
+fn record_timeout(started: Instant, now: Instant, bound: MatchBound) {
     let observed =
         u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX);
     ferroan_diag::refuse(
-        ferroan_diag::REGEX_MATCH_TIMEOUT,
+        bound.id,
         ferroan_diag::Kind::Hard,
-        MATCH_TIMEOUT_MS,
+        bound.millis,
         observed,
-        "regex.match",
+        bound.route,
     );
 }
 
@@ -386,16 +596,27 @@ pub(crate) fn char_limit(
     MatchError::Limit { id }
 }
 
-/// Copy `subject` only after its UTF-16 length is inside the cap.
+/// Copy `subject` only after its UTF-16 length is inside the default cap.
 pub(crate) fn encode_subject(subject: &str) -> Result<Vec<u16>, MatchError> {
+    encode_subject_capped(subject, MatchBound::DEFAULT)
+}
+
+/// Copy `subject` only after its UTF-16 length is inside `bound`'s subject cap,
+/// and report a longer one under the id and route that bound names.
+///
+/// The cap is measured before the copy, so a subject past it is never stored.
+pub(crate) fn encode_subject_capped(
+    subject: &str,
+    bound: MatchBound,
+) -> Result<Vec<u16>, MatchError> {
     let observed = utf16_len(subject);
-    let configured = u64::from(crate::SUBJECT_CHAR_LIMIT);
+    let configured = u64::from(bound.subject_units);
     if observed > configured {
         return Err(char_limit(
-            ferroan_diag::REGEX_SUBJECT_CHARS,
+            bound.subject_id,
             configured,
             observed,
-            "regex.subject",
+            bound.subject_route,
         ));
     }
     let mut units = Vec::new();
@@ -473,6 +694,11 @@ struct Run<'a> {
     deadline: Option<Instant>,
     started: Option<Instant>,
     steps: u32,
+    bound: MatchBound,
+    /// The case mapping the pattern being matched was folded with. A
+    /// backreference that ignores case compares at run time, so the mapping
+    /// the tree was parsed under has to reach that comparison.
+    case: CaseMapping,
 }
 
 pub(crate) fn clock(timeout: Option<Duration>) -> (Option<Instant>, Option<Instant>) {
@@ -515,7 +741,7 @@ impl<'a> Run<'a> {
         if now < deadline {
             return true;
         }
-        record_timeout(started, now);
+        record_timeout(started, now, self.bound);
         self.fault = Some(MatchError::Timeout {
             message: TIMEOUT_MESSAGE.to_owned(),
         });
@@ -1116,7 +1342,7 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
             let Some(have) = self.run.input.get(start..self.pos) else {
                 return false;
             };
-            if !same(have, units, fold) {
+            if !same(have, units, fold, self.run.case) {
                 return false;
             }
             self.pos = start;
@@ -1128,7 +1354,7 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         let Some(have) = self.run.input.get(self.pos..end) else {
             return false;
         };
-        if !same(have, units, fold) {
+        if !same(have, units, fold, self.run.case) {
             return false;
         }
         self.pos = end;
@@ -1308,6 +1534,8 @@ fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, usize, bo
         deadline: None,
         started: None,
         steps: 0,
+        bound: MatchBound::DEFAULT,
+        case: parsed.case_mapping(),
     };
     let hit = run.search(parsed.tree(), 0)?;
     Ok((
@@ -1318,15 +1546,15 @@ fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, usize, bo
     ))
 }
 
-fn same(have: &[u16], need: &[u16], fold: bool) -> bool {
+fn same(have: &[u16], need: &[u16], fold: bool, case: CaseMapping) -> bool {
     if fold {
-        folded_eq(have, need)
+        folded_eq(have, need, case)
     } else {
         have == need
     }
 }
 
-fn folded_eq(have: &[u16], need: &[u16]) -> bool {
+fn folded_eq(have: &[u16], need: &[u16], case: CaseMapping) -> bool {
     if have.len() != need.len() {
         return false;
     }
@@ -1334,8 +1562,8 @@ fn folded_eq(have: &[u16], need: &[u16]) -> bool {
         if left == right {
             continue;
         }
-        let left_set = class::equivalences(left);
-        let right_set = class::equivalences(right);
+        let left_set = class::equivalences(left, case);
+        let right_set = class::equivalences(right, case);
         let left_has = left_set.as_deref().is_some_and(|set| set.contains(&right));
         let right_has = right_set.as_deref().is_some_and(|set| set.contains(&left));
         if !left_has && !right_has {
@@ -1475,7 +1703,7 @@ mod retained {
 mod deadline_tests {
     use std::time::{Duration, Instant};
 
-    use super::{MatchError, SharedDeadline, next_span, prepare};
+    use super::{MatchBound, MatchError, SharedDeadline, is_match_bounded, next_span, prepare};
 
     /// Pattern `a` finishes in a handful of steps, under the 1,024-step clock
     /// read. An already expired replace deadline has to stop every one of
@@ -1490,6 +1718,7 @@ mod deadline_tests {
             deadline: Some(deadline),
             started: Some(started),
             steps: 0,
+            bound: super::MatchBound::DEFAULT,
         };
         for index in 0..32 {
             let error = match next_span(&parsed, &units, slots, 0, 0, &mut clock) {
@@ -1501,5 +1730,118 @@ mod deadline_tests {
                 "search {index}: {error}"
             );
         }
+    }
+
+    /// `is_match_bounded` runs the caller's own bound, not D131's: a bound
+    /// whose id and deadline are neither `MatchBound::DEFAULT`'s nor
+    /// `MATCH_TIMEOUT`'s must stop the search at its own deadline and report
+    /// its own id. A body that hardcoded `MATCH_TIMEOUT` or `MatchBound::DEFAULT`
+    /// in place of `bound.duration()` and `bound` would answer D131's 250 ms and
+    /// report `regex.match-timeout`, and every other test in the crate would
+    /// still pass, because `DEFAULT`'s milliseconds are `MATCH_TIMEOUT_MS` and
+    /// its id is the one the default-bound tests already expect.
+    ///
+    /// The id is a test-only string no production code reports, so it has no
+    /// `docs/LIMITS.md` row; `ferroan-diag`'s own `a_hit_is_counted_from_its_id`
+    /// uses a non-catalog id the same way.
+    #[test]
+    fn a_callers_own_bound_stops_the_search_and_names_its_own_id() {
+        fn hits(id: &str) -> u64 {
+            ferroan_diag::metrics()
+                .lines()
+                .find(|line| {
+                    line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+                })
+                .and_then(|line| line.rsplit_once(' '))
+                .and_then(|(_, count)| count.parse().ok())
+                .unwrap_or(0)
+        }
+
+        // A private id and a 120 ms deadline: neither is `regex.match-timeout`
+        // nor 250 ms, so the readout and the elapsed time both name this bound
+        // and not the default one.
+        const BOUND: MatchBound = MatchBound {
+            id: "test.match-bound",
+            millis: 120,
+            route: "test.match-bound",
+            // The default subject cap: this bound is about the deadline, and
+            // the 40-unit subject is nowhere near any cap.
+            subject_units: crate::SUBJECT_CHAR_LIMIT,
+            subject_id: ferroan_diag::REGEX_SUBJECT_CHARS,
+            subject_route: "regex.subject",
+        };
+        // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run
+        // and never answers, so the search runs until the deadline.
+        let subject = "a".repeat(40);
+        let before = hits(BOUND.id);
+        let started = Instant::now();
+        let error = is_match_bounded("(a+)+b", &subject, 0, BOUND)
+            .expect_err("the caller's deadline must stop this");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(&error, MatchError::Timeout { message } if message.starts_with("The Regex engine has timed out")),
+            "{error:?} is not a timeout"
+        );
+        assert!(
+            elapsed.as_millis() >= 120,
+            "the call returned in {elapsed:?}, inside the caller's 120 ms bound"
+        );
+        assert!(
+            hits(BOUND.id) > before,
+            "the timeout did not report {}",
+            BOUND.id
+        );
+    }
+
+    /// One deadline for a whole call: [`MatchClock`] shares it across every
+    /// subject it is asked about, so a subject that exhausts it leaves the next
+    /// one no time and that one refuses without being searched.
+    ///
+    /// The difference is in the answer and not only in the elapsed time, which
+    /// is what makes this safe to run on a loaded host. `"ab"` matches
+    /// `(a+)+b` in a handful of steps, so a clock that started a fresh deadline
+    /// per subject gives it 120 ms and answers `true`; one shared deadline has
+    /// already passed and `refuse_if_late` answers a timeout before the search
+    /// starts. A per-subject clock is therefore red here and green nowhere
+    /// else, because every caller in the tree abandons a call at the first
+    /// error it meets — `clock.is_match(...)?` in `find_keys`,
+    /// `count_matches` and `multi_delete` — so no store-level test can reach a
+    /// second subject after the deadline has gone.
+    ///
+    /// The id is a test-only string no production code reports, so it has no
+    /// `docs/LIMITS.md` row; `a_callers_own_bound_stops_the_search_and_names_its_own_id`
+    /// uses a private id the same way, and no assertion here reads the counter,
+    /// so a parallel test raising this id cannot move the result.
+    #[test]
+    fn a_shared_clock_leaves_the_next_subject_no_time() {
+        const BOUND: MatchBound = MatchBound {
+            id: "test.match-clock-shared",
+            millis: 120,
+            route: "test.match-clock-shared",
+            subject_units: crate::SUBJECT_CHAR_LIMIT,
+            subject_id: ferroan_diag::REGEX_SUBJECT_CHARS,
+            subject_route: "regex.subject",
+        };
+        // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run
+        // and never answers, so the first subject runs until the call's
+        // deadline and takes it with it.
+        let prepared = super::prepare_match("(a+)+b").expect("the pattern parses");
+        let mut clock = super::MatchClock::new(BOUND);
+        let error = clock
+            .is_match(&prepared, &"a".repeat(40))
+            .expect_err("the caller's deadline must stop the first subject");
+        assert!(
+            matches!(&error, MatchError::Timeout { message }
+                if message.starts_with("The Regex engine has timed out")),
+            "{error:?} is not a timeout"
+        );
+        // The second subject matches in microseconds. Under one shared deadline
+        // it is refused before the search; under a per-subject deadline it would
+        // be answered.
+        let second = clock.is_match(&prepared, "ab");
+        assert!(
+            matches!(second, Err(MatchError::Timeout { .. })),
+            "the second subject answered {second:?}: a per-subject deadline would answer it"
+        );
     }
 }
