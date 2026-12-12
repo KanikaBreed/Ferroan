@@ -1396,7 +1396,9 @@ enum Request {
 /// One part's render-material state as the recording's state lines carry it
 /// (Q505): whether the part carries a materials object at all — the
 /// `MatOvrd` column's presence, the pin's `RenderMaterials ??= new` — the
-/// per-face entries of the `0x80` block, and the stored overrides in order.
+/// per-face entries of the `0x80` block, the stored overrides in order, and
+/// the `MatOvrd` column bytes themselves (`part.raw.mat_ovrd`, the column
+/// `persist` binds), so a write's column sync is asserted and not assumed.
 /// Tests only: the scene-call replay reads it back through the frame after
 /// the writes the script made landed.
 #[cfg(test)]
@@ -1405,6 +1407,7 @@ pub(crate) struct PartMaterialsState {
     pub materials: bool,
     pub entries: Vec<(u8, Uuid)>,
     pub overrides: Option<Vec<(u8, String)>>,
+    pub mat_ovrd: Option<Vec<u8>>,
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -4908,6 +4911,7 @@ fn answer(
                                 .map(|entry| (entry.te_index, entry.data.clone()))
                                 .collect()
                         }),
+                    mat_ovrd: part.raw.mat_ovrd.clone(),
                 });
             let _ = reply.send(materials);
         }

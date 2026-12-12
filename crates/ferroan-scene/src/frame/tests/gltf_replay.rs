@@ -25,9 +25,13 @@
 //! by one byte, a rounding taken half-up where the pin rounds to even, a
 //! write that landed on the wrong part, a face filter that matched the wrong
 //! face and a key shown where the pin hides it all fail the compare byte for
-//! byte. The phlox section's full-parameter write pins the whole ToData key
-//! order, and its metallic factor (0.0625 at three digits) is the exact
-//! round-to-even midpoint: half-up would answer 0.063, the pin 0.062. The
+//! byte. The state lines also pin the `MatOvrd` column the writes leave: the
+//! column the frame's sync re-serialized is compared against the pin writer's
+//! bytes for the recorded state, so a write whose column sync is deleted or
+//! skipped fails the compare. The phlox section's full-parameter write pins
+//! the whole ToData key order, and its metallic factor (0.0625 at three
+//! digits) is the exact round-to-even midpoint: half-up would answer 0.063,
+//! the pin 0.062. The
 //! root section's last cases pin the codec's two clearing rules — a material
 //! write takes the face's overrides with it, and an override edit on a face
 //! without a material stores nothing — and the unset base colour pins what
@@ -701,9 +705,46 @@ fn assert_says(what: &str, cases: &[(String, String)], got: &[HostSay], recorded
     }
 }
 
+/// The `MatOvrd` column bytes the pin's writer produces for the recorded
+/// state: `RenderMaterialsOvrToRawBin` (PrimitiveBaseShape.cs 1494–1535 at
+/// Pin10) — null for a part whose materials object was never created, `[0]`
+/// for one with no non-empty override ("store so outdated viewer caches can
+/// be updated"), else the count byte and each non-empty entry's face, its
+/// data's UTF-16 length low byte then high, and the data's UTF-8 bytes. The
+/// entries are the recording's own state lines, hex-decoded, and the format
+/// is the pin writer's — Ferroan's `materials_bin` is its port — so the
+/// column a write leaves must equal the pin writer's bytes for the state the
+/// pin recorded.
+fn expected_mat_ovrd(state: &GltfPartState) -> Option<Vec<u8>> {
+    if !state.materials {
+        return None;
+    }
+    let kept: Vec<&(u8, Vec<u8>)> = state
+        .overrides
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .filter(|(_, data)| !data.is_empty())
+        .collect();
+    if kept.is_empty() {
+        return Some(vec![0]);
+    }
+    let mut out = vec![kept.len() as u8];
+    for (te, data) in kept {
+        let text = String::from_utf8(data.clone()).expect("the recording's override data is UTF-8");
+        let len = text.encode_utf16().count();
+        out.push(*te);
+        out.push(len as u8);
+        out.push((len >> 8) as u8);
+        out.extend_from_slice(data);
+    }
+    Some(out)
+}
+
 /// One part's state against the recording: the materials presence, every
-/// face's entry, the entry count (an entry past the last face fails) and the
-/// stored overrides in order, every datum byte for byte.
+/// face's entry, the entry count (an entry past the last face fails), the
+/// stored overrides in order and the `MatOvrd` column the write left, every
+/// datum byte for byte.
 fn assert_materials(what: &str, sides: i32, want: &GltfPartState, got: &PartMaterialsState) {
     assert_eq!(
         got.materials, want.materials,
@@ -751,6 +792,20 @@ fn assert_materials(what: &str, sides: i32, want: &GltfPartState, got: &PartMate
         }
         _ => panic!("the {what} overrides presence differs"),
     }
+    // The `MatOvrd` column the write left, against the recording's state:
+    // the sync inside `apply_render_materials` re-serializes the column from
+    // the override list the edit left, and this is the only read of the
+    // column in the tree — without it the sync line could be deleted and
+    // every test in the workspace still pass, the runtime shape standing
+    // correct while the stored column every later save binds stayed stale.
+    let want_ovrd = expected_mat_ovrd(want);
+    assert_eq!(
+        got.mat_ovrd.as_deref(),
+        want_ovrd.as_deref(),
+        "the {what} MatOvrd column differs: Ferroan {:?}, the pin's writer {:?}",
+        got.mat_ovrd,
+        want_ovrd
+    );
 }
 
 /// A text answer's bytes as text.
