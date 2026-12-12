@@ -84,6 +84,30 @@
 // two-read rule. It is the one scenario that sets a release, so its recording
 // also carries the pin's release measurement (`release_t`, `peak_rise`, from
 // Harness.Summarise 2122-2133) that `AvatarJumpTests.cs` 20-48 bounds.
+//
+// Q146 (P3.13c) adds the flight row's four channels. `avatar-fly-up` and
+// `avatar-fly-down` are the harness's own vertical scenarios (Harness.cs
+// 1220-1243), measured by Harness.VerticalSpeed (883-893): the vertical speed
+// from t = 1 s to the end is `steady`, the horizontal drift over the same
+// time `steady_horizontal`, the leak AvatarSpeedTests.cs 56-68 requires
+// inside [0, 0.05] m/s while `steady` sits within 2 percent of 16.00 up and
+// 22.87 down. `avatar-fly-to-walk` is the harness's `avatar-fly` with
+// ScenePresence's fly-off written into its Input: at the first heartbeat
+// whose time is at or past 1 s the Flying flag goes false and the request
+// becomes the walk request, the flag first as the agent update writes it
+// (ScenePresence.cs 2917-2921), and the recording carries the flip beat as
+// `walk_at` so a replay flips its own intent at the same heartbeat.
+// `avatar-mass` is no scenario — the pinned backend driven directly, like
+// avatar-pushes: the record created, then one step walking, flying and
+// walking again, with the controller's mass (CharacterVirtual.Mass, the
+// property 4261-4262 writes) and the record's own Mass read back after each.
+// It closes that StepCharacter switches the controller mass to
+// FlyingCharacterMass (0.001, 4379) while the record flies and back to the
+// record's Mass otherwise (4256-4262) — the mass the controller carries
+// against supports — and that the record's Mass, the real avatar mass a
+// strike meets objects with (the comment at 4257-4259; Strike spends it at
+// 3426, on the path StrikeAvatarsInTheWay 3630-3645 a later row's), no step
+// touches.
 
 using System.Globalization;
 using System.Reflection;
@@ -485,6 +509,226 @@ static partial class RecordOracle
         return capture.Text(source.Name, result, native);
     }
 
+    // Q146 (P3.13c), the two vertical flights. The harness's own scenarios
+    // (Harness.cs 1220-1243): straight up from 30 m above the course and
+    // straight down from 300 m, the fly request each way, because the viewer
+    // sends the same fast flag going down as going up. Their SteadyFromPath
+    // is Harness.VerticalSpeed (883-893): the absolute vertical displacement
+    // from the first sample at or after t = 1 s to the last, over the time
+    // between them, is `steady`; the horizontal drift over the same span is
+    // `steady_horizontal`. AvatarSpeedTests.cs 56-68 holds `steady` within 2
+    // percent of 16.00 up and 22.87 down, and `steady_horizontal` inside
+    // [0, 0.05] m/s — the row's vertical-flight leak bound — at one physics
+    // step per heartbeat, the rate these two record at.
+    static string AvatarFlyUpText()
+    {
+        string first = CaptureAvatar("avatar-fly-up");
+        string second = CaptureAvatar("avatar-fly-up");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-up recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarFlyDownText()
+    {
+        string first = CaptureAvatar("avatar-fly-down");
+        string second = CaptureAvatar("avatar-fly-down");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-down recording differed between two reads");
+        return first;
+    }
+
+    // Q146, the flight returning to walk. The harness has no fly-off scenario,
+    // so this wraps `avatar-fly` and writes ScenePresence's fly-off into its
+    // Input: at the first heartbeat whose time is at or past FlyToWalkAt the
+    // Flying flag goes false — the flag first, as the agent update writes it
+    // before the movement applies (ScenePresence.cs 2917-2921, then
+    // AddNewMovement) — and the request becomes the walk request at the
+    // scene's speed modifier. Both setters push the movement
+    // (JoltCharacter.cs Flying 364-368 and TargetVelocity 353-362, through
+    // PushMovement 239-249), and both land before the step, so the step reads
+    // the final state: the walk factor's intent and the walk branch — gravity
+    // resumes, and the controller mass returns to the record's on that step
+    // (4256-4262). The flip beat is the count of heartbeats completed when
+    // the Input ran; the recording carries it as `walk_at`, and the Rust
+    // replay reads that field and flips at the same heartbeat, the way it
+    // reads `arrival`.
+    const float FlyToWalkAt = 1.0f;
+
+    static string AvatarFlyToWalkText()
+    {
+        string first = CaptureAvatarFlyToWalk();
+        string second = CaptureAvatarFlyToWalk();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-to-walk recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatarFlyToWalk()
+    {
+        NativeIdentity native = RequireAnchor();
+        var capture = new AvatarCapture();
+        Scenario source = Harness.Find("avatar-fly");
+        bool flipped = false;
+        var scenario = new Scenario
+        {
+            Name = source.Name,
+            Description = source.Description
+                + " The fly goes off at 1 s: the Flying flag false and the walk request, as ScenePresence writes them.",
+            Slopes = source.Slopes,
+            UsesSlope = source.UsesSlope,
+            DefaultDuration = source.DefaultDuration,
+            DefaultHold = source.DefaultHold,
+            World = source.World,
+            Setup = run =>
+            {
+                source.Setup(run);
+                capture.Attach(source.Name, run);
+            },
+            Input = run =>
+            {
+                source.Input(run);
+                if (!flipped && run.Now >= FlyToWalkAt - 1e-9)
+                {
+                    flipped = true;
+                    run.Actor.Flying = false;
+                    run.Actor.TargetVelocity = new Vector3(
+                        AvatarForceScenarios.WalkRequest * run.Options.AvatarSpeedModifier, 0f, 0f);
+                    capture.WalkAt = run.Heartbeats;
+                }
+                capture.BeforeHeartbeat();
+            },
+            Steady = source.Steady,
+            SteadyFromPath = source.SteadyFromPath,
+            Gap = source.Gap,
+            PassedThrough = source.PassedThrough,
+            UsesShot = source.UsesShot,
+            AllowsTerrainFile = source.AllowsTerrainFile,
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions { PhysicsRateHz = 0 });
+        ConfirmLoaded(native);
+        if (!flipped)
+            throw new InvalidOperationException("avatar-fly-to-walk never flipped to walk");
+        capture.Finish(source.Name, result);
+        return capture.Text(source.Name, result, native);
+    }
+
+    // Q146, the contact mass. Like avatar-pushes this drives the pinned
+    // backend directly — no scenario, no terrain, no stepping but the three
+    // below — and reads what the pin's own StepCharacter writes: the
+    // controller's mass (CharacterVirtual.Mass, the property 4261-4262 sets)
+    // and the record's Mass (the field 4260 reads for the walk branch and
+    // the comment at 4257-4259 names as the strike's: "Its mass for meeting
+    // objects stays rec.Mass (Strike)"). The cases: the character as created,
+    // then one step walking, flying and walking again, the movement set
+    // through the pin's own SetCharacterMovement (3954-3966) before each
+    // step. FlyingCharacterMass (4379) is reflected, not assumed, and the
+    // strike path it is kept separate from (StrikeAvatarsInTheWay 3630-3645,
+    // whose Strike spends the record's Mass at 3426) is a later row's; what
+    // this closes is the data the two
+    // paths read — the controller mass switching with the Flying flag and
+    // the record's Mass, the real avatar mass, untouched by every step.
+    const float MassProbeDt = 0.5f;
+
+    static string AvatarMassText()
+    {
+        string first = CaptureAvatarMass();
+        string second = CaptureAvatarMass();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-mass recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatarMass()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-mass\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 4256-4262\n");
+        text.Append("source_flying_mass JoltPhysicsBackend.cs 4379\n");
+        text.Append("source_strike JoltPhysicsBackend.cs 3630-3645\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        text.Append("dt ").Append(F(MassProbeDt)).Append('\n');
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            CharacterDesc desc = CharacterDesc.Default;
+            desc.Position = new Num.Vector3(128f, 128f, 30f);
+            desc.UserData = 4243u;
+            AppendPushDesc(text, desc);
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("mass probe character was refused");
+            object table = Member(backend, "_characters");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+                ?? throw new InvalidOperationException("character TryGet is missing");
+            object[] args = { id.Value, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException("mass probe character record is missing");
+            object rec = args[1];
+            object controller = Member(rec, "Character")
+                ?? throw new InvalidOperationException("mass probe controller is missing");
+            MethodInfo step = typeof(JoltPhysicsBackend)
+                    .GetMethod("StepCharacter", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("StepCharacter is missing");
+            const BindingFlags pinned = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            float flyingMass = (float)typeof(JoltPhysicsBackend)
+                .GetField("FlyingCharacterMass", pinned)!.GetValue(null)!;
+            if (!float.Equals(flyingMass, 0.001f))
+                throw new InvalidOperationException("the pin's flying mass is " + F(flyingMass) + ", not 0.001");
+            text.Append("flying_mass ").Append(F(flyingMass)).Append('\n');
+            Num.Vector3 rest = Num.Vector3.Zero;
+            AppendMassCase(text, "created", rec, controller, null, backend, id, rest, false);
+            AppendMassCase(text, "walk", rec, controller, step, backend, id, rest, false);
+            AppendMassCase(text, "fly", rec, controller, step, backend, id, rest, true);
+            AppendMassCase(text, "walk-again", rec, controller, step, backend, id, rest, false);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    static void AppendMassCase(
+        StringBuilder text,
+        string name,
+        object rec,
+        object controller,
+        MethodInfo step,
+        JoltPhysicsBackend backend,
+        CharacterId id,
+        Num.Vector3 desired,
+        bool flying)
+    {
+        float before = (float)Member(controller, "Mass");
+        if (step != null)
+        {
+            backend.SetCharacterMovement(id, desired, false, flying);
+            step.Invoke(backend, new object[] { rec, MassProbeDt });
+        }
+        float after = (float)Member(controller, "Mass");
+        float recMass = (float)Member(rec, "Mass");
+        bool recFlying = (bool)Member(rec, "Flying");
+        text.Append("case ").Append(name).Append('\n');
+        text.Append("  stepped ").Append(step != null ? "1" : "0").Append('\n');
+        text.Append("  flying ").Append(AvatarCapture.Bit(flying)).Append('\n');
+        text.Append("  mass_before ").Append(F(before)).Append('\n');
+        text.Append("  mass_after ").Append(F(after)).Append('\n');
+        text.Append("  rec_mass ").Append(F(recMass)).Append('\n');
+        text.Append("  rec_flying ").Append(AvatarCapture.Bit(recFlying)).Append('\n');
+    }
+
     // The push knobs the probe runs under, set explicitly and written into the
     // header from the same values, so every header line describes the run that
     // produced it (the push-box rule). The pin's defaults are 100 m/s and 5
@@ -742,6 +986,12 @@ static partial class RecordOracle
         /// from there on. Zero for a scenario whose avatar exists at Setup.</summary>
         internal int Arrival;
 
+        /// <summary>Q146: the heartbeats completed when the fly-off Input ran
+        /// — the beat a replay flips its own intent before, the same way
+        /// `arrival` is the beat a replay adds an avatar at. Null in every
+        /// channel but the fly-returning-to-walk one.</summary>
+        internal int? WalkAt;
+
         /// <summary>A scenario whose avatar arrives mid-run waits here for the
         /// heartbeat that adds it, then attaches.</summary>
         internal (string Name, Run Run)? Pending;
@@ -901,6 +1151,10 @@ static partial class RecordOracle
             text.Append("frames ").Append(States.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (Arrival > 0)
                 text.Append("arrival ").Append(Arrival.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            // Q146: the fly-returning-to-walk channel's flip beat; null in
+            // every other channel, and the line is written by none of them.
+            if (WalkAt is int walkAt)
+                text.Append("walk_at ").Append(walkAt.ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("reads 2\n");
             // The pin's own steady-speed measurement (Harness.Summarise
             // 2149-2154): a scenario that sets SteadyFromPath takes the path
