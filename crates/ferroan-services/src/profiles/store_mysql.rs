@@ -737,9 +737,9 @@ pub(super) async fn update_avatar_interests(
 /// sets both cultures at startup — and .NET's `ToLower()` and Rust's
 /// `to_lowercase` disagree on exactly two measured inputs, U+0130 and a
 /// word-final sigma; `docs/found/Q34b.md`'s review round records the
-/// measurement and why the port keeps Unicode's lowercase mapping. The pin's
-/// catch writes its message into `result`; this store reports the failure
-/// instead.
+/// measurement, and D216 in `docs/DECISIONS.md` settles keeping Unicode's
+/// lowercase mapping. The pin's catch writes its message into `result`; this
+/// store reports the failure instead.
 pub(super) async fn update_user_preferences(
     pool: &MySqlPool,
     pref: &UserPreferences,
@@ -752,7 +752,7 @@ pub(super) async fn update_user_preferences(
         enum_text(pref.im_via_email).to_string(),
         enum_text(pref.visible).to_string(),
         // 929's `ToLower()` under the pin's en-US; the two measured
-        // divergences from Unicode's lowercase are recorded in
+        // divergences from Unicode's lowercase are D216, recorded in
         // docs/found/Q34b.md.
         pref.email.to_lowercase(),
         pref.user_id.to_string(),
