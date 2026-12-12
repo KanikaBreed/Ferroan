@@ -960,11 +960,10 @@ mod tests {
                     let method = fields.get("METHOD").map(String::as_str).unwrap_or_default();
                     let reply = match method {
                         "GETFOLDERFORTYPE" => {
-                            let typed = services
+                            let typed = *services
                                 .typed_folder
                                 .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .clone();
+                                .unwrap_or_else(|poison| poison.into_inner());
                             match typed {
                                 // The folder the test seeded: the lookup
                                 // answers it and the worker's fallback puts
