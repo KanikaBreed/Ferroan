@@ -6912,8 +6912,14 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
 /// The test above pins `im_payload` against the capture, but it calls `im_payload`
 /// and `send_payload` directly, so it would still pass if `circuit.rs`'s arm asked
 /// `encode_payload` instead -- and `encode_payload` follows the template, which
-/// marks message 254 `Zerocoded`, giving flag byte 0x60 where the pin's hand-built
-/// header writes 0x40. Nothing else in the workspace can catch that substitution:
+/// marks message 254 `Zerocoded` and sets `reliable` on every payload it builds
+/// (`circuit.rs` 3453-3458), so the byte it would write is 0xC0 -- `ZEROCODED`
+/// 0x80 over `RELIABLE` 0x40, `packet.rs` 82-83 -- where the pin's hand-built
+/// header writes 0x40. The 0x60 this comment carried before is not a byte
+/// either path writes: 0x60 is `RELIABLE` over `RESENT`, and `RESENT` is the
+/// retry flag the header writer sets only for a resent packet
+/// (`packet.rs` 336-341). Nothing else in the workspace can catch that
+/// substitution:
 /// `AvatarPacket::InstantMessage` is constructed in one place only, the region's
 /// feed adapter at `main.rs` 2688-2689, which is production code, and the feed
 /// adapters in this file queue `Animations`, `EconomyData`, `MoneyBalanceReply`,
