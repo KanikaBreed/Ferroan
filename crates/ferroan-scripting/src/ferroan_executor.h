@@ -543,10 +543,13 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
- * The conformance cases of P4.28a4, each named by its TEST_CASE in
- * tests/SLConformance.test.cpp at the pin. The value covers the P4.28a1 to
- * P4.28a3 cases, which need no registration beyond the test-only part's
- * defaults.
+ * The conformance cases of P4.28a1 to P4.28a5, each named by its TEST_CASE in
+ * tests/SLConformance.test.cpp at the pin. The case selects the test-only
+ * registrations the shim makes for it, mirroring what each pinned TEST_CASE's
+ * setup registers on the bare VM. The value covers the P4.28a1 to P4.28a3
+ * cases and memory hygiene, which need no registration beyond the test-only
+ * part's defaults; the two OoM cases run at the memory limits their pinned
+ * setups charged (200 and 48,000 bytes), not at the host's corpus limit.
  */
 #ifdef FERROAN_CONFORMANCE
 #define FERROAN_CONFORMANCE_CASE_VALUE 0
@@ -555,6 +558,10 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
 #define FERROAN_CONFORMANCE_CASE_LYIELDABLE 3
 #define FERROAN_CONFORMANCE_CASE_LLPRIM 4
 #define FERROAN_CONFORMANCE_CASE_LLPARTICLE 5
+#define FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE 6
+#define FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM 7
+#define FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM 8
+#define FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION 9
 /* The largest script name the entry accepts; the name bounds the chunk name
  * the entry builds for luau_load. */
 #define FERROAN_CONFORMANCE_NAME_BYTES 256
@@ -680,6 +687,14 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * cases also re-open the sl library with the engine's public luaopen_sl and
  * its expose_internal_funcs flag true, which is what the bare VM does and
  * what exposes _handleEvent and _tick the scripts call.
+ * The P4.28a5 cases add what their pinned setups add and nothing else: memory
+ * hygiene runs the values environment as it stands, the ruleset collection
+ * case interns the descriptor names and registers ruleset_apply and
+ * ruleset_serialize_rel, and the two OoM cases add change_memcat beside the
+ * values environment. The two OoM cases run at the limit their pinned setup
+ * charged (200 and 48,000 bytes) rather than at the corpus limit, and their
+ * refusals land on the script as the engine's own memory error: see return 4
+ * below.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
@@ -693,10 +708,17 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * that crossed the bound are in *result_len, nothing was written into
  * result, and the caller refuses the run on script.conformance-memory-bytes.
  * A breach reports even when the script caught the engine's memory error and
- * completed. The return is 5 when the recursive yieldable helper refused a
- * descent past the depth bound: a count past the bound before its first
- * descent, or a nested chain whose level would push the run's live helper
- * frames past one full in-limit chain. The refused count — or, on a nesting
+ * completed. The two OoM cases are the exception to both halves of that:
+ * each runs at its pinned limit, its initial charge is not refused up front,
+ * and a breach during the run is not reported here — the refusal lands on the
+ * allocating growth as the engine's own memory error, which is the case's
+ * recorded result. Table Clone OoM's script catches the refused clone and
+ * returns OK; Weak Table OoM's second fill is refused with nothing to catch
+ * it, and the run faults "not enough memory". The return is 5 when the
+ * recursive yieldable helper refused a descent past the depth bound: a count
+ * past the bound before its first descent, or a nested chain whose level
+ * would push the run's live helper frames past one full in-limit chain. The
+ * refused count — or, on a nesting
  * hit, the live-frame count that crossed the budget — is in *result_len,
  * nothing was written into result, and the caller refuses the run on
  * script.conformance-recursion-depth. A hit reports even when the script
