@@ -45,10 +45,10 @@ const AD_ONE: &str = "66666666-6666-4666-8666-666666666666";
 const AD_TWO: &str = "66666667-6666-4666-8666-666666666667";
 const PICK_ONE: &str = "55555555-5555-4555-8555-555555555555";
 const PICK_TWO: &str = "55555556-5555-4555-8555-555555555555";
-const PARCEL: &str = "77777777-7777-4777-8777-777777777777";
-const SNAPSHOT: &str = "88888888-8888-4888-8888-888888888888";
-const OTHER_SNAPSHOT: &str = "99999999-9999-4999-8999-999999999999";
-const IMAGE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+pub(super) const PARCEL: &str = "77777777-7777-4777-8777-777777777777";
+pub(super) const SNAPSHOT: &str = "88888888-8888-4888-8888-888888888888";
+pub(super) const OTHER_SNAPSHOT: &str = "99999999-9999-4999-8999-999999999999";
+pub(super) const IMAGE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 /// `classifieds.creationdate` and `expirationdate` are wall clock, so the two
 /// sides cannot write the same number and those two columns are checked against
@@ -57,11 +57,11 @@ const CLOCK_COLUMNS: [&str; 2] = ["creationdate", "expirationdate"];
 
 /// `UpdateClassifiedRecord` 173-186: `Flags == 2` expires in seven days and
 /// anything else in 365.
-const SEVEN_DAYS: i64 = 7 * 86_400;
-const THREE_HUNDRED_SIXTY_FIVE_DAYS: i64 = 365 * 86_400;
+pub(super) const SEVEN_DAYS: i64 = 7 * 86_400;
+pub(super) const THREE_HUNDRED_SIXTY_FIVE_DAYS: i64 = 365 * 86_400;
 
 /// How far apart two clock readings may be and still count as the same one.
-const CLOCK_SLACK: i64 = 600;
+pub(super) const CLOCK_SLACK: i64 = 600;
 
 /// The two list bounds as `docs/LIMITS.md` records them, written out here and
 /// deliberately **not** taken from `store.rs`.
@@ -72,8 +72,8 @@ const CLOCK_SLACK: i64 = 600;
 /// how the byte bound's mutation stayed green. These are the published numbers,
 /// the test asserts the store's constants equal them, and the seed is built from
 /// them, so a bound that moves in either direction fails here.
-const DOCUMENTED_MAX_LIST_ROWS: usize = 4096;
-const DOCUMENTED_MAX_LIST_BYTES: usize = 1024 * 1024;
+pub(super) const DOCUMENTED_MAX_LIST_ROWS: usize = 4096;
+pub(super) const DOCUMENTED_MAX_LIST_BYTES: usize = 1024 * 1024;
 
 /// How many characters `seed_classifieds` writes into `classifieduuid`. The byte
 /// bound is charged over both text columns of a row, so a name that is meant to
@@ -399,7 +399,7 @@ async fn seed_app_data(path: &Path) {
 
 /// `GetUserAppData` on a key the table holds, which the cross-read above only
 /// ever sees on a miss.
-async fn app_data_view(store: &ProfilesStore, user: &str, tag: &str) -> Value {
+pub(super) async fn app_data_view(store: &ProfilesStore, user: &str, tag: &str) -> Value {
     let mut app = UserAppData {
         user_id: user.to_string(),
         tag_id: tag.to_string(),
@@ -878,7 +878,7 @@ async fn seed_pick(path: &Path, creator: &str, pick: &str, parcel: &str, descrip
 /// zero when it has not been hit. The counter is process-global, so a test that
 /// caused refusals asserts a delta over a window it holds to itself — [`bounds`]
 /// — rather than a value another test can move.
-fn refuse_count(id: &str) -> u64 {
+pub(super) fn refuse_count(id: &str) -> u64 {
     let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
     ferroan_diag::metrics()
         .lines()
@@ -907,13 +907,13 @@ fn refuse_count(id: &str) -> u64 {
 /// `#[tokio::test]` runs on its own thread, so the holder always makes progress.
 static BOUNDS: Mutex<()> = Mutex::const_new(());
 
-async fn bounds() -> MutexGuard<'static, ()> {
+pub(super) async fn bounds() -> MutexGuard<'static, ()> {
     BOUNDS.lock().await
 }
 
 // ------------------------------------------------------------------- plumbing
 
-fn uuid(text: &str) -> Uuid {
+pub(super) fn uuid(text: &str) -> Uuid {
     text.parse()
         .unwrap_or_else(|error| panic!("{text}: {error}"))
 }
@@ -947,13 +947,28 @@ async fn open(path: &Path) -> ProfilesStore {
 /// One pinned-plugin call. stdout is one JSON object; the connection string
 /// stays in the environment and is never printed.
 fn probe(oracle: &str, ado_string: &str, op: &str, body: &Value) -> Value {
+    probe_backend(oracle, ado_string, "sqlite", op, body)
+}
+
+/// [`probe`] with the backend named: the MySQL cross-read runs the same oracle
+/// through `MySqlConnector` on the shared server, with the connection string
+/// `cargo xtask profiles cross mysql` put in `FERROAN_PROFILES_ADO_MYSQL`.
+/// The oracle takes the same two environment variables either way and picks
+/// the ADO provider from the backend name.
+pub(super) fn probe_backend(
+    oracle: &str,
+    ado_string: &str,
+    backend: &str,
+    op: &str,
+    body: &Value,
+) -> Value {
     let mut child = std::process::Command::new("dotnet")
         .arg(oracle)
         .arg(op)
         .env("DOTNET_NOLOGO", "1")
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("MSBUILDDISABLENODEREUSE", "1")
-        .env("FERROAN_PROFILES_BACKEND", "sqlite")
+        .env("FERROAN_PROFILES_BACKEND", backend)
         .env("FERROAN_PROFILES_ADO", ado_string)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1231,7 +1246,7 @@ fn app_data() -> UserAppData {
 
 /// Every read `Store.Read` performs, in its order, through the Rust store, and
 /// every field of every model it fills, spelled with the C# field names.
-async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
+pub(super) async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
     let creator = uuid(body["creator"].as_str().unwrap());
     let user = uuid(body["user"].as_str().unwrap());
     let target = uuid(body["target"].as_str().unwrap());
@@ -1444,7 +1459,7 @@ fn strip_clock(dump: &Value) -> Value {
 /// records one bool per write and this store's methods return the same twelve,
 /// so a write that answers true over a row that never landed — the shape TB312
 /// and TB315 have — cannot pass by matching the rows alone.
-fn assert_same_answers(plugin: &Value, rust: &Value, what: &str) {
+pub(super) fn assert_same_answers(plugin: &Value, rust: &Value, what: &str) {
     let keys = rust
         .as_object()
         .unwrap_or_else(|| panic!("the rust write answers an object"));
@@ -1461,7 +1476,7 @@ fn assert_same_answers(plugin: &Value, rust: &Value, what: &str) {
     }
 }
 
-fn assert_same_dump(expected: &Value, actual: &Value, what: &str) {
+pub(super) fn assert_same_dump(expected: &Value, actual: &Value, what: &str) {
     assert_eq!(
         strip_clock(expected),
         strip_clock(actual),
@@ -1472,7 +1487,7 @@ fn assert_same_dump(expected: &Value, actual: &Value, what: &str) {
 /// The plugin's `get` and the Rust mirror, compared key by key. `member` is the
 /// OSD wire text, which P1.11d and P1.11e own, and `type` appears only when a
 /// read answers something other than an array, which none of these do.
-fn assert_same_view(expected: &Value, actual: &Value, what: &str) {
+pub(super) fn assert_same_view(expected: &Value, actual: &Value, what: &str) {
     let mut expected = expected.clone();
     let mut actual = actual.clone();
     let object = expected
@@ -1596,7 +1611,7 @@ fn assert_clocks(dump: &Value, what: &str) {
 
 // ---------------------------------------------------------- field records
 
-fn property_fields(props: &UserProfileProperties) -> Value {
+pub(super) fn property_fields(props: &UserProfileProperties) -> Value {
     json!({
         "UserId": props.user_id.to_string(),
         "PartnerId": props.partner_id.to_string(),
@@ -1615,7 +1630,7 @@ fn property_fields(props: &UserProfileProperties) -> Value {
     })
 }
 
-fn preference_fields(prefs: &UserPreferences) -> Value {
+pub(super) fn preference_fields(prefs: &UserPreferences) -> Value {
     json!({
         "UserId": prefs.user_id.to_string(),
         "IMViaEmail": prefs.im_via_email,
@@ -1624,7 +1639,7 @@ fn preference_fields(prefs: &UserPreferences) -> Value {
     })
 }
 
-fn note_fields(notes: &UserProfileNotes) -> Value {
+pub(super) fn note_fields(notes: &UserProfileNotes) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("UserId".to_string(), json!(notes.user_id.to_string()));
     map.insert("TargetId".to_string(), json!(notes.target_id.to_string()));
@@ -1636,7 +1651,7 @@ fn note_fields(notes: &UserProfileNotes) -> Value {
     Value::Object(map)
 }
 
-fn pick_fields(pick: &UserProfilePick) -> Value {
+pub(super) fn pick_fields(pick: &UserProfilePick) -> Value {
     json!({
         "PickId": pick.pick_id.to_string(),
         "CreatorId": pick.creator_id.to_string(),
@@ -1655,7 +1670,7 @@ fn pick_fields(pick: &UserProfilePick) -> Value {
     })
 }
 
-fn classified_fields(ad: &UserClassifiedAdd) -> Value {
+pub(super) fn classified_fields(ad: &UserClassifiedAdd) -> Value {
     json!({
         "ClassifiedId": ad.classified_id.to_string(),
         "CreatorId": ad.creator_id.to_string(),
@@ -1675,7 +1690,7 @@ fn classified_fields(ad: &UserClassifiedAdd) -> Value {
     })
 }
 
-fn app_data_fields(app: &UserAppData) -> Value {
+pub(super) fn app_data_fields(app: &UserAppData) -> Value {
     json!({
         "TagId": app.tag_id,
         "DataKey": app.data_key,
