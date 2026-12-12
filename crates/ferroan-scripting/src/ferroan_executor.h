@@ -37,6 +37,42 @@ extern "C" {
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
 
+/* Dataserver events one session's lane event queue holds. Keep this equal
+ * to LANE_EVENTS in src/executor.rs. The pin's script event queue holds 64
+ * and drops an incoming ordinary event when full. */
+#define FERROAN_EXECUTOR_LANE_EVENTS 64
+
+/* Bytes one piece of a lane answer may hold: the answer's value, an event's
+ * query key and an event's answer text. Keep this equal to
+ * LANE_ANSWER_BYTES in src/executor.rs. The pin caps no piece of a deferred
+ * answer and carries it by reference, so this is Ferroan's own bound on what
+ * the session record keeps; the number is the pin's budget for one script,
+ * 131072 bytes (MemoryInfo.MAX_MEMORY 0x20000, the value llGetMemoryLimit
+ * returns), because an answer the script cannot hold is refused rather than
+ * copied. A piece above it is not read. */
+#define FERROAN_EXECUTOR_LANE_ANSWER_BYTES 131072
+
+/* Bytes one session's lane event queue may retain in total: the query keys and
+ * the answer texts of the dataserver events it holds, added together. Keep
+ * this equal to LANE_EVENT_BYTES in src/executor.rs.
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES bounds one piece, and the queue holds
+ * FERROAN_EXECUTOR_LANE_EVENTS of them, each with two pieces, so one session's
+ * queue alone can retain 16 MiB and the 64 held sessions about 1 GiB between
+ * them. This is the bound on what the queue holds together, and its number is
+ * the pin's own worst case for that queue, not one script's memory budget: the
+ * pin bounds the queue by count alone (MAX_EVENT_QUEUE_SIZE 64,
+ * RuntimeState.cs 23, 477-484), and the longest text its dataserver calls post
+ * is 4,097 bytes — "1," on a MAX_EXPERIENCE_VALUE_BYTES 4,095 value,
+ * LSLSystemAPI.cs 20571, 20596 — or MAX_KEYS_REPLY_CHARS 4,096 (:20651)
+ * against a 36-character query key (:19545), so 64 queued events are 264,512
+ * bytes there. The 131,072 one script's memory holds is below that: it drops
+ * the 32nd of those events, which the pin delivers, and every later one.
+ * An event that would carry the total above it is dropped and counted
+ * for the scheduler's report (the pin drops an incoming ordinary event when
+ * its queue is full), and none of it is copied. The total goes back down as
+ * events dispatch. */
+#define FERROAN_EXECUTOR_LANE_EVENT_BYTES 1048576
+
 /* Keep this equal to SNAPSHOT_BYTES in src/snapshot.rs. */
 #define FERROAN_EXECUTOR_SNAPSHOT_BYTES 8388608
 
@@ -160,7 +196,10 @@ typedef struct FerroanRegion FerroanRegion;
  * TerminateWithError kills it, and err then carries the engine's message
  * (Q336); *compile_refused is 1 only when the compiler refused the source,
  * so the compile phase is told from a fault after it. The source is not
- * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES. *lane_parked is 1
+ * when a service lane host call parked the script (the lane owns the session
+ * until the scheduler answers the call; see
+ * ferroan_executor_lane_take_request).
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -172,7 +211,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             int *killed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
                                             int *ran_kinds, int *compile_refused,
-                                            char *err, size_t err_cap);
+                                            int *lane_parked, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
@@ -202,7 +241,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int *ran_changed, float *sleep, int *finished,
                                      int *head_outcome, int *timer_requested,
                                      double *timer_seconds, int *ran_count,
-                                     int *ran_kinds, char *err, size_t err_cap);
+                                     int *ran_kinds, int *lane_parked,
+                                     char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
@@ -353,6 +393,53 @@ int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_l
                                      float sim_fps, float time_dilation, size_t say_count_cap, size_t say_bytes_cap,
                                      uint8_t *out, size_t out_cap, size_t *out_len, size_t *says, uint64_t *say_over,
                                      int32_t *sleep_ms, char *err, size_t err_cap);
+
+/*
+ * The service lane's defer request the parked host function recorded, for
+ * the scheduler to take once after the drive that parked the session. The
+ * wire is [uint32 fn_len][fn bytes][uint32 count][args...], each argument
+ * either [uint8 kind][uint32 len][bytes] or [uint8 kind][int64 value],
+ * little endian; the kinds are 0 (string), 1 (key) and 2 (integer).
+ * Two-phase: with buf null or cap below the request's size the size goes
+ * out in *out_needed and the request stays for the retry; with the buffer
+ * sized the request is copied out and cleared. Returns 0 when copied out,
+ * 1 when the buffer is too small, 2 when the session is not parked with a
+ * request or the call is off the script thread (text in err).
+ */
+int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size_t cap,
+                                       size_t *out_len, size_t *out_needed,
+                                       char *err, size_t err_cap);
+
+/*
+ * Stores the answer the lane ran for the parked call, after the scheduler's
+ * sequence guard passed and before it puts the session back on the run queue
+ * or the sleep heap; the next drive resumes the host function with it.
+ * value_kind is 0 (no value), 1 (string) or 2 (key); value is the answer's
+ * bytes. has_event with event_key/event_data is the dataserver event the
+ * call's body posted: it joins the session's event queue in answer order
+ * and dispatches when the handler goes inactive, as the pin queues every
+ * event its script posts. The queue holds FERROAN_EXECUTOR_LANE_EVENTS; an
+ * event arriving past the cap is dropped and events_dropped is set to 1 (the
+ * scheduler reports it on script.lane-events). An answer without an event
+ * leaves the pending events in place. No piece is copied while it is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES: the answer's value, the event key and
+ * the event data are each checked first, and one above the cap is refused
+ * before any copy. The queue's retained bytes are bounded too: an event that
+ * would carry the total above FERROAN_EXECUTOR_LANE_EVENT_BYTES is dropped,
+ * event_bytes_dropped is set to 1 and event_bytes_seen carries the total that
+ * event would have made (the scheduler reports that on
+ * script.lane-event-bytes). Both drops leave the answer itself stored.
+ * Returns 0, 1 with the reason in err when the session is not parked or a
+ * piece does not fit the contract, or 2 when a piece is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES and nothing was stored (the scheduler
+ * reports that on script.lane-answer-bytes and faults the session).
+ */
+int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
+                                 const uint8_t *value, size_t value_len, int has_event,
+                                 const uint8_t *event_key, size_t event_key_len,
+                                 const uint8_t *event_data, size_t event_data_len,
+                                 char *err, size_t err_cap, int *events_dropped,
+                                 int *event_bytes_dropped, size_t *event_bytes_seen);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.
