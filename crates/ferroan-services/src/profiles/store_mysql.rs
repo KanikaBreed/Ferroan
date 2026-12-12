@@ -380,23 +380,31 @@ pub(super) async fn get_user_app_data(
         *result = APP_DATA_CONNECTION_REUSE_FAILURE.to_string();
         return Ok(false);
     };
-    // 966 then 967, both inside the `try` whose catch answers false with the
-    // exception's own message, so a NULL in either column is the pin's refusal
-    // and not a database failure. `DataKey` keeps what 966 gave it when 967 is
-    // the one that throws.
+    // 966 then 967, both inside the `try` whose catch at 987-992 answers
+    // false with the exception's own message, so a NULL in either column is
+    // the pin's refusal and not a database failure. `DataKey` keeps what 966
+    // gave it when 967 is the one that throws.
+    // Only the cast is reproducible as the pin's answer: `cast_text` answers
+    // a `Cast` for the SQL NULL. Anything else `try_get` surfaces is a
+    // database failure, and this store reports it rather than hides it — the
+    // rule the preferences read documents for its own decode failures; the
+    // pin's catch would answer those with the driver's message, which nothing
+    // here reproduces.
     match cast_text(&row, "DataKey") {
         Ok(value) => props.data_key = value,
-        Err(_) => {
+        Err(StoreError::Cast(_)) => {
             *result = APP_DATA_NULL_CAST_FAILURE.to_string();
             return Ok(false);
         }
+        Err(error) => return Err(error),
     }
     match cast_text(&row, "DataVal") {
         Ok(value) => props.data_val = value,
-        Err(_) => {
+        Err(StoreError::Cast(_)) => {
             *result = APP_DATA_NULL_CAST_FAILURE.to_string();
             return Ok(false);
         }
+        Err(error) => return Err(error),
     }
     Ok(true)
 }
