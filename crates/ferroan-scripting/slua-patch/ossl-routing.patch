@@ -1,5 +1,5 @@
-Ferroan's patch to the pinned SLua engine (D167, Q418; the Tranquillity
-fork's S1.2 in docs/SLUA_TRANQUILLITY.md does the same).
+Ferroan's patch to the pinned SLua engine (D167, Q418 and Q548; the
+Tranquillity fork's S1.2 in docs/SLUA_TRANQUILLITY.md does the same).
 
 secondlife/slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. The two patched
 files are MIT: Compiler/src/LSLCompiler.cpp (Copyright (c) 2025 Linden Lab,
@@ -15,61 +15,67 @@ file and ossl-builtins.txt. To change it, edit a copy of the pinned files,
 regenerate with `git diff --no-index` (paths relative to the slua root), and
 update the fingerprint.
 
-- LSLCompiler.cpp: an `os*` builtin call imports from the `ossl` table and
-  an `iw*` one from `iw`, each under its full name; `ll*` calls keep the
-  `ll` table and the cut name.
+- LSLCompiler.cpp: an `os*` builtin call imports from the `ossl` table, an
+  `iw*` one from `iw` and a `bot*` one from `bot` (Q548), each under its full
+  name; `ll*` calls keep the `ll` table and the cut name.
 - type_checking.cc: a builtin declared more than once picks its form by the
   call's argument types, the pin's Phlox rule (Defaults.SelectOverload).
 
 diff --git a/Compiler/src/LSLCompiler.cpp b/Compiler/src/LSLCompiler.cpp
-index 0befe962b..630c5b93c 100644
+index 0befe962b..bfaa9dcbf 100644
 --- a/Compiler/src/LSLCompiler.cpp
 +++ b/Compiler/src/LSLCompiler.cpp
-@@ -406,6 +406,16 @@ struct TargetRegScope
+@@ -406,6 +406,20 @@ struct TargetRegScope
      RegScope regScope;
  };
  
-+// Ferroan (D167): the table a builtin call imports from.
++// Ferroan (D167, Q548): the table a builtin call imports from. `os*` lives in
++// `ossl` and not in `os`, which is Luau's standard library, `iw*` in `iw` and
++// `bot*` in `bot`; every other builtin is an `ll*` and keeps `ll`.
 +static const char *ferroanBuiltinTable(const char *name)
 +{
 +    if (!strncmp(name, "os", 2))
 +        return "ossl";
 +    if (!strncmp(name, "iw", 2))
 +        return "iw";
++    if (!strncmp(name, "bot", 3))
++        return "bot";
 +    return "ll";
 +}
 +
  static Luau::BytecodeBuilder::StringRef sref(const std::string &str)
  {
      return {str.c_str(), str.length()};
-@@ -1695,8 +1705,10 @@ bool LuauVisitor::visit(LSLFunctionExpression *func_expr)
+@@ -1695,8 +1709,10 @@ bool LuauVisitor::visit(LSLFunctionExpression *func_expr)
      {
          // Chop off the leading `ll`, It's superfluous because these
          // functions will all live in the `ll` module.
-+        // Ferroan (D167): `os*` builtins live in the `ossl` table and `iw*`
-+        // builtins in the `iw` table, each under its full name.
++        // Ferroan (D167, Q548): `os*` builtins live in the `ossl` table,
++        // `iw*` in `iw` and `bot*` in `bot`, each under its full name.
          nodeSymIdToConstant(func_expr);
 -        pushImport(func_reg, "ll", _mSymbolNames[func_sym].c_str());
 +        pushImport(func_reg, ferroanBuiltinTable(func_sym->getName()), _mSymbolNames[func_sym].c_str());
      }
      else
      {
-@@ -2066,8 +2078,11 @@ int16_t LuauVisitor::nodeSymIdToConstant(LSLASTNode* node, bool string_only)
+@@ -2066,8 +2082,13 @@ int16_t LuauVisitor::nodeSymIdToConstant(LSLASTNode* node, bool string_only)
          {
              // Chop off the leading `ll`, It's superfluous because these
              // functions will all live in the `ll` module.
 -            LUAU_ASSERT(name.find("ll") == 0);
 -            name = name.substr(2);
-+            // Ferroan (D167): `os*` and `iw*` builtins keep their full name.
++            // Ferroan (D167, Q548): `os*`, `iw*` and `bot*` builtins keep
++            // their full name.
 +            if (name.find("ll") == 0)
 +                name = name.substr(2);
 +            else
-+                LUAU_ASSERT(name.find("os") == 0 || name.find("iw") == 0);
++                LUAU_ASSERT(name.find("os") == 0 || name.find("iw") == 0
++                            || name.find("bot") == 0);
          }
          else
          {
 diff --git a/Tailslide/tailslide/passes/type_checking.cc b/Tailslide/tailslide/passes/type_checking.cc
-index 73739d3e7..d00373ad9 100644
+index 73739d3e7..a4c99f18b 100644
 --- a/Tailslide/tailslide/passes/type_checking.cc
 +++ b/Tailslide/tailslide/passes/type_checking.cc
 @@ -1,5 +1,7 @@
