@@ -3569,11 +3569,26 @@ fn script_main(
                                 key,
                                 message,
                             }));
-                            if queued {
+                            if queued && !held.state.lane_parked {
                                 // A queued event is what makes the session
                                 // runnable, as the pin's QueueEvent marks
                                 // the script and the scheduler's next
-                                // DoTimeslices drives it.
+                                // DoTimeslices drives it. A session the lane
+                                // holds is parked until the answer resumes it
+                                // (P4.21), so the event waits in its posted
+                                // queue and the run queue does not wake it:
+                                // the pin starts an event only for a script in
+                                // `RuntimeState.Status.Waiting` and queues
+                                // every other state's, including one inside a
+                                // syscall
+                                // (`PhloxExecutionScheduler.cs` 1846-1868).
+                                // Waking a parked session instead gives the
+                                // next drive a lane call the lane already took,
+                                // which the take refuses and the drive then
+                                // faults the session with, losing the pending
+                                // answer and this event together. The fired
+                                // timer's admission makes the same check
+                                // (`region_work`).
                                 let _ = region_host.enqueue(held.held_id);
                             }
                             Ok(())
@@ -5024,6 +5039,119 @@ print(ll.UnescapeURL(\"%FF%41\"))
             vec![say(0, b"ask"), say(0, b"got [First User]"), say(0, b"done"),],
             "the answer did not resume the handler with the value"
         );
+        thread.stop().unwrap();
+    }
+
+    /// A listen posted while the lane owns the session waits in the posted
+    /// queue instead of waking the run queue (P4.21 over P4.6). The pin's
+    /// admission starts an event only for a script in
+    /// `RuntimeState.Status.Waiting`; every other state, including one
+    /// inside a syscall, takes the final `else` and is queued with
+    /// `QueueEvent` (`PhloxExecutionScheduler.cs` 1846-1868), and the event
+    /// runs when the script resumes. Waking a parked session instead gives
+    /// `drive_held` a lane call the lane already took, which the take
+    /// refuses and the drive then faults the session with, losing the
+    /// pending answer and the queued listen together.
+    #[test]
+    fn a_listen_posted_to_a_lane_parked_session_waits_for_the_answer() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, so the park
+        // is observed rather than raced. The guard releases it on an unwind
+        // too, declared after `thread` so it drops first: a regression then
+        // fails red instead of hanging the join, as
+        // `a_lane_call_parks_the_script` does.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"got [\" + n + \"]\");\
+            }\
+            listen(integer channel, string name, key id, string message) {\
+                llSay(0, \"heard \" + message);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(103),
+                asset(103),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The post lands while the lane owns the session: the event joins
+        // the queue and the session stays parked and held.
+        thread
+            .post_listen(item(103), 7, b"tester", [0x74; 16], b"hello")
+            .unwrap();
+        let state = thread
+            .session_state(item(103))
+            .unwrap()
+            .expect("the parked session must survive the post");
+        assert_eq!(
+            state.queue,
+            vec!["LISTEN"],
+            "the posted listen must wait in the queue while the lane owns the session"
+        );
+        // Releasing the body resumes the handler; the queued listen runs
+        // after it, as the pin runs a queued event on the next drive.
+        released.store(true, Ordering::SeqCst);
+        let says = collect_says(&notes, 3);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"ask"),
+                say(0, b"got [First User]"),
+                say(0, b"heard hello"),
+            ],
+            "the queued listen must run after the resumed handler"
+        );
+        assert_quiet(&notes);
         thread.stop().unwrap();
     }
 
