@@ -30,11 +30,13 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `IProfilesData` on the SQLite plugin.
+//! `IProfilesData`, dispatched on the pool's backend.
 //!
 //! The eighteen operations of `IProfilesData.cs` 37-54, in the order the
-//! interface declares them, each following `SQLiteUserProfilesData.cs` at the
-//! line the comment names. The five defects the row names are reproduced rather
+//! interface declares them. A MySQL pool runs [`super::store_mysql`], which
+//! follows `MySQLUserProfilesData.cs`; a SQLite pool runs the bodies below,
+//! which follow `SQLiteUserProfilesData.cs` at the line each comment names.
+//! The five defects the row names are reproduced rather
 //! than corrected, and each has a row in
 //! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
 //! written as 0 (415-418, TB311), the classified delete that never binds (223
@@ -42,7 +44,10 @@
 //! 785, TB313), and the two insert fallbacks that never assign `CommandText`
 //! (797-806 and 847-861, TB314 and TB315). A sixth was found in the same file
 //! and gets its own row: `SetUserAppData` 894 binds `DataVal` from `DataKey`
-//! (TB316), which nothing on this backend can reach today.
+//! (TB316), which nothing on this backend can reach today; its MySQL twin at
+//! 1010 gets TB325, and the MySQL app-data miss's conn-reuse refusal gets
+//! TB324. Each SQLite-only defect below is exactly that on the MySQL plugin,
+//! whose lines [`super::store_mysql`] names.
 //!
 //! The store has **no realm**. `UserProfilesServiceBase.cs` 77 reads `Realm`
 //! from the section and 80 passes only the connection string to
@@ -95,9 +100,10 @@
 //! produces deterministically are reproduced exactly: the preference read and
 //! the app-data miss, which are the only two `result` out-parameters below.
 
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use futures_util::TryStreamExt;
 use sqlx::Row;
+use sqlx::mysql::MySqlPool;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use uuid::Uuid;
 
@@ -123,20 +129,21 @@ pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 /// is bounded here before a byte of it is decoded.
 pub const MAX_ROW_TEXT_BYTES: usize = MAX_LIST_BYTES;
 
-/// The six tables the pin's SQLite migration creates. The store names them
-/// directly; there is no realm to interpolate.
-const CLASSIFIEDS: &str = "classifieds";
-const USERDATA: &str = "userdata";
-const USERNOTES: &str = "usernotes";
-const USERPICKS: &str = "userpicks";
-const USERPROFILE: &str = "userprofile";
-const USERSETTINGS: &str = "usersettings";
+/// The six tables the pin's SQLite and MySQL migrations create, under the same
+/// names on both. The store names them directly; there is no realm to
+/// interpolate.
+pub(super) const CLASSIFIEDS: &str = "classifieds";
+pub(super) const USERDATA: &str = "userdata";
+pub(super) const USERNOTES: &str = "usernotes";
+pub(super) const USERPICKS: &str = "userpicks";
+pub(super) const USERPROFILE: &str = "userprofile";
+pub(super) const USERSETTINGS: &str = "usersettings";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("profiles database: {0}")]
     Db(#[from] sqlx::Error),
-    #[error("the profiles store is SQLite only; MySQL and PostgreSQL are P1.11b and P1.11c")]
+    #[error("the profiles store is SQLite or MySQL; PostgreSQL is P1.11c")]
     Backend,
     #[error("a profiles list read passed its row bound")]
     Rows,
@@ -148,21 +155,33 @@ pub enum StoreError {
     Number(#[from] Convert),
 }
 
-/// The SQLite `IProfilesData`.
+/// The `IProfilesData`, on the SQLite or the MySQL plugin.
+///
+/// Each method dispatches on the pool's backend: a MySQL pool runs the
+/// [`super::store_mysql`] half, which follows `MySQLUserProfilesData.cs`, and
+/// a SQLite pool runs the bodies below, which follow
+/// `SQLiteUserProfilesData.cs`. The pin's PostgreSQL plugin is P1.11c, so
+/// [`ProfilesStore::new`] refuses a PostgreSQL pool rather than guessing at
+/// its dialect.
 pub struct ProfilesStore {
     pool: Pool,
 }
 
 impl ProfilesStore {
     /// Build the store over a pool opened for the `UserProfiles` migration
-    /// store. A pool that is not SQLite is refused: the table names, the
-    /// placeholder style and the column affinities below are the SQLite
-    /// plugin's, and P1.11b and P1.11c add the other two.
+    /// store. A pool that is neither SQLite nor MySQL is refused: the table
+    /// names, the placeholder style, the column affinities and the connector's
+    /// own reading rules are the two plugins' below, and P1.11c adds the third.
     pub fn new(pool: Pool) -> Result<Self, StoreError> {
-        if pool.sqlite().is_none() {
-            return Err(StoreError::Backend);
+        match pool.backend() {
+            Backend::Sqlite | Backend::Mysql => Ok(Self { pool }),
+            Backend::Postgres => Err(StoreError::Backend),
         }
-        Ok(Self { pool })
+    }
+
+    /// Which backend the pool holds.
+    pub const fn backend(&self) -> Backend {
+        self.pool.backend()
     }
 
     /// Close the pool. The store holds no other resource.
@@ -172,6 +191,10 @@ impl ProfilesStore {
 
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
         self.pool.sqlite().ok_or_else(|| StoreError::Backend)
+    }
+
+    fn mysql(&self) -> Result<&MySqlPool, StoreError> {
+        self.pool.mysql().ok_or_else(|| StoreError::Backend)
     }
 
     // ---------------------------------------------------------------- reads
@@ -184,6 +207,9 @@ impl ProfilesStore {
         &self,
         creator_id: Uuid,
     ) -> Result<Vec<ClassifiedRecord>, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_classified_records(self.mysql()?, creator_id).await;
+        }
         let pool = self.sqlite()?;
         let sql = list_sql(CLASSIFIEDS, "classifieduuid", "name", "creatoruuid");
         let mut guard = ListGuard::<ClassifiedRecord>::new();
@@ -222,6 +248,9 @@ impl ProfilesStore {
     /// store answers every row too; what is left of the branch is the SQL NULL
     /// the pin's hard cast does throw on.
     pub async fn get_avatar_picks(&self, avatar_id: Uuid) -> Result<Vec<PickRecord>, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_avatar_picks(self.mysql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
         let mut guard = ListGuard::<PickRecord>::new();
@@ -255,6 +284,9 @@ impl ProfilesStore {
         avatar_id: Uuid,
         pick_id: Uuid,
     ) -> Result<UserProfilePick, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_pick_info(self.mysql()?, avatar_id, pick_id).await;
+        }
         let pool = self.sqlite()?;
         // 348-365 materialise ten columns as owned text and the bound is charged
         // over those ten before any of them is decoded. `toppick`, `enabled` and
@@ -302,10 +334,15 @@ impl ProfilesStore {
         Ok(pick)
     }
 
-    /// `GetAvatarNotes` (472-505): always answers true, and on a miss leaves the
-    /// caller's value where it is. 494 assigns `OSD.FromString((string)...)` to
-    /// the model's string field, and the oracle's member form shows the text.
+    /// `GetAvatarNotes` (472-505) on the SQLite plugin: always answers true,
+    /// and on a miss leaves the caller's value where it is. 494 assigns
+    /// `OSD.FromString((string)...)` to the model's string field, and the
+    /// oracle's member form shows the text. The MySQL plugin's miss clears the
+    /// note to the empty string (521-524); [`super::store_mysql`] carries it.
     pub async fn get_avatar_notes(&self, notes: &mut UserProfileNotes) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_avatar_notes(self.mysql()?, notes).await;
+        }
         let pool = self.sqlite()?;
         // 494 materialises `notes` as owned text; the bound is charged over it
         // before it is decoded.
@@ -352,6 +389,9 @@ impl ProfilesStore {
         &self,
         props: &mut UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_avatar_properties(self.mysql()?, props).await;
+        }
         let pool = self.sqlite()?;
         // 577-587 materialise nine columns as owned text — the six `text_cell`
         // fields and the three `uuid_cell` fields, each of which casts to text
@@ -418,6 +458,9 @@ impl ProfilesStore {
         &self,
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_classified_info(self.mysql()?, ad).await;
+        }
         let pool = self.sqlite()?;
         // 263-276 materialise nine columns as owned text: the three UUID
         // columns through `new UUID(text)`, `category` through `Convert.ToInt32`
@@ -470,7 +513,7 @@ impl ProfilesStore {
         Ok(true)
     }
 
-    /// `GetUserAppData` (821-874). A key the table holds reads back through two
+    /// `GetUserAppData` (821-874) on the SQLite plugin. A key the table holds reads back through two
     /// hard casts, and `DataKey` and `DataVal` are the only nullable columns in
     /// the six tables, so a SQL NULL there is the one cast failure this read can
     /// meet: the cast at 842 or 843 throws on `DBNull`, the catch at 866-871
@@ -478,12 +521,18 @@ impl ProfilesStore {
     /// already ran keeps the value it was given. A key it does not answer false
     /// with the pinned message, because the fallback at 847-861 appends its INSERT
     /// to the SELECT text and never assigns `CommandText`, so `ExecuteNonQuery`
-    /// throws and nothing is written.
+    /// throws and nothing is written. The MySQL plugin's miss fails differently —
+    /// its INSERT runs inside the reader's `using` block and the connector throws
+    /// its conn-reuse refusal (TB324) — and [`super::store_mysql`] carries that
+    /// message; its NULL-cast message measures identical on both drivers (P4).
     pub async fn get_user_app_data(
         &self,
         props: &mut UserAppData,
         result: &mut String,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_user_app_data(self.mysql()?, props, result).await;
+        }
         let pool = self.sqlite()?;
         // 894-895 materialise `DataKey` and `DataVal`, the two nullable columns,
         // as owned text; the bound is charged over both before either is decoded.
@@ -528,6 +577,9 @@ impl ProfilesStore {
     /// skips the other two; the row and byte bounds are charged across all of
     /// them together.
     pub async fn get_user_image_assets(&self, avatar_id: Uuid) -> Result<Vec<String>, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_user_image_assets(self.mysql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let id = avatar_id.to_string();
         let mut guard = ListGuard::<String>::new();
@@ -542,18 +594,30 @@ impl ProfilesStore {
         Ok(guard.into_items())
     }
 
-    /// `GetUserPreferences` (769-819) answers this and nothing else. The
+    /// `GetUserPreferences` (769-819) on the SQLite plugin answers this and
+    /// nothing else. The
     /// statement at 774-776 names `:Id` and 785 binds `"?Id"`, so the driver
     /// reports the parameter it cannot supply before it reads a row, the catch
     /// at 811-817 copies the message into `result`, and the insert fallback at
     /// 797-806 never runs. No `usersettings` row is ever created by a read, and
     /// `UpdateUserPreferences` is an UPDATE, so on SQLite the table stays empty
-    /// and its three columns are never stored (TB313 and TB314).
+    /// and its three columns are never stored (TB313 and TB314). The MySQL
+    /// plugin spells `?Id` on both sides (873, 877), its read works and its
+    /// miss inserts the row; [`super::store_mysql`] carries it, TB313 naming
+    /// the SQLite plugin alone.
     pub async fn get_user_preferences(
         &self,
-        _pref: &mut UserPreferences,
+        pref: &mut UserPreferences,
         result: &mut String,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::get_user_preferences(self.mysql()?, pref, result).await;
+        }
+        // The SQLite plugin's TB313 and TB314: the read always answers false
+        // with the driver's own message, and no path on this backend ever
+        // creates a `usersettings` row. The MySQL plugin's 873 and 877 spell
+        // `?Id` on both sides and its read works; `store_mysql` carries it.
+        let _ = &pref;
         *result = PREFERENCE_READ_FAILURE.to_string();
         Ok(false)
     }
@@ -572,6 +636,9 @@ impl ProfilesStore {
         &self,
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_classified_record(self.mysql()?, ad).await;
+        }
         if ad.parcel_name.is_empty() {
             ad.parcel_name = "Unknown".to_string();
         }
@@ -624,14 +691,20 @@ impl ProfilesStore {
         Ok(true)
     }
 
-    /// `DeleteClassifiedRecord` (218-242) never deletes. The statement at
+    /// `DeleteClassifiedRecord` (218-242) on the SQLite plugin never deletes.
+    /// The statement at
     /// 222-223 spells the placeholder `:ClasifiedId` and 230 binds
     /// `:ClassifiedId`, so the driver refuses the command, the catch at
     /// 235-240 logs, and the method answers false with `result` untouched and
     /// the row still there. Ferroan answers the same false and runs no
     /// statement, because the statement the pin builds is not one it can
-    /// execute; the cross-read compares the row that survives (TB312).
-    pub async fn delete_classified_record(&self, _record_id: Uuid) -> Result<bool, StoreError> {
+    /// execute; the cross-read compares the row that survives (TB312). The
+    /// MySQL plugin's 242 and 253 agree on `?recordId` and the delete runs;
+    /// [`super::store_mysql`] carries it.
+    pub async fn delete_classified_record(&self, record_id: Uuid) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::delete_classified_record(self.mysql()?, record_id).await;
+        }
         Ok(false)
     }
 
@@ -641,6 +714,9 @@ impl ProfilesStore {
     /// The `user` column carries `ParcelName`, as 428 maps it. There is no
     /// description fallback here, and `gatekeeper` has no column on SQLite.
     pub async fn update_picks_record(&self, pick: &UserProfilePick) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_picks_record(self.mysql()?, pick).await;
+        }
         let sql = format!(
             "INSERT OR REPLACE INTO {USERPICKS} (pickuuid, creatoruuid, toppick, parceluuid, \
              name, description, snapshotuuid, user, originalname, simname, posglobal, \
@@ -678,6 +754,9 @@ impl ProfilesStore {
     /// `DeletePicksRecord` (447-470): the one delete that works, because its
     /// placeholder and its bind agree.
     pub async fn delete_picks_record(&self, pick_id: Uuid) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::delete_picks_record(self.mysql()?, pick_id).await;
+        }
         let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
         match run_bound(self.sqlite()?, &sql, &[pick_id.to_string()]).await {
             Ok(()) => Ok(true),
@@ -690,6 +769,9 @@ impl ProfilesStore {
     /// go in the table's own order: `useruuid`, `targetuuid`, `notes`. The pin
     /// writes no `result` on either path.
     pub async fn update_avatar_notes(&self, note: &UserProfileNotes) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_avatar_notes(self.mysql()?, note).await;
+        }
         let empty = note.notes.as_deref().unwrap_or("").is_empty();
         let outcome = if empty {
             let sql = format!("DELETE FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
@@ -726,6 +808,9 @@ impl ProfilesStore {
         &self,
         props: &UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_avatar_properties(self.mysql()?, props).await;
+        }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileURL = ?, profileImage = ?, profileAboutText = ?, \
              profileFirstImage = ?, profileFirstText = ? WHERE useruuid = ?"
@@ -751,6 +836,9 @@ impl ProfilesStore {
         &self,
         up: &UserProfileProperties,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_avatar_interests(self.mysql()?, up).await;
+        }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileWantToMask = ?, profileWantToText = ?, \
              profileSkillsMask = ?, profileSkillsText = ?, profileLanguages = ? \
@@ -777,6 +865,9 @@ impl ProfilesStore {
         &self,
         pref: &UserPreferences,
     ) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::update_user_preferences(self.mysql()?, pref).await;
+        }
         let sql = format!(
             "UPDATE {USERSETTINGS} SET imviaemail = ?, visible = ?, email = ? WHERE useruuid = ?"
         );
@@ -790,12 +881,18 @@ impl ProfilesStore {
         Ok(true)
     }
 
-    /// `SetUserAppData` (875-906): an UPDATE that can only ever match a row
-    /// nothing on this backend writes, and 894 binds `DataVal` from `DataKey`
-    /// (TB316). `UserProfilesService.cs` 251-254 stubs the method, so the defect
-    /// is dead today; the store reproduces it anyway, because the cross-read
-    /// covers all eighteen operations and P1.11b and P1.11c carry the same line.
+    /// `SetUserAppData` (875-906) on the SQLite plugin: an UPDATE that can only
+    /// ever match a row nothing on this backend writes, and 894 binds `DataVal`
+    /// from `DataKey` (TB316). `UserProfilesService.cs` 251-254 stubs the method,
+    /// so the defect is dead today; the store reproduces it anyway, because the
+    /// cross-read covers all eighteen operations. The MySQL plugin's twin binds
+    /// `?DataVal` from `DataKey` at 1010 (TB325), and its own app-data miss
+    /// cannot write a row either (TB324), so the same reachability holds;
+    /// [`super::store_mysql`] carries it.
     pub async fn set_user_app_data(&self, props: &UserAppData) -> Result<bool, StoreError> {
+        if self.backend() == Backend::Mysql {
+            return super::store_mysql::set_user_app_data(self.mysql()?, props).await;
+        }
         let sql = format!(
             "UPDATE {USERDATA} SET TagId = ?, DataKey = ?, DataVal = ? \
              WHERE UserId = ? AND TagId = ?"
@@ -922,14 +1019,19 @@ async fn run_bound(pool: &SqlitePool, sql: &str, values: &[String]) -> Result<()
     query.execute(pool).await.map(|_| ())
 }
 
-/// A C# `bool` bound into a column, as the driver stores it: the integer 0 or 1.
-fn flag(value: bool) -> String {
+/// A C# `bool` bound into a column, as the driver stores it: the integer 0 or
+/// 1. On SQLite that is the column's integer form; on MySQL the two `binary(1)`
+/// publish columns hold the byte `0x30`/`0x31` for the text (P1 measured
+/// `HEX(profileAllowPublish)` = 30), which this same text binds.
+pub(super) fn flag(value: bool) -> String {
     i64::from(value).to_string()
 }
 
 /// `(int)(DateTime.Now - new DateTime(1970, 1, 1)).TotalSeconds`: the local
-/// clock read as if it were UTC, truncated toward zero.
-fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
+/// clock read as if it were UTC, truncated toward zero. Both plugins compute
+/// it the same way (181-201 on MySQL, the SQLite plugin's own clock lines), so
+/// [`super::store_mysql`] shares this one.
+pub(super) fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
     let seconds = (moment - epoch).num_seconds();
     i32::try_from(seconds).unwrap_or(i32::MIN)
 }
@@ -1067,7 +1169,7 @@ fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
 /// `ColumnDecode`, and those still end the fill;
 /// `a_value_refusal_ends_the_fill_and_a_schema_mismatch_does_not` asserts the
 /// split from both sides.
-fn ends_the_fill(error: &StoreError) -> bool {
+pub(super) fn ends_the_fill(error: &StoreError) -> bool {
     match error {
         StoreError::Cast(_) | StoreError::Number(_) => true,
         StoreError::Db(error) => {
@@ -1220,15 +1322,18 @@ async fn collect_image_assets(
     Ok(())
 }
 
-/// The bounds one list read keeps, charged across every query it runs.
-struct ListGuard<T> {
+/// The bounds one list read keeps, charged across every query it runs. Both
+/// backends' list reads carry it; the MySQL half never calls [`ListGuard::oversize`],
+/// because the six tables' declared column lengths put every row far under the
+/// byte bound and a flag that could never fire is dead code there.
+pub(super) struct ListGuard<T> {
     rows: usize,
     bytes: usize,
     items: Vec<T>,
 }
 
 impl<T> ListGuard<T> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             rows: 0,
             bytes: 0,
@@ -1237,7 +1342,7 @@ impl<T> ListGuard<T> {
     }
 
     /// Count a fetched row and refuse one past the bound.
-    fn row(&mut self) -> Result<(), StoreError> {
+    pub(super) fn row(&mut self) -> Result<(), StoreError> {
         self.rows += 1;
         if self.rows > MAX_LIST_ROWS {
             ferroan_diag::refuse(
@@ -1270,7 +1375,7 @@ impl<T> ListGuard<T> {
     }
 
     /// Charge bytes and keep an item, refusing the one that would pass the bound.
-    fn keep(&mut self, bytes: usize, item: T) -> Result<(), StoreError> {
+    pub(super) fn keep(&mut self, bytes: usize, item: T) -> Result<(), StoreError> {
         let total = self.bytes.saturating_add(bytes);
         if total > MAX_LIST_BYTES {
             ferroan_diag::refuse(
@@ -1287,7 +1392,7 @@ impl<T> ListGuard<T> {
         Ok(())
     }
 
-    fn into_items(self) -> Vec<T> {
+    pub(super) fn into_items(self) -> Vec<T> {
         self.items
     }
 }
