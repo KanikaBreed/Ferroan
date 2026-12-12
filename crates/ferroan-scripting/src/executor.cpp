@@ -2174,6 +2174,16 @@ const char kModPowDivideByZero[] = "Attempted to divide by zero.";
 // is on; `ferroan_executor_set_ossl_denial` sets it between drives.
 thread_local std::string t_ossl_denial;
 
+// The format row's kill marker (Q348): the text of the last pin throw a
+// bound format body raised on this thread — the gate's denial
+// (`OsslGate.cs` 121-128) or the composite format's `FormatException`
+// message. The text is the signal and the payload the way `t_ossl_denial`
+// is for the placeholder's kill: every producer of these texts is a kill,
+// so a later Unknown fault whose text equals the last one is that kill's
+// own producer again. The binding sets it beside `setFault`, before the
+// raise.
+thread_local std::string t_format_kill;
+
 // `t_host_kill` is declared above `pure_invoke`, which sets it on the `osAES`
 // kill (Q353); `handler_killed` below reads it back off the fault beside the
 // divide-by-zero constant and the gate denial.
@@ -2183,6 +2193,7 @@ bool handler_killed(Script *script) {
     }
     const auto &fault = script->getFaultString();
     return fault == kModPowDivideByZero || (!t_ossl_denial.empty() && fault == t_ossl_denial) ||
+           (!t_format_kill.empty() && fault == t_format_kill) ||
            (!t_host_kill.empty() && fault == t_host_kill);
 }
 
@@ -2706,6 +2717,443 @@ void register_ossl(lua_State *L) {
         }
         lua_pop(L, 1);
     }
+}
+
+// ── The format strings of P4.F1.13b (Q348) ─────────────────────────────────
+//
+// `osFormatString` (`LSLSystemAPI.cs` 12324-12327) and `iwFormatString`
+// (15733-15766). The logic is Rust: the composite format port in
+// `ferroan-format` for the os body, the replacement walk in
+// `functions::formatstrings` for the iw body; the entries below marshal the
+// format text and the member list and turn the answers into the push, the
+// kill, the over-limit shout and the sleep the pin produces. The structs
+// mirror the Rust ones field for field, and the statuses and tags are the
+// `FORMAT_*` constants of executor.rs.
+//
+// A kill is the pin's throw: the gate's denial or the `FormatException`
+// message, carried in `err` by `FERROAN_FORMAT_KILL`. The binding marks the
+// fault first so the engine keeps it (the `ll_modpow` order), raises the
+// same text, and `handler_killed` reads it back through `t_format_kill`;
+// the region pair reports the kill as its own code and the host speaks the
+// pin's shout with the message (Q336's path). A Ferroan bound — the member
+// list past `script.format-bytes`, a text the boundary cannot transcode, a
+// format limit — raises a plain fault with its text, the way the JSON and
+// replace refusals answer.
+
+/// Mirrors `FerroanFormatMember` in executor.rs. `tag` is one of the
+/// `FERROAN_FORMAT_MEMBER_*` values, `str_ptr`/`str_len` the text of a
+/// `FERROAN_FORMAT_MEMBER_TEXT` member (null only with a zero length),
+/// `int_value` the integer of a `FERROAN_FORMAT_MEMBER_INT` member and
+/// `float_bits` the raw f32 bits of the numeric members: one for SINGLE,
+/// three in order for VECTOR, four in order for QUATERNION. The bytes live
+/// for the call.
+struct FerroanFormatMember {
+    uint8_t tag;
+    const uint8_t *str_ptr;
+    size_t str_len;
+    int32_t int_value;
+    uint32_t float_bits[4];
+};
+
+/// Mirrors `FerroanFormatOut` in executor.rs: the result block the entry
+/// writes (a heap block the shim frees with `ferroan_format_free_string`
+/// after the push copied the bytes), the over-limit flag and the call's last
+/// sleep in milliseconds, `-1` for none.
+struct FerroanFormatOut {
+    uint8_t *result_ptr;
+    size_t result_len;
+    size_t result_cap;
+    int32_t over_limit;
+    int32_t sleep_ms;
+};
+
+static_assert(sizeof(FerroanFormatMember) == 48, "the entries charge mirrors the block size");
+static_assert(sizeof(FerroanFormatOut) == 32, "the out block matches the Rust struct");
+
+/// The bodies `ferroan_format_call` runs, matching `FORMAT_OS`/`FORMAT_IW`
+/// in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_OS = 0,
+    FERROAN_FORMAT_IW = 1,
+};
+
+/// The member tags, matching `FORMAT_MEMBER_*` in executor.rs.
+enum : int32_t {
+    FERROAN_FORMAT_MEMBER_TEXT = 0,
+    FERROAN_FORMAT_MEMBER_INT = 1,
+    FERROAN_FORMAT_MEMBER_SINGLE = 2,
+    FERROAN_FORMAT_MEMBER_VECTOR = 3,
+    FERROAN_FORMAT_MEMBER_QUATERNION = 4,
+};
+
+/// The statuses the entries return, matching `FORMAT_*` in executor.rs. `1`
+/// is unused: the pure entries spend it on a string-status result, and the
+/// format entries name their block through `FerroanFormatOut`.
+enum : int32_t {
+    FERROAN_FORMAT_OK = 0,
+    FERROAN_FORMAT_THROW = 2,
+    FERROAN_FORMAT_INTERNAL = 3,
+    FERROAN_FORMAT_KILL = 4,
+};
+
+extern "C" {
+/// One format body. The Rust side reads the format text and the member
+/// blocks for the duration of the call and writes the answer through `out`;
+/// a kill or a refusal carries its text in `err`. A null pointer is only
+/// passed with a zero length or count.
+int32_t ferroan_format_call(int32_t func, const uint8_t *format, size_t format_len,
+                            const FerroanFormatMember *members, int32_t member_count,
+                            FerroanFormatOut *out, char *err, size_t err_cap);
+/// Frees a result block a format call wrote. A null pointer does nothing.
+void ferroan_format_free_string(uint8_t *ptr, size_t len, size_t cap);
+/// The call's charge check (docs/LIMITS.md, script.format-bytes): returns 1
+/// when `entries` member blocks carrying `text` bytes of texts between them
+/// stay inside the budget, 0 when they do not — the `script.format-bytes`
+/// refusal is reported before the 0 comes back, so the marshalling's
+/// readout exists at the site that would allocate.
+int32_t ferroan_format_entries_ok(uint64_t entries, uint64_t text_bytes);
+/// Writes the over-limit shout text into `out` (the capacity includes the
+/// trailing NUL): returns 0 when it fits, `-1` when it does not and nothing
+/// was written. The text has the one source the port keeps it in
+/// (`IW_FORMAT_OVER_LIMIT_SHOUT` in executor.rs).
+int32_t ferroan_format_over_limit_shout(char *out, size_t cap);
+}
+
+// Releases the marshalling before a raise. `luaL_error` is the VM's longjmp
+// and skips destructors, so the file's order — nothing heap-owning alive
+// across a longjmp the shim does not control, `pure_invoke`'s comment —
+// releases the vector's buffer and the rendered texts here, at the two
+// points this binding controls: the budget's refusal and every raise after
+// the Rust call has read the marshalling. The marshal's own raising calls
+// (a wrong-typed element, the cast's memory refusal) are the JSON marshal's
+// pre-existing class and stay with it.
+void release_format_marshalling(std::vector<FerroanFormatMember> &members,
+                                std::deque<std::string> &rendered) {
+    members = std::vector<FerroanFormatMember>{};
+    rendered = std::deque<std::string>{};
+}
+
+// A protected call's refusal left the VM's error object on the stack. Read
+// its text, restore the stack, free the block — the release the longjmp
+// would skip, and with it the in-flight charge — and re-raise the VM's own
+// error, so the script dies as the engine's memory error kills it and not
+// as a new failure of the shim's.
+[[noreturn]] void raise_format_refusal(lua_State *L, int top, const FerroanFormatOut &out,
+                                       const char *fallback) {
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : fallback);
+}
+
+// Read the member list into the flat blocks the Rust call takes. A missing
+// or nil list is empty — an LSL call always carries one, and an SLua call
+// that passes none gets the empty-list answer. A non-table is the caller's
+// error to raise. A key renders through the engine's cast into `rendered`,
+// whose deque keeps the bytes alive: the cast's text is a new string the
+// stack no longer references, and a slot may point into it for the whole
+// call. A deque reference stays valid when later elements are added.
+//
+// The charge starts at the format text's own bytes, which join the member
+// blocks and texts against `script.format-bytes`; `format_len` rides in so
+// the two sides charge the same call. Returns false when the charge passes
+// the budget (docs/LIMITS.md): the refusal is reported by
+// ferroan_format_entries_ok before the false comes back, and the caller
+// answers it without handing the list to Rust.
+bool marshal_format_members(lua_State *L, int index, size_t format_len,
+                            std::vector<FerroanFormatMember> &out, std::deque<std::string> &rendered) {
+    if (lua_isnoneornil(L, index)) {
+        return true;
+    }
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return true;
+    }
+    uint64_t text = static_cast<uint64_t>(format_len);
+    if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "format members");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanFormatMember slot = {};
+        // Whether this element's charge already ran in the case body (the
+        // key/list cast path charges before its copy) and whether that charge
+        // crossed the budget; both settle at the loop tail, after the pop, so
+        // the stack stays balanced on either answer.
+        bool charged = false;
+        bool refuse = false;
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_FORMAT_MEMBER_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            float narrow = static_cast<float>(value);
+            std::memcpy(&slot.float_bits[0], &narrow, sizeof(float));
+            slot.tag = FERROAN_FORMAT_MEMBER_SINGLE;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            slot.str_ptr = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                std::memcpy(&slot.float_bits[k], &vector[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_FORMAT_MEMBER_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                std::memcpy(&slot.float_bits[k], &quaternion[k], sizeof(float));
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY):
+        case static_cast<uint8_t>(LSLIType::LST_LIST):
+        case static_cast<uint8_t>(LSLIType::LST_ERROR): {
+            // Phlox's lists hold keys as strings (16128-16129): the cast
+            // renders the element's text and the format bodies see that
+            // string. A failed cast answers the engine helper's default, ""
+            // (lll.cpp 187-190), as the JSON cast does. The cast consumes
+            // the element and leaves its result on the stack, which the pop
+            // below removes in either case. The charge runs before the copy:
+            // the element's text joins the running total and the budget
+            // answers before the text enters `rendered`, so a refused call
+            // leaves the deque holding nothing the refusal passed — this
+            // loop's one copy is made only after every check on it.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            if (str != nullptr) {
+                charged = true;
+                uint64_t next = text + str_len;
+                if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), next)) {
+                    refuse = true;
+                } else {
+                    text = next;
+                    rendered.emplace_back(str, str_len);
+                    const std::string &kept = rendered.back();
+                    slot.str_ptr = reinterpret_cast<const uint8_t *>(kept.data());
+                    slot.str_len = kept.size();
+                }
+            }
+            break;
+        }
+        default:
+            // LST_NULL, and any kind the switch cannot name: the pin renders
+            // a null member as the empty string (.NET `string.Format` writes
+            // null as ""), and Phlox's lists hold no kind the bodies cannot
+            // read.
+            slot.tag = FERROAN_FORMAT_MEMBER_TEXT;
+            break;
+        }
+        lua_pop(L, 1);
+        if (refuse) {
+            return false;
+        }
+        if (!charged && slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_format_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
+        out[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+// The shared body of the two bindings: read the format and the member list,
+// run the Rust entry, and answer the pin's shapes — the result push through
+// the guarded push, the kill with the fault marked first (the `ll_modpow`
+// order, so the engine keeps the text and `handler_killed` reads it back),
+// the over-limit shout through this environment's own `ll.Say` on
+// DEBUG_CHANNEL (the placeholder's shout path; an environment without one
+// drops it), and the call's last sleep set on the script — the pin's
+// `ScriptSleep` (241-250) replaces `NextWakeup`, so this sets the sleep the
+// way `llSleep`'s binding writes it, without the add.
+int format_invoke(lua_State *L, int32_t func) {
+    const char *name = func == FERROAN_FORMAT_OS ? "osFormatString" : "iwFormatString";
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s: expected a string format", name);
+    }
+    size_t format_len = 0;
+    const char *format = lua_tolstring(L, 1, &format_len);
+    if (format == nullptr || format_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        luaL_error(L, "%s: format is not a usable string", name);
+    }
+    // The closure goes on before the marshalling, not merely before the Rust
+    // call: the VM can refuse the push with LUA_ERRMEM — the closure's own
+    // allocation runs the script's `beforeallocate` check (luaF_newCclosure
+    // through luaM_newgco_, lfunc.cpp 166-168, lmem.cpp 725-729) and the
+    // debug name's interning runs the same refusal (lstring.cpp 201-206) —
+    // and that refusal is the VM's longjmp, which skips C++ destructors. The
+    // marshalled containers below are heap-owning, so the push has to fire
+    // while only Lua stack values are live. The member list is read by
+    // absolute index 2, so the earlier push does not disturb it; the
+    // marshal's own raising calls — the JSON class recorded in
+    // docs/found/Q348.md — cross only the closure, a GC object the VM owns;
+    // and the stack is back at the closure by the result push, the marshal
+    // and the shout path both being net-zero on it. `top` stays the height
+    // found before the push, so the refusal helper's restore is unchanged.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+    std::vector<FerroanFormatMember> members;
+    std::deque<std::string> rendered;
+    if (!marshal_format_members(L, 2, format_len, members, rendered)) {
+        // The budget refused the call; the refusal is reported in the
+        // marshalling. A plain fault: the pin builds its lists with no cap.
+        // The half-marshalled containers are released before the raise: the
+        // longjmp would skip their destructors.
+        release_format_marshalling(members, rendered);
+        luaL_error(L, "%s: the call is over the script.format-bytes budget", name);
+        return 0;
+    }
+    FerroanFormatOut out = {};
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_format_call(
+        func, reinterpret_cast<const uint8_t *>(format), format_len,
+        members.empty() ? nullptr : members.data(), static_cast<int32_t>(members.size()), &out, err,
+        sizeof(err));
+    // The call has read the marshalling, and every path below raises or runs
+    // a VM call the memory limit can refuse — so the containers go here:
+    // nothing heap-owning stays alive across a longjmp the shim does not
+    // control.
+    release_format_marshalling(members, rendered);
+    if (status == FERROAN_FORMAT_KILL) {
+        // The pin's throw: mark the fault first so the engine keeps it
+        // (Script.cpp setLuaFaultFromStatus does not clobber an existing
+        // fault), set the kill marker, then raise the same text. The engine's
+        // `luaL_error` is a void longjmp (lualib.h 7).
+        t_format_kill.assign(err);
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, err);
+        }
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (status != FERROAN_FORMAT_OK) {
+        luaL_error(L, "%s", err[0] != '\0' ? err : name);
+        return 0;
+    }
+    if (out.over_limit != 0) {
+        // The iw over-limit path (15751-15754): `LSLError` shouts on
+        // DEBUG_CHANNEL (277, 658-662) and `ChatSleep` writes its 15, which
+        // the Rust side answers as the call's last sleep. The shout goes
+        // before the result push, the way the pin's runs inside the call,
+        // and protected the way the push is: the call frame is the VM's
+        // allocation, a memory refusal at the script's limit is a longjmp,
+        // and the result block plus its in-flight charge must not outlive
+        // the call — so a refused shout frees the block and re-raises the
+        // VM's own error.
+        char shout[512];
+        if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
+            lua_getglobal(L, "ll");
+            if (lua_istable(L, -1)) {
+                lua_rawgetfield(L, -1, "Say");
+                if (lua_isfunction(L, -1)) {
+                    luaSL_pushnativeinteger(L, kDebugChannel);
+                    lua_pushlstring(L, shout, std::strlen(shout));
+                    int shouted = lua_pcall(L, 2, 0, 0);
+                    if (shouted != 0) {
+                        raise_format_refusal(L, top, out, "format over-limit shout failed");
+                    }
+                } else {
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    if (out.sleep_ms >= 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setSleep(static_cast<float>(out.sleep_ms) / 1000.0f);
+        }
+    }
+    // The result push runs inside a protected call, the way `pure_invoke`
+    // runs it: a result larger than the script's whole memory limit is
+    // refused before it is copied, and the block is freed on the refusal too
+    // so nothing Rust-owned outlives the call.
+    PurePushBlock block{out.result_ptr, out.result_len, out.result_cap};
+    lua_pushlightuserdata(L, &block);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua string owns its own copy; the block is free.
+        ferroan_format_free_string(out.result_ptr, out.result_len, out.result_cap);
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. The helper reads
+    // its text, restores the stack, frees the block — the release the
+    // longjmp would skip — and re-raises the VM's own error, so the script
+    // dies as the engine's memory error kills it and not as a new failure of
+    // the shim's.
+    raise_format_refusal(L, top, out, "format result push failed");
+    return 0;
+}
+
+int format_os_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_OS);
+}
+
+int format_iw_string(lua_State *L) {
+    return format_invoke(L, FERROAN_FORMAT_IW);
+}
+
+// Binds the two bodies at the three populate sites, beside the placeholder
+// installation: `osFormatString` on `ossl` under its full name (the compiler
+// imports every `os*` call under the full name, D167), and `iwFormatString`
+// on `iw` under both the cut name and the full name, the way `register_iw`
+// binds the four string functions. `register_ossl` keeps a name a row has
+// bound, so this runs before it and the placeholder never overwrites the
+// body. Both tables are made when missing, as `register_ossl` makes them.
+void register_formatstrings(lua_State *L) {
+    for (const char *table : {"ossl", "iw"}) {
+        lua_getglobal(L, table);
+        bool missing = !lua_istable(L, -1);
+        lua_pop(L, 1);
+        if (missing) {
+            lua_createtable(L, 0, 0);
+            lua_setglobal(L, table);
+        }
+    }
+    lua_getglobal(L, "ossl");
+    lua_pushcfunction(L, format_os_string, "osFormatString");
+    lua_rawsetfield(L, -2, "osFormatString");
+    lua_pop(L, 1);
+    lua_getglobal(L, "iw");
+    pure_set(L, "FormatString", format_iw_string);
+    pure_set(L, "iwFormatString", format_iw_string);
+    lua_pop(L, 1);
 }
 
 // The F1.2 family installs into both builtin tables from this one setup
@@ -3394,6 +3842,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_json(L);
     populate_listedit(environment, L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -4252,6 +4701,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_json(L);
     populate_listedit(environment, L);
     populate_hashes(environment, L);
+    register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
@@ -6984,6 +7434,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_scene(L, "ll");
     register_iw(L);
     populate_json(L);
+    register_formatstrings(L);
     register_ossl(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
