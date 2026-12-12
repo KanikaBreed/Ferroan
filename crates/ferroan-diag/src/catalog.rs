@@ -380,6 +380,7 @@ pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 pub const SCRIPT_JSON_DEPTH: &str = "script.json-depth";
 pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
+pub const SCRIPT_FORMAT_BYTES: &str = "script.format-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
@@ -526,3 +527,9 @@ pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
 /// The longest lifetime one wind volume may be given, in seconds, reported in
 /// whole seconds under the same rule as `wind.volume-radius`.
 pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";
+
+/// Rows one profiles list read keeps.
+pub const PROFILES_ROWS: &str = "profiles.rows";
+
+/// Text bytes one profiles list read keeps.
+pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";

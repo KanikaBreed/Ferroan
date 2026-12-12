@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+//
+// Ferroan (Q481): the `ll*` names the pin's Phlox compiler declares and the
+// pinned engine's `builtins.txt` does not, appended to it by `build.rs` the
+// way `ossl-builtins.txt` is (D167). OpenSim-Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a. One line per signature, in the
+// order the row binds them.
+//
+// The pinned engine (secondlife/slua
+// a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1) declares 529 `ll*` names and not
+// `llCloseFloater`, so an LSL script calling it does not compile here while
+// the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
+// pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
+// The declaration restores the pin's compile surface for the one name Q481
+// binds; the fifteen other names `docs/found/Q481.md` lists (`llGetAgentRot`,
+// `llSetHealth` and the rest) stay undeclared until their own rows bind them.
+// Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
+// Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
+void llCloseFloater( string name )
