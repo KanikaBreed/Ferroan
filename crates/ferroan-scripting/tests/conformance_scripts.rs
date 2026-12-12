@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! P4.28a1, P4.28a2 and P4.28a3: the conformance cases of the Phase 4
-//! plan's conformance paragraph, run as shipped on Ferroan's `Executor`
-//! host through the shim.
+//! P4.28a1, P4.28a2, P4.28a3 and P4.28a4: the conformance cases of the
+//! Phase 4 plan's conformance paragraph, run as shipped on Ferroan's
+//! `Executor` host through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -42,6 +42,25 @@
 //! the engine's default here, and the flag's true value in
 //! `conformance_coroutine_finally.rs`, its own test process. The with-breaks
 //! companion of 1035 and the interrupt-count cases stay on P4.28b.
+//!
+//! The five P4.28a4 cases (LLEvents, LLTimers, Lyieldable, llprim and
+//! llparticle, `tests/SLConformance.test.cpp` 1076, 1097, 1740, 1155 and
+//! 1836) each carry the registrations their pinned setup makes, through the
+//! test-only part of the shim under the MIT notice from `slua`: the
+//! `breaker` global, the event registration callback that refuses
+//! "disallowed", the `AdjustDamage` and `SetLinkPrimitiveParamsFast` stubs,
+//! the `setclock`, `getclock` and `get_last_interval` globals with the timer
+//! clock and callback, the yieldable closures, and `serialize_particles`.
+//! The `LLEvents` and `LLTimers` cases also re-open the sl library with the
+//! engine's own public `luaopen_sl` and its `expose_internal_funcs` flag
+//! true — the pull `runConformance` makes at 245 — which is what exposes
+//! `_handleEvent` and `_tick` the scripts call; the `Executor`'s `openVM`
+//! opens the library with the flag false. The interrupt-between-handlers
+//! case (1161) and `LyieldableCheck` (1774) stay on P4.28b: the first drives
+//! the run through the bare VM's yield hook, and the second replaces
+//! `lua_callbacks(L)->interrupt` (1812), which on the `Executor` is
+//! `Script::interruptHandler` (`Script.cpp` 177). The `llparticle` setup's
+//! `REQUIRE(isfixed(...))` (1859) reads VM internals and is not copied.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -49,15 +68,21 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
-use ferroan_scripting::ScriptThread;
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+};
+use ferroan_scripting::{ConformanceCase, ScriptThread};
 use sha2::{Digest, Sha256};
 
 /// The scripts the conformance cases run, in the order the digest file lists
 /// them: the four P4.28a1 cases, then the four P4.28a2 cases, then the four
-/// P4.28a3 cases. `uuid.lua` and `quaternion.lua` call the test-only
-/// `give_uuid` and `give_quaternion`; the other ten copy no C function.
-const SCRIPTS: [&str; 12] = [
+/// P4.28a3 cases, then the five P4.28a4 cases in the order the pinned suite
+/// lists them (1076, 1097, 1155, 1740 and 1836). `uuid.lua` and
+/// `quaternion.lua` call the test-only `give_uuid` and `give_quaternion`;
+/// the other ten copy no C function; the five P4.28a4 cases carry the
+/// registrations their `ConformanceCase` adds.
+const SCRIPTS: [&str; 17] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
@@ -70,6 +95,11 @@ const SCRIPTS: [&str; 12] = [
     "fake_require.lua",
     "sl_ares.lua",
     "ares_scavenger.lua",
+    "llevents.lua",
+    "lltimers.lua",
+    "llprim.lua",
+    "lyieldable.luau",
+    "llprim_particle.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -111,16 +141,18 @@ fn the_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a script beyond the twelve"
+        "the digest file lists a script beyond the seventeen"
     );
 }
 
-fn runs_ok(name: &str) {
+fn runs_ok(name: &str, case: ConformanceCase) {
     let script = pinned_script(name);
     let mut worker = ScriptThread::start().unwrap();
-    let run = worker.run_conformance(&script).unwrap_or_else(|error| {
-        panic!("{name} did not pass: {error}");
-    });
+    let run = worker
+        .run_conformance(&script, name, case)
+        .unwrap_or_else(|error| {
+            panic!("{name} did not pass: {error}");
+        });
     assert!(
         run.passes(),
         "{name} did not return OK, recorded {:?}",
@@ -142,12 +174,14 @@ fn refuse_hits(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Serializes the conformance-result readout windows in this file. The
-/// counter is process-wide, so every test that triggers a
-/// `script.conformance-result` refusal holds this guard across its own
+/// Serializes the conformance readout windows in this file. The counters are
+/// process-wide, so every test that asserts a delta on a
+/// `ferroan_limit_hits_total` row holds this guard across its own
 /// `before`/`after` reads: no other test's increment can land between them,
-/// and the delta a test asserts belongs to its call alone. Poison is not
-/// carried forward, so one failed test does not blind the next window.
+/// and the delta a test asserts belongs to its call alone. One guard covers
+/// every id, so no window is crossed by a refusal of another id either.
+/// Poison is not carried forward, so one failed test does not blind the next
+/// window.
 fn refusal_series() -> &'static Mutex<()> {
     static SERIES: OnceLock<Mutex<()>> = OnceLock::new();
     SERIES.get_or_init(|| Mutex::new(()))
@@ -155,22 +189,22 @@ fn refusal_series() -> &'static Mutex<()> {
 
 #[test]
 fn uuid_table_keys_passes_with_ok() {
-    runs_ok("uuid_table_keys.lua");
+    runs_ok("uuid_table_keys.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_uuid_string_passes_with_ok() {
-    runs_ok("uuid.lua");
+    runs_ok("uuid.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_quaternion_passes_with_ok() {
-    runs_ok("quaternion.lua");
+    runs_ok("quaternion.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn slfunctions_passes_with_ok() {
-    runs_ok("slfunctions.lua");
+    runs_ok("slfunctions.lua", ConformanceCase::Value);
 }
 
 // The four P4.28a2 cases below run the same host. They copy no C function:
@@ -182,25 +216,25 @@ fn slfunctions_passes_with_ok() {
 /// Integer bitwise operations (tests/SLConformance.test.cpp 951).
 #[test]
 fn integer_bitwise_passes_with_ok() {
-    runs_ok("integer_bitwise.lua");
+    runs_ok("integer_bitwise.lua", ConformanceCase::Value);
 }
 
 /// bit32.s32 (tests/SLConformance.test.cpp 956).
 #[test]
 fn bit32_s32_passes_with_ok() {
-    runs_ok("bit32_s32.lua");
+    runs_ok("bit32_s32.lua", ConformanceCase::Value);
 }
 
 /// llbase64 (tests/SLConformance.test.cpp 1025).
 #[test]
 fn llbase64_passes_with_ok() {
-    runs_ok("llbase64.lua");
+    runs_ok("llbase64.lua", ConformanceCase::Value);
 }
 
 /// llcompat (tests/SLConformance.test.cpp 1030).
 #[test]
 fn llcompat_passes_with_ok() {
-    runs_ok("llcompat.lua");
+    runs_ok("llcompat.lua", ConformanceCase::Value);
 }
 
 // The four P4.28a3 cases below run the same host. They copy no C function:
@@ -222,7 +256,10 @@ fn llcompat_passes_with_ok() {
 /// dangerouslyexecuterequiredmodule (tests/SLConformance.test.cpp 1035).
 #[test]
 fn dangerouslyexecuterequiredmodule_passes_with_ok() {
-    runs_ok("dangerouslyexecuterequiredmodule.lua");
+    runs_ok(
+        "dangerouslyexecuterequiredmodule.lua",
+        ConformanceCase::Value,
+    );
 }
 
 /// The control for the coroutine-finally configuration: this suite's process
@@ -236,7 +273,11 @@ fn dangerouslyexecuterequiredmodule_passes_with_ok() {
 fn the_default_configuration_has_no_coroutine_finally() {
     let mut worker = ScriptThread::start().unwrap();
     let probe = worker
-        .run_conformance(b"return tostring(type(coroutine.finally))\n")
+        .run_conformance(
+            b"return tostring(type(coroutine.finally))\n",
+            "coroutine_finally_probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the coroutine table probe runs");
     assert_eq!(
         probe.value(),
@@ -249,19 +290,61 @@ fn the_default_configuration_has_no_coroutine_finally() {
 /// Fake require() (tests/SLConformance.test.cpp 1056).
 #[test]
 fn fake_require_passes_with_ok() {
-    runs_ok("fake_require.lua");
+    runs_ok("fake_require.lua", ConformanceCase::Value);
 }
 
 /// SL Ares (tests/SLConformance.test.cpp 1061).
 #[test]
 fn sl_ares_passes_with_ok() {
-    runs_ok("sl_ares.lua");
+    runs_ok("sl_ares.lua", ConformanceCase::Value);
 }
 
 /// Ares Scavenger (tests/SLConformance.test.cpp 1066).
 #[test]
 fn ares_scavenger_passes_with_ok() {
-    runs_ok("ares_scavenger.lua");
+    runs_ok("ares_scavenger.lua", ConformanceCase::Value);
+}
+
+// The five P4.28a4 cases below run the same host with the registrations
+// their pinned setups make, through the test-only part of the shim under the
+// MIT notice from `slua`. The `LLEvents` and `LLTimers` cases re-open the sl
+// library with the engine's public `luaopen_sl` and the `expose_internal_funcs`
+// flag true, the pull `runConformance` makes at 245: that is what exposes
+// `_handleEvent` and `_tick`, which the `Executor`'s `openVM` (102, flag
+// false) withholds. The interrupt-between-handlers case (1161) and
+// `LyieldableCheck` (1774) stay on P4.28b.
+
+/// LLEvents (tests/SLConformance.test.cpp 1076).
+#[test]
+fn llevents_passes_with_ok() {
+    runs_ok("llevents.lua", ConformanceCase::LLEvents);
+}
+
+/// LLTimers (tests/SLConformance.test.cpp 1097).
+#[test]
+fn lltimers_passes_with_ok() {
+    runs_ok("lltimers.lua", ConformanceCase::LLTimers);
+}
+
+/// llprim (tests/SLConformance.test.cpp 1155).
+#[test]
+fn llprim_passes_with_ok() {
+    runs_ok("llprim.lua", ConformanceCase::Llprim);
+}
+
+/// Lyieldable (tests/SLConformance.test.cpp 1740).
+#[test]
+fn lyieldable_passes_with_ok() {
+    runs_ok("lyieldable.luau", ConformanceCase::Lyieldable);
+}
+
+/// llparticle (tests/SLConformance.test.cpp 1836). Its setup's
+/// `REQUIRE(isfixed(gcvalue(luaA_toobject(...))))` (1859) reads VM internals
+/// and is not copied, as the row says; the script's own assertions are the
+/// check.
+#[test]
+fn llparticle_passes_with_ok() {
+    runs_ok("llprim_particle.lua", ConformanceCase::Llparticle);
 }
 
 /// The host keeps the Executor's per-script `gcinfo` when it re-opens the
@@ -282,7 +365,11 @@ fn ares_scavenger_passes_with_ok() {
 fn the_host_keeps_the_executors_per_script_gcinfo() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return gcinfo()\n")
+        .run_conformance(
+            b"return gcinfo()\n",
+            "gcinfo_probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the gcinfo probe runs");
     assert!(
         !run.value().is_empty(),
@@ -305,14 +392,20 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
     worker.stop().unwrap();
 }
 
-// The review fixes below are regression tests for the pinned rules the twelve
-// cases above cannot show on their own: each pinned script returns one `OK`,
-// so none of them tells the first value from the last, none reaches the
-// result cap, none carries an embedded NUL, and none reaches the integer
-// helper's conversion. The scripts are test literals; the pinned rules they
-// prove are all in `tests/SLConformance.test.cpp` at the same pin: the
-// compare reads `lua_tostring(L, -1)` as a C string (342-344), and
-// `lua_test_integer` (138-145) is the helper the fix hardens.
+// The fixes below are regression tests the seventeen cases above cannot show
+// on their own: each pinned script returns one `OK`, so none of them tells
+// the first value from the last, and none reaches the result cap, the name
+// cap, the run bound, the memory bound or the integer helper's conversion.
+// The scripts are test literals. `the_record_is_the_last_returned_value` and
+// `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
+// `tests/SLConformance.test.cpp` at the same pin: the compare reads
+// `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
+// helper the fix hardens. The bound tests prove Ferroan's own bounds
+// (`script.conformance-result` from P4.28a1, `script.conformance-name`,
+// `script.conformance-run-milliseconds` and `script.conformance-memory-bytes`
+// from the P4.28a4 review fixes), which the bare VM does not have, and the
+// third re-review's tests prove the memory bound's initial charge and the
+// yieldable helpers' checked arithmetic.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -320,14 +413,21 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
 fn the_record_is_the_last_returned_value() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return \"OK\", \"NO\"\n")
+        .run_conformance(
+            b"return \"OK\", \"NO\"\n",
+            "record.lua",
+            ConformanceCase::Value,
+        )
         .expect("the two-value chunk runs");
     assert_eq!(run.value(), b"NO", "the first value must not win");
     let run = worker
-        .run_conformance(b"return \"NO\", \"OK\"\n")
+        .run_conformance(
+            b"return \"NO\", \"OK\"\n",
+            "record.lua",
+            ConformanceCase::Value,
+        )
         .expect("the reversed chunk runs");
     assert_eq!(run.value(), b"OK", "the last value must win");
-    assert!(run.passes(), "the last value is the verdict");
     worker.stop().unwrap();
 }
 
@@ -340,12 +440,599 @@ fn the_record_is_the_last_returned_value() {
 /// cap under another id, leaves the delta at zero and fails this test.
 #[test]
 fn an_overlong_result_is_refused_before_the_copy() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let mut worker = ScriptThread::start().unwrap();
-    refused_once(
-        &mut worker,
-        b"return string.rep(\"x\", 5000)\n",
-        "the 5,000-byte result is past the 4,096-byte cap",
+    let error = worker
+        .run_conformance(
+            b"return string.rep(\"x\", 5000)\n",
+            "overlong.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the 5,000-byte result is past the 4,096-byte cap");
+    let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
+    let text = error.to_string();
+    assert!(
+        text.contains("record cap"),
+        "the refusal names the cap: {text}"
     );
+    assert_eq!(
+        after,
+        before + 1,
+        "this call's own refusal left exactly one readout on {SCRIPT_CONFORMANCE_RESULT}: \
+         {before} -> {after}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The name cap is enforced before the call: an overlong name is refused on
+/// `script.conformance-name`, and the source is not read (P4.28a4). Since the
+/// re-review round the refusal fires at the ownership boundary — before the
+/// queued command copies the name — so a refused caller keeps no copy of an
+/// overlong name. The readout is part of the proof, not only the message
+/// (P4.28a4 fix-check self-review): across this test the id's refusal
+/// counter moves by exactly one — the overlong refusal's, read under the
+/// series guard. The NUL and empty names are refused by the shim's
+/// validation branch, which reports the problem as a fault text rather than
+/// a bound hit, and leave no readout — the LIMITS row puts the readout on
+/// the length case ("the observed value is the name's byte length").
+#[test]
+fn an_overlong_name_is_refused_before_the_call() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_NAME);
+    let mut worker = ScriptThread::start().unwrap();
+    let long_name = "n".repeat(257);
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", &long_name, ConformanceCase::Value)
+        .expect_err("the 257-byte name is past the 256-byte cap");
+    let text = error.to_string();
+    assert!(
+        text.contains("name is too long"),
+        "the refusal names the cap: {text}"
+    );
+    // A NUL inside the name is refused too, by the shim, without reading the
+    // source.
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", "nul\0byte.lua", ConformanceCase::Value)
+        .expect_err("the NUL-bearing name is invalid");
+    assert!(
+        error.to_string().contains("name is invalid"),
+        "the refusal names the problem: {error}"
+    );
+    // An empty name is refused the same way, by the shim's zero-length
+    // branch, without reading the source (P4.28a4 re-review: the branch the
+    // shim documents needs its own case).
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", "", ConformanceCase::Value)
+        .expect_err("the empty name is invalid");
+    assert!(
+        error.to_string().contains("name is invalid"),
+        "the refusal names the problem: {error}"
+    );
+    let after = refuse_hits(SCRIPT_CONFORMANCE_NAME);
+    assert_eq!(
+        after,
+        before + 1,
+        "exactly one readout on {SCRIPT_CONFORMANCE_NAME} across the three \
+         refusals — the overlong name's own: {before} -> {after}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The run bound is enforced from inside the resume (P4.28a4 review fix): a
+/// script that neither completes, breaks nor yields is cut at the next
+/// safepoint past the deadline instead of spinning the caller, and the
+/// refusal names the bound (`script.conformance-run-milliseconds`). The
+/// bound is eight seconds — the windowed host's worst case, eight one-second
+/// windows — so this test takes that long; the loop back edge is the VM's
+/// own interrupt safepoint (`Bytecode.h`: JUMPBACK is "used as a safepoint
+/// to be able to interrupt while/repeat loops"). The follow-up run proves
+/// the script thread and a fresh VM survive the cutoff. The readout is part
+/// of the proof, not only the message (P4.28a4 fix-check self-review): the
+/// id's refusal counter moves by exactly one across this test's own cutoff,
+/// read under the series guard.
+#[test]
+fn a_nonterminating_script_is_cut_off_on_its_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RUN_MILLISECONDS);
+    let mut worker = ScriptThread::start().unwrap();
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(b"while true do end\n", "spin.lua", ConformanceCase::Value)
+        .expect_err("the spinning script must not finish");
+    let text = error.to_string();
+    assert!(
+        text.contains("time bound"),
+        "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RUN_MILLISECONDS);
+    assert_eq!(
+        hits,
+        before + 1,
+        "this cutoff left exactly one readout on {SCRIPT_CONFORMANCE_RUN_MILLISECONDS}: \
+         {before} -> {hits}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_secs(8),
+        "the cutoff honored the bound: {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(60),
+        "the cutoff fired: {elapsed:?}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the cutoff");
+    assert_eq!(run.value(), b"OK");
+    worker.stop().unwrap();
+}
+
+/// The memory bound is enforced from inside the resume (P4.28a4 re-review):
+/// `docs/found/Q291.md`'s own probe — about 3 MiB retained, six times the
+/// 512 KiB bound — is refused at the allocating growth instead of completing,
+/// and the refusal names the bound (`script.conformance-memory-bytes`). A
+/// single allocation larger than the whole limit is refused without a walk,
+/// and a script that catches the engine's memory error and completes still
+/// leaves the readout: a limit hit always leaves one. The refusal comes from
+/// the allocation callback, not the wall-time bound, so it beats the bound's
+/// eight seconds; the follow-up run proves the script thread and a fresh VM
+/// survive the refusal. The readout is part of the proof, not only the
+/// message (P4.28a4 fix-check self-review): the id's refusal counter moves by
+/// exactly one per refusal — the retention, the single huge allocation and
+/// the caught breach — read under the series guard.
+#[test]
+fn a_retaining_script_is_refused_on_its_memory_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    let mut worker = ScriptThread::start().unwrap();
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(
+            b"local t = {}\nfor i = 1, 40000 do t[i] = {} end\nreturn \"OK\"\n",
+            "retain.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the retained heap is past the 512 KiB bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("memory bound"),
+        "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the retention refusal left exactly one readout on \
+         {SCRIPT_CONFORMANCE_MEMORY_BYTES}: {before} -> {hits}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "the refusal came from the allocation callback, not the time bound: {elapsed:?}"
+    );
+    // One allocation larger than the whole limit: refused at the allocation,
+    // with no walk to anchor.
+    let error = worker
+        .run_conformance(
+            b"return string.rep(\"x\", 600000)\n",
+            "huge.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the single 600,000-byte allocation is past the 512 KiB bound");
+    assert!(
+        error.to_string().contains("memory bound"),
+        "the refusal names the bound: {error}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the single-allocation refusal left its own readout: {before} -> {hits}"
+    );
+    // The caught breach still reports: the script completes with OK, and the
+    // bound was still hit.
+    let error = worker
+        .run_conformance(
+            b"pcall(function() local t = {} for i = 1, 40000 do t[i] = {} end end)\nreturn \"OK\"\n",
+            "caught.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the caught breach still leaves the readout");
+    assert!(
+        error.to_string().contains("memory bound"),
+        "the refusal names the bound: {error}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 3,
+        "the caught breach still left a readout: {before} -> {hits}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the refusals");
+    assert_eq!(run.value(), b"OK");
+    worker.stop().unwrap();
+}
+
+/// The memory bound is checked before the first resume (P4.28a4 third
+/// re-review): the review's own scenario — a script with a live 560,000-byte
+/// string literal, whose charged bytecode and retained heap already sit
+/// above the 512 KiB bound, and which allocates nothing during the run —
+/// completed `OK` under the allocation callback alone, because the engine
+/// anchors its accounting on the first allocation inside a scope (Script.cpp
+/// 1008-1035). The guard now measures the initial charge when it arms, and
+/// the run is refused on `script.conformance-memory-bytes` without resuming;
+/// the refusal beats the time bound, and the thread runs after. The readout
+/// is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one across this
+/// test's own initial-charge refusal, read under the series guard.
+#[test]
+fn a_script_above_the_memory_bound_before_resuming_is_refused() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    let mut worker = ScriptThread::start().unwrap();
+    // The review's probe: a live string literal in the chunk's constants.
+    // The literal must be used — the compiler drops an unused local's
+    // constant, and a dropped literal is charged nowhere — and the use must
+    // not allocate: `type` is a runtime call the compiler cannot fold, and
+    // it passes the existing constant through without copying it. The
+    // script then allocates nothing during the run, so only the initial
+    // charge can catch it.
+    let literal = "x".repeat(560_000);
+    let source =
+        format!("local s = \"{literal}\"\nreturn type(s) == \"string\" and \"OK\" or \"BAD\"\n");
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(source.as_bytes(), "literal.lua", ConformanceCase::Value)
+        .expect_err("the initial charge is past the 512 KiB bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("memory bound"),
+        "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the initial-charge refusal left exactly one readout on \
+         {SCRIPT_CONFORMANCE_MEMORY_BYTES}: {before} -> {hits}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "the refusal came from the initial charge, not the time bound: {elapsed:?}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the refusal");
+    assert_eq!(run.value(), b"OK");
+    worker.stop().unwrap();
+}
+
+/// The copied yieldable helpers refuse arithmetic the pinned test code
+/// leaves undefined (P4.28a4 third re-review): `lua_Integer` is `int` at
+/// this pin (`lua.h` 188), so the pin's plain `+=` on the accumulator and
+/// `start + count` on the chained helper's range end are undefined behavior
+/// once a script value leaves the int32 range. The port keeps the pinned
+/// shape and refuses an unrepresentable value as a script error instead.
+/// Each probe runs on its own, so a failure names the expression; the last
+/// probe proves the in-range path still returns the pinned sum.
+#[test]
+fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
+    let mut worker = ScriptThread::start().unwrap();
+    // (source, the error text the refusal must carry)
+    let probes: &[(&str, &str)] = &[
+        // test_yieldable_sum: 2^30 + 2^30 leaves the int32 accumulator.
+        (
+            "return yieldable_sum(function() return 1073741824 end, 2)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // test_yieldable_inner: the parent's pre-call banks 2^30, and the
+        // helper's first accumulation leaves the range with it.
+        (
+            "return yieldable_chained(function() return 1073741824 end, 1, 3)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // test_yieldable_recursive: the same accumulation down the
+        // recursion.
+        (
+            "return yieldable_recursive(function() return 1073741824 end, 3)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // The helper's range end: start + count leaves the int32 range
+        // before the first iteration.
+        (
+            "return yieldable_chained(function(i) return i end, 2000000000, 2000000000)",
+            "yieldable range end overflowed 32 bits",
+        ),
+    ];
+    for (source, want) in probes {
+        let error = worker
+            .run_conformance(source.as_bytes(), "arith.lua", ConformanceCase::Lyieldable)
+            .expect_err("the unrepresentable value must be refused");
+        let text = error.to_string();
+        assert!(
+            text.contains(want),
+            "probe {source}: the refusal names the overflow: {text}"
+        );
+    }
+    // The pinned path still passes: the same helper with in-range values
+    // returns the pinned sum (the case script's own first assertion,
+    // lyieldable.luau 4).
+    let run = worker
+        .run_conformance(
+            b"return tostring(yieldable_sum(function(i) return i end, 5))\n",
+            "arith.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the in-range sum runs");
+    assert_eq!(run.value(), b"15");
+    worker.stop().unwrap();
+}
+
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review): the copied helper recurses once per unit of its count —
+/// a direct C++ call whose frame chain the wall-time bound cannot cut,
+/// because the deadline hook fires at VM safepoints and the frames between
+/// resumes are C++ — and a script passing a large count would drive the
+/// script thread's stack to a fault, a process abort rather than a reported
+/// limit. The bound refuses a count past 1,024 before the first descent, on
+/// `script.conformance-recursion-depth`; the corpus's deepest recursion is
+/// 10, a hundredfold under the bound. The in-range path still returns the
+/// pinned sum, and the follow-up run proves the thread survives. The
+/// readout is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one per refusal —
+/// the past-bound count and the caught hit — read under the series guard,
+/// and stays put across the in-range run.
+#[test]
+fn the_recursive_yieldable_refuses_past_its_depth_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"return yieldable_recursive(function(i) return i end, 2000)\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the 2,000-deep recursion is past the 1,024-frame bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("depth bound"),
+        "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the past-bound count left exactly one readout on \
+         {SCRIPT_CONFORMANCE_RECURSION_DEPTH}: {before} -> {hits}"
+    );
+    // A caught hit still reports: the script completes with OK, and the
+    // bound was still hit.
+    let error = worker
+        .run_conformance(
+            b"pcall(function() yieldable_recursive(function(i) return i end, 2000) end)\nreturn \"OK\"\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the caught depth hit still leaves the readout");
+    assert!(
+        error.to_string().contains("depth bound"),
+        "the refusal names the bound: {error}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the caught depth hit still left a readout: {before} -> {hits}"
+    );
+    // The pinned path still passes: the corpus's own depth, 10.
+    let run = worker
+        .run_conformance(
+            b"return tostring(yieldable_recursive(function(i) return i end, 10))\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the in-range recursion runs");
+    assert_eq!(run.value(), b"55");
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the in-range recursion left no readout: {before} -> {hits}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The depth bound covers nested chains (P4.28a4 fix-check review): the
+/// per-chain count check alone does not bound the stack, because a callback
+/// at a chain's bottom can start another full chain, and the engine's own
+/// C-call-depth check (nCcalls against LUAI_MAXCCALLS, 200) allows far more
+/// nesting than the script thread's stack holds — the review's probe, eight
+/// nested 1,024-count chains under one pcall, overflowed the stack and
+/// aborted the process, where four completed. The run-wide live-frame
+/// counter refuses the level that would push the run past one full in-limit
+/// chain (1,025 frames), on `script.conformance-recursion-depth`, through
+/// the same code-5 branch and readout the per-chain refusal uses. The
+/// follow-up run proves the script thread and a fresh VM survive the caught
+/// trip; the mutation proof: dropping the counter's check lets the probe
+/// abort the test process, and restoring it turns this test green. The
+/// readout is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one across this
+/// test's own nesting trip, read under the series guard.
+#[test]
+fn nested_recursive_chains_are_refused_before_the_stack_faults() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"local depth = 0\n\
+              local function cb(i)\n\
+              if i == 1 and depth < 8 then depth += 1; yieldable_recursive(cb, 1024) end\n\
+              return 0\n\
+              end\n\
+              local ok, e = pcall(yieldable_recursive, cb, 1024)\n\
+              return tostring(ok) .. ' ' .. tostring(e) .. ' ' .. depth\n",
+            "nested.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the nested chains are past the live-frame budget");
+    let text = error.to_string();
+    assert!(
+        text.contains("depth bound"),
+        "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the nesting trip left exactly one readout on \
+         {SCRIPT_CONFORMANCE_RECURSION_DEPTH}: {before} -> {hits}"
+    );
+    // The caught trip still leaves the thread running: a fresh run completes.
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Lyieldable)
+        .expect("the thread runs after the nested refusal");
+    assert_eq!(run.value(), b"OK");
+    worker.stop().unwrap();
+}
+
+/// Sequential in-limit chains all complete (P4.28a4 fix-check self-review):
+/// the run-wide counter releases a chain's frames when the chain completes,
+/// so the second in-limit chain is not refused for the first's accumulated
+/// levels — the self-review's own case: two sequential full 1,024-count
+/// chains, the first's 524,800 sum dropped and the second returning the
+/// pinned 55. Before the release, the first chain's 1,025 levels were still
+/// counted when the second started, and this run was refused on
+/// `script.conformance-recursion-depth` with no nesting anywhere.
+#[test]
+fn sequential_in_limit_chains_all_complete() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            b"yieldable_recursive(function(i) return i end, 1024)\n\
+              return tostring(yieldable_recursive(function(i) return i end, 10))\n",
+            "seq.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the second in-limit chain is not refused for the first's levels");
+    assert_eq!(run.value(), b"55");
+    worker.stop().unwrap();
+}
+
+/// Nesting inside the budget still completes: the counter bounds the run's
+/// live frames, it does not forbid nesting. The review's probe shape with
+/// small chains — a callback nests a 4-count chain at the bottom of each
+/// chain, twice — stays far inside the budget. The sums are the pinned
+/// helper's own: each chain returns 4+3+2+1, the nested results discarded by
+/// the callback, and the depth counter stops at 2.
+#[test]
+fn recursion_nested_inside_the_budget_completes() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            b"local depth = 0\n\
+              local function cb(i)\n\
+              if i == 1 and depth < 2 then depth += 1; yieldable_recursive(cb, 4) end\n\
+              return i\n\
+              end\n\
+              return tostring(yieldable_recursive(cb, 4)) .. ' ' .. depth\n",
+            "nested.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the nested chains inside the budget complete");
+    assert_eq!(run.value(), b"10 2");
+    worker.stop().unwrap();
+}
+
+/// The resume loop resumes after every break, as the pinned loop does
+/// (`tests/SLConformance.test.cpp` 331-338): the third re-review's scenario —
+/// voluntary `breaker()` calls past the eight-resume cap this entry used to
+/// carry — completes instead of failing with "conformance script did not
+/// finish". Seven breaks passed under the cap and eight failed it; twelve
+/// breaks here stay far inside the wall-time bound, which is the only stop
+/// for a script that keeps breaking.
+#[test]
+fn voluntary_breaks_beyond_the_old_cap_still_complete() {
+    let mut worker = ScriptThread::start().unwrap();
+    let mut source = String::new();
+    for _ in 0..12 {
+        source.push_str("breaker()\n");
+    }
+    source.push_str("return \"OK\"\n");
+    let run = worker
+        .run_conformance(source.as_bytes(), "breaks.lua", ConformanceCase::LLEvents)
+        .expect("twelve voluntary breaks must complete");
+    assert_eq!(run.value(), b"OK");
+    worker.stop().unwrap();
+}
+
+/// The integer helper refuses what the pin's straight `int64` cast leaves
+/// undefined, and keeps the pinned result for representable inputs. Each
+/// probe runs on its own, so a failure names the expression.
+#[test]
+fn the_integer_helper_refuses_unrepresentable_values() {
+    // (expression, pcall succeeds)
+    let probes: &[(&str, bool)] = &[
+        ("integer(math.huge)", false),
+        ("integer(-math.huge)", false),
+        ("integer(0 / 0)", false),
+        ("integer(9223372036854775808.0)", false),
+        ("integer(42)", true),
+        ("integer(-9223372036854775808.0)", true),
+        ("integer(\"42\")", true),
+    ];
+    let mut worker = ScriptThread::start().unwrap();
+    for (expr, want) in probes {
+        let source = format!("return tostring(pcall(function() return {expr} end))\n");
+        let run = worker
+            .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
+            .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
+        let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
+        assert_eq!(run.value(), want_bytes, "probe {expr}");
+    }
+    // The helper's result keeps the exact 64-bit value. `tostring` on an
+    // integer prints it exactly, so these rows prove the cast kept the
+    // value: a cast through a double would print `LLONG_MAX` as
+    // `9223372036854775808`. Integer arithmetic is a ServerLua extension
+    // this host does not carry, so the checks do no arithmetic.
+    let value_checks: &[(&str, &str)] = &[
+        (
+            "tostring(integer(\"9223372036854775807\"))",
+            "9223372036854775807",
+        ),
+        (
+            "tostring(integer(-9223372036854775808.0))",
+            "-9223372036854775808",
+        ),
+        ("tostring(integer(42))", "42"),
+        ("tostring(integer(\"-42\"))", "-42"),
+    ];
+    for (expr, want) in value_checks {
+        let source = format!("return {expr}\n");
+        let run = worker
+            .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
+            .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
+        assert_eq!(run.value(), want.as_bytes(), "the value check {expr}");
+    }
     worker.stop().unwrap();
 }
 
@@ -359,7 +1046,9 @@ fn refused_once(worker: &mut ScriptThread, source: &[u8], why: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
-    let error = worker.run_conformance(source).expect_err(why);
+    let error = worker
+        .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
+        .expect_err(why);
     let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let text = error.to_string();
     assert!(
@@ -382,7 +1071,11 @@ fn refused_once(worker: &mut ScriptThread, source: &[u8], why: &str) {
 fn an_embedded_nul_compares_as_the_bytes_before_it() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return \"NO\", \"OK\" .. string.char(0) .. \"NO\"\n")
+        .run_conformance(
+            b"return \"NO\", \"OK\" .. string.char(0) .. \"NO\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the embedded-NUL chunk runs");
     // The record is the value the chunk returned, whole.
     assert_eq!(run.value(), b"OK\0NO", "the record keeps every byte");
@@ -393,12 +1086,20 @@ fn an_embedded_nul_compares_as_the_bytes_before_it() {
     // The same shape the wrong way round fails, which is what makes the pass
     // above a real compare and not a truncation that always wins.
     let reversed = worker
-        .run_conformance(b"return \"NO\", \"NO\" .. string.char(0) .. \"OK\"\n")
+        .run_conformance(
+            b"return \"NO\", \"NO\" .. string.char(0) .. \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the reversed chunk runs");
     assert!(!reversed.passes(), "the reversed chunk must not pass");
     // A NUL at the front reads as nothing at all.
     let leading = worker
-        .run_conformance(b"return string.char(0) .. \"OK\"\n")
+        .run_conformance(
+            b"return string.char(0) .. \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the leading-NUL chunk runs");
     assert_eq!(leading.value(), b"\0OK", "the record keeps the leading NUL");
     assert!(!leading.passes(), "a leading NUL reads as nothing");
@@ -408,7 +1109,11 @@ fn an_embedded_nul_compares_as_the_bytes_before_it() {
     );
     // A value with no NUL compares whole, as the four pinned cases do.
     let plain = worker
-        .run_conformance(b"return \"OK\"\n")
+        .run_conformance(
+            b"return \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the plain chunk runs");
     assert!(plain.passes(), "a plain value compares whole");
     worker.stop().unwrap();
@@ -440,7 +1145,11 @@ fn the_cap_boundary_accepts_4096_and_refuses_4097() {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
         let at = worker
-            .run_conformance(b"return string.rep(\"x\", 4096)\n")
+            .run_conformance(
+                b"return string.rep(\"x\", 4096)\n",
+                "verdict-probe.lua",
+                ConformanceCase::Value,
+            )
             .expect("the 4,096-byte result is at the cap, not past it");
         let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
         assert_eq!(at.value().len(), 4096, "the cap holds a 4,096-byte result");
@@ -473,14 +1182,20 @@ fn a_missing_or_non_string_last_value_fails() {
         b"return \"OK\", true\n",
         b"return \"OK\", nil\n",
     ] {
-        let run = worker.run_conformance(source).unwrap_or_else(|error| {
-            panic!("{} did not run: {error}", String::from_utf8_lossy(source))
-        });
+        let run = worker
+            .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
+            .unwrap_or_else(|error| {
+                panic!("{} did not run: {error}", String::from_utf8_lossy(source))
+            });
         assert_eq!(run.value(), b"", "{}", String::from_utf8_lossy(source));
         assert!(!run.passes(), "{}", String::from_utf8_lossy(source));
     }
     let number = worker
-        .run_conformance(b"return \"OK\", 42\n")
+        .run_conformance(
+            b"return \"OK\", 42\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the number chunk runs");
     assert_eq!(number.value(), b"42", "a number reads as its text");
     assert!(!number.passes(), "a number never reads as OK");
@@ -523,61 +1238,10 @@ fn the_verdict_matches_the_pinned_vm_row_for_row() {
     for (source, bytes, pass) in rows {
         let label = String::from_utf8_lossy(source);
         let run = worker
-            .run_conformance(source)
+            .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("{label} did not run: {error}"));
         assert_eq!(run.value(), bytes.unwrap_or(b""), "record of {label}");
         assert_eq!(run.passes(), *pass, "verdict of {label}");
-    }
-    worker.stop().unwrap();
-}
-
-/// The integer helper refuses what the pin's straight `int64` cast leaves
-/// undefined, and keeps the pinned result for representable inputs. Each
-/// probe runs on its own, so a failure names the expression.
-#[test]
-fn the_integer_helper_refuses_unrepresentable_values() {
-    // (expression, pcall succeeds)
-    let probes: &[(&str, bool)] = &[
-        ("integer(math.huge)", false),
-        ("integer(-math.huge)", false),
-        ("integer(0 / 0)", false),
-        ("integer(9223372036854775808.0)", false),
-        ("integer(42)", true),
-        ("integer(-9223372036854775808.0)", true),
-        ("integer(\"42\")", true),
-    ];
-    let mut worker = ScriptThread::start().unwrap();
-    for (expr, want) in probes {
-        let source = format!("return tostring(pcall(function() return {expr} end))\n");
-        let run = worker
-            .run_conformance(source.as_bytes())
-            .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
-        let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
-        assert_eq!(run.value(), want_bytes, "probe {expr}");
-    }
-    // The helper's result keeps the exact 64-bit value. `tostring` on an
-    // integer prints it exactly, so these rows prove the cast kept the
-    // value: a cast through a double would print `LLONG_MAX` as
-    // `9223372036854775808`. Integer arithmetic is a ServerLua extension
-    // this host does not carry, so the checks do no arithmetic.
-    let value_checks: &[(&str, &str)] = &[
-        (
-            "tostring(integer(\"9223372036854775807\"))",
-            "9223372036854775807",
-        ),
-        (
-            "tostring(integer(-9223372036854775808.0))",
-            "-9223372036854775808",
-        ),
-        ("tostring(integer(42))", "42"),
-        ("tostring(integer(\"-42\"))", "-42"),
-    ];
-    for (expr, want) in value_checks {
-        let source = format!("return {expr}\n");
-        let run = worker
-            .run_conformance(source.as_bytes())
-            .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
-        assert_eq!(run.value(), want.as_bytes(), "the value check {expr}");
     }
     worker.stop().unwrap();
 }

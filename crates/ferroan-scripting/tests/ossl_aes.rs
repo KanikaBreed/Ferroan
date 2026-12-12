@@ -18,6 +18,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -39,8 +40,11 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// `AESEncryptString("secret", "Hello, AES!", "lane-l-fixed-iv")`.
 const FIXED_TEXT: &str = "0F6577FF4D4B8987EEACB7747699F44F:105a3c4e7226397de60fa6608b13d789";
 
-fn gate(ini: &str) -> OsslGate {
-    OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses")).expect("the gate reads")
+fn gate(ini: &str) -> Arc<OsslGate> {
+    Arc::new(
+        OsslGate::new(&Config::parse(ini).expect("the [OSSL] text parses"))
+            .expect("the gate reads"),
+    )
 }
 
 /// The notes one region start leaves, until the sink is quiet.
@@ -204,7 +208,7 @@ fn the_four_answer_with_the_gate_off() {
     let source = b"default\n{\n    state_entry()\n    {\n        string t = osAESEncryptTo(\"secret\", \"Hello, AES!\", \"lane-l-fixed-iv\");\n        llSay(0, t);\n    }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
     worker
-        .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
         .unwrap();
     let (result, notes) = start(&worker, 0x3530_0004, Uuid::nil(), source);
     result.unwrap();
@@ -342,7 +346,7 @@ fn replay_continuing(name: &str, lsl: &str, item: u128, gate_off: bool) {
     let mut worker = ScriptThread::start().unwrap();
     if gate_off {
         worker
-            .set_ossl_gate(&gate("[OSSL]\nAllowOSFunctions = false\n"))
+            .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
             .unwrap();
     }
     let (result, notes) = start(&worker, item, Uuid::nil(), lsl.as_bytes());
