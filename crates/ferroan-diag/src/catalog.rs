@@ -28,6 +28,7 @@ pub const INVENTORY_ROW_BYTES: &str = "inventory.row-bytes";
 pub const INVENTORY_FIELDS: &str = "inventory.fields";
 pub const INVENTORY_MULTI_IDS: &str = "inventory.multi-ids";
 pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
+pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
 pub const REGION_DISPATCH: &str = "region.dispatch";
@@ -175,6 +176,10 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
+/// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
+/// admitted `ObjectBuy` block whose sale type sends the item to the inventory
+/// or asset services (a Copy or a Contents buy); an Original buy never queues.
+pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
@@ -192,6 +197,10 @@ pub const OBJECT_XML_BYTES: &str = "object.xml-bytes";
 pub const OBJECT_TASK_ITEMS: &str = "object.task-items";
 pub const OBJECT_MATERIAL_NOTATION_BYTES: &str = "object.material-notation-bytes";
 pub const OBJECT_CREATE_UPDATE_TEXT: &str = "object.create-update-text";
+/// One `InventoryDescendents` item block's text fields (`object.descendents-text`,
+/// Q711): `Util.StringToBytes256` cuts the Name and Description the same way
+/// the create-update reply's are cut, and the cut reports here.
+pub const OBJECT_DESCENDENTS_TEXT: &str = "object.descendents-text";
 pub const REGION_SCENE_INBOUND: &str = "region.scene-inbound";
 pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
