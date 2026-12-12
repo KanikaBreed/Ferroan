@@ -849,21 +849,30 @@ pub(crate) fn run_update(
     }
     let mut wrote = false;
     if part.shape.media_entries.is_none() {
-        // 378–397: the request's list becomes the stored list as it is, and
-        // every non-null entry flags its face. The branch runs no permission
-        // check — the pin's `CanControlPrimMedia` would answer true for a
-        // null entry on a listless prim anyway (2583–2585), so the skip is
-        // equivalent, not a hole.
-        for (face, item) in incoming.iter().enumerate() {
-            if item.is_some() {
+        // 378–397: the request's list becomes the stored list as it is —
+        // the pin assigns the list at 383 before it writes any flag — and
+        // every non-null entry then flags its face. The branch runs no
+        // permission check — the pin's `CanControlPrimMedia` would answer
+        // true for a null entry on a listless prim anyway (2583–2585), so
+        // the skip is equivalent, not a hole. The order is parity: a flag
+        // write cannot fail below the side count (the bound is 45), so no
+        // observable path runs the flags before the list, and the pin's
+        // in-memory order — list first, flags after — is the one recorded.
+        part.shape.media_entries = Some(incoming);
+        wrote = true;
+        let stored_len = part.shape.media_entries.as_ref().map_or(0, Vec::len);
+        for face in 0..stored_len {
+            let non_null = part
+                .shape
+                .media_entries
+                .as_ref()
+                .is_some_and(|list| list.get(face).is_some_and(Option::is_some));
+            if non_null {
                 if let Err(error) = set_media_flag(part, face, true) {
                     return MediaRun::partial(error, wrote);
                 }
-                wrote = true;
             }
         }
-        part.shape.media_entries = Some(incoming);
-        wrote = true;
     } else {
         // 400–434: the stored list walks its own length. The side count is
         // stable across the loop — the flag writes touch the texture, never
