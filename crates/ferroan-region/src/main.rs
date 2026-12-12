@@ -183,6 +183,21 @@ fn parcel_region(
     )
 }
 
+/// The region id the outgoing instant message carries: the stored row's when
+/// there is one, the config's own otherwise. Every Pin10 store sets
+/// `RegionUUID = regionUUID` on the default it returns for a missing row —
+/// `SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+/// `NullSimulationData.cs` 105-109 — and `Scene.cs` 895 loads it with
+/// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` (96-99) always
+/// carries the region's own uuid; a row is looked up by that id, so
+/// `row.region_id` equals `config.id` when a row exists.
+fn im_region_id_of(
+    settings: Option<&ferroan_scene::RegionSettings>,
+    config: &RegionConfig,
+) -> Uuid {
+    settings.map(|row| row.region_id).unwrap_or(config.id)
+}
+
 /// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
 /// from `serve` for the reason `parcel_region` above is extracted:
 /// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
@@ -252,6 +267,26 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
+    // `GridInstantMessage` constructor reads for every instant message it
+    // builds (Q625). The id is always the region's own, with or without a
+    // stored row: every Pin10 store sets `RegionUUID = regionUUID` on the
+    // default it returns for a missing row, and a row is looked up by
+    // `config.id`, so `row.region_id` equals it anyway.
+    match frame.set_im_region(im_region_id_of(settings, config)) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!(
+                    "ferroan-region: the instant-message region id was not installed: {error}"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the instant-message region id was not installed: {error}"
+            );
         }
     }
     // `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152), the
@@ -420,6 +455,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut appearance_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut give_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
         simulation.keep_objects(frame.stored_groups());
@@ -605,6 +641,43 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
+        // The give worker (Q625). An admitted offer waits here for the
+        // inventory service; the frame holds the sender and the worker is the
+        // queue's one receiver. A closed queue — no give worker holds the
+        // receiver, a missing inventory URI, or an inbox already taken — is not
+        // the bound: the offer drops with its own log line instead, and nothing
+        // is copied or sent. Only a full queue reports `region.give-jobs`
+        // (docs/LIMITS.md).
+        match frame.give_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        give_drive = Some(ferroan_region::give_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            config.propagate_permissions,
+                            bypass,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory offers will not be given; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -621,6 +694,27 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: parcel sender was not installed: {error}");
+            }
+        }
+        // The sink a given copy's bulk-update element is queued through
+        // (Q625): `EventQueueGetModule.SendBulkUpdateInventoryItem` writes the
+        // element to the recipient's own queue, and this is that queue.
+        let give_caps = caps.clone();
+        let installed = frame.set_give_sender(Arc::new(move |agent, element| {
+            if let Err(error) = give_caps.enqueue_raw_for(agent, element, "inventory-give") {
+                tracing::warn!(
+                    "ferroan-region: a given item's bulk update was not queued for {agent}: {error}"
+                );
+            }
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the give sender was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
     }
@@ -799,6 +893,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = task.await;
         }
         if let Some(task) = rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = give_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1746,6 +1844,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
                 rez_selected: rez.rez_selected,
             },
         )),
+        SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -2654,6 +2753,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::MoneyBalanceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::MoneyBalanceReply(packet));
                 }
+                ferroan_scene::AvatarPacket::InstantMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::InstantMessage(packet));
+                }
                 ferroan_scene::AvatarPacket::PayPriceReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::PayPriceReply(packet));
                 }
@@ -3124,6 +3226,84 @@ mod tests {
         let bare_terrain = load_terrain(&bare_config).await.unwrap().unwrap();
         assert!(!bare_terrain.has_map());
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
+    }
+
+    /// Q625: the instant-message region id is the region's own even when no
+    /// stored settings row exists. Every Pin10 store sets `RegionUUID =
+    /// regionUUID` on the default it returns for a missing row
+    /// (`SQLiteSimulationData.cs` 489-497, `MySQLSimulationData.cs` 864-865,
+    /// `NullSimulationData.cs` 105-109), and `Scene.cs` 895 loads it with
+    /// `RegionInfo.RegionID`, so the pin's `GridInstantMessage` always carries
+    /// the region's uuid; the nil the startup used to send diverged on a fresh
+    /// region whose store has no `regionsettings` row yet. The scene side —
+    /// whatever `set_im_region` installs is what the outgoing message carries —
+    /// is `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs`; this is the region's choice, and
+    /// `install_region_values` passes it through [`im_region_id_of`].
+    #[test]
+    fn the_instant_message_region_id_is_the_regions_own_without_a_row() {
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000625").unwrap();
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[Ferroan Test]\nRegionUUID={region}\nLocation=1000,1001\n\
+             InternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            im_region_id_of(None, &config),
+            region,
+            "no stored row: the config's own id, not the nil the startup used to send"
+        );
+    }
+
+    /// The other half of the same value, and the half nothing covered: the call
+    /// site. The test above pins what [`im_region_id_of`] answers, and
+    /// `an_inventory_offer_travels_from_the_queue_to_the_viewer` in
+    /// `crates/ferroan-scene/src/frame.rs` pins that whatever
+    /// [`TerrainFrame::set_im_region`]
+    /// installs is what an outgoing message carries. What is left is the argument
+    /// `install_region_values` passes, and a test of the helper cannot see it.
+    /// Measured, not argued: reverting the call to
+    /// `settings.map(|row| row.region_id).unwrap_or_default()` — the nil a fresh
+    /// region's store has no row for, which `1a0a24164` fixed — builds clean and
+    /// leaves all 605 tests of this crate passing over 11 result sections, and
+    /// `install_region_values` is private to this binary, so no other crate can
+    /// reach it either.
+    ///
+    /// So this reads the source, the way `serve_installs_the_region_reprioritization`
+    /// below reads it for the reason its own comment gives. There is no cheaper
+    /// behavioural route from here: the frame holds the installed id in a field the
+    /// frame thread alone reads and exposes no accessor for, and the scene observes
+    /// it only by putting it in an outgoing message, which this crate's socket
+    /// harness has no decoder for.
+    #[test]
+    fn install_region_values_passes_the_regions_own_id_to_the_frame() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn install_region_values(")
+            .expect("install_region_values")
+            .1
+            .split_once("\nasync fn ")
+            .expect("the install ends at the next function");
+        let call = body
+            .0
+            .find("frame.set_im_region(")
+            .map(|start| &body.0[start..])
+            .expect("the install sets the instant-message region id");
+        assert!(
+            call.starts_with("frame.set_im_region(im_region_id_of(settings, config))"),
+            "the install must pass the region's own id with or without a stored row; \
+             what it passes is `{}`",
+            call.lines().next().unwrap_or("")
+        );
     }
 
     /// `serve` installs the region interval and distance on the frame. The

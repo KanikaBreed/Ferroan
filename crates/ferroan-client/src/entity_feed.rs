@@ -122,6 +122,14 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, zero-coded
     /// and reliable (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(MoneyBalanceReply),
+    /// `SendInstantMessage` (Q625): the rewritten offer a recipient in the
+    /// region is sent once the copy is in their inventory
+    /// (`InventoryTransferModule.cs` 250-257). C# builds this packet by hand
+    /// from a fixed header that carries `MSG_RELIABLE` and leaves the zero
+    /// coding off, so the message is reliable and **not** zero-coded even
+    /// though the template marks it zerocoded (`LLClientView.cs` 1160-1165, and
+    /// the captured server datagram in `fixtures/trailing/`).
+    InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
     /// `SendPayPrice` (Q615): the money module's pay price reply. The packet
     /// class defaults the reliable flag on and the template leaves it
     /// unencoded, so the circuit writes it reliable and not zero-coded

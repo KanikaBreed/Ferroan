@@ -429,6 +429,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask object-buy generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
+       cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -534,6 +535,8 @@ fn main() -> ExitCode {
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
         ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
+        ["give", "generate"] => access_oracle::run("give", "GiveOracle", true),
+        ["give", "verify"] => access_oracle::run("give", "GiveOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),

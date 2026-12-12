@@ -4,7 +4,7 @@ Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `ca
 
 ## Tasks
 
-Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `grid cross mysql`, `grid cross postgres`, `avatar cross`, `profiles cross sqlite`, `groups cross sqlite`, `groups cross mysql`, `groups cross postgres`, `groups service-verify`, `groups membership-generate`, `groups membership-verify` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`. Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `grid cross mysql`, `grid cross postgres`, `avatar cross`, `profiles cross sqlite`, `profiles cross mysql`, `groups cross sqlite`, `groups cross postgres`, `groups service-verify`, `groups membership-generate`, `groups membership-verify` and `live`.
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `give generate`, `give verify`, `griduser cross`, `grid cross mysql`, `grid cross postgres`, `avatar cross`, `profiles cross sqlite`, `profiles cross mysql`, `groups cross sqlite`, `groups cross mysql`, `groups cross postgres`, `groups service-verify`, `groups membership-generate`, `groups membership-verify` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
 
 ## Oracles
 

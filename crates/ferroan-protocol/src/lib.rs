@@ -593,6 +593,73 @@ pub fn field_str(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
+/// Helper: read a variable-length field the way `Util.FieldToString` reads it
+/// (`OpenSim.Framework/Util.cs` 1680-1740 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, through the one-argument
+/// overload at 1659-1661 that passes an empty field name, so no line
+/// carries a prefix).
+///
+/// A field whose every byte is printable ASCII, tab, CR, LF or NUL decodes as
+/// UTF-8 minus its last byte — the terminator the viewer wrote — and then
+/// `CleanString` (2323-2331) cuts at the first NUL, CR or LF. A field with any
+/// other byte, which includes every non-ASCII UTF-8 name, becomes a hex dump
+/// of the whole field, terminator included: rows of sixteen bytes, each a pair
+/// of upper-case hex digits and a space with three spaces for a missing tail,
+/// then up to sixteen characters — the byte itself when it is in `0x20..0x7E`,
+/// a dot otherwise — and rows separated by the host's newline. An empty field
+/// decodes to the empty string.
+pub fn field_to_string(b: &[u8]) -> String {
+    if b.is_empty() {
+        return String::new();
+    }
+    let printable = b
+        .iter()
+        .all(|&c| (0x20..=0x7E).contains(&c) || matches!(c, 0x09 | 0x0D | 0x0A | 0x00));
+    if printable {
+        // 1700: `Util.UTF8.GetString(bytes, 0, bytes.Length - 1)`, then
+        // `CleanString`. Every byte here is ASCII, so the decode is exact and
+        // the lossy conversion cannot replace anything.
+        let text = String::from_utf8_lossy(&b[..b.len() - 1]);
+        return match text.find(['\0', '\r', '\n']) {
+            Some(cut) => text[..cut].to_owned(),
+            None => text.into_owned(),
+        };
+    }
+    // 1703-1727: the hex dump. `Environment.NewLine` is the host's newline;
+    // the fixture is recorded at the Linux pin, so the port follows its own
+    // host the same way.
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(b.len() * 4 + 16);
+    let mut row = 0;
+    while row < b.len() {
+        if row != 0 {
+            out.push_str(newline);
+        }
+        for offset in 0..16 {
+            match row + offset {
+                index if index < b.len() => {
+                    out.push_str(&format!("{:02X} ", b[index]));
+                }
+                _ => out.push_str("   "),
+            }
+        }
+        for offset in 0..16 {
+            let index = row + offset;
+            if index >= b.len() {
+                break;
+            }
+            let byte = b[index];
+            out.push(if (0x20..0x7E).contains(&byte) {
+                byte as char
+            } else {
+                '.'
+            });
+        }
+        row += 16;
+    }
+    out
+}
+
 /// The scrub's agent placeholder.
 pub(crate) const SCRUB_AGENT: Uuid = Uuid::from_u128(1);
 /// The scrub's session placeholder.

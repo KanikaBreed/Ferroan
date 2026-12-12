@@ -100,16 +100,35 @@
 use ferroan_diag::{Action, Hit, Kind, OBJECT_CREATE_UPDATE_TEXT, hit};
 use uuid::Uuid;
 
-/// `FULL_MASK_PERMISSIONS` (`LLClientView.cs` 2869): the four permission
-/// arguments the CRC call site passes.
-const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
+/// `FULL_MASK_PERMISSIONS` as `SendInventoryItemCreateUpdate` declares it
+/// (`LLClientView.cs` 2869): the eight hex F its CRC call site (2909-2915)
+/// passes at the four permission arguments.
+pub(crate) const FULL_MASK_PERMISSIONS: u32 = 0x7fff_ffff;
+/// `FULL_MASK_PERMISSIONS` as `SendBulkUpdateInventoryItem` declares it
+/// (`EventQueueGetHandlers.cs` 468): **seven** hex F, not eight, and the same
+/// name in both methods. Its CRC call site (505-512) passes this value at the
+/// four permission arguments, so the two methods' elements carry CRCs that
+/// differ by `4 * (0x7fff_ffff - 0x07ff_ffff)` modulo 2^32.
+///
+/// Measured against the pinned library rather than inferred from either
+/// spelling: `Helpers.InventoryCRC` adds all four to its running sum, and over
+/// the recording's fixed ids (`tools/give-oracle/Program.cs` 52-60, 747-749,
+/// `InvType` 6, `AssetType` 6) it returns 234882773 (`0x0E0006D5`) at
+/// `0x7fff_ffff` and 771753685 (`0x2E0006D5`) at `0x07ff_ffff` — a difference
+/// of `0x20000000`, the same `0xE0000000` the four terms lose going down,
+/// read the other way round. The first is the value the give fixture's `crc`
+/// block records.
+pub(crate) const BULK_FULL_MASK_PERMISSIONS: u32 = 0x07ff_ffff;
 /// The CRC call site's fixed creation date and sale price
 /// (`LLClientView.cs` 2909–2915). Its sale type is 0, so the
 /// `(uint)saleType * 0x07073096` term stays zero and is not carried.
 const CRC_CREATION_DATE: u32 = 1000;
 const CRC_SALE_PRICE: u32 = 100;
-/// `LLClientView.cs` 2901: `Flags = Item.Flags & 0x2000ff`.
-const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
+/// `Flags = Item.Flags & 0x2000ff`, the same mask at both bulk-update and
+/// create-update call sites (`LLClientView.cs` 2901 and
+/// `EventQueueGetHandlers.cs` 503). It keeps the low byte and bit 21, so the
+/// slam bit (256) a given copy carries is masked out of the wire field.
+pub(crate) const WIRE_FLAGS_MASK: u32 = 0x0020_00ff;
 /// `Util.StringToBytes256` (`Util.cs` 2880–2883): `Utils.StringToBytes` with
 /// a maximum that includes the terminator, so the text holds 254 bytes.
 const TEXT_MAX_WITH_NUL: usize = 255;
@@ -174,6 +193,7 @@ pub fn create_update_packet(
         item.creator_id,
         item.item_id,
         item.folder,
+        FULL_MASK_PERMISSIONS,
     );
     ferroan_protocol::msgs::UpdateCreateInventoryItem {
         agent_data: AgentData {
@@ -209,20 +229,24 @@ pub fn create_update_packet(
     }
 }
 
-/// `Helpers.InventoryCRC` (OpenMetaverse `Helpers.cs` 443–477) with the
-/// arguments `SendInventoryItemCreateUpdate` fixes (2909–2915): the six ids
-/// vary with the item; the masks, the flags, the creation date, the sale type
-/// and the sale price are the call site's constants. Every addition wraps, as
-/// C# `uint` addition does. The take oracle's replay compares it against the
+/// `Helpers.InventoryCRC` (OpenMetaverse `Helpers.cs` 443–477) as the two pin
+/// call sites pass it: `SendInventoryItemCreateUpdate` (`LLClientView.cs`
+/// 2909–2915) and `SendBulkUpdateInventoryItem` (`EventQueueGetHandlers.cs`
+/// 505–512). The six ids vary with the item; the masks, the flags, the
+/// creation date, the sale type and the sale price are the call site's
+/// constants, and the four permission masks are the one that differs between
+/// them, so [`inventory_crc`] takes that mask as its ninth argument rather
+/// than fixing it here. Every addition wraps, as C# `uint` addition does. The take oracle's replay compares it against the
 /// fixture's recorded sums: the zero-ids one, one with each uuid argument set
 /// on its own, and one with all six at once.
 // The pinned library's single overload takes sixteen arguments, six of them
 // `UUID` — `assetID`, `groupID`, `ownerID`, `creatorID`, `itemID`, `folderID`,
 // the sale price being the `int` between `groupID` and `ownerID` — and none of
 // them optional. The port keeps the six ids and the two type bytes and fixes
-// the call site's eight constants: the creation date 1000, the sale type 0,
-// the sale price 100, the flags 1 and the full permission mask four times. Six
-// plus two plus eight is sixteen, and eight parameters remain. The sale type's
+// the call site's constants: the creation date 1000, the sale type 0, the
+// sale price 100 and the flags 1, plus the four permission masks, which are
+// the call site's own and are passed in. Six plus two plus eight is sixteen,
+// and eight parameters plus the mask remain. The sale type's
 // `(uint)saleType * 0x07073096` term is zero at this call site, so it is not
 // carried. The sum is symmetric in the six ids, so which item field feeds
 // which argument cannot move the wire CRC; what the per-argument sums pin is
@@ -237,6 +261,7 @@ pub(crate) fn inventory_crc(
     creator_id: Uuid,
     item_id: Uuid,
     folder_id: Uuid,
+    mask: u32,
 ) -> u32 {
     let mut crc = 0u32;
     // The ids: asset, folder, item, creator, owner, group.
@@ -246,12 +271,13 @@ pub(crate) fn inventory_crc(
     crc = crc.wrapping_add(uuid_crc(creator_id));
     crc = crc.wrapping_add(uuid_crc(owner_id));
     crc = crc.wrapping_add(uuid_crc(group_id));
-    // The four permission arguments, all the full mask at this call site:
-    // owner, next owner, everyone, group.
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
-    crc = crc.wrapping_add(FULL_MASK_PERMISSIONS);
+    // The four permission arguments — everyone, next owner, group and owner,
+    // the order the pinned library's parameter names give them — all the mask
+    // the call site declares.
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
+    crc = crc.wrapping_add(mask);
     // Flags 1, the two type bytes sign-extended as C# casts them, then the
     // date and the price.
     crc = crc.wrapping_add(1);
@@ -377,7 +403,17 @@ mod tests {
     #[test]
     fn inventory_crc_of_zero_ids_is_the_call_sites_constants() {
         let zero = Uuid::nil();
-        let crc = inventory_crc(6, 6, zero, zero, zero, zero, zero, zero);
+        let crc = inventory_crc(
+            6,
+            6,
+            zero,
+            zero,
+            zero,
+            zero,
+            zero,
+            zero,
+            FULL_MASK_PERMISSIONS,
+        );
         // `fixtures/take/cases.json`'s `crc.zeroIds`, written by the pinned
         // `Helpers.InventoryCRC`: 4 × 0x7fff_ffff + 1 + 6 + 6 + 1000 + 100,
         // every addition wrapping at 2^32.
@@ -387,5 +423,10 @@ mod tests {
         assert_eq!(FULL_MASK_PERMISSIONS, 0x7fff_ffff);
         assert_eq!(CRC_CREATION_DATE, 1000);
         assert_eq!(CRC_SALE_PRICE, 100);
+        // The other call site's mask, named here because it is a different
+        // value under the same name and the two are easy to conflate. The
+        // recorded sum it produces is `fixtures/give/cases.json`'s `crc.bulk`,
+        // asserted in `inventory_transfer.rs`.
+        assert_eq!(BULK_FULL_MASK_PERMISSIONS, 0x07ff_ffff);
     }
 }

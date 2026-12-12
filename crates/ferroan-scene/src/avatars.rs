@@ -163,6 +163,16 @@ pub enum AvatarPacket {
     /// `SendMoneyBalance` (Q614): the money module's balance reply, written
     /// on the task category (`LLClientView.cs` 2320–2338).
     MoneyBalanceReply(ferroan_protocol::msgs::MoneyBalanceReply),
+    /// `SendInstantMessage` (Q625): the rewritten offer a recipient in the
+    /// region is sent once the copy is in their inventory
+    /// (`InventoryTransferModule.cs` 250-257). The packet is built for the
+    /// resolved recipient. C# writes it on the `Unknown` throttle category
+    /// (`m_udpServer.SendUDPPacket(m_udpClient, buf, ThrottleOutPacketType.Unknown)`,
+    /// `LLClientView.cs` 1255); Ferroan's circuit models only the LAND, RESEND,
+    /// TASK and WIND categories, so it carries this with the other avatar
+    /// packets on the task outbox, as it does `CreateUpdate` above whose pin
+    /// category is `Asset`.
+    InstantMessage(Box<ferroan_protocol::msgs::ImprovedInstantMessage>),
     /// `SendPayPrice` (Q615): the money module's pay price reply, written
     /// on the task category (`LLClientView.cs` 2339–2371). The packet class
     /// defaults the reliable flag on and the template leaves it unencoded,

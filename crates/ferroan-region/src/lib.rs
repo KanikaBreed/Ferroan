@@ -15,6 +15,7 @@ pub mod children;
 pub mod config;
 pub mod email;
 pub mod fetch_caps;
+pub mod give_drive;
 pub mod grid;
 pub mod groups;
 pub mod instant_message;
