@@ -891,6 +891,17 @@ enum Request {
         agent: Uuid,
         reply: oneshot::Sender<()>,
     },
+    /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
+    /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
+    /// live `LandData`, so an arrival after a parcel edit must see the edited
+    /// bits, which the load-time handle [`TerrainFrame::parcels`] cannot show.
+    ArrivalOverlay {
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: std::collections::BTreeSet<Uuid>,
+        reply: oneshot::Sender<Vec<crate::parcels::OverlayPacket>>,
+    },
     /// A hop away reached its destination.
     MovedAway {
         agent: Uuid,
@@ -1024,6 +1035,13 @@ enum Request {
     AllowLandResell {
         allow: Option<bool>,
         reply: oneshot::Sender<bool>,
+    },
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region folds from `StaffPermissions`. `Some` installs the mode and
+    /// `None` reads the stored one back, as `AllowLandResell` does.
+    EditPermissions {
+        mode: Option<PermissionMode>,
+        reply: oneshot::Sender<PermissionMode>,
     },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
@@ -1667,6 +1685,13 @@ struct Scene {
     /// a stored row is installed: the pin's field initializer is true
     /// (`RegionSettings.cs` 162).
     allow_land_resell: bool,
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region installs from `StaffPermissions`: enforcement keeps the
+    /// folded rules, bypass and no module answer through the edit's mode arms
+    /// (`PermissionsModule.cs` 1407-1408, 641-643; the handler-less
+    /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
+    /// as the module's own initializer is.
+    permission_mode: PermissionMode,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
@@ -2176,6 +2201,7 @@ impl TerrainFrame {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2378,6 +2404,16 @@ impl TerrainFrame {
         self.request(Request::ChildKnown { agent, others })
     }
 
+    /// The **load-time** parcel map: the copy the frame started with. A parcel
+    /// edit replaces the frame's own map (`apply_parcel_properties`,
+    /// `apply_parcel_clean_time`), and this handle keeps the startup one, so a
+    /// reader here sees what an edit never moves — the parcel identities and
+    /// geometry (`default_parcel_identity`) — or writes the estate row, which
+    /// is shared with every copy through the map's `EstateBan` (the region's
+    /// estate installs). Anything that reads a field an edit stores, the
+    /// arrival overlay above all, goes through the frame thread instead
+    /// ([`arrival_overlay`](Self::arrival_overlay)), as the pin's
+    /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
     }
@@ -2587,6 +2623,33 @@ impl TerrainFrame {
     pub fn allow_land_resell(&self) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AllowLandResell { allow: None, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the permissions module's mode the parcel edit gate reads
+    /// (Q647). The region folds `StaffPermissions` into it: enforcement keeps
+    /// the folded rules, and bypass (`serverside_object_permissions = false`)
+    /// or no module answers through the edit's mode arms, as the pin's
+    /// `CanEditParcelProperties` (PermissionsModule.cs 1407-1408) and the
+    /// handler-less `Scene.Permissions` (942-953) do.
+    pub fn set_edit_permissions(
+        &self,
+        mode: PermissionMode,
+    ) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions {
+            mode: Some(mode),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The mode the scene holds, read back through the door
+    /// [`set_edit_permissions`](Self::set_edit_permissions) installs with, as
+    /// [`allow_land_resell`](Self::allow_land_resell) reads its own.
+    pub fn edit_permissions(&self) -> Result<Pending<PermissionMode>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EditPermissions { mode: None, reply })?;
         Ok(answer)
     }
 
@@ -3273,6 +3336,32 @@ impl TerrainFrame {
     pub fn initial_land(&self, agent: Uuid) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InitialLand { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// The overlay `sendClientInitialLandInfo` sends an arriving viewer
+    /// (`LandManagementModule.SendParcelOverlay`), built on the frame thread
+    /// from the map the frame holds **now**: a parcel edit replaces the
+    /// frame's map, and the pin's arrival reads the live `LandData`, so an
+    /// arrival after an edit sees the edited bits (Q647). A root with no
+    /// parcel under them gets nothing, and a child skips that lookup; the
+    /// frame answers before every request it has seen, so an edit posted
+    /// before this call is already stored.
+    pub fn arrival_overlay(
+        &self,
+        agent: Uuid,
+        position: [f32; 3],
+        child: bool,
+        members: &std::collections::BTreeSet<Uuid>,
+    ) -> Result<Pending<Vec<crate::parcels::OverlayPacket>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members: members.clone(),
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -4413,6 +4502,23 @@ fn answer(
             scene.send_parcel_at(agent);
             let _ = reply.send(());
         }
+        Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members,
+            reply,
+        } => {
+            // The map the frame holds now, after every edit drained before
+            // this request (the loop drains the inbound channel first).
+            let packets = match scene.parcels.as_ref() {
+                Some(map) => {
+                    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
+                }
+                None => Vec::new(),
+            };
+            let _ = reply.send(packets);
+        }
         Request::MovedAway { agent, away, reply } => {
             // `MakeChildAgent` resets the animations.
             if let Some(avatar) = presences.get_mut(&agent) {
@@ -4673,6 +4779,12 @@ fn answer(
                 scene.allow_land_resell = allow;
             }
             let _ = reply.send(scene.allow_land_resell);
+        }
+        Request::EditPermissions { mode, reply } => {
+            if let Some(mode) = mode {
+                scene.permission_mode = mode;
+            }
+            let _ = reply.send(scene.permission_mode);
         }
         Request::ParcelProperties {
             agent,
@@ -7298,6 +7410,7 @@ impl Scene {
                 agent,
                 memberships: &|group| groups.get(&group).copied(),
                 administrator,
+                permissions: self.permission_mode,
                 estate_staff,
                 allow_land_resell: resell,
                 tax_free: estate.tax_free,
@@ -7338,6 +7451,7 @@ impl Scene {
                 agent,
                 memberships: &|group| groups.get(&group).copied(),
                 administrator,
+                permissions: self.permission_mode,
                 estate_staff,
                 allow_land_resell: resell,
                 tax_free: estate.tax_free,
@@ -10256,6 +10370,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -16489,6 +16604,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            permission_mode: PermissionMode::Enforce,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -17948,6 +18064,87 @@ mod tests {
                 | crate::parcels::edit::flags::DENY_ANONYMOUS,
             "the estate's deny row forces onto the stored flags"
         );
+    }
+
+    /// The permissions mode the region installs reaches the edit gate:
+    /// `Scene.permission_mode` rides into every `EditContext`, and where the
+    /// pin answers before any rule a stranger stores. Under bypass
+    /// `CanEditParcelProperties` returns `m_bypassPermissionsValue`
+    /// (PermissionsModule.cs 1407-1408) and `IsGridAdministrator` answers the
+    /// same for a non-nil user (641-643); with no module registered the
+    /// handler-less `Scene.Permissions` answers true for both (911-923,
+    /// 942-953). Enforcement keeps the folded rules and stores nothing. The
+    /// fixture's `bypass-stranger-*` and `no-module-stranger-*` cases record
+    /// the pin's answers and `stranger-no-change` its refusal, but the replay
+    /// builds its own context fields, so this drives the frame's field into the
+    /// production edit. Resale stays off for every mode: only the mode's
+    /// `IsAdministrator` term can admit the sale under bypass and with no
+    /// module (LandObject.cs 742).
+    #[tokio::test]
+    async fn the_permissions_mode_admits_the_stranger_where_enforcement_refuses() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        scene.allow_land_resell = false;
+        let stranger = Uuid::from_u128(62);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        // Each mode asks for its own name and price, so a mode that refuses
+        // cannot pass on a value an earlier mode stored.
+        for (mode, name, price) in [
+            (PermissionMode::Enforce, "Enforce refuses", 700),
+            (PermissionMode::Bypass, "Bypass stores", 800),
+            (PermissionMode::NoModule, "No module stores", 900),
+        ] {
+            scene.permission_mode = mode;
+            let current = read(&scene);
+            let mut args = echo_args(
+                &current,
+                current.flags | crate::parcels::edit::flags::FOR_SALE,
+            );
+            args.name = name.to_owned();
+            args.sale_price = price;
+            args.auth_buyer = stranger;
+            apply(
+                Inbound::ParcelPropertiesUpdate {
+                    agent: stranger,
+                    local_id,
+                    args,
+                },
+                &mut scene,
+            );
+            let stored = read(&scene);
+            if mode == PermissionMode::Enforce {
+                assert_eq!(
+                    stored, current,
+                    "enforcement stores nothing for a stranger, resale off"
+                );
+            } else {
+                assert_eq!(
+                    stored.name, name,
+                    "{mode:?} admits the stranger's edit (CanEditParcelProperties)"
+                );
+                assert_eq!(
+                    stored.sale_price, price,
+                    "{mode:?} admits the resale (CanResell's IsAdministrator term)"
+                );
+                assert_eq!(
+                    stored.auth_buyer, stranger,
+                    "{mode:?} stores the buyer with the price"
+                );
+                assert!(
+                    stored.flags & crate::parcels::edit::flags::FOR_SALE != 0,
+                    "{mode:?} marks the parcel for sale"
+                );
+            }
+        }
     }
 
     /// The group-owned parcel's member edit rides the production membership

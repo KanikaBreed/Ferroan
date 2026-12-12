@@ -124,9 +124,21 @@ static class Program
         // The estate and the region.
         bool DenyMinors = false,
         bool DenyAnonymous = false,
+        // The `EstateSettings.DoDenyMinors`/`DoDenyAnonymous` fields
+        // (EstateSettings.cs 307-308), which `EstateManagementModule.RegionLoaded`
+        // (118-124) sets from the two `[EstateManagement]` ignore keys and the
+        // getters (236-239, 156-159) AND with the stored bits. Null keeps the
+        // field initializers, true, which is what the cases above record; false
+        // is the stock section's answer (RegionServerDefaults.ini 636-645).
+        bool? DoDenyMinors = null,
+        bool? DoDenyAnonymous = null,
         bool TaxFree = false,
         bool EstateManagers = false,
         bool AllowLandResell = true,
+        // The region runs without a `DefaultPermissionsModule`, so
+        // `Scene.Permissions` finds no handler: `CanEditParcelProperties`
+        // (942-953) and `IsAdministrator` (911-923) both answer true.
+        bool NoPermissionsModule = false,
         Settings Settings = null,
         Update Update = null);
 
@@ -180,6 +192,16 @@ static class Program
         new("estate-deny-anonymous", Flags: BaseFlags, DenyAnonymous: true,
             Update: new Update(ParcelFlags: BaseFlags)),
         new("estate-deny-both", Flags: BaseFlags, DenyMinors: true, DenyAnonymous: true,
+            Update: new Update(ParcelFlags: BaseFlags)),
+        // The stock `[EstateManagement]` section (RegionServerDefaults.ini
+        // 636-645) leaves both ignore keys at their true default, so
+        // RegionLoaded (EstateManagementModule.cs 122-123) clears
+        // DoDenyMinors/DoDenyAnonymous and the getters (EstateSettings.cs
+        // 238, 158) answer false: the stored bits stay stored and are not
+        // forced onto the edit.
+        new("estate-deny-minors-ignored", Flags: BaseFlags, DenyMinors: true, DoDenyMinors: false,
+            Update: new Update(ParcelFlags: BaseFlags)),
+        new("estate-deny-anonymous-ignored", Flags: BaseFlags, DenyAnonymous: true, DoDenyAnonymous: false,
             Update: new Update(ParcelFlags: BaseFlags)),
         // The forcing needs no power: a ChangeMedia-only member's delta holds
         // no ban bits, yet the deny bit stores anyway (688-694 add it to both
@@ -388,6 +410,32 @@ static class Program
             Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageBanned,
             Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
                 | (uint)ParcelFlags.UseBanList)),
+        // The permissions module bypassed or absent (the independent review's
+        // FIX, 11 Dec 2026). With `serverside_object_permissions = false` the
+        // module answers `m_bypassPermissionsValue` before any rule
+        // (PermissionsModule.cs 1407-1408, and `IsGridAdministrator` 641-643
+        // under `IsAdministrator` 617-631); with no module registered the
+        // handler-less `Scene.Permissions` answers true in both
+        // (911-923, 942-953). A stranger's edit, group change and resale all
+        // go through on the pin under either configuration, and the group and
+        // resale cases are what pin the `IsAdministrator` term the group rule
+        // (588) and `CanResell` (742) read.
+        new("bypass-stranger-edits", Flags: BaseFlags, Actor: "stranger",
+            Settings: new Settings(serverside_object_permissions: false),
+            Update: new Update(Name: "Stranger's name", ParcelFlags: BaseFlags)),
+        new("bypass-stranger-changes-group", Flags: BaseFlags, Actor: "stranger",
+            GroupId: ParcelGroup.ToString(),
+            Settings: new Settings(serverside_object_permissions: false),
+            Update: new Update(GroupID: OtherGroup.ToString(), ParcelFlags: BaseFlags)),
+        new("bypass-stranger-resells", Flags: BaseFlags, Actor: "stranger", AllowLandResell: false,
+            Settings: new Settings(serverside_object_permissions: false),
+            Update: new Update(SalePrice: 700, AuthBuyerID: Stranger.ToString(),
+                ParcelFlags: BaseFlags | (uint)ParcelFlags.ForSale)),
+        new("no-module-stranger-edits", Flags: BaseFlags, Actor: "stranger", NoPermissionsModule: true,
+            Update: new Update(Name: "No module name", ParcelFlags: BaseFlags)),
+        new("no-module-stranger-changes-group", Flags: BaseFlags, Actor: "stranger",
+            NoPermissionsModule: true, GroupId: ParcelGroup.ToString(),
+            Update: new Update(GroupID: OtherGroup.ToString(), ParcelFlags: BaseFlags)),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
@@ -410,6 +458,14 @@ static class Program
             info.EstateSettings.AddEstateManager(Manager);
         info.EstateSettings.DenyMinors = c.DenyMinors;
         info.EstateSettings.DenyAnonymous = c.DenyAnonymous;
+        // What `EstateManagementModule.RegionLoaded` (118-124) writes from the
+        // `[EstateManagement]` ignore keys. Left alone here the fields keep
+        // their initializers, true (EstateSettings.cs 307-308), and the
+        // getters answer the stored bits.
+        if (c.DoDenyMinors is { } doMinors)
+            info.EstateSettings.DoDenyMinors = doMinors;
+        if (c.DoDenyAnonymous is { } doAnonymous)
+            info.EstateSettings.DoDenyAnonymous = doAnonymous;
         info.EstateSettings.TaxFree = c.TaxFree;
         info.RegionSettings.AllowLandResell = c.AllowLandResell;
 
@@ -428,11 +484,14 @@ static class Program
                 : null;
         }));
 
-        var module = new DefaultPermissionsModule();
-        module.Initialise(config);
-        module.AddRegion(scene);
-        if (scene.RequestModuleInterface<IPermissionsModule>() != module)
-            throw new InvalidOperationException("DefaultPermissionsModule did not register");
+        if (!c.NoPermissionsModule)
+        {
+            var module = new DefaultPermissionsModule();
+            module.Initialise(config);
+            module.AddRegion(scene);
+            if (scene.RequestModuleInterface<IPermissionsModule>() != module)
+                throw new InvalidOperationException("DefaultPermissionsModule did not register");
+        }
 
         var land = new LandData
         {

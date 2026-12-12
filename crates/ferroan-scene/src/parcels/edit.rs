@@ -29,8 +29,9 @@
 //     ContainsPoint 399-409)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (GenericParcelOwnerPermission 1138-1152, CanEditParcelProperties 1405-1411,
-//      IsGroupMember 530-544, IsAdministrator 617-631, IsEstateManager 674-681)
-//   Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs (942-953)
+//      IsGroupMember 530-544, IsAdministrator 617-631, IsGridAdministrator
+//      641-660, IsEstateManager 674-681)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs (911-923, 942-953)
 //   Source/OpenSim.Framework/LandUpdateArgs.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // ParcelFlags, GroupPowers and AccessList follow OpenMetaverse at
@@ -55,6 +56,8 @@
 //! by `tools/parcel-props-oracle` from the pinned method.
 
 use uuid::Uuid;
+
+use crate::client_flags::PermissionMode;
 
 use super::{LandAccess, Parcel};
 
@@ -167,8 +170,19 @@ pub struct EditContext<'a> {
     pub memberships: &'a dyn Fn(Uuid) -> Option<u64>,
     /// `PermissionsModule.IsAdministrator(agent)` (617-631), the rule the
     /// region installs from `StaffGate`. Every call in this method asks about
-    /// the editor, so the answer is folded once by the caller.
+    /// the editor, so the answer is folded once by the caller. Under bypass
+    /// and with no module the mode below answers in its place
+    /// ([`is_administrator`]).
     pub administrator: bool,
+    /// The permissions module's mode, which the region folds from
+    /// `StaffPermissions`. With server-side object permissions off the module
+    /// answers `m_bypassPermissionsValue` (true, the initializer at
+    /// PermissionsModule.cs 81-82; the console's setter is not ported) before
+    /// any rule in `CanEditParcelProperties` (1405-1411) and
+    /// `IsGridAdministrator` (641-643); with no `DefaultPermissionsModule`
+    /// registered the handler-less `Scene.Permissions` answers true in both
+    /// (911-923, 942-953). [`PermissionMode::Enforce`] keeps the folded rules.
+    pub permissions: PermissionMode,
     /// `EstateSettings.IsEstateManagerOrOwner(agent)` (376-379), read by
     /// `PermissionsModule.IsEstateManager` (674-681) and by `CanResell`.
     pub estate_staff: bool,
@@ -268,10 +282,12 @@ pub fn update_land_properties(
 
         if !next.group_owned {
             // The parcel's group must be one the user is in (any group, or none,
-            // for an administrator) (586-588).
+            // for an administrator) (586-588). The administrator term is
+            // `m_scenePermissions.IsAdministrator` (588), which the mode
+            // answers under bypass and with no module.
             if args.group.is_nil()
                 || args.group == next.group
-                || ctx.administrator
+                || is_administrator(ctx)
                 || is_member_of(ctx, args.group)
             {
                 next.group = args.group;
@@ -421,9 +437,11 @@ fn has_ban_entry(access: &[LandAccess]) -> bool {
     access.iter().any(|entry| entry.flags & ACCESS_BAN != 0)
 }
 
-/// `LandObject.CanResell` (738-743).
+/// `LandObject.CanResell` (738-743): the settings flag, the estate staff rule
+/// (740-741), then `m_scenePermissions.IsAdministrator` (742), which the mode
+/// answers under bypass and with no module.
 fn can_resell(ctx: &EditContext<'_>) -> bool {
-    ctx.allow_land_resell || ctx.estate_staff || ctx.administrator
+    ctx.allow_land_resell || ctx.estate_staff || is_administrator(ctx)
 }
 
 /// `LandObject.IsMemberOf` (745-746): the groups module answers a membership.
@@ -445,6 +463,15 @@ fn can_edit(ctx: &EditContext<'_>, parcel: &Parcel, power: u64, allow_manager: b
     // manager branch of GenericParcelOwnerPermission (1146-1147) never fires
     // from here (TB233).
     let _ = allow_manager;
+    // Under bypass the module answers `m_bypassPermissionsValue` before any
+    // rule (1407-1408), and with no module registered the handler-less
+    // Scene.Permissions.CanEditParcelProperties (942-953) answers true. The
+    // circuit never carries a nil agent, so neither arm's nil shape — the
+    // module's has none here, `IsAdministrator`'s does — is observable on
+    // this path.
+    if !matches!(ctx.permissions, PermissionMode::Enforce) {
+        return true;
+    }
     if parcel.owner == ctx.agent {
         return true;
     }
@@ -452,6 +479,20 @@ fn can_edit(ctx: &EditContext<'_>, parcel: &Parcel, power: u64, allow_manager: b
         return true;
     }
     ctx.administrator
+}
+
+/// `PermissionsModule.IsAdministrator` (617-631) as the group rule (588) and
+/// `CanResell` (742) read it: the folded rule under enforcement; under bypass
+/// `IsGridAdministrator` (641-643) answers `m_bypassPermissionsValue` for a
+/// non-nil user, after `IsAdministrator`'s own nil check (619-620); with no
+/// module registered the handler-less `Scene.Permissions.IsAdministrator`
+/// (911-923) answers true.
+fn is_administrator(ctx: &EditContext<'_>) -> bool {
+    match ctx.permissions {
+        PermissionMode::Enforce => ctx.administrator,
+        PermissionMode::Bypass => !ctx.agent.is_nil(),
+        PermissionMode::NoModule => true,
+    }
 }
 
 /// `PermissionsModule.CanEditParcelProperties` (1405-1411) for a caller
@@ -542,10 +583,26 @@ mod tests {
         deny_minors: bool,
         #[serde(rename = "denyAnonymous")]
         deny_anonymous: bool,
+        /// `EstateSettings.DoDenyMinors` (307), which
+        /// `EstateManagementModule.RegionLoaded` (118-124) sets from the
+        /// `[EstateManagement]` ignore keys; null keeps the initializer, true.
+        /// The context folds it with the stored bit as the getter (236-239)
+        /// answers, so the case records the stock section's answer when it is
+        /// set false.
+        #[serde(rename = "doDenyMinors")]
+        do_deny_minors: Option<bool>,
+        /// `EstateSettings.DoDenyAnonymous` (308), the same shape (156-159).
+        #[serde(rename = "doDenyAnonymous")]
+        do_deny_anonymous: Option<bool>,
         #[serde(rename = "taxFree")]
         tax_free: bool,
         #[serde(rename = "allowLandResell")]
         allow_land_resell: bool,
+        /// The oracle registered no `DefaultPermissionsModule` for the case,
+        /// so the pin's `Scene.Permissions` finds no handler and answers true
+        /// (911-923, 942-953).
+        #[serde(rename = "noPermissionsModule")]
+        no_permissions_module: bool,
         settings: Option<Settings>,
         update: Option<Update>,
     }
@@ -832,6 +889,7 @@ mod tests {
         contains: Box<dyn Fn(i32, i32) -> bool>,
         administrator: bool,
         estate_staff: bool,
+        permissions: PermissionMode,
     }
 
     fn context_from(users: &Users, input: &Input, before: &LandRecord, actor: Uuid) -> CaseContext {
@@ -867,19 +925,31 @@ mod tests {
         let estate_staff = actor == uuid(&users.estate_owner)
             || (input.estate_managers && actor == uuid(&users.manager));
         // IsGridAdministrator (641-660): the oracle scene holds no presence,
-        // so the account service answers the case's user level. The oracle's
-        // Settings default serverside_object_permissions to true, so
-        // m_bypassPermissions is false and no case reaches the bypass branch.
-        let grid_admin = if settings.serverside_object_permissions {
-            allow_grid_admins && input.user_level >= 200
-        } else {
-            true
-        };
+        // so the account service answers the case's user level. The fold is
+        // the one the region's gate makes — `StaffGate`, the module's rules
+        // under enforcement and bypass, and nobody under `NoModule` — whatever
+        // the mode: under bypass and with no module the edit's own mode arms
+        // answer in `IsAdministrator`'s place, as the pin's
+        // `m_bypassPermissionsValue` (641-643) and the handler-less default
+        // (911-923) do, so a stranger's folded rule stays false here and the
+        // recorded admission rides the mode.
+        let grid_admin = allow_grid_admins && input.user_level >= 200;
         // IsAdministrator (617-631).
-        let administrator = !actor.is_nil()
+        let administrator = !input.no_permissions_module
+            && !actor.is_nil()
             && ((region_owner_is_admin && actor == uuid(&users.estate_owner))
                 || (region_manager_is_admin && estate_staff)
                 || grid_admin);
+        // The mode the region installs from its `StaffPermissions`: no module
+        // registered answers the handler-less defaults, and
+        // `serverside_object_permissions = false` bypasses.
+        let permissions = if input.no_permissions_module {
+            PermissionMode::NoModule
+        } else if settings.serverside_object_permissions {
+            PermissionMode::Enforce
+        } else {
+            PermissionMode::Bypass
+        };
 
         // ContainsPoint (LandObject.cs 399-409) over the case's bitmap: a 256 m
         // region, a 4 m cell, 64 cells a side.
@@ -902,6 +972,7 @@ mod tests {
             contains,
             administrator,
             estate_staff,
+            permissions,
         }
     }
 
@@ -914,11 +985,15 @@ mod tests {
             agent: actor,
             memberships: derived.memberships.as_ref(),
             administrator: derived.administrator,
+            permissions: derived.permissions,
             estate_staff: derived.estate_staff,
             allow_land_resell: input.allow_land_resell,
             tax_free: input.tax_free,
-            deny_minors: input.deny_minors,
-            deny_anonymous: input.deny_anonymous,
+            // The getters `DoDenyMinors && m_DenyMinors` (EstateSettings.cs
+            // 236-239, 156-159): the stored bit and the field
+            // `RegionLoaded` set from the `[EstateManagement]` ignore keys.
+            deny_minors: input.deny_minors && input.do_deny_minors.unwrap_or(true),
+            deny_anonymous: input.deny_anonymous && input.do_deny_anonymous.unwrap_or(true),
             contains: derived.contains.as_ref(),
         }
     }
@@ -929,7 +1004,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 50,
+            fixture.cases.len() >= 57,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

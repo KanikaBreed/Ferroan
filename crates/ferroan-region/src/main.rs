@@ -286,9 +286,42 @@ async fn install_region_values(
     }
     // `LandObject.UpdateLandProperties` forces the estate's deny
     // bits onto every parcel edit (688-699), so the region reads
-    // them with the rest of the estate row.
+    // them with the rest of the estate row. What it forces is
+    // `EstateSettings.DenyMinors` and `DenyAnonymous`, whose getters are
+    // `DoDenyMinors && m_DenyMinors` (EstateSettings.cs 236-239,
+    // 156-159): `EstateManagementModule.RegionLoaded` (118-124) sets the
+    // `DoDeny` halves from the two `[EstateManagement]` ignore keys, which
+    // default to true with the section present — the shipped
+    // `RegionServerDefaults.ini` 636-645 carries it with both keys
+    // commented out — so a stock region stores the bits and does not
+    // enforce them, and a config without the section enforces (the
+    // module's field initializer, false, 60-61).
     if let (Some(map), Some(access)) = (frame.parcels(), estate) {
-        map.set_estate_deny(access.deny_minors, access.deny_anonymous);
+        map.set_estate_deny(
+            access.deny_minors && !config.estate_ignore_minors,
+            access.deny_anonymous && !config.estate_ignore_anonymous,
+        );
+    }
+    // The parcel edit gate's permissions mode (Q647): `StaffPermissions`
+    // folds one-to-one into the scene's `PermissionMode`. Enforcement keeps
+    // the folded rules; bypass (`serverside_object_permissions = false`) and
+    // no `DefaultPermissionsModule` answer through the edit's mode arms, as
+    // the pin's `CanEditParcelProperties` (PermissionsModule.cs 1407-1408)
+    // and the handler-less `Scene.Permissions` (942-953) do.
+    let edit_permissions = match config.staff_permissions {
+        StaffPermissions::NoModule => ferroan_scene::client_flags::PermissionMode::NoModule,
+        StaffPermissions::Bypass => ferroan_scene::client_flags::PermissionMode::Bypass,
+        StaffPermissions::Enforce => ferroan_scene::client_flags::PermissionMode::Enforce,
+    };
+    match frame.set_edit_permissions(edit_permissions) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: the permissions mode was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: the permissions mode was not installed: {error}");
+        }
     }
 }
 
@@ -1343,21 +1376,17 @@ async fn terrain_login(
     (position, land)
 }
 
-/// Overlay chunks for an arrival at `position`. A root with no parcel under
-/// them gets none: `sendClientInitialLandInfo` returns before the overlay,
-/// after terrain was already queued. A child skips that lookup and still
-/// receives the overlay. Group cells use key presence only.
+/// The outbound chunks for one arrival's overlay: the frame's
+/// `arrival_overlay` answer, in the frame's order. The rules are the map's —
+/// a root with no parcel under them gets none (`sendClientInitialLandInfo`
+/// returns before the overlay, after terrain was already queued), a child
+/// skips that lookup and still receives it, and group cells use key presence
+/// only — every one of them built on the frame thread from the frame's
+/// current map, so an arrival after a parcel edit sees the edited bits.
 fn overlay_chunks(
-    parcels: Option<&ferroan_scene::parcels::ParcelMap>,
-    agent: Uuid,
-    position: [f32; 3],
-    child: bool,
-    members: &BTreeSet<Uuid>,
+    packets: Vec<ferroan_scene::parcels::OverlayPacket>,
 ) -> Vec<ferroan_client::ParcelOverlayChunk> {
-    let Some(map) = parcels else {
-        return Vec::new();
-    };
-    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
+    packets
         .into_iter()
         .map(|packet| ferroan_client::ParcelOverlayChunk {
             sequence_id: packet.sequence_id,
@@ -2085,13 +2114,42 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
-        arrival.overlay = overlay_chunks(
-            terrain.as_deref().and_then(TerrainFrame::parcels),
-            expect.agent_id,
-            position,
-            agent.return_slot.is_child(),
-            &members,
-        );
+        // `sendClientInitialLandInfo` → `SendParcelOverlay` reads the live
+        // `LandData`, so the overlay is built on the frame thread from the map
+        // the frame holds now: a parcel edit this region made replaces that
+        // map, and the load-time handle would send the startup copy (Q647).
+        // The frame answers every request after the inbound posts before it,
+        // so an edit stored before this arrival is already in the map it
+        // reads. A frame that cannot answer sends none, as a region with no
+        // map does, and says so.
+        let packets = match terrain.as_deref() {
+            Some(frame) => {
+                match frame.arrival_overlay(
+                    expect.agent_id,
+                    position,
+                    agent.return_slot.is_child(),
+                    &members,
+                ) {
+                    Ok(pending) => match pending.wait().await {
+                        Ok(packets) => packets,
+                        Err(error) => {
+                            tracing::warn!(
+                                "ferroan-region: the arrival overlay was not built: {error}"
+                            );
+                            Vec::new()
+                        }
+                    },
+                    Err(error) => {
+                        tracing::warn!(
+                            "ferroan-region: the arrival overlay was not built: {error}"
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+        arrival.overlay = overlay_chunks(packets);
         // `GodController`'s initial `IsViewerUIGod`, built at the same point
         // as the C# presence (`ScenePresence.cs` 1208–1218). The account
         // lookup runs for every grid-god candidate, estate staff included,
@@ -3402,6 +3460,351 @@ mod tests {
         assert!(
             !frame.allow_land_resell().unwrap().wait().await.unwrap(),
             "the install writes the stored row's flag, not the pin's initializer"
+        );
+    }
+
+    /// The estate deny install follows the `[EstateManagement]` section, as the
+    /// pin's module does. `EstateManagementModule.Initialise` (88-97) reads the
+    /// two ignore keys with the section present, defaulting each to true, and
+    /// without the section the fields keep their initializer, false (60-61);
+    /// `RegionLoaded` (118-124) sets `DoDenyMinors`/`DoDenyAnonymous` to their
+    /// negations, and the `EstateSettings` getters (236-239, 156-159) AND them
+    /// with the stored bits. The shipped `RegionServerDefaults.ini` 636-645
+    /// carries the section with both keys commented out, so a stock region
+    /// stores the bits and does not force them; the section-absent config
+    /// enforces. The test drives `install_region_values` — the seam `serve`
+    /// calls — over one estate row with both stored bits on.
+    #[tokio::test]
+    async fn the_estate_deny_install_follows_the_estate_management_section() {
+        let estate = ferroan_scene::EstateAccess {
+            owner: None,
+            managers: Vec::new(),
+            tax_free: false,
+            allow_environment_override: true,
+            allow_landmark: false,
+            allow_set_home: true,
+            allow_voice: false,
+            block_dwell: true,
+            reset_home_on_teleport: false,
+            deny_minors: true,
+            deny_anonymous: true,
+        };
+        // (section text, DenyMinors enforced, DenyAnonymous enforced)
+        for (section, minors, anonymous) in [
+            // The shipped defaults: the section present, both keys commented
+            // out, so both read true and neither stored bit is forced.
+            (
+                "[EstateManagement]\nAllowRegionRestartFromClient=true\n",
+                false,
+                false,
+            ),
+            // One key answered false: that bit forces, the other still
+            // defaults to true and stays ignored.
+            (
+                "[EstateManagement]\nIgnoreEstateMinorAccessControl=false\n",
+                true,
+                false,
+            ),
+            (
+                "[EstateManagement]\nIgnoreEstatePaymentAccessControl=false\n",
+                false,
+                true,
+            ),
+            // No section at all: the module's field initializer, false, so
+            // both stored bits force.
+            ("", true, true),
+        ] {
+            let server = ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{section}"
+            ))
+            .unwrap();
+            let regions = ferroan_config::Config::parse(
+                "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+                 Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+                 ExternalHostName=127.0.0.1\n",
+            )
+            .unwrap();
+            let config = RegionConfig::from_configs(&server, &regions).unwrap();
+            let parcels =
+                ferroan_scene::parcels::open_parcels(None, config.id, [256, 256], Uuid::nil())
+                    .await
+                    .unwrap();
+            let frame = TerrainFrame::start_region(None, Some(parcels)).unwrap();
+            install_region_values(&frame, &config, None, Some(&estate)).await;
+            let flags = frame.parcels().unwrap().estate_flags();
+            let context = format!("section {section:?}");
+            assert_eq!(
+                flags.deny_minors, minors,
+                "{context}: the stored DenyMinors forces only when the ignore key is false"
+            );
+            assert_eq!(
+                flags.deny_anonymous, anonymous,
+                "{context}: the stored DenyAnonymous forces only when the ignore key is false"
+            );
+        }
+    }
+
+    /// The region installs the permissions mode the parcel edit gate reads:
+    /// `StaffPermissions` folds one-to-one into the scene's `PermissionMode`
+    /// and the install posts it through the frame request, so the door answers
+    /// it back. Enforcement is the default; `serverside_object_permissions =
+    /// false` under a loaded `DefaultPermissionsModule` bypasses (the module's
+    /// `m_bypassPermissionsValue`, PermissionsModule.cs 81-82, 158), which the
+    /// edit's `CanEditParcelProperties` answers before any rule (1407-1408);
+    /// and a region whose `[Permissions] permissionmodules` lists no
+    /// `DefaultPermissionsModule` runs handler-less (Scene.Permissions.cs
+    /// 911-923, 942-953), which `StaffPermissions::read` answers NoModule.
+    /// `the_permissions_mode_admits_the_stranger_where_enforcement_refuses`
+    /// drives what each mode admits once installed.
+    #[tokio::test]
+    async fn the_region_installs_the_permissions_mode() {
+        // (extra server sections, folded StaffPermissions, installed mode)
+        for (section, folded, expected) in [
+            (
+                "",
+                StaffPermissions::Enforce,
+                ferroan_scene::client_flags::PermissionMode::Enforce,
+            ),
+            (
+                "[Permissions]\nserverside_object_permissions=false\n",
+                StaffPermissions::Bypass,
+                ferroan_scene::client_flags::PermissionMode::Bypass,
+            ),
+            (
+                "[Permissions]\npermissionmodules=PrimLimitsModule\n",
+                StaffPermissions::NoModule,
+                ferroan_scene::client_flags::PermissionMode::NoModule,
+            ),
+        ] {
+            let server = ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{section}"
+            ))
+            .unwrap();
+            let regions = ferroan_config::Config::parse(
+                "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+                 Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+                 ExternalHostName=127.0.0.1\n",
+            )
+            .unwrap();
+            let config = RegionConfig::from_configs(&server, &regions).unwrap();
+            let context = format!("section {section:?}");
+            assert_eq!(
+                config.staff_permissions, folded,
+                "{context}: the config folds the sections into one mode"
+            );
+            let frame = TerrainFrame::start_region(None, None).unwrap();
+            install_region_values(&frame, &config, None, None).await;
+            let installed = frame.edit_permissions().unwrap().wait().await.unwrap();
+            assert_eq!(
+                installed, expected,
+                "{context}: the install posts the mode the edit gate reads"
+            );
+        }
+    }
+
+    /// The installed mode reaches a stranger's stored edit end to end in the
+    /// crate that folds it: the config reads into `StaffPermissions`,
+    /// `install_region_values` posts it into the scene, and the frame's edit
+    /// door admits or refuses on it. The observable is the `SoundLocal` bit in
+    /// the arrival overlay's cell byte: the edit's delta carries that bit
+    /// through the `ChangeMedia` gate (`LandObject.cs` 634-659), so a refused
+    /// edit stores nothing and the byte keeps the startup value. Under bypass
+    /// the module answers `m_bypassPermissionsValue` before any rule
+    /// (`PermissionsModule.cs` 1407-1408), and with no module registered the
+    /// handler-less `Scene.Permissions` answers true (`Scene.Permissions.cs`
+    /// 942-953), so the stranger stores; enforcement keeps the folded rules
+    /// and refuses a non-owner who is not an administrator (1138-1152).
+    #[tokio::test]
+    async fn the_installed_mode_admits_the_stranger_s_stored_edit() {
+        let owner = Uuid::from_u128(7);
+        let stranger = Uuid::from_u128(62);
+        let members = std::collections::BTreeSet::new();
+        let sound = ferroan_scene::parcels::edit::flags::SOUND_LOCAL;
+        // (extra server sections, the stranger's edit stores)
+        for (section, admitted) in [
+            ("", false),
+            ("[Permissions]\nserverside_object_permissions=false\n", true),
+            ("[Permissions]\npermissionmodules=PrimLimitsModule\n", true),
+        ] {
+            let server = ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{section}"
+            ))
+            .unwrap();
+            let regions = ferroan_config::Config::parse(
+                "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+                 Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+                 ExternalHostName=127.0.0.1\n",
+            )
+            .unwrap();
+            let config = RegionConfig::from_configs(&server, &regions).unwrap();
+            let frame = TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap();
+            install_region_values(&frame, &config, None, None).await;
+            let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+            let current = frame
+                .parcels()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap();
+            // The viewer echoes its cached copy for every field the edit does
+            // not change (LLClientView.cs 10908-10930); only the flags carry
+            // the bit.
+            let args = ferroan_scene::parcels::edit::LandUpdateArgs {
+                name: current.name.clone(),
+                desc: current.description.clone(),
+                parcel_flags: current.flags ^ sound,
+                sale_price: current.sale_price,
+                auth_buyer: current.auth_buyer,
+                group: current.group,
+                category: current.category as u8,
+                user_location: current.location,
+                user_look_at: current.look_at,
+                landing_type: current.landing_type,
+                music_url: current.music_url.clone(),
+                media_url: current.media_url.clone(),
+                media_id: current.media_id,
+                media_auto_scale: current.media_auto_scale,
+                pass_price: current.pass_price,
+                pass_hours: current.pass_hours,
+                snapshot: current.snapshot,
+                without_media_details: true,
+                ..Default::default()
+            };
+            frame
+                .parcel_properties_update(stranger, local_id, args)
+                .unwrap();
+            let overlay = frame
+                .arrival_overlay(owner, [128.0, 128.0, 20.0], false, &members)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            assert_eq!(overlay.len(), 4, "a 256 m region is four chunks");
+            let bit = overlay[2].data[32] & 0x20;
+            let context = format!("section {section:?}");
+            if admitted {
+                assert_ne!(
+                    bit, 0,
+                    "{context}: the stranger's edit stores under the installed mode"
+                );
+            } else {
+                assert_eq!(bit, 0, "{context}: enforcement refuses the stranger's edit");
+            }
+        }
+    }
+
+    /// The arrival overlay is built from the frame's current map (Q647): a
+    /// `SoundLocal` edit stored through the production inbound door — the one
+    /// the circuit's `ParcelPropertiesUpdate` dispatch posts — shows in the
+    /// overlay the `arrival_overlay` door answers, while the load-time handle
+    /// still holds the startup copy. The pin's `sendClientInitialLandInfo`
+    /// reads the live `LandData`, so an arrival built from the stale copy
+    /// would send the pre-edit byte. The editor stands at (128, 128): cell
+    /// (32, 32), the 2080th from the southwest, in the third chunk at offset
+    /// 32 — the cell the frame's own `SoundLocal` test reads.
+    #[tokio::test]
+    async fn the_arrival_overlay_sees_an_edit_the_load_time_map_does_not() {
+        let owner = Uuid::from_u128(7);
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+        )
+        .unwrap();
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let current = frame
+            .parcels()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        let sound = ferroan_scene::parcels::edit::flags::SOUND_LOCAL;
+        // The viewer echoes its cached copy for every field the edit does not
+        // change (LLClientView.cs 10908-10930); only the flags carry the bit.
+        let args = ferroan_scene::parcels::edit::LandUpdateArgs {
+            name: current.name.clone(),
+            desc: current.description.clone(),
+            parcel_flags: current.flags ^ sound,
+            sale_price: current.sale_price,
+            auth_buyer: current.auth_buyer,
+            group: current.group,
+            category: current.category as u8,
+            user_location: current.location,
+            user_look_at: current.look_at,
+            landing_type: current.landing_type,
+            music_url: current.music_url.clone(),
+            media_url: current.media_url.clone(),
+            media_id: current.media_id,
+            media_auto_scale: current.media_auto_scale,
+            pass_price: current.pass_price,
+            pass_hours: current.pass_hours,
+            snapshot: current.snapshot,
+            without_media_details: true,
+            ..Default::default()
+        };
+        let members = std::collections::BTreeSet::new();
+        let before = frame
+            .arrival_overlay(owner, [128.0, 128.0, 20.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(before.len(), 4, "a 256 m region is four chunks");
+        assert_eq!(
+            before[2].data[32] & 0x20,
+            0,
+            "the startup map carries no SoundLocal at the cell"
+        );
+        frame
+            .parcel_properties_update(owner, local_id, args)
+            .unwrap();
+        // The frame answers every request after the inbound posts before it,
+        // so the edit is stored when this arrival reads.
+        let after = frame
+            .arrival_overlay(owner, [128.0, 128.0, 20.0], false, &members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 4, "the edit moves no parcel");
+        assert_ne!(
+            after[2].data[32] & 0x20,
+            0,
+            "the arrival's overlay shows the edited bit"
+        );
+        assert_eq!(
+            after[2].data[32] & !0x20_u8,
+            before[2].data[32] & !0x20_u8,
+            "and nothing else moved"
+        );
+        // The load-time handle keeps the startup copy, as its doc says: the
+        // region's other readers there take identity and geometry, which an
+        // edit does not move.
+        assert_eq!(
+            frame
+                .parcels()
+                .unwrap()
+                .by_local_id(local_id)
+                .unwrap()
+                .flags
+                & sound,
+            0,
+            "the load-time copy keeps the pre-edit flags"
         );
     }
 

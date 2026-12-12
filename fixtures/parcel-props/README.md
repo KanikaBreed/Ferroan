@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 50 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 57 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -41,6 +41,15 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   and the `GroupID` rule (584-591) for a clear, the current group, an
   administrator, a member, the owner sending a group they are not in, and a
   group-owned parcel that takes no group at all.
+- The estate's two stored bits force only where the region enforces them: the
+  `EstateSettings.DenyMinors`/`DenyAnonymous` getters (236-239, 156-159) AND
+  the stored bit with `DoDenyMinors`/`DoDenyAnonymous`, which
+  `EstateManagementModule.RegionLoaded` (118-124) sets from the two
+  `[EstateManagement]` ignore keys. `estate-deny-minors-ignored` and
+  `estate-deny-anonymous-ignored` answer one key false against its stored bit
+  and record the bit staying out of the stored flags — `0x2800204b` unchanged,
+  against `0xa800204b` (DenyAgeUnverified, 2^31) and `0x2840204b`
+  (DenyAnonymous, 2^22) for the enforced pair.
 - The sale gate's three deed bits (595-597) sit inside the `!IsGroupOwned`
   guard, and `group-owned-deed-bits-unchanged` pins the placement: a
   group-owned parcel that reaches the sale gate (a member holding
@@ -54,6 +63,18 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   `docs/plans/PHASE5-LAND-ESTATES-GROUPS.md`).
 - The permission gates cover owner, estate manager, estate owner, region-owner
   god, region-manager god, grid god at 200 and 199, and grid gods off.
+- The module's mode is an input too (`settings.serverside_object_permissions`
+  and `noPermissionsModule`): under bypass the module answers
+  `m_bypassPermissionsValue` from `CanEditParcelProperties` (1407-1408) and
+  from `IsGridAdministrator` (641-643), and with no `DefaultPermissionsModule`
+  registered the handler-less `Scene.Permissions` answers true for both
+  (911-923, 942-953). `bypass-stranger-edits`,
+  `bypass-stranger-changes-group`, `bypass-stranger-resells`,
+  `no-module-stranger-edits` and `no-module-stranger-changes-group` record a
+  stranger's name, group change and resale storing under each mode — the resale
+  with `AllowLandResell` off, so only the mode's `IsAdministrator` term
+  (742) can admit it — against `stranger-no-change` and
+  `group-owner-not-member`, which refuse the same edits under enforcement.
 - `TaxFree` (661-686) is a pair differing in nothing but the flag: the stored
   pass price and hours tell the two branches apart.
 - The `SoundLocal` bit moving in either direction sets `needOverlay` (713-717).

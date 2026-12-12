@@ -141,6 +141,19 @@ pub struct RegionConfig {
     pub alias: crate::alias::AliasClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
+    /// `IgnoreEstateMinorAccessControl` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 94): true when the section is present and the key is absent, false
+    /// without the section (the field initializer, 60). `RegionLoaded`
+    /// (122-123) sets `EstateSettings.DoDenyMinors` to its negation, and
+    /// `DenyMinors` is `DoDenyMinors && m_DenyMinors` (EstateSettings.cs
+    /// 236-239), so the estate row's stored bit is enforced only when this is
+    /// false. The shipped `RegionServerDefaults.ini` 636-645 carries the
+    /// section with the key commented out, so a stock region does not enforce.
+    pub estate_ignore_minors: bool,
+    /// `IgnoreEstatePaymentAccessControl`, the same shape for
+    /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
+    pub estate_ignore_anonymous: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -527,6 +540,7 @@ impl RegionConfig {
             "DefaultEstateOwnerUUID",
             Some(Uuid::nil()),
         )?;
+        let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -585,6 +599,8 @@ impl RegionConfig {
             grid_user_server_uri: grid_user_server_uri.to_owned(),
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
+            estate_ignore_minors,
+            estate_ignore_anonymous,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -1322,6 +1338,41 @@ impl StaffPermissions {
         } else {
             Ok(Self::Bypass)
         }
+    }
+}
+
+/// The two `[EstateManagement]` ignore keys, as
+/// `EstateManagementModule.Initialise` reads them (EstateManagementModule.cs
+/// 88-97): with the section present each key defaults to true, and without it
+/// the module's fields keep their initializer, false (60-61). `RegionLoaded`
+/// (118-124) sets `EstateSettings.DoDenyMinors`/`DoDenyAnonymous` to their
+/// negations, and the estate row's stored bits answer through the getters
+/// `DoDenyMinors && m_DenyMinors` (EstateSettings.cs 236-239, 156-159), so the
+/// region enforces a stored bit only when its ignore is false. The section is
+/// read under its own name only — no `[Startup]` or `[Permissions]` fallback,
+/// which `permission_flag` below models for the keys the module reads through
+/// `GetConfigVarFromSections`. Only `true` and `false` are accepted, as the
+/// other ini booleans here are.
+fn estate_access_ignores(config: &Config) -> Result<(bool, bool), RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok((false, false));
+    }
+    let minors = estate_ignore_key(config, "IgnoreEstateMinorAccessControl")?;
+    let anonymous = estate_ignore_key(config, "IgnoreEstatePaymentAccessControl")?;
+    Ok((minors, anonymous))
+}
+
+fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionConfigError> {
+    match nonempty(config, "EstateManagement", key) {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value("EstateManagement", key, "expected true or false")),
+        },
     }
 }
 
