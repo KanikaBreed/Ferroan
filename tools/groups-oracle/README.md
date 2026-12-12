@@ -1,9 +1,10 @@
 # groups-oracle
 
 One program, four shapes. The store shape is one `IGroupsData` call per
-process against the pinned `SQLiteGroupsData` or `PGSQLGroupsData` plugin, so
-`cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres` can
-compare the Rust groups store with the C# store in both directions over the
+process against the pinned `SQLiteGroupsData`, `MySQLGroupsData` or
+`PGSQLGroupsData` plugin, so `cargo xtask groups cross sqlite`,
+`cargo xtask groups cross mysql` and `cargo xtask groups cross postgres` can
+compare the Rust groups stores with the C# stores in both directions over the
 eight `os_groups_*` tables. The two HTTP shapes drive the real
 `GroupsServicePostHandler` over a loopback `BaseHttpServer`, always over the
 SQLite plugin: `service` records the nine `POST /groups` reads into
@@ -46,7 +47,7 @@ same dll serves both plugins `GroupsServiceBase` loads, as it does on a real
 grid.
 
 The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite`,
-`OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
+`OpenSim.Data.MySQL`, `OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
 `OpenSim.Framework.Servers.HttpServer` through `FerroanRef` (`FERROAN_REF`,
 default `~/Git/reference`); nothing is copied into this repository. The task
 clone needs full history: on a shallow clone the build fails in
@@ -64,7 +65,7 @@ make a temporary copy of the committed `os_groups_Store.db` and
 copies it made when it returns or throws, as the estate and Experience oracles
 do, so a run whose comparison fails leaves nothing in `$TMPDIR` either; an
 override names no file to remove. `FERROAN_GROUPS_BACKEND` selects the plugin
-the store shape drives, `sqlite` (the default) or `postgres`; any other value
+the store shape drives, `sqlite` (the default), `mysql` or `postgres`; any other value
 is a configuration mistake and exits 2, and the two HTTP shapes never read it.
 `FERROAN_GROUPS_REALM` defaults to `os_groups` and
 `FERROAN_GROUPS_GRIDUSER_REALM` to `GridUser`, the
@@ -73,10 +74,15 @@ stdin is one JSON object (at most 1 MiB) and stdout one JSON object; a failure
 prints a scrubbed message and exits 1.
 
 The plugin's constructor runs the `os_groups_Store` migration, which is a
-no-op on a database the schema tool already migrated. The SQLite cross-read
-always hands it the `fixtures/db/sqlite/os_groups_Store.db` copy after the Rust
-side has written to it, and closes its pool first; the PostgreSQL cross-read
-hands it a database loaded from `fixtures/db/postgres/schema.sql` or left empty
+no-op on a database the schema tool already migrated. The `migrate`
+operation is that constructor and nothing else, so `cargo xtask groups
+cross mysql` can bring a fresh container to version 5 through the pinned
+code. The SQLite cross-read always hands it the
+`fixtures/db/sqlite/os_groups_Store.db` copy after the Rust side has written
+to it, and closes its pool first; the MySQL cross-read hands it a throwaway
+`mysql:8.4` container of its own, on a port nothing else holds, and the
+PostgreSQL cross-read hands it a database loaded from
+`fixtures/db/postgres/schema.sql` or left empty
 for the constructor to migrate. The `memberships` shape reads that table's
 `migrations` row before and after applying `fixtures/group-memberships/seed.sql`,
 and both must say version 2.
@@ -91,11 +97,13 @@ records no 403. Ferroan does not implement the gate either: a non-empty
 `[Groups] SecretKey` refuses to start the connector, so the recorded steps are
 the ones a grid without a key sees (see `crates/ferroan-services/README.md`).
 
-Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`
-or `PGSQLGroupsData.cs` at the pin); `retrieve-principal-group-membership`
-and `retrieve-principal-group-memberships` answer null, as both plugins do.
+Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`,
+`MySQLGroupsData.cs` or `PGSQLGroupsData.cs` at the pin);
+`retrieve-principal-group-membership` and
+`retrieve-principal-group-memberships` answer null, as all three plugins do.
 This tool is not part of `cargo xtask check`; the cross-reads run it through
-`cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres`, the two
-HTTP shapes through `cargo xtask groups service-generate` and `service-verify`,
-and the membership recording through `cargo xtask groups membership-generate`
+`cargo xtask groups cross sqlite`, `cargo xtask groups cross mysql` and
+`cargo xtask groups cross postgres`, the two HTTP shapes through
+`cargo xtask groups service-generate` and `service-verify`, and the membership
+recording through `cargo xtask groups membership-generate`
 and `cargo xtask groups membership-verify`, all of which need the .NET SDK.
