@@ -332,7 +332,7 @@ static class Program
             GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
             Actor: "member", Member: true, Powers: 0,
             Update: new Update(MediaURL: "https://example.test/media", ParcelFlags: BaseFlags)),
-        // TaxFree (661-686) keeps the pass and access bits out of the delta and
+        // TaxFree (661-685) keeps the pass and access bits out of the delta and
         // the pass fields out of the store. The pair differs in nothing else,
         // so the stored pass price and hours tell the two branches apart.
         new("tax-free-keeps-passes", TaxFree: true, Actor: "owner", Member: true,
@@ -415,6 +415,34 @@ static class Program
             Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
                 | (uint)ParcelFlags.UseAccessList | (uint)ParcelFlags.UseBanList)),
         new("group-owned-member-manages-ban", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageBanned,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseBanList)),
+        // The two manage gates above sit inside the pin's `!TaxFree` block
+        // (LandObject.cs 661-685), with the pass gate and the sale gate's deed
+        // bits, so a tax-free estate refuses the access and the ban bits even
+        // from a role holding the power. Each pair differs in nothing but the
+        // flag, and a member holding one power passes no earlier gate, so the
+        // tax-free half stores nothing at all — `edited` stays false and
+        // `allowedDelta` stays zero (700) — while its twin stores. Moving one
+        // gate out of the guard reddens its own pair and leaves the other green.
+        new("tax-free-keeps-access", TaxFree: true, Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageAllowed,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseAccessList | (uint)ParcelFlags.UseBanList)),
+        new("not-tax-free-takes-access", Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageAllowed,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseAccessList | (uint)ParcelFlags.UseBanList)),
+        new("tax-free-keeps-ban", TaxFree: true, Flags: BaseFlags,
+            GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
+            Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageBanned,
+            Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup
+                | (uint)ParcelFlags.UseBanList)),
+        new("not-tax-free-takes-ban", Flags: BaseFlags,
             GroupOwned: true, GroupId: ParcelGroup.ToString(), OwnerId: ParcelGroup.ToString(),
             Actor: "member", Member: true, Powers: (ulong)GroupPowers.LandManageBanned,
             Update: new Update(ParcelFlags: BaseFlags | (uint)ParcelFlags.UseAccessGroup

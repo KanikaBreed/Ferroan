@@ -366,7 +366,7 @@ pub fn update_land_properties(
             | flags::USE_ESTATE_VOICE_CHAN;
     }
 
-    // The pass and access flags, unless the estate is TaxFree (661-686).
+    // The pass and access flags, unless the estate is TaxFree (661-685).
     if !ctx.tax_free {
         // don't allow passes on group owned until we can give money to groups
         if !next.group_owned && can_edit(ctx, current, powers::LAND_MANAGE_PASSES, false) {
@@ -1004,7 +1004,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 58,
+            fixture.cases.len() >= 62,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

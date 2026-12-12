@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandObject.UpdateLandProperties`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs` 528-722 at
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores and answers
-for 58 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
+for 62 inputs. `tools/parcel-props-oracle` produces the file: a real `Scene`
 over a real `RegionInfo`, the real `DefaultPermissionsModule` installed
 through `Initialise` and `AddRegion` — the path that wires
 `CanEditParcelProperties` into the scene's permission event
@@ -75,8 +75,16 @@ after the edit because `UpdateLandObject` (252-275) replaces the land object's
   with `AllowLandResell` off, so only the mode's `IsAdministrator` term
   (742) can admit it — against `stranger-no-change` and
   `group-owner-not-member`, which refuse the same edits under enforcement.
-- `TaxFree` (661-686) is a pair differing in nothing but the flag: the stored
-  pass price and hours tell the two branches apart.
+- `TaxFree` (661-685) is a pair differing in nothing but the flag: the stored
+  pass price and hours tell the two branches apart. The pin keeps all three
+  manage gates inside that one block, so two further pairs place the other two:
+  `tax-free-keeps-access`/`not-tax-free-takes-access` and
+  `tax-free-keeps-ban`/`not-tax-free-takes-ban`, each a group member on a
+  group-owned parcel holding one manage power and sending the other gate's flag
+  bits. A member holding one power passes no earlier gate, so under a tax-free
+  estate `edited` stays false and `allowedDelta` stays zero (700) and the pin
+  stores nothing at all — `updated` false and no `after` — where its twin
+  stores the access or the ban bits.
 - The `SoundLocal` bit moving in either direction sets `needOverlay` (713-717).
   `SeeAVs` cannot change over UDP: the packet carries no avatar settings and
   `WithoutMediaDetailsAndAvatarSettings` is true, so the `udp-keeps-media-details`
