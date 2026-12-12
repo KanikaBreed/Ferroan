@@ -300,6 +300,12 @@ pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
 /// this is the bound Ferroan adds, under its own id rather than
 /// [`REGEX_MATCH_TIMEOUT`], which D131's 250 ms gives to the `os` calls.
 pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
+/// The subject a linkset pattern match measures a key against (Q601). .NET caps
+/// no subject and [`REGEX_SUBJECT_CHARS`] is the script engine's default, but a
+/// key this store holds legally can be longer than that, so the linkset bound
+/// carries a cap above the largest one and this id reports a refusal no legal
+/// key reaches.
+pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";

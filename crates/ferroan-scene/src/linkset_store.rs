@@ -139,7 +139,7 @@
 
 use std::collections::BTreeMap;
 
-use ferroan_regex::{MatchBound, MatchClock, MatchError};
+use ferroan_regex::{CaseMapping, MatchBound, MatchClock, MatchError};
 
 use crate::payloads::{self, utf8_len};
 
@@ -220,11 +220,34 @@ pub mod delete {
 /// every key, so a per-key deadline would bound the call at 250 ms times the
 /// key count. A pattern that backtracks past it stops the call, which the pin
 /// cannot do because it never stops.
+///
+/// The subject cap is raised above the script engine's default for the same
+/// reason: .NET caps no subject, and a key this store holds legally is one the
+/// pin matches. See [`PATTERN_SUBJECT_UNITS`].
 const PATTERN_BOUND: MatchBound = MatchBound {
     id: ferroan_diag::LINKSET_PATTERN_MATCH_TIMEOUT,
     millis: 250,
     route: "linkset.pattern-match",
+    subject_units: PATTERN_SUBJECT_UNITS,
+    subject_id: ferroan_diag::LINKSET_SUBJECT_UNITS,
+    subject_route: "linkset.subject",
 };
+
+/// The subject cap [`PATTERN_BOUND`] carries: the largest key a store can hold,
+/// in UTF-16 code units, so that no legal key is refused.
+///
+/// Two paths put a key in a store and the larger of the two decides. A script
+/// writes one, and the largest string the script heap holds whole is 524,288
+/// UTF-16 code units (`script.parse-source-units`, which `yengine.migrate-string`
+/// prices at 2 MiB of heap), so a written key is at most that. A stored column
+/// loads one through [`LinksetStore::from_column`], which measures the cell at
+/// [`COLUMN_MAX_BYTES`] 8 MiB before it parses it, and a key's UTF-16 code units
+/// never exceed its UTF-8 bytes because every character costs at least one of
+/// those, so a loaded key is at most 8,388,608 units. Eight MiB is therefore
+/// above every legal key, and the copy it allows is bounded by the store's own
+/// content: one call's subjects are the store's keys, and their total is what
+/// the cell bound already bounds.
+const PATTERN_SUBJECT_UNITS: u32 = COLUMN_MAX_BYTES as u32;
 
 /// One stored entry: `LinksetDataEntry`'s `Value` and `Password` (413–415).
 ///
@@ -494,7 +517,7 @@ impl LinksetStore {
         start: i32,
         count: i32,
     ) -> Result<Vec<String>, MatchError> {
-        let prepared = ferroan_regex::prepare_match(pattern)?;
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
         let all = self.keys().collect::<Vec<_>>();
         let mut clock = MatchClock::new(PATTERN_BOUND);
         let mut matched: Vec<&str> = Vec::new();
@@ -526,7 +549,7 @@ impl LinksetStore {
         if self.entries.is_empty() {
             return Ok(0);
         }
-        let prepared = ferroan_regex::prepare_match(pattern)?;
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
         let mut clock = MatchClock::new(PATTERN_BOUND);
         let mut count = 0i32;
         for key in self.entries.keys() {
@@ -549,27 +572,36 @@ impl LinksetStore {
     ///
     /// # Errors
     ///
-    /// The same as [`LinksetStore::find_keys`]. Any [`MatchError`] raised inside
-    /// the key loop abandons the call where the pin cannot — a timeout at
-    /// [`PATTERN_BOUND`]'s deadline, or a key past
-    /// [`ferroan_regex::SUBJECT_CHAR_LIMIT`] that [`MatchClock::is_match`]
-    /// refuses before matching — and the entries deleted before it stay deleted
-    /// while the returned [`MultiDelete`] is dropped. The pin's unbounded match
-    /// with no subject cap would have deleted every remaining key.
+    /// The same as [`LinksetStore::find_keys`]. A [`MatchError`] raised while
+    /// the keys are matched abandons the call before any deletion, so the store
+    /// is exactly as it was and the returned [`MultiDelete`] is dropped. The
+    /// pin raises nothing here — its match is unbounded and its subject is
+    /// uncapped — and would have deleted every matching key and answered a
+    /// list, so the divergence is an error where the pin answers, not a half
+    /// finished delete. Only a timeout at [`PATTERN_BOUND`]'s deadline can
+    /// reach it: no key a store can hold legally passes
+    /// [`PATTERN_SUBJECT_UNITS`].
     pub fn multi_delete(&mut self, pattern: &str, pass: &str) -> Result<MultiDelete, MatchError> {
         let mut out = MultiDelete::default();
         if self.entries.is_empty() {
             return Ok(out);
         }
-        let prepared = ferroan_regex::prepare_match(pattern)?;
+        let prepared = ferroan_regex::prepare_match_with(pattern, CaseMapping::Invariant)?;
         let mut clock = MatchClock::new(PATTERN_BOUND);
         // The pin takes a copy of the entries at 284 so it can delete as it
-        // iterates. The key list is that copy.
+        // iterates, and it can never stop part way. Ferroan's match can, so
+        // every key is matched first and the deletions run afterwards: a match
+        // does not depend on an earlier deletion, so the answer is the pin's,
+        // and an error then leaves the store untouched instead of half-deleted
+        // with the report dropped.
         let keys: Vec<String> = self.entries.keys().cloned().collect();
-        for key in keys {
-            if !clock.is_match(&prepared, &key)? {
-                continue;
+        let mut matched: Vec<String> = Vec::new();
+        for key in &keys {
+            if clock.is_match(&prepared, key)? {
+                matched.push(key.clone());
             }
+        }
+        for key in matched {
             let Some(entry) = self.entries.get(&key) else {
                 continue;
             };

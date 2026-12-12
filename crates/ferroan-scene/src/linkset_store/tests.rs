@@ -17,8 +17,7 @@ use ferroan_regex::MatchError;
 use serde_json::{Value, json};
 
 use crate::linkset_store::{
-    COLUMN_MAX_BYTES, LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, MultiDelete, code,
-    delete,
+    COLUMN_MAX_BYTES, LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry, MultiDelete, code, delete,
 };
 use crate::payloads::parse_linkset;
 use crate::xml::{linkset_json, push_json_string};
@@ -156,7 +155,14 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
             let ret =
                 root.add_or_update_key(text(step, "key"), text(step, "value"), text(step, "pass"));
             let mut entry = account(root, json!({ "op": "write", "ret": ret }));
-            entry["keys"] = json!(root.keys().collect::<Vec<_>>());
+            entry["keys"] = key_list(root.keys());
+            entry
+        }
+        "write-long" => {
+            let key = long_key(step);
+            let ret = root.add_or_update_key(&key, text(step, "value"), text(step, "pass"));
+            let mut entry = account(root, json!({ "op": "write-long", "ret": ret }));
+            entry["keys"] = key_list(root.keys());
             entry
         }
         "write-child" => {
@@ -166,7 +172,7 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
                 text(step, "pass"),
             );
             let mut entry = account(incoming, json!({ "op": "write-child", "ret": ret }));
-            entry["keys"] = json!(incoming.keys().collect::<Vec<_>>());
+            entry["keys"] = key_list(incoming.keys());
             entry
         }
         "load-child" => loaded(incoming, step, "load-child"),
@@ -232,7 +238,7 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
                 "reload": blob.as_deref().map(reload_account),
             })
         }
-        "order" => json!({ "op": "order", "keys": root.keys().collect::<Vec<_>>() }),
+        "order" => json!({ "op": "order", "keys": key_list(root.keys()) }),
         "fill" => fill(root, step),
 
         // Q601. `clear` and `delete` answer nothing but the account, which is
@@ -241,18 +247,18 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
         "clear" => {
             root.clear();
             let mut entry = account(root, json!({ "op": "clear" }));
-            entry["keys"] = json!(root.keys().collect::<Vec<_>>());
+            entry["keys"] = key_list(root.keys());
             entry
         }
         "delete" => {
             let ret = root.delete_key(text(step, "key"), text(step, "pass"));
             let mut entry = account(root, json!({ "op": "delete", "ret": ret }));
-            entry["keys"] = json!(root.keys().collect::<Vec<_>>());
+            entry["keys"] = key_list(root.keys());
             entry
         }
         "sub-list" => json!({
             "op": "sub-list",
-            "keys": root.sub_list(signed(step, "start"), signed(step, "count")),
+            "keys": key_list(root.sub_list(signed(step, "start"), signed(step, "count")).iter()),
         }),
         "find" => {
             let outcome = root.find_keys(
@@ -262,7 +268,7 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
             );
             let mut entry = json!({ "op": "find" });
             match outcome {
-                Ok(keys) => entry["keys"] = json!(keys),
+                Ok(keys) => entry["keys"] = key_list(keys.iter()),
                 Err(error) => throw(&error, &mut entry),
             }
             entry
@@ -281,7 +287,7 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
             let mut entry = json!({ "op": "multi-delete" });
             match outcome {
                 Ok(out) => {
-                    entry["deleted_keys"] = json!(out.keys);
+                    entry["deleted_keys"] = key_list(out.keys.iter());
                     entry["deleted"] = json!(out.deleted);
                     entry["not_deleted"] = json!(out.not_deleted);
                 }
@@ -292,7 +298,7 @@ fn replay(root: &mut LinksetStore, incoming: &mut LinksetStore, step: &Value) ->
             // deleted nothing.
             entry["bytes_used"] = json!(root.bytes_used());
             entry["bytes_free"] = json!(root.bytes_free());
-            entry["keys"] = json!(root.keys().collect::<Vec<_>>());
+            entry["keys"] = key_list(root.keys());
             entry
         }
         other => panic!("the recording holds a step this store does not answer: {other}"),
@@ -424,7 +430,7 @@ fn loaded(store: &mut LinksetStore, step: &Value, op: &str) -> Value {
         .unwrap_or_else(|| panic!("the recording loaded a column this store cannot: {step}"));
     *store = parsed;
     let mut entry = account(store, json!({ "op": op, "count": store.keys().count() }));
-    entry["keys"] = json!(store.keys().collect::<Vec<_>>());
+    entry["keys"] = key_list(store.keys());
     entry
 }
 
@@ -441,7 +447,7 @@ fn recorded(blob: &Option<String>) -> Option<String> {
 /// One root's surviving keys, byte account and entry count.
 fn roots(store: &LinksetStore) -> Value {
     json!({
-        "keys": store.keys().collect::<Vec<_>>(),
+        "keys": key_list(store.keys()),
         "bytes_used": store.bytes_used(),
         "bytes_free": store.bytes_free(),
         "count": store.keys().count(),
@@ -461,7 +467,7 @@ fn restored(blob: Option<&str>) -> Value {
         "bytes_used": store.bytes_used(),
         "bytes_free": store.bytes_free(),
         "count": store.keys().count(),
-        "keys": store.keys().collect::<Vec<_>>(),
+        "keys": key_list(store.keys()),
     })
 }
 
@@ -488,6 +494,81 @@ fn hex_lower(bytes: &[u8]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+/// The longest key the fixture carries as text, the oracle's own
+/// `KeyRecordLimit`. A key past it is recorded as its length in UTF-16 code
+/// units and its SHA-256 over its UTF-8 bytes, because the one case that needs
+/// a key past the script engine's subject cap would otherwise carry 70,000
+/// characters in every key list a step answers.
+const KEY_RECORD_LIMIT: usize = 4096;
+
+/// A key list in the shape the fixture carries: each key as text, or as its
+/// length and its digest when it is longer than [`KEY_RECORD_LIMIT`]. Both
+/// sides hash one byte sequence, and the step that put an oversized key in
+/// the store generated it from the same `units`, `body` and `tail` figures,
+/// so the digest binds the pin's key to this store's rather than replacing a
+/// text with a placeholder.
+fn key_list<S: AsRef<str>, I: Iterator<Item = S>>(keys: I) -> Value {
+    keys.map(|key| {
+        let held = key.as_ref();
+        let units = held.encode_utf16().count();
+        if units <= KEY_RECORD_LIMIT {
+            return json!(held);
+        }
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(held.as_bytes());
+        json!({ "sha256": hex_lower(&hasher.finalize()), "units": units })
+    })
+    .collect()
+}
+
+/// One recorded key as a text both sides can compare and sort: the key
+/// itself, or the length and the digest an encoded one carries.
+fn key_label(item: &Value) -> String {
+    if let Some(key) = item.as_str() {
+        return key.to_owned();
+    }
+    let units = item["units"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("an encoded key carries no unit count: {item}"));
+    let sha256 = item["sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an encoded key carries no digest: {item}"));
+    format!("{units}:{sha256}")
+}
+
+/// The key a `write-long` step describes: `body` repeated `units - 1` times
+/// and then `tail`, the shape the oracle's `LongKey` builds. This side
+/// generates it rather than reading it out of the recording, so the digest a
+/// step records is of the bytes this store holds.
+fn long_key(step: &Value) -> String {
+    let units = count(step, "units");
+    assert!(units >= 1, "a write-long step needs at least one unit");
+    let body = text(step, "body");
+    let tail = text(step, "tail");
+    assert_eq!(
+        body.encode_utf16().count(),
+        1,
+        "a write-long body is one UTF-16 code unit"
+    );
+    assert_eq!(
+        tail.encode_utf16().count(),
+        1,
+        "a write-long tail is one UTF-16 code unit"
+    );
+    let mut key = String::with_capacity(units);
+    for _ in 1..units {
+        key.push_str(body);
+    }
+    key.push_str(tail);
+    assert_eq!(
+        key.encode_utf16().count(),
+        units,
+        "the generated key is the step's"
+    );
+    key
 }
 
 fn account(store: &LinksetStore, mut entry: Value) -> Value {
@@ -573,7 +654,7 @@ fn normalise(value: &mut Value) {
                     // each side really produced is checked apart from this.
                     "keys" | "deleted_keys" => {
                         if let Some(items) = child.as_array_mut() {
-                            items.sort_by_key(|item| item.as_str().unwrap_or_default().to_owned());
+                            items.sort_by_key(key_label);
                         }
                     }
                     "document" => {
@@ -825,14 +906,8 @@ fn the_recorded_key_order_is_the_pins_and_not_ordinals() {
                 continue;
             };
             compared += 1;
-            let pinned_keys: Vec<String> = pinned
-                .iter()
-                .map(|key| key.as_str().unwrap_or_default().to_owned())
-                .collect();
-            let mut ordinal: Vec<String> = mine
-                .iter()
-                .map(|key| key.as_str().unwrap_or_default().to_owned())
-                .collect();
+            let pinned_keys: Vec<String> = pinned.iter().map(key_label).collect();
+            let mut ordinal: Vec<String> = mine.iter().map(key_label).collect();
             let mut pinned_sorted = pinned_keys.clone();
             ordinal.sort();
             pinned_sorted.sort();
@@ -928,7 +1003,12 @@ fn strings(value: &Value, field: &str, name: &str) -> Vec<String> {
         .as_array()
         .unwrap_or_else(|| panic!("case {name}: {field} is not a list"))
         .iter()
-        .map(|key| key.as_str().unwrap_or_default().to_owned())
+        .map(|key| match key.as_str() {
+            Some(text) => text.to_owned(),
+            None => {
+                panic!("case {name}: {field} holds an encoded key, and this comparison reads text")
+            }
+        })
         .collect()
 }
 
@@ -2278,18 +2358,19 @@ fn a_pattern_past_the_bound_stops_the_call_and_reports_the_id() {
     assert_eq!(store.keys().collect::<Vec<_>>(), [key.as_str()]);
 }
 
-/// A bound that stops a `multi_delete` part way leaves the deletions it already
-/// made in place, which the pin cannot do and no recording can show:
-/// `LinksetData.cs` 280 builds its `Regex` with no match timeout, so the pin
-/// deletes every key it matches and then answers.
+/// A bound that stops a `multi_delete` leaves the store whole, which the pin
+/// cannot do and no recording can show: `LinksetData.cs` 280 builds its `Regex`
+/// with no match timeout, so the pin deletes every key it matches and then
+/// answers, where Ferroan hands the caller a timeout and no `MultiDelete` at all.
 ///
 /// `super::PATTERN_BOUND` is Ferroan's own, and `docs/found/Q601.md` and the
 /// `docs/LIMITS.md` row record what follows. The first alternative of
-/// `^aaa$|(a+)+b` matches `aaa` at once and deletes it; the second backtracks
-/// over a run of forty `a`s and stops the call; and the caller is handed the
-/// timeout instead of the `MultiDelete` that would have named what went and what
-/// stayed. The store keeps the first deletion and gives its cost back, so the
-/// account moves with a call that answered nothing.
+/// `^aaa$|(a+)+b` matches `aaa` at once; the second backtracks over a run of
+/// forty `a`s and stops the call. Every key is matched before the first deletion
+/// runs, so a call that answered nothing leaves both keys and the whole account
+/// where they were. A loop that deleted as it matched — the shape the pin's own
+/// iteration has, and this store's before the second review finding — would
+/// leave `aaa` gone and its 4 bytes out of the account.
 ///
 /// Both alternatives are anchored because `Regex.IsMatch` is a search and not a
 /// full match: an unanchored `aaa` matches inside the run of forty `a`s too, so
@@ -2310,13 +2391,11 @@ fn a_pattern_past_the_bound_stops_the_call_and_reports_the_id() {
 /// which is what that test does, and its difference is in the answer rather
 /// than in a duration, so it does not depend on how loaded the host is.
 #[test]
-fn a_bound_that_stops_a_multi_delete_part_way_leaves_the_earlier_deletion() {
+fn a_bound_that_stops_a_multi_delete_leaves_the_store_whole() {
     let mut store = LinksetStore::new();
     let slow = "a".repeat(40);
     // Ordinal order puts `aaa` before a longer run of the same letter, so the
-    // call reaches the key it matches and deletes it before the key that
-    // backtracks. A store that walked its keys in another order, or a bound that
-    // fired on the first key, would leave both here or delete neither.
+    // call matches it before it reaches the key that backtracks.
     assert_eq!(store.add_or_update_key("aaa", "v", ""), code::OK);
     assert_eq!(store.add_or_update_key(&slow, "v", ""), code::OK);
     // 4 and 41 bytes: the key and the value, and an empty stored password
@@ -2338,35 +2417,30 @@ fn a_bound_that_stops_a_multi_delete_part_way_leaves_the_earlier_deletion() {
     );
     assert_eq!(
         store.keys().collect::<Vec<_>>(),
-        [slow.as_str()],
-        "the key the pattern matched must be gone and the one that stopped the call must stay"
+        ["aaa", slow.as_str()],
+        "no key may be gone: every match runs before the first deletion"
     );
     assert_eq!(
         store.bytes_used(),
-        41,
-        "the deleted key's 4 bytes must come out of the account"
+        45,
+        "a call that answered nothing must not move the account"
     );
 }
 
-/// The abandonment is any `MatchError` inside the key loop, not only a
-/// timeout: a key past `regex.subject-chars` is refused by
-/// `MatchClock::is_match`'s `encode_subject` exactly as a past-deadline search
-/// is, and the entries deleted before it stay deleted.
+/// The subject cap the script regex calls run under is not the linkset bound's.
+/// `regex.subject-chars` is 65,536 UTF-16 code units and a key one unit past it
+/// is a key the pin matches, counts and deletes, because .NET caps no subject
+/// and `LinksetData.cs` 280 builds its `Regex` with no bound. So
+/// `super::PATTERN_SUBJECT_UNITS` is sized above every key a store can hold and
+/// all three calls answer over one; a bound that carried the script engine's
+/// default would refuse here. The recorded case `key-past-the-subject-cap`
+/// holds the pin's own answer for a 70,000-unit key through find, count and
+/// multi-delete, and this is the same boundary one unit past the script cap.
 ///
-/// The pin cannot reach this: `LinksetData.cs` 280 builds its `Regex` with no
-/// subject cap and .NET matches a 65,537-unit key where Ferroan refuses it, so
-/// the pin deletes every matching key. `docs/found/Q601.md` and the
-/// `regex.subject-chars` and `linkset.pattern-match-timeout` rows record it.
-///
-/// The store admits the long key: `add_or_update_key` refuses only once
-/// `BytesFree` is at or below 0, and one 65,538-byte entry fits the
-/// 131,072-byte account, so the refusal is the subject cap and not the store's
-/// own limit. Ordinal order puts `aaa` before a run of `z`s, so the call
-/// deletes the first key before it reaches the one the cap refuses; a store
-/// that walked its keys in another order, or a loop that treated the refusal
-/// as a non-match, would leave both keys here or answer `Ok`.
+/// The store admits the key: `add_or_update_key` refuses only once `BytesFree`
+/// is at or below 0, and one 65,538-byte entry fits the 131,072-byte account.
 #[test]
-fn a_key_past_the_subject_cap_abandons_the_multi_delete_after_the_earlier_deletion() {
+fn a_key_past_the_script_subject_cap_is_matched_counted_and_deleted() {
     let mut store = LinksetStore::new();
     // One UTF-16 unit past `regex.subject-chars` (65,536), all ASCII so the
     // key's UTF-8 length is the same figure.
@@ -2377,21 +2451,80 @@ fn a_key_past_the_subject_cap_abandons_the_multi_delete_after_the_earlier_deleti
     // passwords charge nothing, which is the recording's `cost` case rule.
     assert_eq!(store.bytes_used(), 65_542);
 
+    let found = store
+        .find_keys(".", 0, 0)
+        .expect("a key past the script cap is a key the pin matches");
+    assert_eq!(found, ["aaa", long.as_str()]);
+    assert_eq!(store.count_matches(".").expect("the same key counts"), 2);
+    let out = store.multi_delete(".", "").expect("the same key deletes");
+    assert_eq!(out.keys, ["aaa", long.as_str()]);
+    assert_eq!(out.deleted, 2);
+    assert_eq!(out.not_deleted, 0);
+    assert_eq!(store.keys().count(), 0);
+    assert_eq!(store.bytes_used(), 0);
+}
+
+/// The refusal itself, and what it leaves behind. `PATTERN_SUBJECT_UNITS` is
+/// `COLUMN_MAX_BYTES`, 8,388,608 UTF-16 code units: a stored column is measured
+/// at that size before it parses, and a key's code units never exceed its UTF-8
+/// bytes, so a key past it is one no cell can carry. The three pattern calls
+/// refuse it and report through `linkset.subject-units`; the pin refuses
+/// nothing, because .NET caps no subject.
+///
+/// This is the one state in which the refusal is reachable, and the assertion
+/// that matters is the second one. The store admits the key —
+/// `add_or_update_key` tests only `BytesFree` — and ordinal order puts `aaa`
+/// first, so a loop that deleted as it matched would leave `aaa` gone and the
+/// account 4 bytes lighter while the caller was handed an error and no report.
+/// Matching every key before the first deletion runs is what makes the refusal
+/// leave the store whole.
+#[test]
+fn a_key_past_the_linkset_subject_cap_leaves_the_store_whole() {
+    let mut store = LinksetStore::new();
+    let over = "z".repeat(super::PATTERN_SUBJECT_UNITS as usize + 1);
+    assert_eq!(store.add_or_update_key("aaa", "v", ""), code::OK);
+    assert_eq!(store.add_or_update_key(&over, "v", ""), code::OK);
+    // 4 and 8,388,610 bytes. The account is past `LINKSETDATA_MAX`, which the
+    // pin also allows: `BytesUsed` is not clamped and `BytesFree` is.
+    assert_eq!(store.bytes_used(), 8_388_614);
+
     let error = store
         .multi_delete(".", "")
-        .expect_err("the subject cap must refuse the long key");
+        .expect_err("a key no cell can carry is refused, not matched");
     assert!(
-        matches!(&error, MatchError::Limit { id } if *id == ferroan_diag::REGEX_SUBJECT_CHARS),
-        "{error:?} is not the subject-cap refusal"
+        matches!(&error, MatchError::Limit { id } if *id == ferroan_diag::LINKSET_SUBJECT_UNITS),
+        "{error:?} is not the linkset subject refusal"
     );
     assert_eq!(
-        store.keys().collect::<Vec<_>>(),
-        [long.as_str()],
-        "the key deleted before the refusal must be gone and the refused one stay"
+        store.keys().count(),
+        2,
+        "no key may be gone: every match runs before the first deletion"
+    );
+    assert!(
+        store.keys().any(|key| key == "aaa"),
+        "the key a loop that deleted as it matched would have taken must stay"
     );
     assert_eq!(
         store.bytes_used(),
-        65_538,
-        "the deleted key's 4 bytes must come out of the account"
+        8_388_614,
+        "a call that answered nothing must not move the account"
     );
+
+    // The other two calls refuse the same key under the same id, and neither can
+    // move the store: both take `&self`.
+    let found = store
+        .find_keys(".", 0, 0)
+        .expect_err("the find must refuse the same key");
+    assert!(
+        matches!(&found, MatchError::Limit { id } if *id == ferroan_diag::LINKSET_SUBJECT_UNITS),
+        "{found:?} is not the linkset subject refusal"
+    );
+    let counted = store
+        .count_matches(".")
+        .expect_err("the count must refuse the same key");
+    assert!(
+        matches!(&counted, MatchError::Limit { id } if *id == ferroan_diag::LINKSET_SUBJECT_UNITS),
+        "{counted:?} is not the linkset subject refusal"
+    );
+    assert_eq!(store.bytes_used(), 8_388_614);
 }
