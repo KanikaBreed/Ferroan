@@ -4951,6 +4951,39 @@ mod tests {
         .unwrap();
     }
 
+    /// The `ParcelOverlay` datagrams on a socket until `chunks` distinct
+    /// sequence ids have been seen, in wire order. An arrival's chunks are
+    /// reliable and this socket never acknowledges them, so the circuit
+    /// retransmits them; the collector stops at the first complete pass. Every
+    /// other packet an arrival sends is read and dropped: the overlay is not
+    /// the only thing that follows a movement.
+    async fn overlay_datagrams(
+        socket: &tokio::net::UdpSocket,
+        chunks: usize,
+    ) -> Vec<(i32, Vec<u8>)> {
+        use ferroan_protocol::msgs::ParcelOverlay;
+        let mut found = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        // Generous beside `wait_packet`'s three seconds: the chunks are task
+        // packets behind the circuit's throttle, and a loaded host slows both.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while seen.len() < chunks {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != ParcelOverlay::ID {
+                    continue;
+                }
+                let message = packet.decode::<ParcelOverlay>().unwrap();
+                seen.insert(message.parcel_data.sequence_id);
+                found.push((message.parcel_data.sequence_id, message.parcel_data.data));
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
     #[tokio::test]
     async fn validated_arrival_reports_once_and_service_failure_does_not_deny_arrival() {
         for fail_arrival in [false, true] {
@@ -5426,6 +5459,112 @@ mod tests {
             "the second attach read the cached level"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// The arrival's overlay reaches the viewer's wire (Q647, the third
+    /// self-review). `serve_agent` posts the frame's `arrival_overlay` door,
+    /// waits for the answer and hands the chunks to the circuit, which writes
+    /// one `ParcelOverlay` datagram per chunk; the frame's own test reads the
+    /// door, this reads the region. A `SoundLocal` edit stored on the frame
+    /// before the login shows as the 0x20 bit in every one of the region's
+    /// 4096 cell bytes — the fixture parcel covers the whole 256 m map — and an
+    /// arrival with no edit carries none, so a region that sent the load-time
+    /// copy, or none of the chunks, or them out of order, cannot pass both
+    /// halves.
+    ///
+    /// The edit's place before the login is measured, not assumed: the region
+    /// stages an arrival's chunks when the presence is created, so a chunk
+    /// posted after it is not in what the movement sends. It is not lost — the
+    /// edit's own `needOverlay` re-send (`LandObject.cs` 713-717) carries the
+    /// whole overlay to the attached presence — but a test that edited after
+    /// the login would be reading that re-send and not the arrival.
+    #[tokio::test]
+    async fn the_arrival_sends_the_edited_overlay_bit_over_the_wire() {
+        let owner = Uuid::from_u128(7);
+        for edited in [false, true] {
+            let frame = Arc::new(
+                TerrainFrame::start_region(
+                    None,
+                    Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+                )
+                .unwrap(),
+            );
+            if edited {
+                // The viewer echoes its cached copy for every field the edit
+                // does not change (LLClientView.cs 10908-10930); only the
+                // flags carry the bit. The parcel's owner passes every gate.
+                let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+                let current = frame
+                    .parcels()
+                    .unwrap()
+                    .by_local_id(local_id)
+                    .cloned()
+                    .unwrap();
+                let sound = ferroan_scene::parcels::edit::flags::SOUND_LOCAL;
+                let args = ferroan_scene::parcels::edit::LandUpdateArgs {
+                    name: current.name.clone(),
+                    desc: current.description.clone(),
+                    parcel_flags: current.flags ^ sound,
+                    sale_price: current.sale_price,
+                    auth_buyer: current.auth_buyer,
+                    group: current.group,
+                    category: current.category as u8,
+                    user_location: current.location,
+                    user_look_at: current.look_at,
+                    landing_type: current.landing_type,
+                    music_url: current.music_url.clone(),
+                    media_url: current.media_url.clone(),
+                    media_id: current.media_id,
+                    media_auto_scale: current.media_auto_scale,
+                    pass_price: current.pass_price,
+                    pass_hours: current.pass_hours,
+                    snapshot: current.snapshot,
+                    without_media_details: true,
+                    ..Default::default()
+                };
+                frame
+                    .parcel_properties_update(owner, local_id, args)
+                    .unwrap();
+            }
+            let mut harness = Harness::with_god_account(Some(Arc::clone(&frame))).await;
+            let expect = harness.admit(false, false).await;
+            let socket = open(&harness, expect).await;
+            wait_packet(&socket, RegionHandshake::ID).await;
+            movement(&socket, expect, 2).await;
+            let chunks = overlay_datagrams(&socket, 4).await;
+            let context = format!("edited={edited}");
+            let mut order: Vec<i32> = Vec::new();
+            for (sequence, _) in &chunks {
+                if !order.contains(sequence) {
+                    order.push(*sequence);
+                }
+            }
+            assert_eq!(
+                order,
+                vec![0, 1, 2, 3],
+                "{context}: the four chunks leave in the frame's order"
+            );
+            for (sequence, data) in &chunks {
+                assert_eq!(
+                    data.len(),
+                    1024,
+                    "{context}: chunk {sequence} is the template's size"
+                );
+                let set = data.iter().filter(|byte| *byte & 0x20 != 0).count();
+                if edited {
+                    assert_eq!(
+                        set, 1024,
+                        "{context}: chunk {sequence} carries the edited bit in every cell byte"
+                    );
+                } else {
+                    assert_eq!(
+                        set, 0,
+                        "{context}: chunk {sequence} carries no SoundLocal bit before the edit"
+                    );
+                }
+            }
+            harness.finish().await.unwrap();
+        }
     }
 
     #[tokio::test]
