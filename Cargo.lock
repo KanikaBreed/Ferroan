@@ -757,6 +757,7 @@ name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "base64 0.23.1",
  "cbc",
  "chrono",
  "ferroan-config",
@@ -767,7 +768,9 @@ dependencies = [
  "ferroan-testkit",
  "getrandom 0.4.3",
  "md-5",
+ "rsa",
  "serde_json",
+ "sha1",
  "sha2",
  "tracing",
  "uuid",

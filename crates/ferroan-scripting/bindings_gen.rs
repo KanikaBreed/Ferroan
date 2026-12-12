@@ -32,13 +32,15 @@
 //   call has no Rust body here.
 // - `args` — the LSL argument order, in the order the LSL signature takes
 //   them. A pure marker takes one `s` per string argument and one `i` per
-//   integer argument (at most three `s` and two `i`: `FerroanPureArgs` holds
+//   integer argument (at most four `s` and two `i`: `FerroanPureArgs` holds
 //   that many), and the counts are the `checked(strs, ints)` the generated
-//   arm runs. A scene marker takes `s` text, `i` integer, `k` key, `f`
-//   float, `v` vector, `r` rotation and `l` list arguments (at most four
-//   `s` and `k` between them, four `i`, two `f`, two `v`, two `r` and two
-//   `l`: `FerroanSceneArgs` holds that many), and the counts are the tuple
-//   the generated arm checks.
+//   arm runs. The fourth string slot is Q344's — `llVerifyRSA` takes four
+//   strings and no binding before it did — so the bound and the two struct
+//   mirrors moved together. A scene marker takes `s` text, `i` integer,
+//   `k` key, `f` float, `v` vector, `r` rotation and `l` list arguments
+//   (at most four `s` and `k` between them, four `i`, two `f`, two `v`,
+//   two `r` and two `l`: `FerroanSceneArgs` holds that many), and the
+//   counts are the tuple the generated arm checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -68,8 +70,10 @@ use std::path::Path;
 // The prefix of a marker line, after leading whitespace.
 const MARKER_PREFIX: &str = "// ferroan-binding ";
 
-// The most string slots `FerroanPureArgs` holds.
-const MAX_STR_ARGS: usize = 3;
+// The most string slots `FerroanPureArgs` holds. Q344 raised it from three to
+// four for `llVerifyRSA`, the only entry in the engine that takes four, and
+// `FerroanPureArgs` in executor.cpp and executor.rs moved with it.
+const MAX_STR_ARGS: usize = 4;
 
 // The most integer slots `FerroanPureArgs` holds.
 const MAX_INT_ARGS: usize = 2;

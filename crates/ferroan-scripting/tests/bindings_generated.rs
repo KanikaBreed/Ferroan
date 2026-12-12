@@ -233,7 +233,9 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=99999999999999 name=X rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=x rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=Function args=s result=int lsl=L cfn=c tables=ll",
-        "// ferroan-binding id=0 name=X rust=f args=ssss result=int lsl=L cfn=c tables=ll",
+        // Five strings, one past the bound Q344 raised to four for
+        // `llVerifyRSA`; four strings is a valid argument list now.
+        "// ferroan-binding id=0 name=X rust=f args=sssss result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=ssiii result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=x result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=string lsl=L cfn=c tables=ll",
@@ -782,7 +784,7 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
         found, expected,
         "the register_pure call sites are not the environments the shim makes: \
          parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
-         register_pure leaves its scripts without the fifteen functions, with \
+         register_pure leaves its scripts without the seventeen pure functions, with \
          no build error and nothing else to catch it."
     );
 
