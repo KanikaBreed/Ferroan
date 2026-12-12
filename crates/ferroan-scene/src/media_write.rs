@@ -852,12 +852,16 @@ pub(crate) fn run_update(
         // 378–397: the request's list becomes the stored list as it is —
         // the pin assigns the list at 383 before it writes any flag — and
         // every non-null entry then flags its face. The branch runs no
-        // permission check — the pin's `CanControlPrimMedia` would answer
-        // true for a null entry on a listless prim anyway (2583–2585), so
-        // the skip is equivalent, not a hole. The order is parity: a flag
-        // write cannot fail below the side count (the bound is 45), so no
-        // observable path runs the flags before the list, and the pin's
-        // in-memory order — list first, flags after — is the one recorded.
+        // permission check, and that is the pin's own shape, not a hole:
+        // the `CanControlPrimMedia` gate lives only in the existing-list
+        // branch (415), because a prim with no media list carries no entry
+        // to control — the pin frames a null entry as controllable so media
+        // can be created (2583–2585), and this branch is that creation. A
+        // stranger writing the first media to a listless prim gets 200 here
+        // as at the pin. The order is parity: a flag write cannot fail
+        // below the side count (the bound is 45), so no observable path
+        // runs the flags before the list, and the pin's in-memory order —
+        // list first, flags after — is the one recorded.
         part.shape.media_entries = Some(incoming);
         wrote = true;
         let stored_len = part.shape.media_entries.as_ref().map_or(0, Vec::len);
