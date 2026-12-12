@@ -1699,7 +1699,7 @@ fn push_text_units(out: &mut Vec<u16>, run: &[u8]) {
 /// in the shim, which is where the pin's chat bytes come from too, and
 /// the base64 and URL boundaries in [`string_to_base64`], [`escape_url`]
 /// and [`xor_base64_strings_correct`], through [`strict_utf8`].
-fn bytes(units: &[u16]) -> Vec<u8> {
+pub(crate) fn bytes(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
     while i < units.len() {

@@ -54,7 +54,7 @@ use super::dotnet_tables::{
 /// tables carry none, and the acceptance below treats it as a starter — as
 /// it treats the unpaired unit a mid-pair `Substring` cut can leave (the
 /// lone-surrogate shape docs/found/Q362.md records).
-fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
+pub(crate) fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
     let u = units[at];
     if (0xD800..=0xDBFF).contains(&u)
         && at + 1 < units.len()

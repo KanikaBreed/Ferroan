@@ -54,6 +54,7 @@ fn every_recording_set_matches_its_digest() {
     // This number is a fixed lower bound, not a count of the sets: no row raises
     // it when its own set joins. Fewer than the floor means a digest went missing.
     assert!(sets >= 31, "found {sets} recording sets");
+
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -61,9 +62,9 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The files that are inputs and not recordings end in
-    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`,
-    // `ossl-cases.txt` and `hash-cases.txt`), the convention the tool's own
+    // to write. The five files that are inputs and not recordings end in
+    // `-cases.txt` (`hash-cases.txt`, `int-cases.txt`, `ossl-cases.txt`,
+    // `rot-cases.txt` and `vec-cases.txt`), the convention the tool's own
     // `Inputs` lists follow, so the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {

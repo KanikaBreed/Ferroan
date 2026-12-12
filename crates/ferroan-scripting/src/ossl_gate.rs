@@ -291,6 +291,45 @@ pub struct CallContext<'a> {
     pub item: Option<&'a ItemFacts>,
 }
 
+/// The host and item facts one script's gated calls read, held by the script
+/// thread for the drives of a rezzed session (Q347). The pin reads them off
+/// the host prim and the item at the call itself (`OsslGate.cs` 121); the
+/// thread holds them for the session instead, because the shim's drive does
+/// not cross the boundary. A script whose facts the thread does not hold — a
+/// restored thread, a default-script run — drives with the nil host and no
+/// item, which refuses the owner and creator grants those reads would have
+/// answered and leaves the threat test and the `Allow_` lines standing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateFacts {
+    /// `host.OwnerID`.
+    pub host_owner: Uuid,
+    /// `host.AbsolutePosition`, the land lookup position.
+    pub host_position: [f32; 3],
+    /// The script's inventory item, or `None` when the pin has none.
+    pub item: Option<ItemFacts>,
+}
+
+impl Default for GateFacts {
+    fn default() -> Self {
+        Self {
+            host_owner: Uuid::nil(),
+            host_position: [0.0; 3],
+            item: None,
+        }
+    }
+}
+
+impl GateFacts {
+    /// The call context one gated call reads.
+    pub fn call_context(&self) -> CallContext<'_> {
+        CallContext {
+            host_owner: self.host_owner,
+            host_position: self.host_position,
+            item: self.item.as_ref(),
+        }
+    }
+}
+
 /// What a denied call carries. `Denied` holds the exact text the pin throws
 /// (the `(OWNER)` prefix included, for [`OsslGate::check`] and
 /// [`OsslGate::check_call`]); a later `os*` row turns it into the script stop.

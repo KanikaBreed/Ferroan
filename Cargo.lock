@@ -764,6 +764,7 @@ dependencies = [
  "ferroan-format",
  "ferroan-physics",
  "ferroan-protocol",
+ "ferroan-regex",
  "ferroan-testkit",
  "getrandom 0.4.3",
  "md-5",

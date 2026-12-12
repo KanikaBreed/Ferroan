@@ -99,6 +99,9 @@ mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
 mod ossl_aes;
+// The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
+// engine; the module doc carries the pin's bodies, the shouts and the stops.
+mod regex;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -138,6 +141,10 @@ pub use lists::{
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is.
 pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
+pub(crate) use regex::{
+    RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string, os_regex_is_match,
+    os_replace_string,
+};
 
 use std::collections::HashSet;
 

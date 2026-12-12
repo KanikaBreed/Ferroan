@@ -425,6 +425,10 @@ pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
 pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
 /// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
 pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
+/// Code points one `iwMatchString` culture-aware comparison decodes or compares.
+pub const SCRIPT_MATCH_SEARCH_STEPS: &str = "script.match-search-steps";
+/// Bytes one of the four regex calls' incoming subject, pattern or replacement may hold.
+pub const SCRIPT_REGEX_BYTES: &str = "script.regex-bytes";
 /// Estimated heap bytes a list match and edit result may hold.
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";

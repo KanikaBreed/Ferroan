@@ -17,10 +17,12 @@
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
 //! never successful. A balancing group is refused. [`captures`] and
 //! [`captures_timeout`] stop each `Match` and `NextMatch` at 250 ms. A timeout
-//! ends that loop. [`is_match_timeout`] stops after the first match. A subject
-//! longer than 65,536 UTF-16 code units is refused before it is copied, and
-//! the copied captures stop at that same length. The list of stored records,
-//! including a successful group whose value is empty, stops at 65,536.
+//! ends that loop. [`is_match_timeout`] stops after the first match, and
+//! [`first_match_timeout`] returns that one match's captures without searching
+//! past it. A subject longer than 65,536 UTF-16 code units is refused before
+//! it is copied, and the copied captures stop at that same length. The list of
+//! stored records, including a successful group whose value is empty, stops at
+//! 65,536.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -154,6 +156,112 @@ pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bo
     Ok(next_span(&parsed, &units, slots, start, start, &mut clock)?.is_some())
 }
 
+/// The first match `Regex.Match` finds, stopped at [`MATCH_TIMEOUT`].
+///
+/// One search. `Regex.Match` returns the first match and never calls
+/// `NextMatch`, so a search after it that would pass the deadline does not
+/// run. That is what `iwMatchString` type 2 reads: `IwMatchStringCore` 15666
+/// takes `"^" + pattern + "$"` and answers `(r.Match(str).Length != 0) ? 1 : 0`,
+/// so a pattern whose first match is quick and whose next search is not
+/// answers the first match there, and a wrap with no grouping can put the two
+/// in that order.
+///
+/// The result is the first match's successful groups in [`captures`]' order,
+/// and an empty list means the search found nothing. Group 0 is first, so its
+/// units are the match's length, which is what the pin's `!= 0` reads: a
+/// zero-length first match answers nothing there, and [`is_match_timeout`]'s
+/// boolean would answer true for it.
+///
+/// # Errors
+///
+/// Returns the same errors as [`captures_timeout`], and [`MatchError::Timeout`]
+/// with `RegexMatchTimeoutException.Message` when the one search passes 250 ms.
+pub fn first_match_timeout(
+    pattern: &str,
+    subject: &str,
+    start: usize,
+) -> Result<Vec<Capture>, MatchError> {
+    let (parsed, slots) = prepare(pattern)?;
+    let units = encode_subject(subject)?;
+    if start > units.len() {
+        return Err(MatchError::Argument {
+            message: START_MESSAGE.to_owned(),
+        });
+    }
+    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT));
+    let Some(span) = next_span(&parsed, &units, slots, start, start, &mut clock)? else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    let mut kept = 0u64;
+    push_groups(&mut found, &parsed, &span.caps, &units, &mut kept)?;
+    Ok(found)
+}
+
+/// The count `Regex.Matches(input).Count` gives, each match inside its own
+/// [`MATCH_TIMEOUT`].
+///
+/// `MatchCollection.GetMatch` runs `RunSingleMatch` once per match and every
+/// run re-reads the deadline (`RegexRunner.InitializeTimeout`), so the
+/// enumeration has no total cap: a count of fast matches never times out on
+/// their total, and one slow match raises [`MatchError::Timeout`] where it
+/// stands. This is what `iwMatchString` types 3 and 4 count. The walk is the
+/// `NextMatch` walk [`captures_timeout`] makes — a search from the previous
+/// match's end, one unit past an empty match, and a stop at the subject's
+/// end — and `Regex.Matches` of `iwMatchString` carries no start index, so
+/// the count starts at 0.
+///
+/// The open total is deliberate: D178 records the decision to keep the pin's
+/// per-match shape rather than bound the enumeration, and `docs/found/Q347.md`
+/// carries the measurement behind it: .NET budgets that timeout per match
+/// operation, so a count of fast matches never times out on their total.
+///
+/// # Errors
+///
+/// Returns the same errors as [`captures`] except [`MatchError::Argument`]
+/// (the start is always 0), and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when one search passes 250 ms.
+pub fn match_count(pattern: &str, subject: &str) -> Result<usize, MatchError> {
+    let (parsed, slots) = prepare(pattern)?;
+    let units = encode_subject(subject)?;
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    // `\G` is the end of the previous match, as in the `captures` walk.
+    let mut anchor = 0usize;
+    loop {
+        let (deadline, started) = clock(Some(MATCH_TIMEOUT));
+        let mut run = Run {
+            input: &units,
+            numbers: parsed.group_numbers(),
+            caps: vec![None; slots],
+            slots: HashMap::new(),
+            origin: anchor,
+            fault: None,
+            rtl: false,
+            deadline,
+            started,
+            steps: 0,
+        };
+        match run.search(&parsed.tree, pos)? {
+            None => break,
+            Some(hit) => {
+                count += 1;
+                if hit.end == hit.start {
+                    anchor = hit.end;
+                    if hit.end >= units.len() {
+                        break;
+                    }
+                    pos = hit.end.saturating_add(1);
+                } else {
+                    anchor = hit.end;
+                    pos = hit.end;
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
 fn collect(
     pattern: &str,
     subject: &str,
@@ -195,7 +303,7 @@ fn collect(
         match run.search(&parsed.tree, pos)? {
             None => break,
             Some(hit) => {
-                push_groups(&mut found, &parsed, &hit, &units, &mut kept)?;
+                push_groups(&mut found, &parsed, &hit.caps, &units, &mut kept)?;
                 if hit.end == hit.start {
                     anchor = hit.end;
                     if hit.end >= units.len() {
@@ -409,7 +517,7 @@ pub(crate) fn encode_subject(subject: &str) -> Result<Vec<u16>, MatchError> {
 fn push_groups(
     out: &mut Vec<Capture>,
     parsed: &Parsed,
-    hit: &Hit,
+    caps: &[Option<(usize, usize)>],
     units: &[u16],
     kept: &mut u64,
 ) -> Result<(), MatchError> {
@@ -421,7 +529,7 @@ fn push_groups(
         let Some(slot) = slots.get(number).copied() else {
             continue;
         };
-        let Some(Some((start, end))) = hit.caps.get(slot).copied() else {
+        let Some(Some((start, end))) = caps.get(slot).copied() else {
             continue;
         };
         let Some(slice) = units.get(start..end) else {
@@ -1501,5 +1609,113 @@ mod deadline_tests {
                 "search {index}: {error}"
             );
         }
+    }
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod first_match_tests {
+    use super::{MatchError, captures_timeout, first_match_timeout, is_match_timeout};
+
+    /// The subject is forty `b` characters behind an `a`, and the wrap
+    /// `^a|(b+)+c$` has no grouping, so the first branch matches `a` at unit 0
+    /// in no time and the second branch's nested quantifier is only reached by
+    /// a search after it. The pin reads that first match and answers 1; a walk
+    /// past it runs out of time. Measured on .NET 10.0.14 and 10.0.15, whose
+    /// two recordings differ only in their timings: `Match` answers Index 0
+    /// Length 1 in single-digit milliseconds where `Match` and `NextMatch` to
+    /// the end raise `RegexMatchTimeoutException` past the deadline, and the
+    /// crate answers the same pair here (docs/found/Q347.md).
+    #[test]
+    fn the_first_match_answers_where_the_walk_would_time_out() {
+        let subject = format!("a{}", "b".repeat(40));
+        let pattern = "^a|(b+)+c$";
+        let first = first_match_timeout(pattern, &subject, 0).expect("the first match");
+        assert_eq!(first.len(), 1, "the whole match is the only group");
+        assert_eq!(first[0].index, 0);
+        assert_eq!(
+            first[0].units,
+            vec![u16::from(b'a')],
+            "the first branch's unit"
+        );
+        assert!(
+            matches!(
+                captures_timeout(pattern, &subject, 0),
+                Err(MatchError::Timeout { .. })
+            ),
+            "the walk past that first match is the shape that times out"
+        );
+    }
+
+    /// Where neither entry reaches the deadline the two agree, group for
+    /// group, so the difference the test above measures is the deadline and not
+    /// the read. The four shapes carry a plain whole match, the ungrouped wrap
+    /// whose first match starts past unit 0, a pattern with groups, and a
+    /// quantifier whose match is the whole subject.
+    #[test]
+    fn the_two_entries_agree_where_neither_times_out() {
+        for (pattern, subject) in [
+            ("^abc$", "abc"),
+            ("^x|y$", "ay"),
+            ("^(a)(b)$", "ab"),
+            ("^a*$", "aaa"),
+        ] {
+            let first = first_match_timeout(pattern, subject, 0)
+                .unwrap_or_else(|error| panic!("{pattern} on {subject:?}: {error}"));
+            let walked = captures_timeout(pattern, subject, 0)
+                .unwrap_or_else(|error| panic!("{pattern} on {subject:?}: {error}"));
+            assert_eq!(
+                walked.len(),
+                first.len(),
+                "{pattern} on {subject:?}: one match in both"
+            );
+            for (one, many) in first.iter().zip(&walked) {
+                assert_eq!(one, many, "{pattern} on {subject:?}");
+            }
+        }
+    }
+
+    /// A zero-length first match carries no units, which is how the pin's
+    /// `Length != 0` answers 0 for it. `is_match_timeout` says true here, so
+    /// the boolean is not this read.
+    #[test]
+    fn a_zero_length_first_match_carries_no_units() {
+        let first = first_match_timeout("^a*$", "\n", 0).expect("a match");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].index, 0);
+        assert!(first[0].units.is_empty(), "the empty match");
+        assert!(
+            is_match_timeout("^a*$", "\n", 0).expect("the same search"),
+            "the boolean would answer true where the length answers 0"
+        );
+    }
+
+    /// No match at all carries no captures, and the search that passes the
+    /// deadline raises the timeout the script shout carries.
+    #[test]
+    fn no_match_and_a_late_first_search() {
+        assert!(
+            first_match_timeout("^a*$", "b\n", 0)
+                .expect("a search")
+                .is_empty(),
+            "no match"
+        );
+        assert!(matches!(
+            first_match_timeout("^(a+)+b$", &"a".repeat(30), 0),
+            Err(MatchError::Timeout { .. })
+        ));
+    }
+
+    /// A start past the subject is the argument error the other entries raise,
+    /// and an invalid pattern is the parse error, before the search.
+    #[test]
+    fn the_start_and_the_pattern_are_refused_as_the_others_refuse_them() {
+        assert!(matches!(
+            first_match_timeout("a", "ab", 3),
+            Err(MatchError::Argument { .. })
+        ));
+        assert!(matches!(
+            first_match_timeout("(a", "ab", 0),
+            Err(MatchError::Invalid { .. })
+        ));
     }
 }

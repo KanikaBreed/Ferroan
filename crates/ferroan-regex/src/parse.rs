@@ -1906,3 +1906,45 @@ fn hex_value(ch: u16) -> i32 {
         0xFF
     }
 }
+
+/// `Regex.Escape` through `RegexParser.Escape` (dotnet/runtime v10.0.14).
+///
+/// Every metacharacter gains a backslash. The metacharacters are the
+/// characters the runtime's `IndexOfMetachar` scans: those at or below `|`
+/// whose `CATEGORY` entry is nonzero — tab, newline, form feed, carriage
+/// return, space, `#`, `$`, `(`, `)`, `*`, `+`, `.`, `?`, `[`, `\`, `^`,
+/// `{` and `|`. Of those, `\n`, `\r`, `\t` and `\f` become their
+/// two-character forms, and every other one becomes a backslash and itself.
+/// Input without a metacharacter comes back unchanged, as the runtime's own
+/// early return does, and so does everything above `|`: `}`, `]`, `-`,
+/// `/` and every non-ASCII character pass through as they stand.
+///
+/// The walk is over characters, not UTF-16 units: every metacharacter is
+/// ASCII, so a supplementary character passes through as the one character
+/// it is and the output re-encodes to the same text. An unpaired surrogate
+/// is not representable in a Rust `&str`; the script wrapper's lossy decode
+/// turns one into U+FFFD before it reaches here, and U+FFFD is not a
+/// metacharacter.
+#[must_use]
+pub fn escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        // `category` reads nothing above `|`, so the nonzero entry is the
+        // runtime's metacharacter set and nothing else.
+        let metachar = u16::try_from(ch).is_ok_and(|unit| category(unit) > 0);
+        if metachar {
+            out.push('\\');
+            match ch {
+                '\n' => out.push('n'),
+                '\r' => out.push('r'),
+                '\t' => out.push('t'),
+                // Rust has no `'\f'` escape; the form feed is `\x0C`.
+                '\x0C' => out.push('f'),
+                _ => out.push(ch),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}

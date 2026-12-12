@@ -227,6 +227,86 @@ int32_t ferroan_pure_call(int32_t func, const FerroanPureArgs *args, int32_t *in
 void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
 }
 
+// ---------------------------------------------------------------------------
+// The four regex calls of P4.F1.13 (Q347): `osMatchString`,
+// `osRegexIsMatch`, `osReplaceString` and `iwMatchString`. The bodies are
+// Rust, in crates/ferroan-scripting/src/functions/regex.rs, and the C entry
+// the trampolines below call is in crates/ferroan-scripting/src/executor.rs.
+// The ids, the status codes and the shout kinds match the constants in that
+// file. The gate line each `os*` body opens with is checked on the Rust side,
+// against the gate and the session's facts the script thread holds; a denial
+// comes back as FERROAN_REGEX_KILL with the pin's text in `err`.
+// ---------------------------------------------------------------------------
+
+/// One `osMatchString` list element, mirroring `FerroanRegexElement` in
+/// executor.rs. A string element's bytes live in the block's strings arena.
+struct FerroanRegexElement {
+    int32_t tag;
+    int32_t int_value;
+    const uint8_t *str;
+    size_t str_len;
+};
+
+/// The list block a `ferroan_regex_call` returns, mirroring `FerroanRegexList`
+/// in executor.rs: the elements pointing into one strings arena, with both
+/// vectors' counts and capacities so the block can be freed once the table is
+/// pushed.
+struct FerroanRegexList {
+    const FerroanRegexElement *elements;
+    size_t element_count;
+    size_t element_cap;
+    const uint8_t *strings;
+    size_t strings_len;
+    size_t strings_cap;
+};
+
+/// The element tags, matching `REGEX_LIST_*` in executor.rs.
+enum : int32_t {
+    FERROAN_REGEX_LIST_STR = 0,
+    FERROAN_REGEX_LIST_INT = 1,
+};
+
+/// The function ids, matching `REGEX_*` in executor.rs.
+enum : int32_t {
+    FERROAN_REGEX_OS_MATCH_STRING = 0,
+    FERROAN_REGEX_OS_REGEX_IS_MATCH = 1,
+    FERROAN_REGEX_OS_REPLACE_STRING = 2,
+    FERROAN_REGEX_IW_MATCH_STRING = 3,
+};
+
+/// The status codes `ferroan_regex_call` returns, matching `REGEX_*` in
+/// executor.rs. A kill or an internal error carries its text in `err`.
+enum : int32_t {
+    FERROAN_REGEX_OK_INT = 0,
+    FERROAN_REGEX_OK_STR = 1,
+    FERROAN_REGEX_OK_LIST = 2,
+    FERROAN_REGEX_KILL = 3,
+    FERROAN_REGEX_INTERNAL = 4,
+};
+
+/// The shout kinds, matching `REGEX_SHOUT_*` in executor.rs: the pin raises
+/// the shout inside the call, before the value exists, so the shim speaks it
+/// first and pushes the result after.
+enum : int32_t {
+    FERROAN_REGEX_SHOUT_NONE = 0,
+    FERROAN_REGEX_SHOUT_TIMEOUT = 1,
+    FERROAN_REGEX_SHOUT_INVALID = 2,
+};
+
+extern "C" {
+/// One regex call. The Rust side reads the argument block for the duration of
+/// the call and writes at most one result, the shout kind, and — for a kill —
+/// the text. A string result is a heap block the shim frees with
+/// `ferroan_pure_free_string`, the same `Vec<u8>` layout the pure call's
+/// block is; a list result is a block the shim reads, pushes and frees with
+/// `ferroan_regex_list_free`.
+int32_t ferroan_regex_call(int32_t func, const FerroanPureArgs *args, int32_t *int_result,
+                           uint8_t **out, size_t *out_len, size_t *out_cap,
+                           FerroanRegexList **list, int32_t *shout, char *err, size_t err_cap);
+/// Frees a list block a call wrote. A null pointer does nothing.
+void ferroan_regex_list_free(FerroanRegexList *list);
+}
+
 namespace Tailslide {
 // The LSL compiler loads the symbol table itself with the embedded builtins
 // file (LSLCompiler.cpp 2312-2318), and the first load wins
@@ -2869,6 +2949,263 @@ void register_ossl(lua_State *L) {
     }
 }
 
+// ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
+//
+// The entries marshal the documented signature and hand the call to Rust;
+// the result, the shout and the stop come back as the status, the kind and
+// the block. The two shouted texts are the pin's: `ScriptRegex.TimedOutMessage`
+// (ScriptRegex.cs 23) and osRegexIsMatch's bare catch's wording
+// (LSLSystemAPI.cs 12422), each under `ShoutError`'s `Script error: ` prefix
+// on the debug channel (LSLSystemAPI.cs 658-662), spoken through this
+// environment's own `ll.Say` the way the placeholder's shout is — an
+// environment without one drops it.
+
+// The two texts, past `ShoutError`'s prefix.
+const char kRegexTimeoutShout[] = "Script error: regex timed out";
+const char kRegexInvalidShout[] =
+    "Script error: Possible invalid regular expression detected.";
+
+// The say-and-push holder: the status, the integer result, the string block,
+// the list block and the shout kind, on `regex_invoke`'s frame for the
+// duration of the guarded call.
+struct RegexResultHolder {
+    int32_t status;
+    int32_t int_value;
+    uint8_t *str;
+    size_t str_len;
+    size_t str_cap;
+    const FerroanRegexList *list;
+    int32_t shout;
+};
+
+// The guarded say-and-push. The closure runs inside a protected call, so a
+// refusal of any of its allocations — the shout's string, the result's table
+// or one of its elements — is the VM's longjmp, caught by `regex_invoke`,
+// and every Rust-owned block is released before the VM's own error is
+// re-raised: the discipline `pure_invoke` holds for one push, over a whole
+// answer. The shout goes first, as the pin raises it inside the call, and
+// through this environment's `ll.Say`; a table without one drops it, as the
+// quanta print record does.
+int regex_result_entry(lua_State *L) {
+    auto *holder = static_cast<RegexResultHolder *>(lua_touserdata(L, 1));
+    if (holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT ||
+        holder->shout == FERROAN_REGEX_SHOUT_INVALID) {
+        const char *text = holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT
+                               ? kRegexTimeoutShout
+                               : kRegexInvalidShout;
+        lua_getglobal(L, "ll");
+        if (lua_istable(L, -1)) {
+            lua_rawgetfield(L, -1, "Say");
+            if (lua_isfunction(L, -1)) {
+                luaSL_pushnativeinteger(L, kDebugChannel);
+                lua_pushlstring(L, text, std::strlen(text));
+                lua_call(L, 2, 0);
+                lua_pop(L, 1); // the ll table; Say went into the call
+            } else {
+                lua_pop(L, 2); // the non-function and the ll table
+            }
+        } else {
+            lua_pop(L, 1); // no ll table
+        }
+    }
+    switch (holder->status) {
+    case FERROAN_REGEX_OK_INT:
+        luaSL_pushnativeinteger(L, holder->int_value);
+        return 1;
+    case FERROAN_REGEX_OK_STR:
+        lua_pushlstring(L, reinterpret_cast<const char *>(holder->str), holder->str_len);
+        return 1;
+    case FERROAN_REGEX_OK_LIST: {
+        const FerroanRegexList *list = holder->list;
+        // The count fits an int: the engine's capture-record bound is 65,536
+        // records and the list carries one entry per group per match, so the
+        // guard is here for the cast, not for a reachable shape.
+        if (list->element_count > static_cast<size_t>(INT32_MAX)) {
+            luaL_error(L, "%s", "regex list past the index cap");
+            return 0;
+        }
+        luaL_checkstack(L, 3, "regex list");
+        lua_createtable(L, static_cast<int>(list->element_count), 0);
+        for (size_t i = 0; i < list->element_count; i++) {
+            const FerroanRegexElement &element = list->elements[i];
+            if (element.tag == FERROAN_REGEX_LIST_INT) {
+                // An int element is pushed the way the engine's own list
+                // builders push one (luaSL_pushnativeinteger, llsl.cpp
+                // 1374-1385), as `ll_json_2_list` does.
+                luaSL_pushnativeinteger(L, element.int_value);
+            } else {
+                lua_pushlstring(L, element.str_len == 0
+                                        ? ""
+                                        : reinterpret_cast<const char *>(element.str),
+                                element.str_len);
+            }
+            lua_rawseti(L, -2, static_cast<int32_t>(i + 1));
+        }
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+// Calls one Rust regex entry and pushes the result. A kill marks the fault
+// and raises its text — the `ll_modpow` path (Q336), widened for the regex
+// row's variable text by `t_host_kill` above; an internal error raises the
+// shim's own. The result and the shout ride one guarded call, and every
+// Rust-owned block is released on the VM's refusal of it.
+int regex_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    int32_t int_result = 0;
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    FerroanRegexList *list = nullptr;
+    int32_t shout = FERROAN_REGEX_SHOUT_NONE;
+    char err[512];
+    err[0] = '\0';
+    // The closure goes on before the Rust call, as `pure_invoke`'s does: its
+    // own allocation is the VM's, and a refusal of it is a longjmp no C++
+    // catch sees, so nothing Rust-owned may exist when it fires.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, regex_result_entry, "regex_result_entry");
+    int32_t status = ferroan_regex_call(func, &args, &int_result, &out, &out_len, &out_cap,
+                                        &list, &shout, err, sizeof(err));
+    if (status == FERROAN_REGEX_KILL) {
+        // The pin's uncaught exception or the gate's denial. Mark the fault
+        // first so the engine keeps it (Script.cpp setLuaFaultFromStatus does
+        // not clobber an existing fault), then unwind with the same text.
+        t_host_kill = err[0] != '\0' ? err : "regex call failed";
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, t_host_kill.c_str());
+        }
+        lua_settop(L, top);
+        luaL_error(L, "%s", t_host_kill.c_str());
+        return 0;
+    }
+    if (status == FERROAN_REGEX_INTERNAL) {
+        lua_settop(L, top);
+        luaL_error(L, "%s", err[0] != '\0' ? err : "regex call failed");
+        return 0;
+    }
+    RegexResultHolder holder{status, int_result, out, out_len, out_cap, list, shout};
+    lua_pushlightuserdata(L, &holder);
+    int pushed = lua_pcall(L, 1, 1, 0);
+    if (pushed == 0) {
+        // The Lua values own their copies; the blocks are free.
+        if (status == FERROAN_REGEX_OK_STR) {
+            ferroan_pure_free_string(out, out_len, out_cap);
+        } else if (status == FERROAN_REGEX_OK_LIST) {
+            ferroan_regex_list_free(list);
+        }
+        return 1;
+    }
+    // The refusal left the VM's error object on the stack. Read its text,
+    // drop it, free the blocks, and re-raise the VM's own error, so the
+    // script dies as the engine's memory error kills it and not as a new
+    // failure of the shim's.
+    char msg[512];
+    msg[0] = '\0';
+    if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t msg_len = 0;
+        const char *text = lua_tolstring(L, -1, &msg_len);
+        if (text != nullptr) {
+            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+            std::memcpy(msg, text, n);
+            msg[n] = '\0';
+        }
+    }
+    lua_settop(L, top);
+    if (status == FERROAN_REGEX_OK_STR) {
+        ferroan_pure_free_string(out, out_len, out_cap);
+    } else if (status == FERROAN_REGEX_OK_LIST) {
+        ferroan_regex_list_free(list);
+    }
+    luaL_error(L, "%s", msg[0] != '\0' ? msg : "regex result push failed");
+    return 0;
+}
+
+// One entry per LSL function, each marshalling its documented signature. The
+// ids match `REGEX_*` in executor.rs.
+
+int os_match_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return regex_invoke(L, FERROAN_REGEX_OS_MATCH_STRING, args);
+}
+
+int os_regex_is_match(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    return regex_invoke(L, FERROAN_REGEX_OS_REGEX_IS_MATCH, args);
+}
+
+int os_replace_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    size_t replace_len = 0;
+    args.str[2] = pure_string(L, 3, &replace_len);
+    args.str_len[2] = replace_len;
+    args.str_count = 3;
+    args.ints[0] = pure_int(L, 4);
+    args.ints[1] = pure_int(L, 5);
+    args.int_count = 2;
+    return regex_invoke(L, FERROAN_REGEX_OS_REPLACE_STRING, args);
+}
+
+int iw_match_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 3);
+    args.int_count = 1;
+    return regex_invoke(L, FERROAN_REGEX_IW_MATCH_STRING, args);
+}
+
+// Binds the four under their full names in the two tables the patched
+// compiler imports them from (Q418, D167): `ossl.osMatchString`,
+// `ossl.osRegexIsMatch`, `ossl.osReplaceString` and `iw.iwMatchString`. No
+// cut name is bound — Q418's routing test holds `ossl.MatchString` and
+// `iw.MatchString` nil. This runs after `register_ossl` at the same three
+// sites, so the four replace their placeholders there.
+void register_regex(lua_State *L) {
+    lua_getglobal(L, "ossl");
+    if (lua_istable(L, -1)) {
+        pure_set(L, "osMatchString", os_match_string);
+        pure_set(L, "osRegexIsMatch", os_regex_is_match);
+        pure_set(L, "osReplaceString", os_replace_string);
+    }
+    lua_pop(L, 1);
+    lua_getglobal(L, "iw");
+    if (lua_istable(L, -1)) {
+        pure_set(L, "iwMatchString", iw_match_string);
+    }
+    lua_pop(L, 1);
+}
+
 // ── The format strings of P4.F1.13b (Q348) ─────────────────────────────────
 //
 // `osFormatString` (`LSLSystemAPI.cs` 12324-12327) and `iwFormatString`
@@ -3995,6 +4332,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
 }
@@ -5197,6 +5535,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_formatstrings(L);
     populate_random(environment, L);
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
@@ -8304,6 +8643,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_json(L);
     register_formatstrings(L);
     register_ossl(L);
+    register_regex(L);
     // Replaces the four `osAES` placeholders `register_ossl` wrote (Q353).
     register_pure(L, "ossl");
 }

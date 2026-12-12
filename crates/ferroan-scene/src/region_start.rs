@@ -119,8 +119,8 @@
 //! answer; the region's default is that the parcel allows the script.
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, Refusal, RegionSink, RegionStart, ScheduleError,
-    ScriptThread, StartRouting,
+    CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
+    RegionStart, ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -250,6 +250,12 @@ impl RegionScriptOutcome {
 /// (`SceneObjectPartInventory.cs` 551-553). A compile refusal on a script
 /// the region routes to YEngine is [`RegionScriptOutcome::YEngineOnly`];
 /// every other failure is [`RegionScriptOutcome::Refused`].
+///
+/// `facts` are the OSSL gate's host and item facts for the session
+/// ([`gate_facts`], Q347), which the script thread holds for every drive.
+/// Nine arguments: the gate facts are the eighth and the completion the
+/// ninth, and every one of them names a different part of the frame's view
+/// of one item's start.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
@@ -259,6 +265,7 @@ pub(crate) fn decide_async(
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
+    facts: Option<GateFacts>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -274,6 +281,7 @@ pub(crate) fn decide_async(
         parcel_allows,
         sink,
         routing,
+        facts,
         Box::new(move |start| {
             let outcome = match start {
                 Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
@@ -301,6 +309,56 @@ pub(crate) fn stored_item(
             }
             return part.items.iter().find(|item| item.item_id == item_id);
         }
+    }
+    None
+}
+
+/// The OSSL gate's host and item facts for one stored item (Q347). The pin
+/// reads them at the call, off the script's host and its inventory row
+/// (`LSLSystemAPI.cs` 11746-11749): `m_host` is the `SceneObjectPart` the
+/// item sits in, so the host owner is the part's `OwnerID` (what
+/// `llGetOwner` answers, 1793) and the host position is the part's
+/// `AbsolutePosition` — its world pose through the group's root, the one
+/// [`crate::obb::world_pose`] gives. The item facts are the stored row's
+/// owner, creator (through [`crate::object_properties::creator_uuid`], the
+/// `CreatorIdentification` text the pin's `TaskInventoryItem.CreatorID`
+/// carries), group and current permissions.
+///
+/// `None` when the part or the group's root is gone: the caller does not
+/// start those items anyway, and a session that somehow runs without its
+/// part drives with the nil host and no item, which refuses the grants the
+/// part would have answered.
+pub(crate) fn gate_facts(
+    groups: &[ObjectGroup],
+    part_id: Uuid,
+    item: &InventoryItem,
+) -> Option<GateFacts> {
+    for group in groups {
+        let Some(part) = group.parts.iter().find(|part| part.uuid == part_id) else {
+            continue;
+        };
+        let Some(root) = group.parts.iter().find(|part| part.parent_id == 0) else {
+            continue;
+        };
+        let pose = crate::obb::world_pose(
+            part.group_position,
+            part.rotation,
+            part.offset,
+            part.shape.scale,
+            part.parent_id,
+            root.group_position,
+            root.rotation,
+        );
+        return Some(GateFacts {
+            host_owner: part.owner_id,
+            host_position: pose.position,
+            item: Some(ItemFacts {
+                owner_id: item.owner_id,
+                creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+                group_id: item.group_id,
+                current_permissions: item.current_permissions,
+            }),
+        });
     }
     None
 }
@@ -371,5 +429,199 @@ mod tests {
         assert!(stored_item(&groups, part_id, item_id).unwrap().running);
         assert!(stored_item(&groups, Uuid::nil(), item_id).is_none());
         assert!(stored_item(&groups, part_id, Uuid::nil()).is_none());
+    }
+
+    /// The gate's facts are read off the part and its group's root together
+    /// (Q347): the host owner is the part's own and not the root's, and the
+    /// host position is the part's world pose — the root's position with the
+    /// part's offset under the root's rotation — while the part's own group
+    /// position plays no part in it. The item carries its own owner, creator,
+    /// group and permissions. A part no group holds, and a group whose root is
+    /// gone, answer `None`, which drives the session with the nil host and
+    /// refuses the owner and creator grants those reads would have answered.
+    #[test]
+    fn the_gate_facts_come_off_the_part_and_its_root() {
+        let root_id = Uuid::from_u128(11);
+        let child_id = Uuid::from_u128(12);
+        let root_owner = Uuid::from_u128(31);
+        let child_owner = Uuid::from_u128(21);
+        let item_owner = Uuid::from_u128(22);
+        let item_group = Uuid::from_u128(23);
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_id;
+        root.parent_id = 0;
+        root.owner_id = root_owner;
+        root.group_position = [100.0, 200.0, 300.0];
+        root.rotation = [0.0, 0.0, 0.0, 1.0];
+
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_id;
+        child.parent_id = 1;
+        child.owner_id = child_owner;
+        // A group position of its own, so a read that took the part's position
+        // instead of the root's answers something else.
+        child.group_position = [7.0, 8.0, 9.0];
+        child.offset = [1.5, -2.5, 0.25];
+        child.rotation = [0.0, 0.0, 0.0, 1.0];
+        child.shape.scale = [2.0, 3.0, 4.0];
+
+        let mut item = crate::xml::blank_item(1);
+        item.item_id = Uuid::from_u128(41);
+        item.owner_id = item_owner;
+        item.creator_id = "00010203-0405-0607-0809-0a0b0c0d0e0f;the text after".to_owned();
+        item.group_id = item_group;
+        item.current_permissions = 0x0000_0005;
+
+        let groups = [ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }];
+
+        let facts = gate_facts(&groups, child_id, &item).expect("the part and its root are held");
+        assert_eq!(
+            facts.host_owner, child_owner,
+            "the part's own owner, not the root's"
+        );
+        assert_eq!(
+            facts.host_position,
+            [101.5, 197.5, 300.25],
+            "the root's position with the part's offset under the root's rotation, and not the part's own group position"
+        );
+        let held = facts.item.expect("the item is held");
+        assert_eq!(held.owner_id, item_owner);
+        assert_eq!(
+            held.creator_id,
+            Uuid::parse_str("00010203-0405-0607-0809-0a0b0c0d0e0f").unwrap(),
+            "the text before the semicolon, and not the text after it"
+        );
+        assert_eq!(held.group_id, item_group);
+        assert_eq!(held.current_permissions, 0x0000_0005);
+
+        // The part asked for is the one whose facts are read: the root of this
+        // group answers its own position and its own owner.
+        let as_root = gate_facts(&groups, root_id, &item).expect("the root is held");
+        assert_eq!(as_root.host_owner, root_owner);
+        assert_eq!(as_root.host_position, [100.0, 200.0, 300.0]);
+
+        // A part no group holds, and a group whose root is gone: its only part
+        // is a child, so nothing in it answers `parent_id == 0`.
+        assert!(gate_facts(&groups, Uuid::nil(), &item).is_none());
+        let mut no_root_part = crate::xml::blank_part();
+        no_root_part.uuid = Uuid::from_u128(51);
+        no_root_part.parent_id = 1;
+        let rootless = [ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![no_root_part],
+        }];
+        assert!(gate_facts(&rootless, Uuid::from_u128(51), &item).is_none());
+        let empty = [ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: Vec::new(),
+        }];
+        assert!(gate_facts(&empty, Uuid::from_u128(51), &item).is_none());
+    }
+
+    /// The frame's wiring end to end: [`gate_facts`] off a stored part and
+    /// item, [`decide_async`] into a script thread holding the region's gate, and the
+    /// gated call reading the owner those facts carry. The gate allows
+    /// `osRegexIsMatch` to one owner and no one else, so the answer is 1 with
+    /// the facts and the gate's denial without them. That is the difference the
+    /// region frame's one call makes, and the one a hand-built `GateFacts` in
+    /// `crates/ferroan-scripting/tests/regex_calls.rs` cannot show.
+    #[test]
+    fn the_frame_wiring_carries_the_owner_the_gate_grants() {
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-000000000347").unwrap();
+        let part_id = Uuid::from_u128(61);
+        let item_id = Uuid::from_u128(62);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.owner_id = owner;
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = item_id;
+        row.inv_type = INV_TYPE_LSL;
+        row.owner_id = owner;
+        part.items.push(row);
+        let groups = [ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let stored = &groups[0].parts[0].items[0];
+        let facts = gate_facts(&groups, part_id, stored).expect("the part and its root");
+
+        let mut thread = ScriptThread::start().unwrap();
+        let gate = ferroan_scripting::OsslGate::new(
+            &ferroan_config::Config::parse(&format!("[OSSL]\nAllow_osRegexIsMatch = {owner}\n"))
+                .expect("the [OSSL] text parses"),
+        )
+        .expect("the gate reads");
+        thread.set_ossl_gate(std::sync::Arc::new(gate)).unwrap();
+
+        let source =
+            b"default { state_entry() { llSay(0, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
+        let layout = || EngineLayout::from_region("InWorldz.Phlox", true, true);
+        // The first start holds the item on the thread, as the pin holds the
+        // interpreter in `m_AllScripts`, so the second start uses another item.
+        let item = |id: Uuid| RegionScriptItem {
+            item_id: id,
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+        let sink = || -> RegionSink {
+            let (tx, _rx) = std::sync::mpsc::channel::<ferroan_scripting::RegionNote>();
+            Box::new(move |note| {
+                let _ = tx.send(note);
+            })
+        };
+        // [`decide_async`] hands the outcome to `done` on the script thread;
+        // this test waits for each start through the channel, one at a time,
+        // as the synchronous start it was written against answered.
+        let decide = |item_id: Uuid, facts: Option<GateFacts>| -> RegionScriptOutcome {
+            let (tx, rx) = std::sync::mpsc::channel();
+            decide_async(
+                &thread,
+                item(item_id),
+                source,
+                true,
+                sink(),
+                0,
+                layout(),
+                facts,
+                Box::new(move |outcome| {
+                    let _ = tx.send(outcome);
+                }),
+            )
+            .expect("the start schedules");
+            rx.recv().expect("the start answers")
+        };
+
+        let outcome = decide(item_id, Some(facts));
+        match outcome {
+            RegionScriptOutcome::Started { says, .. } => assert_eq!(
+                says,
+                vec![HostSay {
+                    channel: 0,
+                    message: b"1".to_vec(),
+                }],
+                "the owner's call ran and answered 1"
+            ),
+            other => panic!("the owner's call did not run: {other:?}"),
+        }
+
+        // The same start with the facts gone: the nil host owns nothing, so the
+        // gate refuses the call and the script stops with the gate's own text.
+        let outcome = decide(Uuid::from_u128(63), None);
+        match outcome {
+            RegionScriptOutcome::Refused(reason) => assert!(
+                reason.contains("osRegexIsMatch permission denied"),
+                "the refusal is the gate's: {reason}"
+            ),
+            other => panic!("the facts-less start did not stop: {other:?}"),
+        }
+        thread.stop().unwrap();
     }
 }

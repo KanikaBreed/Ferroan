@@ -32,6 +32,7 @@ ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-format = { path = "../ferroan-format" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-regex = { path = "../ferroan-regex" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 getrandom = "0.4"
 md-5 = "0.10.6"
