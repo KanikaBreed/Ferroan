@@ -78,6 +78,18 @@ pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
 pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
 pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
+pub const IAR_MEMBERS: &str = "iar.members";
+pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
+pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
+pub const IAR_LOAD_FOLDERS: &str = "iar.load-folders";
+pub const IAR_LOAD_ITEMS: &str = "iar.load-items";
+pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
+/// One `archive.xml` control file of an IAR load.
+pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
+/// One `inventory/` member of an IAR load.
+pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// The deferred-link buffer one IAR load retains.
+pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -173,6 +185,9 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
+/// Most bytes a `prims.linksetdata` cell can carry and still load into a
+/// store (Q667).
+pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -470,6 +485,19 @@ pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
 
 /// Column entries one PostgreSQL regions realm's field-type map holds.
 pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";
+
+/// Bytes in one draw command's extra-parameters string.
+pub const DRAW_PARAMS_BYTES: &str = "modules.draw-params-bytes";
+
+/// Bytes in one image body a dynamic texture's `Image` command fetches.
+pub const IMAGE_FETCHED_BYTES: &str = "modules.image-fetched-bytes";
+
+/// The largest edge of one image a dynamic texture's `Image` command decodes.
+pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
+
+/// Bytes in the URL one image fetch is asked for.
+pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
@@ -493,3 +521,9 @@ pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
 /// The longest lifetime one wind volume may be given, in seconds, reported in
 /// whole seconds under the same rule as `wind.volume-radius`.
 pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";
+
+/// Rows one profiles list read keeps.
+pub const PROFILES_ROWS: &str = "profiles.rows";
+
+/// Text bytes one profiles list read keeps.
+pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
