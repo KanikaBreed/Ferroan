@@ -96,7 +96,7 @@
 mod xml_float;
 
 use ferroan_diag::{EXTRA_BYTES, Kind};
-use ferroan_llsd::{Llsd, Map, to_xml_string};
+use ferroan_llsd::{Llsd, Map, to_xml_spaced, to_xml_string};
 use ferroan_types::{MAX_EXTRA_BYTES, WireError};
 use uuid::Uuid;
 
@@ -563,13 +563,25 @@ fn dyn_xml(attrs: &DynAttrs) -> String {
     to_xml_string(&Llsd::Map(attrs.namespaces.clone()))
 }
 
-fn media_xml(faces: &[MediaFace]) -> String {
-    let items = faces
-        .iter()
-        .map(|face| Llsd::Map(media_face_osd(face)))
-        .collect();
+/// `PrimitiveBaseShape.MediaList.ToXml` (libopenmetaverse
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` `PrimitiveBaseShape.cs`
+/// 1593–1622 at Pin10): a null entry is written as `new OSD()`, and the array
+/// goes through `SerializeLLSDXmlString` — the spaced form, which renders an
+/// undef `<undef />`. The two entry points write every other value alike
+/// ([docs/found/Q608.md](../../../docs/found/Q608.md) measured it), so the
+/// form moves here only for the nulls a media write stores; a list the object
+/// reader built, which carries no null, comes out byte-identical.
+fn media_xml(faces: &[Option<MediaFace>]) -> String {
+    let items = faces.iter().map(|face| match face {
+        Some(face) => Llsd::Map(media_face_osd(face)),
+        None => Llsd::Undef,
+    });
     let mut text = String::from(r#"<OSMedia type="sl" version="0.1"><OSData>"#);
-    text.push_str(&to_xml_string(&Llsd::Array(items)));
+    // The writer emits UTF-8 text and its escaping never splits a character,
+    // so the bytes are valid UTF-8 by construction.
+    text.push_str(&String::from_utf8_lossy(&to_xml_spaced(&Llsd::Array(
+        items.collect::<Vec<_>>(),
+    ))));
     text.push_str("</OSData></OSMedia>");
     text
 }
@@ -1976,6 +1988,30 @@ mod tests {
             "writer probe original",
             &to_original_xml(&group),
             seed["original"].as_str().unwrap(),
+        );
+    }
+
+    /// The column writer's null arm, exercised: `media_xml` renders a null
+    /// entry the way the pin's `MediaList.ToXml` does — a null is `new OSD()`
+    /// and the array goes through `SerializeLLSDXmlString`, which writes an
+    /// undef `<undef />` (`PrimitiveBaseShape.cs` 1593–1622 at the
+    /// libopenmetaverse pin; [Q608](../../../docs/found/Q608.md) measured the
+    /// two entry points writing identical bytes for every value except undef,
+    /// `<undef />` from the spaced form and `<undef/>` from the bytes form).
+    /// The bytes form `to_xml` mirrors would write `<undef/>`, so this pins
+    /// the spaced form the pin's own entry point writes for the nulls a media
+    /// write stores; the object reader's `parse_media` reads such an item back
+    /// as a default face, the shape the pin's reader gives the same item.
+    #[test]
+    fn media_xml_renders_null_entries_as_the_pins_spaced_undef() {
+        let faces: Vec<Option<crate::payloads::MediaFace>> = vec![None, None];
+        let xml = super::media_xml(&faces);
+        assert_eq!(xml.matches("<undef />").count(), 2, "{xml}");
+        assert!(!xml.contains("<undef/>"), "{xml}");
+        assert!(
+            xml.starts_with(r#"<OSMedia type="sl" version="0.1"><OSData>"#)
+                && xml.ends_with("</OSData></OSMedia>"),
+            "{xml}"
         );
     }
 }
