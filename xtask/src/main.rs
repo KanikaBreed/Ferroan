@@ -189,8 +189,10 @@
 //! `profiles cross sqlite` runs the profiles store against the pinned SQLite
 //! plugin, reading both directions over the six `UserProfiles` tables. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
-//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
-//! PostgreSQL. None of these starts a server or the live harness.
+//! tables on SQLite, `groups cross mysql` does the same over version 5 on a
+//! throwaway MySQL container of its own, and `groups cross postgres` over the
+//! version 6 schema on PostgreSQL. None of these starts a server or the live
+//! harness.
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
@@ -250,6 +252,7 @@ mod grid;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
+mod groups_mysql;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
@@ -373,6 +376,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
+       cargo xtask groups cross mysql
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
@@ -782,6 +786,7 @@ fn main() -> ExitCode {
         ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "mysql"] => asset_oracle::groups_cross_mysql(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
         ["groups", "service-generate"] => asset_oracle::groups_service(true),
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
