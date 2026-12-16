@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>LookAtOracle</AssemblyName>
+    <RootNamespace>Ferroan.LookAtOracle</RootNamespace>
+    <Description>The look-at levelling chain and the normalize shapes of Q467, re-derived from the pinned OpenMetaverse.Types build.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <!-- The pin's Directory.Build.props records UtopiaSkye.OpenMetaverse.Types 1.2.9,
+       the package build of libopenmetaverse at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+       (REFERENCES.md). The levelling chain below calls the package's own Normalize,
+       Cross, operator*(Vector3, Quaternion), CreateFromRotationMatrix and the
+       axis-angle builders, so the printed bits are the pinned library's and not a
+       Ferroan round trip. -->
+  <ItemGroup>
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,278 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section nonphysical-root
+engine InWorldz.Phlox
+physics JoltScene
+part la-north root 00000000-0000-0000-0000-000046700001
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 7a9406e5e771ce2b2bbd35bddc86b2b19662a6dda1b3297044460512689f2c8f
+said 0 6c612d6e6f727468
+rot root 1f7fabbe 15a6db3e 772a043f 6446293f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part la-down root 00000000-0000-0000-0000-000046700002
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 6560a3102ae56d1d894b695e1dd758d81f5fb5fa6e228ffbf2c983c6f91e7c0c
+said 0 6c612d646f776e
+rot root a2e5b3be bcb1f43e ae28f43e 260d263f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part la-up root 00000000-0000-0000-0000-000046700003
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 0c3ede89a9612bb29b7a728f362756260234af99849fe2388acd13b59f017657
+said 0 6c612d7570
+rot root 726d84be 7120b43e 006b083f f38d393f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part la-eps root 00000000-0000-0000-0000-000046700004
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script ee9e81e90e203cc03dd5a8a48dfbe6378a0d0a5ec564f7f325f05098142959af
+said 0 6c612d657073
+rot root ba7b9abe 731ed23e bd7e023f db7d313f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part la-eps-edge root 00000000-0000-0000-0000-000046700005
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script e1a1c88f9f8cf48cb77a6d3dee51f1373f56ab75a91a4f85592c206111d47eb4
+said 0 6c612d6570732d65646765
+rot root 67839abe e322d23e bd7f023f 227a313f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part la-far root 00000000-0000-0000-0000-000046700006
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 433a8a8905df40a7160c4b7f69226903d37b4acea6ed3d4d089a6289579837d1
+said 0 6c612d666172
+rot root 314662a3 f404353f 31466223 f404353f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part rl-rot root 00000000-0000-0000-0000-000046700007
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 675f6350a2d0d46d8ffda7fb3efafe57de928e92c880599276c0012f664dbf68
+said 0 726c2d726f74
+rot root 00000000 00000000 f404353f f404353f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part stop-noop root 00000000-0000-0000-0000-000046700008
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 8c7d28038389d1fe72d90018515e17febb9438cc6a8b1889b097bb22efc74ac9
+said 0 73746f702d6e6f6f70
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000040
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-basic root 00000000-0000-0000-0000-000046700009
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 85780136dc7523dd06422f3c73e31609e2f5178b9e3e321475949cbf440f9ce4
+said 0 6f6d2d6261736963
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000040
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-nonunit root 00000000-0000-0000-0000-00004670000a
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 584e1f3779ebe93ca28af7f03d388f0c4d3245f1d6fb84cabae3a414f1943e69
+said 0 6f6d2d6e6f6e756e6974
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00004040
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-gain0 root 00000000-0000-0000-0000-00004670000b
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 2d43e3f8a6d5bcc54d3ddf96d6d0376f3dff063016ada4f3c075f8c2eaec52c8
+said 0 6f6d2d6761696e30
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-neg root 00000000-0000-0000-0000-00004670000c
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 30dfcc6f77e740d7ff302c21d4a732910c8e158562ac409d67503a6beef1144c
+said 0 6f6d2d6e6567
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000080 00000080 000000c0
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-nan root 00000000-0000-0000-0000-00004670000d
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 3a34638ba6085d6ca9fd1c411583706bc7a470a1b0d64f04fb1e1bfa5243eb23
+said 0 6f6d2d6e616e
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part om-inf root 00000000-0000-0000-0000-00004670000e
+flags root physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+script 66a34ff5f67678039f0e6ec83e9c5e3a48dae916fcec176e69f5c3aa3bd717d9
+said 0 6f6d2d696e66
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+section physical-root
+engine InWorldz.Phlox
+physics JoltScene
+part ph-arm root 00000000-0000-0000-0000-00004670000f
+flags root physics=1 phantom=0 volume=0
+actor root NullPhysicsActor
+script 29109712c38e5b6021d5ef0ccfa28d5ae9e4a2006b841e8635877d5f8217285c
+said 0 70682d61726d
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=true target=00000000 00000000 f304353f f304353f strength=0000c03f damping=0000803e
+queue 0
+run-state Waiting
+part ph-weak root 00000000-0000-0000-0000-000046700010
+flags root physics=1 phantom=0 volume=0
+actor root NullPhysicsActor
+script 99c35d9d015d5211fa60a0d20abe73fc2797754af3ef9e57243a0f1df8685c6b
+said 0 70682d7765616b
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=true target=00000000 00000000 f304353f f304353f strength=00000000 damping=0000003f
+queue 0
+run-state Waiting
+part ph-om root 00000000-0000-0000-0000-000046700011
+flags root physics=1 phantom=0 volume=0
+actor root NullPhysicsActor
+script d34260da259966b073e24fd9f86eefcf2a737be11c3451dfa8c25410f4870324
+said 0 70682d6f6d
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000040
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part ph-stop root 00000000-0000-0000-0000-000046700012
+flags root physics=1 phantom=0 volume=0
+actor root NullPhysicsActor
+script 37ded6c6e739f167c38a925076681de58fa1acc5e0db6772fd1235a849d12605
+said 0 70682d73746f70
+rot root 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 f304353f f304353f strength=0000803f damping=0000803e
+queue 0
+run-state Waiting
+part ph-rot root 00000000-0000-0000-0000-000046700013
+flags root physics=1 phantom=0 volume=0
+actor root NullPhysicsActor
+script 45f565aab09c3bb609441e5af3ceecc5350971746c1deef1f9d074dc976322f5
+said 0 70682d726f74
+rot root 00000000 00000000 f404353f f404353f
+omega root 00000000 00000000 00000000
+lookat root active=true target=0000803f 00000000 00000000 00000000 strength=0000803f damping=0000803f
+queue 0
+run-state Waiting
+section phantom-root
+engine InWorldz.Phlox
+physics JoltScene
+part ph-la-chain root 00000000-0000-0000-0000-000046700014
+flags root physics=0 phantom=1 volume=0
+actor root none
+script 9e53c8c6a34619a55506cc129f83a6e2beb728f514b3e7b1325da27e66704ad1
+said 0 70682d6c612d636861696e
+rot root f404353f f404353f 00000000 00000080
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part ph-la-down root 00000000-0000-0000-0000-000046700015
+flags root physics=0 phantom=1 volume=0
+actor root none
+script 94e832c966a00cfe5a330e68bb9226692e842db35b77711c1d9e5099bd7bd25a
+said 0 70682d6c612d646f776e
+rot root f204353f f404353f 00000000 00000000
+omega root 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part pm-om root 00000000-0000-0000-0000-000046700016
+flags root physics=0 phantom=1 volume=0
+actor root none
+script 8b13474275c370386afcfe4c327ab4ae295e0d191e417c5a7d9c2949fa4e0a65
+said 0 706d2d6f6d
+rot root 00000000 00000000 f404353f f404353f
+omega root 00002040 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+section linkset
+engine InWorldz.Phlox
+physics JoltScene
+part ls-rot root 00000000-0000-0000-0000-000046700021 child 00000000-0000-0000-0000-000046700022
+flags root physics=0 phantom=0 volume=0
+flags child physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+actor child NullPhysicsActor
+script 98fa951499e21700c2c16116a85694f108e653823d3acd9b3ee8f98776f4b64f
+said 0 6c732d726f74
+rot root 00000000 00000000 00000000 0000803f
+rot child 00000000 00000000 f404353f f404353f
+omega root 00000000 00000000 00000000
+omega child 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+lookat child active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part ls-omega root 00000000-0000-0000-0000-000046700023 child 00000000-0000-0000-0000-000046700024
+flags root physics=0 phantom=0 volume=0
+flags child physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+actor child NullPhysicsActor
+script 5efc7d15021ea49723898b31feea4b701994c25603fdbb9a9f96491a46c70411
+said 0 6c732d6f6d656761
+rot root 00000000 00000000 00000000 0000803f
+rot child 00000000 00000000 00000000 0000803f
+omega root 00000000 00000000 00000000
+omega child 00000000 00000000 00000040
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+lookat child active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting
+part ls-lookat root 00000000-0000-0000-0000-000046700025 child 00000000-0000-0000-0000-000046700026
+flags root physics=0 phantom=0 volume=0
+flags child physics=0 phantom=0 volume=0
+actor root NullPhysicsActor
+actor child NullPhysicsActor
+script 4d7c44e6bcec3e91f36a497004221cae74832f949cc12ef8f2f3ab5fe715e7cd
+said 0 6c732d6c6f6f6b6174
+rot root 00000000 00000000 00000000 0000803f
+rot child 1f7fabbe 15a6db3e 772a043f 6446293f
+omega root 00000000 00000000 00000000
+omega child 00000000 00000000 00000000
+lookat root active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+lookat child active=false target=00000000 00000000 00000000 0000803f strength=00000000 damping=00000000
+queue 0
+run-state Waiting

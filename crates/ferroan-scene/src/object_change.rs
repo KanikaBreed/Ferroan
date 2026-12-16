@@ -635,7 +635,12 @@ fn quat_inverse(q: [f32; 4]) -> [f32; 4] {
     [q[0] * oonorm, q[1] * oonorm, q[2] * oonorm, -q[3] * oonorm]
 }
 
-fn vec_mul_quat(vec: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
+/// OpenMetaverse's `operator*(Vector3, Quaternion)` (`Vector3.cs` 1557-1582
+/// at libopenmetaverse `a3596616`). Crate-visible beyond this module: the
+/// look-at row's kept-left branch ([`crate::look_at`]) turns a unit vector by
+/// the group rotation through the same operation, and one transcription keeps
+/// the two from drifting.
+pub(crate) fn vec_mul_quat(vec: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
     let (x2, y2, z2) = (x + x, y + y, z + z);
     let wx2 = w * x2;

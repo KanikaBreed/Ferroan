@@ -2199,6 +2199,42 @@ mod tests {
         assert_eq!(look_at([0.0005, 0.0, 1.0]), [0.0; 3]);
     }
 
+    /// The five packings `tools/lookat-oracle`'s packing section runs through
+    /// the pinned library's own `Vector3.ClampedToShortsBytes` (50 cases, 0
+    /// FAIL), read back as the six bytes this port writes. The constants are
+    /// the probe's printed output and not a computation over this file, so a
+    /// port that scaled, clamped or rounded differently fails here instead of
+    /// agreeing with itself. Each case moves one thing the port decides: the
+    /// factor and the zero point, the unwritten vector, the scale, the
+    /// below-zero step and the floor. The scaled case reads through the scale,
+    /// which runs before the packing: (30, 0, 128) at 64 packs as (15, 0, 64),
+    /// so its x answers 40447 — the truncation of (15 + 64) / 64 times 32767.5
+    /// — and not 48127, which is 30 packed unscaled. The first case is the
+    /// field a stored spin offers, which
+    /// `frame::tests::lookat_replay::the_offered_update_blocks_carry_the_stored_spin`
+    /// reads off the block itself.
+    #[test]
+    fn clamped_shorts_takes_the_pins_packing_at_its_branches() {
+        let cases: &[([f32; 3], f32, [u16; 3])] = &[
+            ([0.0, 0.0, 2.0], 64.0, [32767, 32767, 33791]),
+            ([0.0, 0.0, 0.0], 64.0, [32767, 32767, 32767]),
+            ([30.0, 0.0, 128.0], 64.0, [40447, 32767, 65535]),
+            ([0.0, 0.0, -2.0], 64.0, [32767, 32767, 31743]),
+            ([0.0, 0.0, -70.0], 64.0, [32767, 32767, 0]),
+        ];
+        for (value, range, expected) in cases {
+            let mut out = [0u8; 6];
+            clamped_shorts(*value, *range, &mut out);
+            for (index, chunk) in out.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(
+                    u16::from_le_bytes(*chunk),
+                    expected[index],
+                    "the packing of {value:?} at the {range} range is not the pin's"
+                );
+            }
+        }
+    }
+
     /// A feed the circuit does not drain refuses the packet past its bound
     /// and reports `region.avatar-packets`. A kill still drops its id's
     /// waiting terse update.

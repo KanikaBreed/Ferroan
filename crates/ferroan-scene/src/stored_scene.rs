@@ -616,6 +616,31 @@ pub(crate) struct LiveCount {
     pub selected: bool,
 }
 
+/// The look-at a script has running on one root part (Q467): the pin's
+/// `m_APIDTarget`, `m_APIDStrength`, `m_APIDDamp` and `m_APIDActive` on
+/// `SceneObjectPart` (332-335 at Pin10), which `TryGetLookAt` (770-776) reads
+/// and `RotLookAt` (3345-3358) and `StopLookAt` (3389-3393) write. The
+/// defaults are the fields' own initializers: the identity target, zero
+/// strength and damping, and the inactive flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LookAtArm {
+    pub target: [f32; 4],
+    pub strength: f32,
+    pub damping: f32,
+    pub active: bool,
+}
+
+impl Default for LookAtArm {
+    fn default() -> Self {
+        Self {
+            target: [0.0, 0.0, 0.0, 1.0],
+            strength: 0.0,
+            damping: 0.0,
+            active: false,
+        }
+    }
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -662,6 +687,19 @@ struct RuntimeObjects {
     /// so a restored part is 0 again, and XML2 and the compressed sound block
     /// read what a trigger left here.
     sound_radius: HashMap<u32, f64>,
+    /// The look-at a script has running on a root (Q467): the pin's APID
+    /// fields, which only the root is ever armed — a child's `RotLookAt`
+    /// delegates through the group (3339-3343), and a child's own fields
+    /// answer the defaults. No column carries it and no update block does: a
+    /// transient controller state, as `sound_radius` carries the triggered
+    /// sound radius. It retires with the part's runtime state at every site
+    /// that drops one — `commit_link`, `commit_solo` and the three paths
+    /// through `remove_group` — because local ids come from one region-wide
+    /// allocator: a root that leaves and another that takes its id must not
+    /// inherit the first one's active flag, target, strength and damping, and
+    /// the map would otherwise grow by one entry per armed-then-removed root
+    /// with no bound of its own.
+    look_at: HashMap<u32, LookAtArm>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -1001,6 +1039,24 @@ impl EditBack {
         match self {
             Self::Runtime { part, .. } => Some(part),
             Self::Stored { parts, .. } | Self::Linkset { parts, .. } => parts.first_mut(),
+        }
+    }
+
+    /// The gathered part one script write addresses (Q467): the runtime
+    /// variant holds the part itself, the linkset variants hold the group with
+    /// the root first.
+    fn part_mut(&mut self, local_id: u32) -> Option<&mut ObjectPart> {
+        match self {
+            Self::Runtime { part, .. } => {
+                if part.local_id == local_id {
+                    Some(part.as_mut())
+                } else {
+                    None
+                }
+            }
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
+                parts.iter_mut().find(|part| part.local_id == local_id)
+            }
         }
     }
 
@@ -1703,6 +1759,19 @@ pub(crate) struct PartState {
     /// part's update block could not be built, which no recording section
     /// produces.
     pub crc: Option<u32>,
+}
+
+/// The rotation, spin and look-at state Q467's replay test reads back through
+/// the frame: the fields the recording compares — the stored rotation bits,
+/// the stored angular velocity bits and the addressed part's look-at arm,
+/// which a child answers as the defaults, as the pin's `TryGetLookAt` does for
+/// the part itself (770-776). Tests only.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartLookAtState {
+    pub rotation: [f32; 4],
+    pub angular_velocity: [f32; 3],
+    pub look_at: LookAtArm,
 }
 
 impl StoredScene {
@@ -2839,6 +2908,191 @@ impl StoredScene {
         true
     }
 
+    // ── The Q467 look-at and spin writes ─────────────────────────────────
+    //
+    // The pin's bodies these run: `SceneObjectPart.RotLookAt` (3329-3359 at
+    // Pin10) arms the root's APID fields, `SceneObjectGroup.StopLookAt`
+    // (3846-3859) and `SceneObjectPart.StopLookAt` (3377-3394) switch a
+    // running look-at off and zero the root's spin only when it was active,
+    // `SceneObjectPart.UpdateRotation` (5188-5199) through the
+    // `RotationOffset` setter (1011-1042) is the script's own rotation write,
+    // and `UpdateAngularVelocity`/`ApplyAngularVelocity` (1076-1094) is the
+    // spin write. The frame's handlers own the guards the pin runs before
+    // them — the null host, the deleted group, `UsesPhysics`,
+    // `IsAttachment` — because those read the root's flags and the attach
+    // registry, not the part.
+
+    /// `RotLookAt`'s field writes (3345-3358): damping, strength and target
+    /// go in whatever they are, and the activation rides the refusal's own
+    /// comparison — the pin returns at `APIDStrength <= 0` (3349-3353) after
+    /// the fields are written, so a part armed before keeps its active flag,
+    /// one never armed stays inactive, and a NaN strength falls through the
+    /// comparison and arms with the NaN standing in its field. The actor
+    /// writes the pin comments out (3820-3828) have no counterpart, and
+    /// `QueueForUpdateCheck` (3358) feeds the per-frame `UpdateLookAt` pump
+    /// (5659) this turn does not run: [docs/found/Q467.md] records both
+    /// gaps.
+    pub(crate) fn arm_look_at(&self, root_id: u32, target: [f32; 4], strength: f32, damping: f32) {
+        let mut runtime = self.runtime();
+        let arm = runtime.look_at.entry(root_id).or_default();
+        arm.damping = damping;
+        arm.strength = strength;
+        arm.target = target;
+        // The pin's own refusal (3349-3353), in the pin's own shape: return
+        // at `<= 0` after the fields are written. A NaN strength is
+        // incomparable - the comparison false for it - and falls through to
+        // the activation, which a `> 0` test would leave below.
+        if strength <= 0.0 {
+            return;
+        }
+        arm.active = true;
+    }
+
+    /// `StopLookAt`'s switch-off (3389-3393): answers whether the root's
+    /// look-at was active and lowers the flag either way. The pin zeroes the
+    /// angular velocity only when the part was active, no rotate-drag holds
+    /// a spin and no actor-held target was released; the drag never exists
+    /// here, and the release answers false every turn — no per-frame pump
+    /// gives an actor a rotation target, so `ReleaseRotationTarget` (5783-
+    /// 5795) always finds nothing — which leaves the active flag as the
+    /// whole condition. The group-level actor switch (3852-3855) is inert
+    /// the same turn: no `PhysActor` holds a target.
+    pub(crate) fn stop_look_at(&self, root_id: u32) -> bool {
+        let mut runtime = self.runtime();
+        let Some(arm) = runtime.look_at.get_mut(&root_id) else {
+            return false;
+        };
+        let active = arm.active;
+        arm.active = false;
+        active
+    }
+
+    /// The arm one part's own look-at state reads as, for Q467's replay
+    /// read-back: the pin's `TryGetLookAt` (770-776) answers the addressed
+    /// part's fields, and only the root is ever armed, so a child answers
+    /// the defaults.
+    #[cfg(test)]
+    pub(crate) fn look_at_arm(&self, local_id: u32) -> LookAtArm {
+        self.runtime()
+            .look_at
+            .get(&local_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
+    /// (1011-1042): the raw target is gated against the stored rotation with
+    /// C#'s component `!=` — a NaN target differs from anything, a positive
+    /// zero does not differ from a negative one — and the stored rotation is
+    /// the target normalized by the library's own formula
+    /// ([`crate::look_at::normalize_quat`], the setter's `Normalize` at
+    /// 1014-1015). The write revises the held block at the CRC
+    /// `ScheduleTerseUpdate` (3442-3469) advances and stamps the root the
+    /// way `HasGroupChanged` does; the actor writes (1017-1035) have no
+    /// counterpart this turn. `false` is the pin's no-write: a hidden or
+    /// unknown part, or the gate refusing an equal target.
+    pub(crate) fn script_update_rotation(&self, local_id: u32, rot: [f32; 4]) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((_links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        let Some(part) = back.part_mut(local_id) else {
+            return false;
+        };
+        if part.rotation == rot {
+            return false;
+        }
+        part.rotation = crate::look_at::normalize_quat(rot);
+        self.store_edit(back);
+        true
+    }
+
+    /// `ApplyAngularVelocity` (1089-1094): the guarded store — the setter's
+    /// `IsNanOrInfinity` zeroing (1110-1113, `Util.cs` 673) — and the block
+    /// revision and root stamp the pin's `ScheduleTerseUpdate` and
+    /// `HasGroupChanged` ride with. The `NotEqual` gate at 1081 and the
+    /// rotate-drag's `RecordScriptOmega` refusal (5165-5177) belong to the
+    /// caller and to a drag this scene never holds; the actor write
+    /// (1109-1113) has no counterpart this turn. `false` is the pin's null
+    /// host: a hidden or unknown part.
+    pub(crate) fn script_angular_velocity(&self, local_id: u32, omega: [f32; 3]) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some((_links, mut back)) = self.gather_edit(local_id) else {
+            return false;
+        };
+        let Some(part) = back.part_mut(local_id) else {
+            return false;
+        };
+        part.angular_velocity = if crate::look_at::is_nan_or_infinity(omega) {
+            [0.0, 0.0, 0.0]
+        } else {
+            omega
+        };
+        self.store_edit(back);
+        true
+    }
+
+    /// `StopLookAt`'s zeroing (3391): `AngularVelocity = Vector3.Zero` is a
+    /// direct property set — no `ScheduleTerseUpdate`, no `HasGroupChanged` —
+    /// so this writes the state and revises, offers and stamps nothing. The
+    /// held block keeps the omega it was last revised with, and the next edit
+    /// that revises a block carries the zero, as the pin's next scheduled
+    /// update does. A runtime part takes the zero on its live field; an
+    /// admitted part takes it on the posed overlay over the block it already
+    /// holds, the way the animation insert rides one. The setter's actor
+    /// write (1109-1113) has no counterpart this turn.
+    pub(crate) fn zero_angular_velocity_silent(&self, local_id: u32) {
+        if self.hidden(local_id) {
+            return;
+        }
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part.angular_velocity = [0.0; 3];
+                return;
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return;
+        };
+        let Some(entry) = self.parts.get(index) else {
+            return;
+        };
+        let mut runtime = self.runtime();
+        let mut part = (*entry.snapshot).clone();
+        let mut update = Arc::clone(&entry.update);
+        if let Some(posed) = runtime.posed.get(&local_id) {
+            part = (*posed.part).clone();
+            update = Arc::clone(&posed.update);
+        }
+        part.angular_velocity = [0.0; 3];
+        runtime.posed.insert(
+            local_id,
+            PosedPart {
+                part: Arc::new(part),
+                update,
+            },
+        );
+    }
+
+    /// The rotation, spin and look-at state Q467's replay reads back after
+    /// the script's calls landed: the part through [`Self::script_part`]'s
+    /// resolution, the arm through the runtime map. A hidden or unknown part
+    /// is absent, as every live-state read is.
+    #[cfg(test)]
+    pub(crate) fn part_look_at_state(&self, local_id: u32) -> Option<PartLookAtState> {
+        let part = self.script_part(local_id)?;
+        Some(PartLookAtState {
+            rotation: part.rotation,
+            angular_velocity: part.angular_velocity,
+            look_at: self.look_at_arm(local_id),
+        })
+    }
+
     /// The part a scene call reads render materials and overrides from
     /// (Q505), and the live part Q506's sit-flag, UUID and part-state reads
     /// see: the live runtime part, the posed overlay over the admitted
@@ -3257,6 +3511,7 @@ impl StoredScene {
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             runtime.anims.remove(id);
+            runtime.look_at.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -3313,6 +3568,7 @@ impl StoredScene {
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
+        runtime.look_at.remove(&id);
         self.actor_overrides().forget(id);
         runtime.parts.insert(
             id,
@@ -5845,6 +6101,7 @@ impl StoredScene {
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
+                    runtime.look_at.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
                     overrides.forget(*id);
@@ -5865,6 +6122,7 @@ impl StoredScene {
             runtime.rezzed.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
             runtime.anims.remove(&root_local_id);
+            runtime.look_at.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -5905,6 +6163,7 @@ impl StoredScene {
         for id in ids {
             runtime.posed.remove(&id);
             runtime.anims.remove(&id);
+            runtime.look_at.remove(&id);
             runtime.attachments.remove(&id);
         }
         runtime.dirty.remove(&root_local_id);
@@ -9974,6 +10233,74 @@ mod link_runtime_tests {
         assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
         assert_eq!(scene.group_meta(root_id), meta);
         assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The look-at arm is transient runtime state keyed by the root's local
+    /// id, and local ids come from one region-wide allocator, so an arm must
+    /// not outlive the root that holds it: the next root the allocator hands
+    /// that id would inherit the previous one's active flag, target, strength
+    /// and damping, and the map would grow by one entry per armed-then-removed
+    /// root with no bound of its own. Every path that drops a root's runtime
+    /// state retires the entry beside `anims` and `sound_radius`, and this
+    /// drives three of them — the removal, the solo commit and the linkset
+    /// commit — reading the arm back through the reader the replay uses.
+    #[test]
+    fn a_leaving_root_retires_its_look_at_arm() {
+        // The removal: an armed root leaves and answers the defaults.
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [1.0, 0.0, 0.0, 0.0], 1.5, 0.25);
+        assert!(scene.look_at_arm(root_id).active, "the arm did not take");
+        assert!(scene.remove_group(root_id));
+        let arm = scene.look_at_arm(root_id);
+        assert!(!arm.active, "the removed root's arm is still active");
+        // The four fields the pin's own initializers carry: the identity
+        // target, zero strength and damping, the inactive flag.
+        assert_eq!(
+            arm,
+            LookAtArm::default(),
+            "the removed root left its arm fields behind"
+        );
+        // A child never carries one: only the root is armed (3339-3343).
+        assert!(!scene.look_at_arm(child_id).active);
+
+        // The solo commit retires it beside the other runtime state.
+        let (scene, root_id, _child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [0.0, 1.0, 0.0, 0.0], 2.0, 0.5);
+        assert!(
+            scene.commit_solo(member(&scene, root_id), (Uuid::nil(), None)),
+            "the solo commit refused"
+        );
+        assert!(
+            !scene.look_at_arm(root_id).active,
+            "the solo commit left the arm behind"
+        );
+
+        // The linkset commit does too, for every member id it re-admits.
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [0.0, 0.0, 1.0, 0.0], 3.0, 0.75);
+        assert!(
+            scene.commit_link(
+                vec![member(&scene, root_id), member(&scene, child_id)],
+                (Uuid::nil(), None)
+            ),
+            "the linkset commit refused"
+        );
+        assert!(
+            !scene.look_at_arm(root_id).active,
+            "the linkset commit left the arm behind"
+        );
+
+        // The runtime root that commit leaves retires it again at the removal,
+        // through the path a live root takes: the arm the commit's own root
+        // keeps is the one the removal drops.
+        scene.arm_look_at(root_id, [1.0, 0.0, 0.0, 0.0], 4.0, 1.0);
+        assert!(scene.look_at_arm(root_id).active, "the re-arm did not take");
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.look_at_arm(root_id),
+            LookAtArm::default(),
+            "the runtime root's removal left the arm behind"
+        );
     }
 
     /// The point byte a seated runtime root carries, and the lift that clears

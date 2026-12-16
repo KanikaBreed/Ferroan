@@ -110,19 +110,19 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
+    SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR,
-    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -187,7 +187,7 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
+    LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -2077,6 +2077,13 @@ pub(crate) enum Request {
     PartKeyframe {
         local_id: u32,
         reply: oneshot::Sender<Option<KeyframeMotion>>,
+    },
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartLookAtState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartLookAtState>>,
     },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
@@ -6818,6 +6825,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// replay: the stored scene's own read, on the frame thread, after the
+    /// writes the script made landed in frame order. `None` is a part the
+    /// scene does not carry, which the replay tells apart by the local id it
+    /// resolved first.
+    #[cfg(test)]
+    pub(crate) fn part_look_at_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartLookAtState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartLookAtState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// One part's render-material state, read the way the recording's state
     /// lines carry it (Q505). Tests only: the scene-call replay drives the
     /// script through the real path and reads the part's materials back
@@ -8300,6 +8322,11 @@ fn answer(
         Request::PartKeyframe { local_id, reply } => {
             let motion = scene.objects.part_keyframe(local_id);
             let _ = reply.send(motion);
+        }
+        #[cfg(test)]
+        Request::PartLookAtState { local_id, reply } => {
+            let state = scene.objects.part_look_at_state(local_id);
+            let _ = reply.send(state);
         }
         #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
@@ -15704,6 +15731,10 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_LOOK_AT => self.scene_look_at(call),
+            SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
+            SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
+            SCENE_TARGET_OMEGA => self.scene_target_omega(call),
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
@@ -16127,6 +16158,233 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
+    /// Pin10 `7dbaf74dd6` — the levelling rotation, then `llRotLookAt`. The
+    /// null host returns (11268); a target whose squared distance from the
+    /// group's position is below `0.0001` returns before anything runs
+    /// (11276-11277). `from` is the group's absolute position, the root's
+    /// `GroupPosition` (`SceneObjectGroup.cs` 931-934), and `current` the
+    /// group rotation the `GroupRotation` getter answers (634-637): the
+    /// root's stored rotation. Ferroan holds no actors, so the pin getter's
+    /// actor refresh (999-1009) has no counterpart here; the harness's inert
+    /// actor answers the identity over it, which is why the recording reads
+    /// the stored offset by reflection and levels its chains on the phantom
+    /// roots, which hold no actor. The arithmetic is
+    /// [`crate::look_at::levelled_rotation`], the pin's library to the bit.
+    fn scene_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and the gone part: nothing runs.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llLookAt arrived without its vector".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llLookAt arrived without its damping".into());
+        };
+        let Some((from, _)) = self.objects.part_positions(facts.root_local_id) else {
+            return gone;
+        };
+        // The describe above resolved the root through the same runtime map and
+        // by_local_id index this read resolves, so within the frame loop the two
+        // cannot disagree; should they ever, the pin's gone-part answer is the
+        // void — not a levelling built on an identity the part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(facts.root_local_id)
+            .map(|part| part.rotation)
+        else {
+            return gone;
+        };
+        let Some(rotation) = crate::look_at::levelled_rotation(from, current, [*x, *y, *z]) else {
+            // The zero-distance refusal (11276-11277).
+            return gone;
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, rotation, *strength, *damping)
+    }
+
+    /// `llStopLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11302-11306 — the null host returns, and the group's `StopLookAt`
+    /// (`SceneObjectGroup.cs` 3846-3859) switches the root's look-at off.
+    /// The group-level actor switch (3852-3855) is inert this turn: no actor
+    /// holds a rotation target. The part-level body (3377-3394) lowers the
+    /// flag and zeroes the root's angular velocity only when it was active,
+    /// no rotate-drag holds a spin and no actor-held target was released —
+    /// the drag never exists here and the release always answers false, so
+    /// the active flag is the whole condition.
+    fn scene_stop_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        gone
+    }
+
+    /// `llRotLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11308-11327. The physical branch hands the group the quaternion
+    /// (`SceneObjectGroup.RotLookAt` 3808-3832, which refuses an attachment
+    /// and delegates a child to the root, arming the root's APID fields —
+    /// `SceneObjectPart.RotLookAt` 3329-3359); the non-physical branch stops
+    /// any running look-at first, then writes the rotation: the root through
+    /// `UpdateGroupRotationR` (5973-5976) and a child through its own
+    /// `UpdateRotation`, the split `m_host.LinkNum < 2` draws (the root is 0
+    /// solo and 1 linked; children start at 2, `SceneObjectGroup.cs`
+    /// 2898/2912-2915). [`Self::apply_rot_look_at`] runs both branches.
+    fn scene_rot_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some(target) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its rotation".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its damping".into());
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, *target, *strength, *damping)
+    }
+
+    /// The `llRotLookAt` body applied to a resolved quaternion: the physical
+    /// branch arms the root, the non-physical branch stops and writes. The
+    /// guards the pin runs before them — the null host, the gone part,
+    /// `UsesPhysics` — belong to the callers, which read the root's flags.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_rot_look_at(
+        &self,
+        local_id: u32,
+        facts: &PartFacts,
+        physical: bool,
+        target: [f32; 4],
+        strength: f32,
+        damping: f32,
+    ) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        if physical {
+            // The group refuses an attachment (3814-3815); the pin's own
+            // actor writes are commented out (3820-3828) and the queue feeds
+            // a pump this turn does not run.
+            if facts.attachment {
+                return gone;
+            }
+            self.objects
+                .arm_look_at(facts.root_local_id, target, strength, damping);
+            return gone;
+        }
+        // The non-physical branch (11317-11326): clear any active look-at on
+        // the root first — which zeroes the root's spin when the root was
+        // armed — then write the rotation.
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        // `LinkNum < 2`: the root rotates the group, a child rotates itself.
+        let addressed = if facts.is_root {
+            facts.root_local_id
+        } else {
+            local_id
+        };
+        if self.objects.script_update_rotation(addressed, target) {
+            // `UpdateRotation`'s `ScheduleTerseUpdate` (5192-5196, 3442-
+            // 3469): a terse offer for the written part, which an attachment
+            // rides as a full (3457-3463).
+            let offer = if facts.attachment {
+                Offer::Full(addressed)
+            } else {
+                Offer::Terse(addressed)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
+    }
+
+    /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
+    /// returns; the prim the script names spins, so a child writes its own
+    /// angular velocity, not the root's. The physical-actor branch
+    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
+    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
+    /// exists — and every harness recording takes the else branch: a gain of
+    /// zero stops the spin, and otherwise the axis times the spin rate, the
+    /// axis not normalized (the pin's doc at 11210-11217).
+    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
+    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
+    /// `!=` — a NaN omega differs from the stored one — and the drag's
+    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
+    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
+    /// setter's NaN/infinity guard, the revised block, the stamp and the
+    /// terse offer.
+    fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its axis".into());
+        };
+        let Some(spinrate) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its spin rate".into());
+        };
+        let Some(gain) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
+        };
+        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
+        // The describe above resolved the addressed part through the same
+        // runtime map and by_local_id index this read resolves, so within the
+        // frame loop the two cannot disagree; should they ever, the pin's
+        // gone-part answer is the void — not a gate read against a zero the
+        // part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(local_id)
+            .map(|part| part.angular_velocity)
+        else {
+            return gone;
+        };
+        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
+            && self.objects.script_angular_velocity(local_id, omega)
+        {
+            let offer = if facts.attachment {
+                Offer::Full(local_id)
+            } else {
+                Offer::Terse(local_id)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
     }
 
     /// `llScaleByFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
@@ -22865,6 +23123,7 @@ mod tests {
     mod inertia_replay;
     mod instant_message_replay;
     mod keyframed_replay;
+    mod lookat_replay;
     mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
