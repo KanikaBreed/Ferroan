@@ -42,16 +42,20 @@
 //! `fixtures/remote-admin/`, written by `tools/remote-admin-oracle` from the
 //! pinned C#: `auth.json` runs the plugin's own `InvokeXmlRpcMethod`,
 //! `http.json` runs the pinned `BaseHttpServer` and posts to it, `methods.json`
-//! is the two-way cross-read of the name table and `ini.json` is the pin's own
-//! Nini answering for the shipped file.
+//! is the two-way cross-read of the name table, `ini.json` is the pin's own
+//! Nini answering for the shipped file, and `reset-land.json` runs the pin's
+//! own `XmlRpcResetLand` body over its three-parcel world, recording the reply,
+//! the log lines, every kept `LandData` field and the two parsers' probe
+//! spellings (P5.76b, Q696).
 //!
 //! # What this module is not
 //!
-//! It carries no method body. Every name in [`METHOD_NAMES`] belongs to a later
-//! row: P5.75 creates a region, P5.75b alerts, broadcasts, dialogs and reports
-//! the version, P5.76 lists agents and teleports, P5.76a manages users, P5.76b
-//! resets land, P5.77 loads and saves an OAR, P5.77b reads the access list and
-//! runs a console command, and P5.77a does the XML and the heightmap. A
+//! It carries one method body: `admin_reset_land` (P5.76b, Q696), which
+//! [`RemoteAdmin::reset_land`] ports. Every other name in [`METHOD_NAMES`]
+//! belongs to a later row: P5.75 creates a region, P5.75b alerts, broadcasts,
+//! dialogs and reports the version, P5.76 lists agents and teleports, P5.76a
+//! manages users, P5.77 loads and saves an OAR, P5.77b reads the access list
+//! and runs a console command, and P5.77a does the XML and the heightmap. A
 //! registered name whose body has not landed answers what the pin answers when
 //! a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
 //! false and a message. The message is Ferroan's own and is recorded in
@@ -99,7 +103,10 @@ use std::io::Read;
 use std::pin::Pin;
 
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
+use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
+use ferroan_scene::{TerrainError, TerrainFrame};
+use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
 
@@ -252,6 +259,19 @@ pub struct RemoteAdmin {
     allowed: HashSet<String>,
     /// The names `AddXmlRPCHandler` registered (185, 192).
     registered: HashSet<String>,
+    /// `m_application` (57), as far as the ported bodies read it: the region's
+    /// frame, which `XmlRpcResetLand`'s `ForEachScene` loop (2291) walks. `None`
+    /// is a region without a frame, whose loop iterates no parcels and changes
+    /// nothing — the pin's scene without a land channel. The region installs it
+    /// where the frame exists (`main.rs`'s `serve`, as `ParcelIdCaps` holds
+    /// the same handle); no other body reads it yet.
+    scene: Option<Arc<TerrainFrame>>,
+    /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
+    /// the body's frame-gone branch — the one reply shape the pin never emits —
+    /// is reachable by a capture without a public stop API no production path
+    /// wants. [`Self::reset_door_send`] reads it; no production path arms it.
+    #[cfg(test)]
+    door_refused: bool,
 }
 
 impl RemoteAdmin {
@@ -265,11 +285,21 @@ impl RemoteAdmin {
     /// `NullReferenceException` (197), so the pin fails to start. Ferroan
     /// returns the error and the caller stops startup rather than serve a
     /// whitelist it did not apply.
-    pub fn new(settings: &RemoteAdminSettings) -> Result<Self, UnknownMethod> {
+    ///
+    /// `scene` is the region's frame for the bodies that write the scene
+    /// (P5.76b's reset today); `None` leaves those bodies with no parcels to
+    /// write, as the pin's `ForEachScene` leaves a server with no scene.
+    pub fn new(
+        settings: &RemoteAdminSettings,
+        scene: Option<Arc<TerrainFrame>>,
+    ) -> Result<Self, UnknownMethod> {
         Ok(Self {
             password: settings.access_password.clone(),
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
+            scene,
+            #[cfg(test)]
+            door_refused: false,
         })
     }
 
@@ -437,18 +467,147 @@ impl RemoteAdmin {
             data.push(("success".to_owned(), Value::Boolean(false)));
             data.push(("error".to_owned(), Value::String(message)));
         } else {
-            // The body of a method this row does not own. What the pin answers
-            // when a method throws is what answers here.
-            let message = format!("method {name} is not implemented in this build");
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
+            match name {
+                // `XmlRpcResetLand` (2265-2309), P5.76b.
+                "admin_reset_land" => self.reset_land(request, &mut data),
+                // The body of a method this row does not own. What the pin
+                // answers when a method throws is what answers here.
+                _ => {
+                    let message = format!("method {name} is not implemented in this build");
+                    tracing::error!(
+                        target: "ferroan::remote-admin",
+                        "Method {name} failed.  Exception {message}"
+                    );
+                    data.push(("success".to_owned(), Value::Boolean(false)));
+                    data.push(("error".to_owned(), Value::String(message)));
+                }
+            }
         }
         data.sort_by(|left, right| left.0.cmp(&right.0));
         response(&data)
+    }
+
+    /// `XmlRpcResetLand` (2265-2309, Pin10 `7dbaf74dd6`), P5.76b: the request's
+    /// `group`, `music` and `flags` members written onto every parcel of the
+    /// region, then `success` true (2306).
+    ///
+    /// Each member is read the way the pin reads it — `Contains` and not null,
+    /// then the text `.ToString()` prints (2274-2284): `group` through
+    /// `UUID.TryParse` and `flags` through `UInt32.TryParse`, either of which
+    /// answering false leaves the field at its initial value and the parcel
+    /// untouched (the pin records the failure in its log line and carries on —
+    /// it is not an error reply), and `music` as the text however it came. An
+    /// empty or all-whitespace `<string></string>` member is no write on
+    /// either side: the reader captures no text for it and the deserializer
+    /// boxes the null the guard skips (`Value::parse` records the mechanism,
+    /// and `reset-land.json`'s empty and whitespace faces record the skip).
+    /// The writes reach the scene through
+    /// [`TerrainFrame::reset_land`], the frame thread's door for this request;
+    /// the pin's `ForEachScene` loop (2291-2305) runs them synchronously on its
+    /// own thread, and the ordering that leaves is recorded in
+    /// [docs/found/Q696.md](../../../docs/found/Q696.md).
+    fn reset_land(&self, request: &MethodCall, data: &mut Vec<(String, Value)>) {
+        // The checks cast `Params[0]` to a struct before the body (224), so a
+        // request that reaches here holds one; anything else would have been
+        // answered by the cast's failure and never read.
+        let members: &[(String, Value)] = match request.params.first() {
+            Some(Value::Struct(members)) => members,
+            _ => &[],
+        };
+        // 2274-2275: `set_group = UUID.TryParse(requestData["group"].ToString(), out groupID)`.
+        let mut set_group = false;
+        let mut group_id = Uuid::nil();
+        if let Some(member) = member_value(members, "group")
+            && let Some(parsed) = crate::xmlrpc::try_parse_uuid(&member.display_text())
+        {
+            set_group = true;
+            group_id = parsed;
+        }
+        // 2276-2281: any member that is present and not null sets the music,
+        // its text however the deserializer boxed it.
+        let mut set_music = false;
+        let mut music_url = String::new();
+        if let Some(member) = member_value(members, "music") {
+            music_url = member.display_text();
+            set_music = true;
+        }
+        // 2283-2284: `set_flags = UInt32.TryParse(requestData["flags"].ToString(), out flags)`.
+        let mut set_flags = false;
+        let mut flags = 0u32;
+        if let Some(member) = member_value(members, "flags")
+            && let Some(parsed) = ferroan_services::parse_u32(&member.display_text())
+        {
+            set_flags = true;
+            flags = parsed;
+        }
+        // 2286-2289: the request line, the parsed values the pin prints.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "{}",
+            reset_land_request_log(
+                set_group.then_some(group_id),
+                set_music.then_some(music_url.as_str()),
+                set_flags.then_some(flags),
+            )
+        );
+        // 2291-2305: the scene loop. One region here is one scene: the frame
+        // thread writes every parcel and answers with the map it then holds.
+        // The body drops that answer — the pin's loop has finished by the time
+        // the reply is written, and Ferroan's frame thread answers a moment
+        // later (docs/found/Q696.md).
+        let reset = ferroan_scene::parcels::ResetLand {
+            group: set_group.then_some(group_id),
+            music: set_music.then_some(music_url),
+            flags: set_flags.then_some(flags),
+        };
+        if let Some(frame) = &self.scene
+            && let Err(error) = self.reset_door_send(frame, reset)
+        {
+            // The frame is gone. The pin has no such failure — its method runs
+            // beside the scene it writes — so the reply is the shape the pin's
+            // catch writes for a method that threw (232-239), carrying
+            // Ferroan's own message; docs/found/Q696.md records it.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "Method admin_reset_land failed.  Exception {error}"
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push(("error".to_owned(), Value::String(error.to_string())));
+            return;
+        }
+        // 2306: `responseData["success"] = true`.
+        data.push(("success".to_owned(), Value::Boolean(true)));
+        // 2307: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Reset Land Request complete"
+        );
+    }
+
+    /// The reset door's send (P5.76b): the frame thread takes the request, or
+    /// the door reports the frame gone with [`TerrainError::Stopped`].
+    ///
+    /// Under `cfg(test)`, [`Self::door_refused`] stands in for the send with
+    /// that same refusal, so [`Self::reset_land`]'s frame-gone branch — the
+    /// one reply shape the pin never emits, its method running beside the
+    /// scene it writes — is reachable by a capture. A public stop API is the
+    /// wrong shape for the seam: no production path wants one, and the
+    /// region's own stop path drops every handle, the listener's included
+    /// (docs/found/Q696.md records the decision). The door half is pinned by
+    /// `ferroan-scene`'s `the_reset_door_refuses_a_stopped_frame`: a stopped
+    /// frame's door gives exactly this refusal, and the send can report no
+    /// other failure.
+    fn reset_door_send(
+        &self,
+        frame: &TerrainFrame,
+        reset: ferroan_scene::parcels::ResetLand,
+    ) -> Result<ferroan_scene::Pending<Option<Arc<ferroan_scene::parcels::ParcelMap>>>, TerrainError>
+    {
+        #[cfg(test)]
+        if self.door_refused {
+            return Err(TerrainError::Stopped);
+        }
+        frame.reset_land(reset)
     }
 
     /// The two checks and the body call, in the pin's order.
@@ -486,17 +645,16 @@ impl RemoteAdmin {
                 data.push(("accepted".to_owned(), Value::Boolean(false)));
                 return Err("missing string parameter password".to_owned());
             }
-            Some((_, Value::String(text))) if text.is_empty() => {
-                data.push(("accepted".to_owned(), Value::Boolean(false)));
-                return Err("parameter password is empty".to_owned());
-            }
-            // 2435 then 2440: a `<nil/>` member leaves the key present with a null
-            // value, so `Contains` is true and `(string)null` does not throw at
-            // 228 either. The throw is `String.IsNullOrEmpty(null)` at 2440, which
-            // gives the same message as an empty string and the same `accepted`
-            // member. `auth.json` records it under "the password member is nil",
-            // and it is not the cast fault the next arm answers: only a value that
-            // is neither null nor a string boxes as something `(string)` refuses.
+            // 2435 then 2440: the key present with a null value — a `<nil/>`
+            // member, or an empty `<string></string>` or bare `<value></value>`,
+            // which the deserializer boxes as the null like the nil does (the
+            // parse arms record why) — so `Contains` is true and `(string)null`
+            // does not throw at 228 either. The throw is `String.IsNullOrEmpty(null)`
+            // at 2440, which gives the same message and the same `accepted` member
+            // for both faces. `auth.json` records them under "the password member
+            // is nil" and "the password is empty", and neither is the cast fault
+            // the next arm answers: only a value that is neither null nor a string
+            // boxes as something `(string)` refuses.
             Some((_, Value::Nil)) => {
                 data.push(("accepted".to_owned(), Value::Boolean(false)));
                 return Err("parameter password is empty".to_owned());
@@ -562,6 +720,68 @@ impl RemoteAdmin {
         }
         root_with(&admin, request).await
     }
+}
+
+/// The member's value when the request struct holds it and it is not null: the
+/// pin's `Contains(name) && requestData[name] != null` guard (2274, 2276, 2283)
+/// in one place. The null is the deserializer's — a `<nil/>` boxes as null, and
+/// so does a member whose text is empty or all whitespace ([`uncaptured_text`]
+/// records the rule); [`Value::parse`] carries the boxings and
+/// `reset-land.json`'s empty and whitespace faces record the skip. A repeated
+/// member name never reaches here — [`MethodCall::parse`] refuses the body the
+/// way the pin's deserializer does — so the first hit is the only hit.
+fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+    members
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .filter(|value| !matches!(value, Value::Nil))
+}
+
+/// Whether a member's text fires no captured text node: empty, or made only
+/// of the characters XML calls whitespace (#x20, #x9, #xD, #xA). The pinned
+/// reader captures none for such content, so the deserializer boxes the
+/// member as the null it still holds — the faces `reset-land.json` records —
+/// while a non-breaking space is not a character XML calls whitespace, is
+/// captured, and is a write of itself. The rule is the deserializer's and not
+/// any one method's, so it reaches every member the body reads: `auth.json`
+/// records the single-space password answering the empty member's message and
+/// the non-breaking-space password answering `wrong password`, the pair that
+/// separates this rule from keeping the text and from trimming by
+/// [`char::is_whitespace`].
+fn uncaptured_text(text: &str) -> bool {
+    text.chars()
+        .all(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
+}
+
+/// The pin's request line (2286-2289) rendered as the pin renders it: the
+/// parsed group in `UUID.ToString()`'s canonical spelling, the music text as
+/// the member carried it — cut through the `sample` prefix when it passes the
+/// helper's bound, since the text is caller-controlled and this record is a
+/// second materialisation of it (see the inline note) — the flags in decimal,
+/// and `unchanged` for each field the request did not set. Ferroan's
+/// remote-admin lines carry the pin's text without the `[RADMIN]: ` prefix, as
+/// Q688's already do; `fixtures/remote-admin/reset-land.json` records the pin's
+/// rendered lines and the unit test requires this function against them, prefix
+/// stripped. The pin logs the music member whole; every recorded case carries
+/// text far under the cut, so the recorded lines stay byte-identical.
+fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Option<u32>) -> String {
+    let group = group.map_or_else(|| "unchanged".to_owned(), |id| id.to_string());
+    // The music text is caller-controlled and bounded only by the request-body
+    // cap (`remote-admin.request-body`, 250 MiB), and this log record is a
+    // second materialisation of it: cut it through the same `sample` prefix the
+    // parse errors already use, so one authenticated reset cannot put a 250 MiB
+    // record into the log. The cut bounds the length, not the content: `sample`
+    // keeps a 160-byte prefix on a character boundary and appends the full
+    // length, and leaves whatever control characters the text carries — a
+    // newline, say — for the line to render as the pin's does, since the pin
+    // logs the member whole and escapes nothing (2286-2289). The cut is a
+    // formatting cap, not a bound that refuses or charges anything; the readout
+    // is the appended length, and the recorded cases are far under it
+    // (docs/found/Q696.md).
+    let music = music.map(sample).unwrap_or_else(|| "unchanged".to_owned());
+    let flags = flags.map_or_else(|| "unchanged".to_owned(), |value| value.to_string());
+    format!("Received Reset Land Request group={group} musicURL={music} flags={flags}")
 }
 
 /// The names `AddXmlRPCHandler` would register for `enabled_methods`.
@@ -913,13 +1133,72 @@ impl Value {
         }
     }
 
+    /// What the value's `.ToString()` returns, the text `XmlRpcResetLand`
+    /// parses and stores (2274-2284). The two culture-shaped arms delegate to
+    /// [`XmlValue::clr_string`], whose `double_text` and `date_text` are the
+    /// recorded .NET 10 en-US spellings (`fixtures/login/reply-doubles.xml`
+    /// behind them); the rest are the fixed texts a boxed type prints. A `Nil`
+    /// never reaches this: the pin's `!= null` guard (2274, 2276, 2283) skips
+    /// it before any stringification, and [`member_value`] applies the same
+    /// guard. An `Endpoint` is never a member either — `HandleXmlRpcRequests`
+    /// appends it beside the parameters (1220), not inside them — and
+    /// answers the empty text `clr_string` gives the case that cannot occur.
+    fn display_text(&self) -> String {
+        match self {
+            Self::String(text) => text.clone(),
+            Self::Integer(number) => number.to_string(),
+            Self::Double(number) => XmlValue::Real(*number).clr_string(),
+            Self::Boolean(flag) => {
+                if *flag {
+                    "True".to_owned()
+                } else {
+                    "False".to_owned()
+                }
+            }
+            Self::DateTime(text) => XmlValue::Date(text.clone()).clr_string(),
+            Self::Base64(_) => "System.Byte[]".to_owned(),
+            Self::Nil => String::new(),
+            Self::Array(_) => "System.Collections.ArrayList".to_owned(),
+            Self::Struct(_) => "System.Collections.Hashtable".to_owned(),
+            Self::Endpoint => String::new(),
+        }
+    }
+
     fn parse(element: &Element) -> Result<Self, String> {
         // A bare `<value>text</value>` is a string, as the spec and the
-        // deserializer both read it.
+        // deserializer both read it. The bare `<value></value>` — and one
+        // whose text is all whitespace — is not: the pinned reader captures
+        // no text for either, the deserializer's `</value>` arm assigns the
+        // null `_text` still holds, and the value boxes as null
+        // (`Library/xmlrpc.dll`, `XmlRpcDeserializer.DeserializeNode`;
+        // `reset-land.json` records both faces).
         let Some(kind) = element.elements().next() else {
-            return Ok(Self::String(element.text()));
+            let text = element.text();
+            return Ok(if uncaptured_text(&text) {
+                Self::Nil
+            } else {
+                Self::String(text)
+            });
         };
         Ok(match kind.name.as_str() {
+            // The same null for `<string></string>` and for a `<string>`
+            // whose text is all whitespace: no text is captured for either,
+            // the member boxes as null, and the pin's `!= null` guard skips
+            // it. `reset-land.json` records the empty, single-space and
+            // whitespace-only bare faces as unchanged requests, the
+            // non-breaking-space face as a write of that character (XML does
+            // not call it whitespace, so the reader captures it) and the
+            // space-padded face as a verbatim write; `auth.json` records "the
+            // password is empty" against the null the password check reads,
+            // and — the rule being the deserializer's and not the method's,
+            // so every member shares it — the single-space password against
+            // that same message and the non-breaking-space password against
+            // `wrong password`. Those two faces are what tell this rule apart
+            // from keeping the member's text, which answers `wrong password`
+            // for the first, and from trimming by Rust's `char::is_whitespace`,
+            // which calls U+00A0 whitespace and would answer the empty
+            // member's message for the second.
+            "string" if uncaptured_text(&kind.text()) => Self::Nil,
             "string" => Self::String(kind.text()),
             // Int32 is the pinned width: `http.json` records the member past
             // it answering 404, and the whitespace, `+` and leading-zero
@@ -1268,7 +1547,7 @@ fn write_value(out: &mut String, value: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MethodCall, Value, double_number, sample};
+    use super::{MethodCall, Value, double_number, reset_land_request_log, sample};
 
     /// Every `<double>` text the oracle probes, compared against the value the
     /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry
@@ -1395,5 +1674,266 @@ mod tests {
 
         assert_eq!(sample(&"a".repeat(160)).len(), 160);
         assert_eq!(sample("password"), "password");
+    }
+
+    /// The reset-land request line is the third record carrying the caller's own
+    /// text: a recorded-case-short music URL passes through whole, so
+    /// `reset-land.json`'s recorded log comparison holds, and a long one is cut
+    /// on a character boundary with its full length appended, so one
+    /// authenticated reset cannot put a request-body-cap-sized record into the
+    /// log. The cut bounds the length, not the content: a text under the bound
+    /// that carries a newline reaches the line as the pin's does, the pin
+    /// logging the member whole and escaping nothing.
+    #[test]
+    fn the_reset_land_request_line_cuts_a_long_music_text() {
+        // The fixture's longest recorded musicURL is 28 bytes, far under the cut,
+        // so a recorded-case text passes through whole and the log comparison
+        // against `reset-land.json` is unaffected.
+        let short = "http://example.test/song.mp3";
+        let line = reset_land_request_log(None, Some(short), None);
+        assert!(line.contains(&format!("musicURL={short}")), "{line}");
+        assert!(line.starts_with("Received Reset Land Request group=unchanged "));
+        assert!(line.ends_with(" flags=unchanged"));
+        // A caller-controlled long text is cut and bounded: the record carries a
+        // 160-byte prefix and the full length, never the caller's whole text.
+        let long = "a".repeat(4000);
+        let line = reset_land_request_log(None, Some(&long), None);
+        assert!(
+            line.contains("… (4000 bytes)"),
+            "the cut appends the full length"
+        );
+        assert!(
+            line.contains(&long[..160]),
+            "the cut keeps the 160-byte prefix"
+        );
+        assert!(
+            line.len() < long.len(),
+            "the record is cut, not the caller's whole text"
+        );
+        // The cut bounds the length, not the content: a text under the bound
+        // that carries a newline is not made single-line by it. The pin logs the
+        // member whole and escapes nothing (2286-2289), so Ferroan's record
+        // carries the newline as it arrived; this pins that, against a later
+        // edit that would escape it and diverge from the pin.
+        let multiline = "http://example.test/a\nb";
+        let line = reset_land_request_log(None, Some(multiline), None);
+        assert!(
+            line.contains("musicURL=http://example.test/a\nb"),
+            "a newline under the bound passes through, not escaped: {line:?}"
+        );
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "the record carries the text's own newline and no other: {line:?}"
+        );
+    }
+
+    /// Every `UUID.TryParse` spelling the oracle probes, against the port the
+    /// reset body reads the `group` member through:
+    /// `fixtures/remote-admin/reset-land.json`'s `uuid_probes`, recorded from
+    /// the pinned OpenMetaverse itself. The spellings are the reset cases' own
+    /// faces plus the constructor's looser ones, so the port cannot pass by
+    /// meeting the cases alone.
+    #[test]
+    fn the_group_spellings_parse_as_the_pin_parses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let probes = fixtures["uuid_probes"].as_array().expect("the uuid probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 18, "the fixture carries 18 uuid probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            let parsed = probe["parsed"].as_bool().expect("a parsed flag");
+            let ported = crate::xmlrpc::try_parse_uuid(text);
+            if !parsed {
+                assert!(
+                    ported.is_none(),
+                    "the pin refuses {text:?} and the port must refuse it too"
+                );
+                continue;
+            }
+            let value = probe["value"].as_str().expect("a parsed value");
+            assert_eq!(
+                ported.map(|id| id.to_string()).as_deref(),
+                Some(value),
+                "the pin parses {text:?} to {value}"
+            );
+        }
+    }
+
+    /// Every `UInt32.TryParse` spelling the oracle probes, against the port
+    /// the reset body reads the `flags` member through:
+    /// `fixtures/remote-admin/reset-land.json`'s `u32_probes`, recorded under
+    /// the fixture's fixed en-US culture. The NUL, Unicode-digit and NBSP
+    /// faces are the ones the shared rule carries and the ones a plain Rust
+    /// parse gets wrong, so they are probed by name here rather than left to
+    /// the cases' own spellings.
+    #[test]
+    fn the_flags_spellings_parse_as_the_pin_parses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let probes = fixtures["u32_probes"].as_array().expect("the u32 probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 31, "the fixture carries 31 u32 probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            let parsed = probe["parsed"].as_bool().expect("a parsed flag");
+            let ported = ferroan_services::parse_u32(text);
+            if !parsed {
+                assert!(
+                    ported.is_none(),
+                    "the pin refuses {text:?} and the port must refuse it too"
+                );
+                continue;
+            }
+            let value = probe["value"].as_u64().expect("a parsed value");
+            assert_eq!(
+                ported.map(u64::from),
+                Some(value),
+                "the pin parses {text:?} to {value}"
+            );
+        }
+    }
+
+    /// The fmt lines a captured run writes, under a lock, as
+    /// `tests/reset_land.rs` carries them: the registering thread's default
+    /// decides what the shared callsites register, so the subscriber must be
+    /// set before the request runs.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// The frame-gone refusal (Q696's self-review): the pin never emits this
+    /// reply — its method runs beside the scene it writes — so the branch that
+    /// answers the pin's throw shape (232-239) for a reset that cannot reach
+    /// its parcels is Ferroan's own, and this pins it by capture rather than by
+    /// reading: the recorded case's own request driven through the real
+    /// dispatch with the door's send replaced by the refusal a stopped frame's
+    /// door gives (`TerrainError::Stopped` — the door half is pinned by
+    /// `ferroan-scene`'s `the_reset_door_refuses_a_stopped_frame`), answering
+    /// the throw-shape reply bytes and the pin's request line followed by
+    /// Ferroan's error line at the error level, and no completion line
+    /// (docs/found/Q696.md records the decision).
+    #[test]
+    fn a_frame_gone_reset_answers_the_pins_throw_shape() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let cases = recorded["cases"].as_array().expect("the cases");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(cases.len(), 49, "the fixture carries 49 reset cases");
+        let case = &cases[0];
+        let label = case["label"].as_str().expect("a label");
+        let request = case["request"].as_str().expect("a request");
+        // The pin's own request line for the recorded case, the prefix
+        // stripped the way Q688's convention has it: the body logs it before
+        // it opens the door, so the refusal run carries it too.
+        let pin_request_line = case["logs"][0]
+            .as_str()
+            .expect("a log line")
+            .strip_prefix("[RADMIN]: ")
+            .unwrap_or_else(|| panic!("{label}: the recorded line carries the pin's prefix"))
+            .to_owned();
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(CapturedLines(std::sync::Arc::clone(&lines)))
+                .finish(),
+        );
+        let frame = std::sync::Arc::new(
+            ferroan_scene::TerrainFrame::start_without_map().expect("the frame starts"),
+        );
+        let settings = crate::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let mut admin = super::RemoteAdmin::new(&settings, Some(frame)).expect("the listener");
+        // The seam: the door's send answers what a stopped frame's door
+        // answers. The frame's own thread is untouched; the admin's drop
+        // stops it with the test.
+        admin.door_refused = true;
+        let reply = admin.handle(
+            request.as_bytes(),
+            "127.0.0.1".parse().expect("the recorded caller"),
+            false,
+        );
+        let super::Reply::Xml { body, cors: true } = reply else {
+            panic!("{label}: a found method answers the XML reply with the CORS header 1260 adds")
+        };
+        // The reply bytes: the pin's throw shape (232-239) — `error` then
+        // `success` false in sorted key order — carrying Ferroan's own message
+        // for the frame that is gone, which the pin never writes. One literal
+        // and not a `concat!`, which clippy's useless-concat refuses for a
+        // single part; the test below is the proof the bytes are the reply's.
+        let expected = "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct><member><name>error</name><value><string>terrain frame stopped</string></value></member><member><name>success</name><value><boolean>0</boolean></value></member></struct></value></param></params></methodResponse>";
+        assert_eq!(
+            body,
+            expected.as_bytes(),
+            "{label}: the throw-shape reply bytes"
+        );
+        // The run's lines at the target: the pin's request line, then
+        // Ferroan's error line — and not the completion line the pin writes
+        // after its loop, which the refusal never reaches.
+        let raw = {
+            let buffer = lines.lock().unwrap_or_else(|poison| poison.into_inner());
+            String::from_utf8_lossy(&buffer).into_owned()
+        };
+        let captured: Vec<&str> = raw
+            .lines()
+            .filter_map(|line| {
+                line.split_once("ferroan::remote-admin: ")
+                    .map(|(_, message)| message)
+            })
+            .collect();
+        assert_eq!(
+            captured,
+            vec![
+                pin_request_line.as_str(),
+                "Method admin_reset_land failed.  Exception terrain frame stopped",
+            ],
+            "{label}: the pin's request line then Ferroan's error line, and no completion line"
+        );
+        let error_line = raw
+            .lines()
+            .find(|line| line.contains("Method admin_reset_land failed."))
+            .unwrap_or_else(|| panic!("{label}: the error line is missing: {raw}"));
+        assert!(
+            error_line.contains("ERROR"),
+            "{label}: the refusal logs at the error level: {error_line}"
+        );
     }
 }

@@ -612,8 +612,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
-        // goes on that server's root and no socket of its own is bound.
-        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        // goes on that server's root and no socket of its own is bound. The
+        // frame handle is what `XmlRpcResetLand`'s writes go through (P5.76b);
+        // a region without a frame leaves it `None`, and a reset then iterates
+        // no parcels — `success` true with nothing written, the pin's server
+        // whose scene manager holds none. A started frame that stops later is
+        // the other failure (docs/found/Q696.md records it).
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(
+            &config.remote_admin,
+            terrain.clone(),
+        )?)),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
                 "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
@@ -626,7 +634,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                Arc::new(RemoteAdmin::new(&config.remote_admin, terrain.clone())?),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -6761,6 +6769,66 @@ mod tests {
         );
     }
 
+    /// `serve` hands the frame `load_terrain` returned to the remote admin it
+    /// builds, in both bind shapes (Q696's self-review). The admin's reset body
+    /// writes the region's parcels only through that frame: an admin built with
+    /// one writes the map
+    /// (`the_recorded_reset_cases_write_what_the_pin_writes`), and one built
+    /// without answers the identical `success` true reply and writes nothing
+    /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
+    /// reply alone cannot tell the two apart. What no test could see is that
+    /// `serve` passes the frame and not `None`: both behavioural tests build
+    /// their own admin, so replacing `terrain.clone()` with `None` in `serve`
+    /// leaves every one of them green while a reset silently writes no parcel.
+    /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
+    /// for the same reason: `serve`'s body is the subject, so the argument is
+    /// asserted in it. A test that built an admin from `terrain` and drove a
+    /// reset would pass with `serve`'s argument deleted, which is the mutation
+    /// this one exists to refuse.
+    #[test]
+    fn serve_hands_the_loaded_frame_to_the_remote_admin() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        // The frame is the one `load_terrain` returned, bound before the admin is
+        // built; asserting the argument name alone would pass on a `terrain`
+        // bound to something else, so the binding is pinned too.
+        assert!(
+            body.contains("let terrain = load_terrain(&config)"),
+            "serve must bind the frame from `load_terrain` before building the admin"
+        );
+        // Whitespace-insensitive: the shared branch writes the call over four
+        // lines and the dedicated branch on one, so one squashed needle covers
+        // both shapes. Counting constructions rather than matching a whole call
+        // keeps the check honest about a trailing comma the two shapes differ in.
+        let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let total = squashed.matches("RemoteAdmin::new(").count();
+        let framed = squashed
+            .matches("RemoteAdmin::new(&config.remote_admin,terrain.clone")
+            .count();
+        // Two constructions — `BindPolicy::Shared` on the region's own HTTP
+        // server and `BindPolicy::Listen` on a dedicated listener. A count that
+        // drifts from two means a shape was added or dropped, which this test
+        // must see rather than pass over.
+        assert_eq!(
+            total, 2,
+            "serve builds the remote admin twice, for the shared and the dedicated bind"
+        );
+        // Every construction is handed the frame. `None` in `terrain.clone()`'s
+        // place is the mutation this refuses: the frame-less body answers the
+        // same `success` true reply, so only this assertion reddens on it.
+        assert_eq!(
+            framed, total,
+            "every `RemoteAdmin::new` in serve is handed the frame `terrain.clone()`; \
+             `None` in its place writes no parcel while answering the same reply"
+        );
+    }
+
     /// The dwell oracle's own recording of the fixture region's handle — the
     /// top-level `handle` field of `fixtures/dwell/observations.json`, what
     /// the pin's `RegionInfo` carried for `Location=256,256`
@@ -7059,7 +7127,7 @@ mod tests {
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
         };
-        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let admin = Arc::new(RemoteAdmin::new(&settings, None).expect("a listener"));
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -7151,7 +7219,7 @@ mod tests {
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
         };
-        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let admin = Arc::new(RemoteAdmin::new(&settings, None).expect("a listener"));
 
         // The policy's address wins: with the decoy as the region's own
         // address, a swapped pair binds an interface this host does not have.
@@ -7898,7 +7966,7 @@ mod tests {
                 user_location: current.location,
                 user_look_at: current.look_at,
                 landing_type: current.landing_type,
-                music_url: current.music_url.clone(),
+                music_url: current.music_url.to_string(),
                 media_url: current.media_url.clone(),
                 media_id: current.media_id,
                 media_auto_scale: current.media_auto_scale,
@@ -7969,7 +8037,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
@@ -10493,7 +10561,7 @@ mod tests {
                     user_location: current.location,
                     user_look_at: current.look_at,
                     landing_type: current.landing_type,
-                    music_url: current.music_url.clone(),
+                    music_url: current.music_url.to_string(),
                     media_url: current.media_url.clone(),
                     media_id: current.media_id,
                     media_auto_scale: current.media_auto_scale,

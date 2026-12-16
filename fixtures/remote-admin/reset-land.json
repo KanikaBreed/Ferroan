@@ -1,0 +1,2705 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "world": {
+    "region_size_metres": 16,
+    "parcels": [
+      {
+        "local_id": 1,
+        "name": "West Band",
+        "owner": "00000000-0000-4000-8000-0000000000a1",
+        "group": "00000000-0000-4000-8000-0000000000b1",
+        "music_url": "http://west.test/stream",
+        "flags": 257,
+        "is_group_owned": false
+      },
+      {
+        "local_id": 2,
+        "name": "Middle Band",
+        "owner": "00000000-0000-4000-8000-0000000000a2",
+        "group": "00000000-0000-4000-8000-0000000000b2",
+        "music_url": "http://middle.test/stream",
+        "flags": 514,
+        "is_group_owned": false
+      },
+      {
+        "local_id": 3,
+        "name": "East Band",
+        "owner": "00000000-0000-4000-8000-0000000000a3",
+        "group": "00000000-0000-4000-8000-0000000000b3",
+        "music_url": "",
+        "flags": 1028,
+        "is_group_owned": false
+      }
+    ]
+  },
+  "cases": [
+    {
+      "label": "all three members are written",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehttp://reset.test/stream\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E3735928559\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=http://reset.test/stream flags=3735928559",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://reset.test/stream",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://reset.test/stream",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://reset.test/stream",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "only the group member is written",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "only the music member is written",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehttp://reset.test/stream\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=http://reset.test/stream flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://reset.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://reset.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "http://reset.test/stream",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "only the flags member is written",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E3735928559\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=3735928559",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 3735928559,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "no member beyond the password is written",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group text is not a uuid",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is the zero uuid",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-0000-0000-000000000000 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is the dashed spelling in upper case",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000C1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is the compact spelling",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E000000000000400080000000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group carries a trailing space",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000c1 \u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group carries a leading space",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E 00000000-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group carries a trailing tab",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000c1\t\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is a compact id with a tail",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E000000000000400080000000000000c10\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is braced",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E{00000000-0000-4000-8000-0000000000c1}\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group member is empty",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is an integer member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group is a boolean member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the group member is nil",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are the uint32 maximum",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E4294967295\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=4294967295",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 4294967295,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 4294967295,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 4294967295,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are past the uint32 maximum",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E4294967296\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are negative",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E-1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are minus zero",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E-0\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=0",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 0,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 0,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 0,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags carry a leading plus",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u002B305419896\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=305419896",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags carry surrounding spaces",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E 305419896 \u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=305419896",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are decimal text",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E5.5\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are hex text",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E0x10\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags member is empty",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are an integer member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E305419896\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=305419896",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are a boolean member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags member is nil",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are a whole double member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cdouble\u003E7\u003C/double\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=7",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 7,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 7,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 7,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are a double member with a fraction",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cdouble\u003E305419896.75\u003C/double\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags carry a trailing NUL",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E305419896\u0026#0;\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=305419896",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 305419896,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags carry an interior NUL",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E305\u0026#0;19896\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the flags are Unicode digits",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eflags\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u0661\u0662\u0663\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is empty",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is nil",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is a single space",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E \u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is whitespace bare value",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E  \u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is a non-breaking space",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u0026#160;\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=\u00A0 flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "\u00A0",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "\u00A0",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "\u00A0",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music member is space-padded text",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E x \u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL= x  flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": " x ",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": " x ",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": " x ",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is a boolean member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=False flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "False",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "False",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "False",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is an integer member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=5 flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "5",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "5",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "5",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is a double member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cdouble\u003E2.5\u003C/double\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=2.5 flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "2.5",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "2.5",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "2.5",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is a dateTime member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003CdateTime.iso8601\u003E20261215T10:30:00\u003C/dateTime.iso8601\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=12/15/2026 10:30:00\u202FAM flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "12/15/2026 10:30:00\u202FAM",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "12/15/2026 10:30:00\u202FAM",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "12/15/2026 10:30:00\u202FAM",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is a base64 member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cbase64\u003EaGVsbG8=\u003C/base64\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=System.Byte[] flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "System.Byte[]",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "System.Byte[]",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "System.Byte[]",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is an array member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Carray\u003E\u003Cdata\u003E\u003Cvalue\u003E\u003Cstring\u003Ex\u003C/string\u003E\u003C/value\u003E\u003C/data\u003E\u003C/array\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=System.Collections.ArrayList flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "System.Collections.ArrayList",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "System.Collections.ArrayList",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "System.Collections.ArrayList",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "the music is a struct member",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emusic\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ea\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eb\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=unchanged musicURL=System.Collections.Hashtable flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000b1",
+          "music_url": "System.Collections.Hashtable",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000b2",
+          "music_url": "System.Collections.Hashtable",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000b3",
+          "music_url": "System.Collections.Hashtable",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    },
+    {
+      "label": "a second parameter is ignored",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_reset_land\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Egroup\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Received Reset Land Request group=00000000-0000-4000-8000-0000000000c1 musicURL=unchanged flags=unchanged",
+        "[RADMIN]: Reset Land Request complete"
+      ],
+      "parcels": [
+        {
+          "local_id": 1,
+          "name": "West Band",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://west.test/stream",
+          "flags": 257,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 2,
+          "name": "Middle Band",
+          "owner": "00000000-0000-4000-8000-0000000000a2",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "http://middle.test/stream",
+          "flags": 514,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        },
+        {
+          "local_id": 3,
+          "name": "East Band",
+          "owner": "00000000-0000-4000-8000-0000000000a3",
+          "group": "00000000-0000-4000-8000-0000000000c1",
+          "music_url": "",
+          "flags": 1028,
+          "is_group_owned": false,
+          "landdata_replaced": true
+        }
+      ]
+    }
+  ],
+  "uuid_probes": [
+    {
+      "text": "00000000-0000-4000-8000-0000000000c1",
+      "parsed": true,
+      "value": "00000000-0000-4000-8000-0000000000c1"
+    },
+    {
+      "text": "00000000-0000-4000-8000-0000000000C1",
+      "parsed": true,
+      "value": "00000000-0000-4000-8000-0000000000c1"
+    },
+    {
+      "text": "000000000000400080000000000000c1",
+      "parsed": true,
+      "value": "00000000-0000-4000-8000-0000000000c1"
+    },
+    {
+      "text": " 00000000-0000-4000-8000-0000000000c1 ",
+      "parsed": true,
+      "value": "00000000-0000-4000-8000-0000000000c1"
+    },
+    {
+      "text": "00000000-0000-4000-8000-0000000000c1 ",
+      "parsed": true,
+      "value": "00000000-0000-4000-8000-0000000000c1"
+    },
+    {
+      "text": "00000000-0000-4000-8000-0000000000c1\t",
+      "parsed": false
+    },
+    {
+      "text": "\t00000000-0000-4000-8000-0000000000c1",
+      "parsed": false
+    },
+    {
+      "text": "00000000-0000-4000-8000-0000000000c1x",
+      "parsed": false
+    },
+    {
+      "text": "000000000000400080000000000000c10",
+      "parsed": false
+    },
+    {
+      "text": "{00000000-0000-4000-8000-0000000000c1}",
+      "parsed": false
+    },
+    {
+      "text": "urn:uuid:00000000-0000-4000-8000-0000000000c1",
+      "parsed": false
+    },
+    {
+      "text": "",
+      "parsed": false
+    },
+    {
+      "text": " ",
+      "parsed": false
+    },
+    {
+      "text": "not-a-uuid",
+      "parsed": false
+    },
+    {
+      "text": "00000000-0000-4000-8000-0000000000c",
+      "parsed": false
+    },
+    {
+      "text": "0000000-0000-4000-8000-0000000000c1",
+      "parsed": false
+    },
+    {
+      "text": "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz",
+      "parsed": false
+    },
+    {
+      "text": "00000000-0000-0000-0000-000000000000",
+      "parsed": true,
+      "value": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "u32_probes": [
+    {
+      "text": "0",
+      "parsed": true,
+      "value": 0
+    },
+    {
+      "text": "5",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "\u002B5",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "-0",
+      "parsed": true,
+      "value": 0
+    },
+    {
+      "text": "-00",
+      "parsed": true,
+      "value": 0
+    },
+    {
+      "text": "-1",
+      "parsed": false
+    },
+    {
+      "text": " 5 ",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "5 ",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": " 5",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "5\u0000",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "5 \u0000",
+      "parsed": true,
+      "value": 5
+    },
+    {
+      "text": "\u00005",
+      "parsed": false
+    },
+    {
+      "text": "5\u0000 ",
+      "parsed": false
+    },
+    {
+      "text": "5.5",
+      "parsed": false
+    },
+    {
+      "text": ".5",
+      "parsed": false
+    },
+    {
+      "text": "5.",
+      "parsed": false
+    },
+    {
+      "text": "0x10",
+      "parsed": false
+    },
+    {
+      "text": "1,024",
+      "parsed": false
+    },
+    {
+      "text": "4294967295",
+      "parsed": true,
+      "value": 4294967295
+    },
+    {
+      "text": "4294967296",
+      "parsed": false
+    },
+    {
+      "text": "99999999999999999999",
+      "parsed": false
+    },
+    {
+      "text": "\u0661\u0662\u0663",
+      "parsed": false
+    },
+    {
+      "text": "\uFF11\uFF12\uFF13",
+      "parsed": false
+    },
+    {
+      "text": "",
+      "parsed": false
+    },
+    {
+      "text": " ",
+      "parsed": false
+    },
+    {
+      "text": "\u002B",
+      "parsed": false
+    },
+    {
+      "text": "-",
+      "parsed": false
+    },
+    {
+      "text": "1e3",
+      "parsed": false
+    },
+    {
+      "text": "1_0",
+      "parsed": false
+    },
+    {
+      "text": "\u00A05",
+      "parsed": false
+    },
+    {
+      "text": "5\u00A0",
+      "parsed": false
+    }
+  ]
+}

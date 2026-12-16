@@ -12,10 +12,16 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nini.Config;
 using Nwc.XmlRpc;
+using OpenMetaverse;
 using OpenSim.ApplicationPlugins.RemoteController;
+using OpenSim.Framework;
 using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Region.CoreModules.World.Land;
+using OpenSim.Region.Framework.Scenes;
 
 /// <summary>
 /// The remote-admin listener and auth fixtures for P5.74 (Q688), recorded from
@@ -133,6 +139,7 @@ static class Program
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
             ["ini.json"] = Json(InICases(root, revision)),
+            ["reset-land.json"] = Json(ResetLandCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -316,6 +323,55 @@ static class Program
             ConfiguredPassword = good,
             AccessIps = [],
             Body = Call(FixtureMethod, ("password", "")),
+        };
+
+        // The rule above the empty member is the deserializer's and not the
+        // method's: it captures no text node for a `<string>` whose text is
+        // empty or made only of characters XML calls whitespace, the `</value>`
+        // arm then assigns the null `_text` still holds, and the member boxes
+        // as null. `reset-land.json` records that face for the reset's `music`
+        // member — case "the music member is a single space", where the pin
+        // logs `musicURL=unchanged` and writes no parcel — so the password
+        // check, which reads the same `Hashtable` the same deserializer filled,
+        // reads the same null: `CheckStringParameters`' `Contains` at 2435 is
+        // true, `(string)null` does not throw at 228, and `String.IsNullOrEmpty`
+        // at 2440 answers "parameter password is empty". A reader that kept the
+        // space as the member's text would reach the comparison at 253 and
+        // answer "wrong password" instead, a reply no recording contains.
+        yield return new AuthCase
+        {
+            Label = "the password member is a single space, which the deserializer captures no text for",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><string> </string></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
+
+        // A non-breaking space is not a character XML calls whitespace, so the
+        // reader captures it and the member boxes as the string itself: the
+        // password check compares it, fails, and answers "wrong password".
+        // This is the case that tells the pin's rule apart from a Rust
+        // `char::is_whitespace` trim, which would call U+00A0 whitespace and
+        // box the member as null — answering the empty member's message for a
+        // password the pin compares. `reset-land.json` records the same face
+        // for `music`, where the pin writes the character it captured. The
+        // request carries it as a character reference, the spelling
+        // `reset-land.json`'s own case uses, so the recording also settles
+        // that the reference decodes to the character before the rule reads
+        // it.
+        yield return new AuthCase
+        {
+            Label = "the password member is a non-breaking space, which the deserializer captures",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><string>&#160;</string></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
         };
         yield return new AuthCase
         {
@@ -1469,6 +1525,487 @@ static class Program
                 return value;
         }
     }
+
+    // ---------------------------------------------------------------- reset land
+
+    /// <summary>The password every reset case carries, as the checks require.</summary>
+    const string ResetPassword = "s3cret-pass";
+
+    /// <summary>The group every writing case writes: distinct from the three seeds.</summary>
+    const string ResetGroup = "00000000-0000-4000-8000-0000000000c1";
+
+    /// <summary>The music URL every writing case writes.</summary>
+    const string ResetMusic = "http://reset.test/stream";
+
+    /// <summary>The flags value every writing case writes, 0xDEADBEEF.</summary>
+    const string ResetFlags = "3735928559";
+
+    /// <summary>The log lines the fixture captures, installed before the cases run.</summary>
+    static readonly CapturingLoggerFactory s_resetLogs = new();
+
+    /// <summary>
+    /// <c>reset-land.json</c>: <c>XmlRpcResetLand</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 2265-2309) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> against a real pinned <c>Scene</c> whose
+    /// <c>LandChannel</c> is a pinned <c>LandManagementModule</c> holding three
+    /// seeded parcels, so the reply, the two log lines and the written store
+    /// all come from the pinned code and not from a reading of it. Each case
+    /// builds a fresh world, posts one request struct and records the reply's
+    /// bytes and members, the captured log lines, and every parcel's state
+    /// after the call — the fields the method writes and the identity of each
+    /// <c>LandData</c>, which <c>UpdateLandObject</c> (LandManagementModule.cs
+    /// 252-275) swaps for a copy.
+    ///
+    /// The two culture-shaped outputs — a <c>DateTime</c> member's
+    /// <c>ToString()</c> and a <c>UInt32.TryParse</c> — are recorded under
+    /// en-US, fixed here so the recording is the same on every host. The pin
+    /// in production reads the machine's culture; Ferroan matches the fixed one
+    /// and docs/found/Q696.md records the choice.
+    /// </summary>
+    static JsonNode ResetLandCases(string revision)
+    {
+        CultureInfo.CurrentCulture = new CultureInfo("en-US");
+        CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+        LoggerProvider.LoggerFactory = s_resetLogs;
+
+        var root = new JsonObject
+        {
+            ["revision"] = revision,
+            ["culture"] = "en-US",
+        };
+        root["world"] = new JsonObject
+        {
+            ["region_size_metres"] = 16,
+            ["parcels"] = WorldSeed(),
+        };
+        var cases = new JsonArray();
+        foreach (var (label, members, secondParam) in ResetCaseList())
+        {
+            var world = BuildResetWorld();
+            var plugin = Plugin(ResetPassword, []);
+            // The real method writes through `m_application.SceneManager.ForEachScene`
+            // (2291), and the uninitialised plugin carries null there: the stub
+            // below answers that one read with a scene holding the fixture's world.
+            InstallResetApplication(plugin, world.Scene);
+            var body = secondParam ? ResetCallWithSecond(members) : ResetCall(members);
+            var request = Parse(body);
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler
+            // the caller, the URL and the forwarded-for header as Params 1 to 3.
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+            // The LandData references before the call: UpdateLandObject swaps
+            // each for a copy (265), so the swap shows as a changed reference.
+            var before = world.Land.AllParcels().ToDictionary(land => land, land => land.LandData);
+            s_resetLogs.Lines.Clear();
+            var ran = new[] { false };
+            var reply = InvokeReset(plugin, request, caller, ran);
+            var bytes = Serialize(reply);
+            cases.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["request"] = Encoding.UTF8.GetString(body),
+                ["body_ran"] = ran[0],
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply"] = Encoding.UTF8.GetString(bytes),
+                ["reply_members"] = Members(reply),
+                ["logs"] = new JsonArray(s_resetLogs.Lines.Select(line => (JsonNode)line).ToArray()),
+                ["parcels"] = ParcelStates(world, before),
+            });
+        }
+        root["cases"] = cases;
+        root["uuid_probes"] = UuidProbes();
+        root["u32_probes"] = U32Probes();
+        return root;
+    }
+
+    /// <summary>One request struct per case: the members beyond the password.</summary>
+    static IEnumerable<(string Label, string Members, bool SecondParam)> ResetCaseList()
+    {
+        yield return ("all three members are written",
+            Str("group", ResetGroup) + Str("music", ResetMusic) + Str("flags", ResetFlags), false);
+        yield return ("only the group member is written", Str("group", ResetGroup), false);
+        yield return ("only the music member is written", Str("music", ResetMusic), false);
+        yield return ("only the flags member is written", Str("flags", ResetFlags), false);
+        yield return ("no member beyond the password is written", "", false);
+
+        // The group's parse: a failure leaves the flag false and the parcel
+        // untouched (2274-2275), which the zero-uuid case tells apart from a
+        // write of zero.
+        yield return ("the group text is not a uuid", Str("group", "not-a-uuid"), false);
+        yield return ("the group is the zero uuid", Str("group", "00000000-0000-0000-0000-000000000000"), false);
+        yield return ("the group is the dashed spelling in upper case", Str("group", ResetGroup.ToUpperInvariant()), false);
+        yield return ("the group is the compact spelling", Str("group", "000000000000400080000000000000c1"), false);
+        yield return ("the group carries a trailing space", Str("group", ResetGroup + " "), false);
+        yield return ("the group carries a leading space", Str("group", " " + ResetGroup), false);
+        yield return ("the group carries a trailing tab", Str("group", ResetGroup + "\t"), false);
+        yield return ("the group is a compact id with a tail", Str("group", "000000000000400080000000000000c10"), false);
+        yield return ("the group is braced", Str("group", "{" + ResetGroup + "}"), false);
+        yield return ("the group member is empty", Str("group", ""), false);
+        yield return ("the group is an integer member", Raw("group", "<i4>5</i4>"), false);
+        yield return ("the group is a boolean member", Raw("group", "<boolean>1</boolean>"), false);
+        yield return ("the group member is nil", Raw("group", "<nil/>"), false);
+
+        // The flags' parse: UInt32.TryParse (2283-2284), the NUL and Unicode
+        // faces the shared rule carries, and the width edges.
+        yield return ("the flags are the uint32 maximum", Str("flags", "4294967295"), false);
+        yield return ("the flags are past the uint32 maximum", Str("flags", "4294967296"), false);
+        yield return ("the flags are negative", Str("flags", "-1"), false);
+        yield return ("the flags are minus zero", Str("flags", "-0"), false);
+        yield return ("the flags carry a leading plus", Str("flags", "+305419896"), false);
+        yield return ("the flags carry surrounding spaces", Str("flags", " 305419896 "), false);
+        yield return ("the flags are decimal text", Str("flags", "5.5"), false);
+        yield return ("the flags are hex text", Str("flags", "0x10"), false);
+        yield return ("the flags member is empty", Str("flags", ""), false);
+        yield return ("the flags are an integer member", Raw("flags", "<i4>305419896</i4>"), false);
+        yield return ("the flags are a boolean member", Raw("flags", "<boolean>1</boolean>"), false);
+        yield return ("the flags member is nil", Raw("flags", "<nil/>"), false);
+        yield return ("the flags are a whole double member", Raw("flags", "<double>7</double>"), false);
+        yield return ("the flags are a double member with a fraction", Raw("flags", "<double>305419896.75</double>"), false);
+        // A NUL travels as a character reference: the wire refuses the literal
+        // character, and the pinned reader decodes the reference to it (the
+        // login fixture records the same grammar on <i4> text).
+        yield return ("the flags carry a trailing NUL", Raw("flags", "<string>305419896&#0;</string>"), false);
+        yield return ("the flags carry an interior NUL", Raw("flags", "<string>305&#0;19896</string>"), false);
+        yield return ("the flags are Unicode digits", Str("flags", "١٢٣"), false);
+
+        // The music's faces: any member that is present and not null is a
+        // write (2276-2281), its text however the deserializer boxed it — and
+        // the empty element above is not one, the deserializer boxing it as
+        // the null the guard skips (docs/found/Q696.md).
+        yield return ("the music member is empty", Str("music", ""), false);
+        yield return ("the music member is nil", Raw("music", "<nil/>"), false);
+        // The whitespace faces beside the empty ones: the deserializer
+        // captures text only from Text nodes, and the recording shows the
+        // pinned reader capturing none for whitespace-only content — these
+        // members box null exactly as the empty one does. The
+        // non-breaking-space face pins the whitespace set (a character XML
+        // does not call whitespace is captured, and the member is a write of
+        // it), and the padded face pins the capture as verbatim.
+        yield return ("the music member is a single space", Str("music", " "), false);
+        yield return ("the music member is whitespace bare value",
+            Raw("music", "  "), false);
+        yield return ("the music member is a non-breaking space",
+            Str("music", "\u00a0"), false);
+        yield return ("the music member is space-padded text", Str("music", " x "), false);
+        yield return ("the music is a boolean member", Raw("music", "<boolean>0</boolean>"), false);
+        yield return ("the music is an integer member", Raw("music", "<i4>5</i4>"), false);
+        yield return ("the music is a double member", Raw("music", "<double>2.5</double>"), false);
+        yield return ("the music is a dateTime member", Raw("music", "<dateTime.iso8601>20261215T10:30:00</dateTime.iso8601>"), false);
+        yield return ("the music is a base64 member", Raw("music", "<base64>aGVsbG8=</base64>"), false);
+        yield return ("the music is an array member",
+            Raw("music", "<array><data><value><string>x</string></value></data></array>"), false);
+        yield return ("the music is a struct member",
+            Raw("music", "<struct><member><name>a</name><value><string>b</string></value></member></struct>"), false);
+
+        yield return ("a second parameter is ignored", Str("group", ResetGroup), true);
+    }
+
+    /// <summary>One reset request: the password first, then the case's members.</summary>
+    static byte[] ResetCall(string members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>admin_reset_land</methodName><params><param><value><struct>"
+        + Str("password", ResetPassword) + members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>The same struct with a second parameter, which Params[0] ignores.</summary>
+    static byte[] ResetCallWithSecond(string members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>admin_reset_land</methodName><params>"
+        + "<param><value><struct>" + Str("password", ResetPassword) + members + "</struct></value></param>"
+        + "<param><value><string>ignored</string></value></param>"
+        + "</params></methodCall>");
+
+    /// <summary>A string member, escaped as the wire escapes it.</summary>
+    static string Str(string name, string value) =>
+        "<member><name>" + name + "</name><value><string>" + WebUtility.HtmlEncode(value) + "</string></value></member>";
+
+    /// <summary>A member whose value is raw XML: one the string helper cannot write.</summary>
+    static string Raw(string name, string valueXml) =>
+        "<member><name>" + name + "</name><value>" + valueXml + "</value></member>";
+
+    /// <summary>
+    /// <c>InvokeXmlRpcMethod</c> with the plugin's own <c>XmlRpcResetLand</c>
+    /// as the body, so the reply is what the server answers and a throw inside
+    /// the method lands in the pin's catch (232-239) rather than in the fixture.
+    /// </summary>
+    static XmlRpcResponse InvokeReset(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran)
+    {
+        var invoke = typeof(RemoteAdminPlugin).GetMethod(
+            "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (invoke is null)
+            throw new InvalidOperationException("InvokeXmlRpcMethod is not on RemoteAdminPlugin");
+        var reset = typeof(RemoteAdminPlugin).GetMethod(
+            "XmlRpcResetLand", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (reset is null)
+            throw new InvalidOperationException("XmlRpcResetLand is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> body = (req, resp, ep) =>
+        {
+            ran[0] = true;
+            try
+            {
+                reset.Invoke(plugin, [req, resp, ep]);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is not null)
+            {
+                throw error.InnerException;
+            }
+        };
+        try
+        {
+            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, body]);
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            throw error.InnerException;
+        }
+    }
+
+    /// <summary>Every parcel's state after the call, in local-id order.</summary>
+    static JsonArray ParcelStates(FixtureWorld world, Dictionary<ILandObject, LandData> before)
+    {
+        var array = new JsonArray();
+        foreach (var land in world.Land.AllParcels().OrderBy(p => p.LandData.LocalID))
+        {
+            array.Add(new JsonObject
+            {
+                ["local_id"] = land.LandData.LocalID,
+                ["name"] = land.LandData.Name,
+                ["owner"] = land.LandData.OwnerID.ToString(),
+                ["group"] = land.LandData.GroupID.ToString(),
+                ["music_url"] = land.LandData.MusicURL,
+                ["flags"] = (long)land.LandData.Flags,
+                ["is_group_owned"] = land.LandData.IsGroupOwned,
+                ["landdata_replaced"] = !ReferenceEquals(before.GetValueOrDefault(land), land.LandData),
+            });
+        }
+        return array;
+    }
+
+    /// <summary>The three seeded parcels, as the world is built and as the fixture records them.</summary>
+    static JsonArray WorldSeed()
+    {
+        var array = new JsonArray();
+        var localId = 1;
+        foreach (var spec in ResetSeeds())
+        {
+            array.Add(new JsonObject
+            {
+                ["local_id"] = localId++,
+                ["name"] = spec.Name,
+                ["owner"] = spec.Owner.ToString(),
+                ["group"] = spec.Group.ToString(),
+                ["music_url"] = spec.Music,
+                ["flags"] = (int)spec.Flags,
+                ["is_group_owned"] = false,
+            });
+        }
+        return array;
+    }
+
+    /// <summary>
+    /// The fixture's world: a 16 m region — four cells per side at the four-metre
+    /// land unit — and three parcels in X bands, each with its own owner, group,
+    /// music and flags so a write to any one field of any one parcel is
+    /// observable. The East band seeds the empty music URL, so a music write and
+    /// a music clear are both distinguishable from every other seed.
+    /// </summary>
+    static FixtureWorld BuildResetWorld()
+    {
+        // `RegionInfo` is qualified: `System.Globalization` — in scope for the
+        // fixed culture — carries a type of the same name.
+        var info = new OpenSim.Framework.RegionInfo();
+        info.RegionName = "ResetLandFixture";
+        info.RegionSizeX = 16;
+        info.RegionSizeY = 16;
+        var scene = new Scene(info);
+        var land = new LandManagementModule();
+        // AddRegion's last call registers the two land console commands through
+        // MainConsole.Instance; the stock host installs it at startup and the
+        // fixture is not the host, so a stub stands in. Nothing the reset
+        // touches reads the commands back.
+        MainConsole.Instance = new StubConsole();
+        land.AddRegion(scene);
+        var parcels = new List<ILandObject>();
+        foreach (var spec in ResetSeeds())
+        {
+            var parcel = new LandObject(spec.Owner, false, scene);
+            parcel.LandData.Name = spec.Name;
+            parcel.LandData.GroupID = spec.Group;
+            parcel.LandData.MusicURL = spec.Music;
+            parcel.LandData.Flags = spec.Flags;
+            var bitmap = new bool[4, 4];
+            for (var x = spec.FirstColumn; x < spec.LastColumnExclusive; x++)
+                for (var y = 0; y < 4; y++)
+                    bitmap[x, y] = true;
+            parcel.SetLandBitmap(bitmap);
+            land.AddLandObject(parcel);
+            parcels.Add(parcel);
+        }
+        return new FixtureWorld { Scene = scene, Land = land, Parcels = parcels };
+    }
+
+    /// <summary>The seeds, in the order AddLandObject gives them local ids 1 to 3.</summary>
+    static ResetSeed[] ResetSeeds() =>
+    [
+        new()
+        {
+            Name = "West Band",
+            Owner = new UUID("00000000-0000-4000-8000-0000000000a1"),
+            Group = new UUID("00000000-0000-4000-8000-0000000000b1"),
+            Music = "http://west.test/stream",
+            Flags = 0x101,
+            FirstColumn = 0,
+            LastColumnExclusive = 1,
+        },
+        new()
+        {
+            Name = "Middle Band",
+            Owner = new UUID("00000000-0000-4000-8000-0000000000a2"),
+            Group = new UUID("00000000-0000-4000-8000-0000000000b2"),
+            Music = "http://middle.test/stream",
+            Flags = 0x202,
+            FirstColumn = 1,
+            LastColumnExclusive = 2,
+        },
+        new()
+        {
+            Name = "East Band",
+            Owner = new UUID("00000000-0000-4000-8000-0000000000a3"),
+            Group = new UUID("00000000-0000-4000-8000-0000000000b3"),
+            Music = "",
+            Flags = 0x404,
+            FirstColumn = 2,
+            LastColumnExclusive = 4,
+        },
+    ];
+
+    /// <summary>
+    /// Installs the stub <c>m_application</c> the reset cases need: the field is
+    /// null on an uninitialised plugin, and <c>XmlRpcResetLand</c> writes
+    /// through <c>m_application.SceneManager.ForEachScene</c> (2291). A real
+    /// <c>SceneManager</c> holding the fixture's scene answers that walk — the
+    /// same class the region's own host installs — and a proxy for the interface
+    /// answers the one property the method reads; any other member throws, so an
+    /// unnoticed dependency cannot pass silently.
+    /// </summary>
+    static void InstallResetApplication(object plugin, Scene scene)
+    {
+        var manager = new SceneManager();
+        manager.Add(scene);
+        var application = SceneProxy.For<OpenSim.Region.Framework.Interfaces.IOpenSimBase>(
+            (method, args) => method switch
+            {
+                "get_SceneManager" => manager,
+                _ => throw new NotSupportedException(
+                    $"IOpenSimBase.{method} is not part of the reset fixture"),
+            });
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(plugin, application);
+    }
+
+    /// <summary>
+    /// <c>UUID.TryParse</c>'s acceptance over the spellings the reset cases and
+    /// Ferroan's port meet, recorded from the pinned
+    /// <c>UtopiaSkye.OpenMetaverse</c> 1.2.9 itself: the text, whether it
+    /// parsed, and the parsed id's <c>ToString()</c>.
+    /// </summary>
+    static JsonArray UuidProbes()
+    {
+        var array = new JsonArray();
+        foreach (var text in new[]
+        {
+            ResetGroup,
+            ResetGroup.ToUpperInvariant(),
+            "000000000000400080000000000000c1",
+            " " + ResetGroup + " ",
+            ResetGroup + " ",
+            ResetGroup + "\t",
+            "\t" + ResetGroup,
+            ResetGroup + "x",
+            "000000000000400080000000000000c10",
+            "{" + ResetGroup + "}",
+            "urn:uuid:" + ResetGroup,
+            "",
+            " ",
+            "not-a-uuid",
+            "00000000-0000-4000-8000-0000000000c",
+            "0000000-0000-4000-8000-0000000000c1",
+            "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz",
+            "00000000-0000-0000-0000-000000000000",
+        })
+        {
+            var entry = new JsonObject { ["text"] = text };
+            if (UUID.TryParse(text, out var id))
+            {
+                entry["parsed"] = true;
+                entry["value"] = id.ToString();
+            }
+            else
+            {
+                entry["parsed"] = false;
+            }
+            array.Add(entry);
+        }
+        return array;
+    }
+
+    /// <summary>
+    /// <c>UInt32.TryParse</c>'s acceptance over the same faces, under the fixed
+    /// en-US culture: the text, whether it parsed, and the value.
+    /// </summary>
+    static JsonArray U32Probes()
+    {
+        var array = new JsonArray();
+        foreach (var text in new[]
+        {
+            "0",
+            "5",
+            "+5",
+            "-0",
+            "-00",
+            "-1",
+            " 5 ",
+            "5 ",
+            " 5",
+            "5\0",
+            "5 \0",
+            "\05",
+            "5\0 ",
+            "5.5",
+            ".5",
+            "5.",
+            "0x10",
+            "1,024",
+            "4294967295",
+            "4294967296",
+            "99999999999999999999",
+            "\u0661\u0662\u0663",
+            "\uff11\uff12\uff13",
+            "",
+            " ",
+            "+",
+            "-",
+            "1e3",
+            "1_0",
+            "\u00a05",
+            "5\u00a0",
+        })
+        {
+            var entry = new JsonObject { ["text"] = text };
+            if (uint.TryParse(text, out var value))
+            {
+                entry["parsed"] = true;
+                entry["value"] = (long)value;
+            }
+            else
+            {
+                entry["parsed"] = false;
+            }
+            array.Add(entry);
+        }
+        return array;
+    }
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
@@ -1517,4 +2054,145 @@ static class SourceExtensions
                 count++;
         return count;
     }
+}
+
+/// <summary>
+/// The fixture world: the pinned scene, the pinned land module its
+/// <c>LandChannel</c> answers with, and the three seeded parcels.
+/// </summary>
+sealed class FixtureWorld
+{
+    public Scene Scene { get; init; }
+    public LandManagementModule Land { get; init; }
+    public List<ILandObject> Parcels { get; init; }
+}
+
+/// <summary>One seeded parcel: the fields the world gives it and the cells it covers.</summary>
+sealed class ResetSeed
+{
+    public string Name { get; init; }
+    public UUID Owner { get; init; }
+    public UUID Group { get; init; }
+    public string Music { get; init; }
+    public uint Flags { get; init; }
+    /// <summary>First four-metre cell column the parcel covers.</summary>
+    public int FirstColumn { get; init; }
+    /// <summary>One past the last cell column it covers.</summary>
+    public int LastColumnExclusive { get; init; }
+}
+
+/// <summary>
+/// The console <c>LandManagementModule.RegisterCommands</c> adds its two land
+/// commands to: the stock host installs <c>MainConsole.Instance</c> at startup
+/// and the fixture is not the host, so a stub stands in. Nothing the reset
+/// touches reads a command back, so every member is a no-op or a default.
+/// </summary>
+sealed class StubCommands : ICommands
+{
+    public void FromXml(XmlElement root, CommandDelegate fn) => throw new NotSupportedException("the fixture never reads command XML");
+    public List<string> GetHelp(string[] cmd) => new List<string>();
+    public void AddCommand(string module, bool shared, string command, string help, string longhelp, CommandDelegate fn) { }
+    public void AddCommand(string module, bool shared, string command, string help, string longhelp, string descriptivehelp, CommandDelegate fn) { }
+    public bool HasCommand(string command) => false;
+    public string[] FindNextOption(string[] command, bool term) => new string[0];
+    public string[] Resolve(string[] command) => command;
+    public XmlElement GetXml(XmlDocument doc) => throw new NotSupportedException("the fixture never writes command XML");
+}
+
+/// <summary>The <see cref="ICommandConsole"/> half of the console stub.</summary>
+sealed class StubConsole : ICommandConsole
+{
+    private readonly StubCommands m_commands = new StubCommands();
+
+    public event OnOutputDelegate OnOutput;
+    public ICommands Commands => m_commands;
+    public string DefaultPrompt { get; set; } = "> ";
+    public IScene ConsoleScene { get; set; }
+    public void Output(string format) { }
+    public void Output(string format, params object[] components) { }
+    public string Prompt(string p) => "";
+    public string Prompt(string p, string def) => def;
+    public string Prompt(string p, List<char> excludedCharacters) => "";
+    public string Prompt(string p, string def, List<char> excludedCharacters, bool echo = true) => def;
+    public string Prompt(string prompt, string defaultresponse, List<string> options) => defaultresponse;
+    public void Prompt() { }
+    public void RunCommand(string cmd) { }
+    public string ReadLine(string p, bool isCommand, bool e) => "";
+    public void WriteLine(string s) { }
+    public void ReadConfig(IConfigSource configSource) { }
+    public void SetCntrCHandler(OnCntrCCelegate handler) { }
+}
+
+/// <summary>
+/// The log factory the reset cases install through
+/// <c>LoggerProvider.LoggerFactory</c>. The plugin's static <c>m_log</c> is a
+/// <c>DeferredLogger</c>, which rebinds whenever the factory is swapped, so
+/// installing this before the cases run captures the lines the method writes
+/// and nothing before.
+/// </summary>
+sealed class CapturingLoggerFactory : ILoggerFactory
+{
+    public List<string> Lines { get; } = new List<string>();
+
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(this);
+
+    public void AddProvider(ILoggerProvider provider) { }
+
+    public void Dispose() { }
+}
+
+/// <summary>One capturing logger: every rendered line lands in the factory's list.</summary>
+sealed class CapturingLogger : ILogger
+{
+    private readonly CapturingLoggerFactory m_factory;
+
+    public CapturingLogger(CapturingLoggerFactory factory)
+    {
+        m_factory = factory;
+    }
+
+    public IDisposable BeginScope<TState>(TState state) where TState : notnull => new NoScope();
+
+    // `LogLevel` is qualified: the referenced xmlrpc.dll carries a
+    // `Nwc.XmlRpc.LogLevel` of its own, and the bare name is ambiguous between
+    // the two.
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        Microsoft.Extensions.Logging.LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception exception,
+        Func<TState, Exception, string> formatter)
+    {
+        m_factory.Lines.Add(formatter(state, exception));
+    }
+
+    private sealed class NoScope : IDisposable
+    {
+        public void Dispose() { }
+    }
+}
+
+/// <summary>
+/// The minimal <c>DispatchProxy</c> the reset fixture's <c>m_application</c>
+/// stands on: the members the code under test reads answer by name, everything
+/// else throws, so an unnoticed dependency cannot pass silently. Not sealed —
+/// <c>DispatchProxy.Create</c> generates a subclass of this type at runtime,
+/// and a sealed type is refused with an <c>ArgumentException</c> on the first
+/// call.
+/// </summary>
+public class SceneProxy : DispatchProxy
+{
+    private Func<string, object[], object> m_read;
+
+    /// <summary>Builds the proxy; <paramref name="read"/> answers each member by name.</summary>
+    public static T For<T>(Func<string, object[], object> read) where T : class
+    {
+        var proxy = Create<T, SceneProxy>();
+        ((SceneProxy)(object)proxy).m_read = read;
+        return proxy;
+    }
+
+    protected override object Invoke(MethodInfo method, object[] args) => m_read(method.Name, args);
 }

@@ -80,6 +80,8 @@
 //! is not a `ParcelAccessEntry`. An entry's `Time` is read and ignored: every
 //! entry loads with `Expires` 0.
 
+use std::sync::Arc;
+
 use ferroan_diag::{OAR_PARCEL_ACCESS, OAR_PARCEL_BITMAP_BYTES};
 use ferroan_llsd::xml::{Element, Node};
 use uuid::Uuid;
@@ -197,7 +199,7 @@ fn read_field(
         "MediaAutoScale" => set(&mut data.media_auto_scale, el, byte),
         "MediaID" => set(&mut data.media_id, el, omv_uuid),
         "MediaURL" => set(&mut data.media_url, el, |text| Some(text.to_owned())),
-        "MusicURL" => set(&mut data.music_url, el, |text| Some(text.to_owned())),
+        "MusicURL" => set(&mut data.music_url, el, |text| Some(Arc::from(text))),
         "MediaType" => set(&mut data.media_type, el, |text| Some(text.to_owned())),
         "MediaDesc" => set(&mut data.media_description, el, |text| {
             Some(text.to_owned())

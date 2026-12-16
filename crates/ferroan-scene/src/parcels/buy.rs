@@ -330,6 +330,7 @@ mod tests {
     use crate::parcels::{LandAccess, test_parcel_cover};
     use serde::Deserialize;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn buyer() -> Uuid {
         Uuid::from_u128(0xb1)
@@ -949,7 +950,7 @@ mod tests {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: Arc::from(record.music_url.as_str()),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -1248,7 +1249,11 @@ mod tests {
             "{case}: landing point"
         );
         assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
-        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
         assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
         assert_eq!(

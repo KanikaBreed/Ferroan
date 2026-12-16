@@ -167,7 +167,7 @@ fn record(parcel: &OarParcel, known: &HashSet<Uuid>) -> Value {
     put("mediaAutoScale", json!(p.media_auto_scale));
     put("mediaId", json!(p.media_id.to_string()));
     put("mediaUrl", json!(p.media_url));
-    put("musicUrl", json!(p.music_url));
+    put("musicUrl", json!(&*p.music_url));
     put("passHours", json!(p.pass_hours));
     put("passPrice", json!(p.pass_price));
     put("snapshotId", json!(p.snapshot.to_string()));

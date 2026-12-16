@@ -55,6 +55,8 @@
 //! [fixtures/parcel-props](../../../../fixtures/parcel-props/README.md), recorded
 //! by `tools/parcel-props-oracle` from the pinned method.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::client_flags::PermissionMode;
@@ -361,7 +363,7 @@ pub fn update_land_properties(
         next.media_auto_scale = args.media_auto_scale;
         next.media_id = args.media_id;
         next.media_url = args.media_url.clone();
-        next.music_url = args.music_url.clone();
+        next.music_url = Arc::from(args.music_url.as_str());
         if !args.without_media_details {
             next.media_type = args.media_type.clone();
             next.media_description = args.media_description.clone();
@@ -809,7 +811,7 @@ mod tests {
             media_auto_scale: record.media_auto_scale,
             media_id: uuid(&record.media_id),
             media_url: record.media_url.clone(),
-            music_url: record.music_url.clone(),
+            music_url: Arc::from(record.music_url.as_str()),
             pass_hours: record.pass_hours,
             pass_price: record.pass_price,
             snapshot: uuid(&record.snapshot_id),
@@ -1111,7 +1113,11 @@ mod tests {
             "{case}: landing point"
         );
         assert_eq!(parcel.look_at, record.user_look_at, "{case}: look at");
-        assert_eq!(&parcel.music_url, &record.music_url, "{case}: music url");
+        assert_eq!(
+            &*parcel.music_url,
+            record.music_url.as_str(),
+            "{case}: music url"
+        );
         assert_eq!(&parcel.media_url, &record.media_url, "{case}: media url");
         assert_eq!(parcel.media_id, uuid(&record.media_id), "{case}: media id");
         assert_eq!(

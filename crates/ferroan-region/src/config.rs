@@ -5524,7 +5524,8 @@ mod tests {
             vec!["127.0.0.1".to_owned()],
             "the reader trims the split part"
         );
-        let admin = crate::remote_admin::RemoteAdmin::new(&loaded).expect("the listener builds");
+        let admin =
+            crate::remote_admin::RemoteAdmin::new(&loaded, None).expect("the listener builds");
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind an ephemeral port");

@@ -96,6 +96,18 @@ pub struct LandAccess {
     pub expires: i32,
 }
 
+/// The `music_url` field's test-only reader: the JSON text into one shared
+/// allocation, the type the field carries.
+#[cfg(test)]
+fn music_url_from_json<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Arc::from(
+        <String as serde::Deserialize>::deserialize(deserializer)?.as_str(),
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct Parcel {
@@ -120,7 +132,13 @@ pub struct Parcel {
     pub media_auto_scale: u8,
     pub media_id: Uuid,
     pub media_url: String,
-    pub music_url: String,
+    /// The music URL. A reset writes one shared allocation to every parcel of
+    /// the region, the way the pin assigns one `string` reference to every
+    /// `LandData` (`RemoteAdminPlugin.cs` 2276-2281, 2296-2297;
+    /// docs/found/Q696.md), so the stored text does not scale with the parcel
+    /// count the way a per-parcel copy would.
+    #[cfg_attr(test, serde(deserialize_with = "music_url_from_json"))]
+    pub music_url: Arc<str>,
     pub pass_hours: f32,
     pub pass_price: i32,
     pub snapshot: Uuid,
@@ -180,7 +198,7 @@ impl Parcel {
             media_auto_scale: 0,
             media_id: Uuid::nil(),
             media_url: String::new(),
-            music_url: String::new(),
+            music_url: Arc::from(""),
             pass_hours: 0.0,
             pass_price: 0,
             snapshot: Uuid::nil(),
@@ -251,6 +269,41 @@ impl EstateBan {
             deny_anonymous: false,
             administrator: Arc::new(|_| false),
         }
+    }
+}
+
+/// One `XmlRpcResetLand` request's three optional writes
+/// (`RemoteAdminPlugin.cs` 2265-2309, Pin10 `7dbaf74dd6`), each parsed by the
+/// remote-admin listener before it reaches the frame. A field is `Some` only
+/// when the request carried the member and its text parsed: `group` is the
+/// `UUID.TryParse` result (2274-2275), `music` the member's text however it
+/// came (2276-2281 — an empty or all-whitespace member's text never arrives:
+/// the reader captures none for it, the deserializer boxes the null the guard
+/// skips, which `reset-land.json` records; `Some("")` stays representable
+/// because the pin's setter stores the text any caller hands it), and `flags`
+/// the `UInt32.TryParse` result (2283-2284).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetLand {
+    /// `LandData.GroupID` (LandData.cs 350-360), which the pin writes whether
+    /// or not the parcel is group-owned.
+    pub group: Option<Uuid>,
+    /// `LandData.MusicURL` (LandData.cs 543-553).
+    pub music: Option<String>,
+    /// `LandData.Flags` (LandData.cs 410-420), with no masking: the pin's
+    /// setter stores the `uint` as it arrives.
+    pub flags: Option<u32>,
+}
+
+impl ResetLand {
+    /// Whether the request asked for any write at all. The pin still calls
+    /// `UpdateLandObject` for every parcel when it asked for none (2302), but
+    /// that swaps each `LandData` for an identical copy and fires the event a
+    /// production region's subscriptions hold — re-storing the same row, which
+    /// no caller of this map can read apart — so a request with all three
+    /// fields `None` changes nothing a caller can read here
+    /// (docs/found/Q696.md records the difference).
+    pub fn is_empty(&self) -> bool {
+        self.group.is_none() && self.music.is_none() && self.flags.is_none()
     }
 }
 
@@ -506,6 +559,40 @@ impl ParcelMap {
         })
     }
 
+    /// `XmlRpcResetLand`'s parcel loop (`RemoteAdminPlugin.cs` 2291-2305):
+    /// every parcel of the region takes the request's writes, in the pin's
+    /// field order — music, then group, then flags — and none of the three is
+    /// gated on a permission, an estate or the parcel's owner. The result is
+    /// the map the frame then holds, the way the pin's `UpdateLandObject`
+    /// (LandManagementModule.cs 252-275) leaves each land object holding the
+    /// written `LandData`; the pin swaps each `LandData` for a copy of itself
+    /// here, which reads the same to every caller but this map.
+    pub fn reset_land(&self, reset: &ResetLand) -> ParcelMap {
+        // One allocation for the whole region's write, the way the pin assigns
+        // one `string` reference to every `LandData` (2296-2297): the stored
+        // text is not multiplied by the parcel count (docs/found/Q696.md).
+        let music = reset.music.as_deref().map(Arc::from);
+        let mut parcels = self.parcels.clone();
+        for parcel in &mut parcels {
+            if let Some(shared) = &music {
+                parcel.music_url = Arc::clone(shared);
+            }
+            if let Some(group) = reset.group {
+                parcel.group = group;
+            }
+            if let Some(flags) = reset.flags {
+                parcel.flags = flags;
+            }
+        }
+        ParcelMap {
+            width: self.width,
+            cells: Arc::clone(&self.cells),
+            parcels,
+            ban: Arc::clone(&self.ban),
+            text_limit: self.text_limit,
+        }
+    }
+
     /// `IsBannedFromLand`'s exemptions (`LandObject.cs` 873–885): `TaxFree`,
     /// `IsAdministrator`, `IsEstateManagerOrOwner`, then the parcel owner.
     pub(crate) fn exempts(&self, agent: Uuid, parcel_owner: Uuid) -> bool {
@@ -669,12 +756,12 @@ pub fn test_dwell_map(parcels: &[DwellCase]) -> ParcelMap {
 /// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
 /// parcel covers across every Y, and the `LandData` values its row carries.
 ///
-/// `cfg(test)` and not `pub` the way [`test_parcel_cover`] is: that one is
-/// exported because a region's tests compile this crate as a dependency and
-/// build frames with it, and this one's only caller is this crate's own region
-/// identity replay, so gating it keeps a fixture builder that writes into
-/// `map.cells` out of the production library entirely.
-#[cfg(test)]
+/// Exported the way [`test_parcel_cover`] is, because a region's tests compile
+/// this crate as a dependency and build frames with it: Q696's reset-land
+/// fixture mirror builds its three parcels through it. The band fields are the
+/// ones the reset writes carry per parcel; a field they do not hold, the music
+/// URL among them, a region's test sets through [`ParcelMap::replaced`] after
+/// the build.
 pub struct ParcelBand {
     /// Inclusive lower bound in integer metres.
     pub min_x: i32,
@@ -696,10 +783,10 @@ pub struct ParcelBand {
 /// parcel, which is the branch `llScriptDanger`'s `parcel == null` reads
 /// (`LSLSystemAPI.cs` 11102-11103 at Pin10 `7dbaf74dd6`). The live parcel map
 /// comes from the parcel store at startup. This is what the region identity
-/// replay (Q459) builds its parcels from, and unlike [`test_parcel_cover`] its
-/// only caller is inside this crate's own test tree, so it is `cfg(test)` and
-/// is never part of the library a region links.
-#[cfg(test)]
+/// replay (Q459) builds its parcels from, and what Q696's reset-land fixture
+/// mirror builds its three-parcel world with; it is exported the way
+/// [`test_parcel_cover`] is, for the region tests that compile this crate as a
+/// dependency.
 pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
     // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
     #[allow(clippy::expect_used)]
@@ -1332,7 +1419,7 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         media_auto_scale: integer(row, "MediaAutoScale")?,
         media_id: uuid(row, "MediaTextureUUID")?,
         media_url: required(row, "MediaURL")?,
-        music_url: required(row, "MusicURL")?,
+        music_url: Arc::from(required::<String>(row, "MusicURL")?.as_str()),
         pass_hours: required::<f64>(row, "PassHours")? as f32,
         pass_price: integer(row, "PassPrice")?,
         snapshot: uuid(row, "SnapshotUUID")?,
@@ -1528,7 +1615,7 @@ fn remote_parcel(
                 .map_err(|_| ParcelError::Column("MediaAutoScale"))?,
             media_id: remote_uuid(row, "MediaTextureUUID")?,
             media_url: remote_text(row, "MediaURL")?,
-            music_url: remote_text(row, "MusicURL")?,
+            music_url: Arc::from(remote_text(row, "MusicURL")?.as_str()),
             pass_hours: remote_f32(row, "PassHours")?,
             pass_price: remote_i32(row, "PassPrice")?,
             snapshot: remote_uuid(row, "SnapshotUUID")?,
@@ -2101,5 +2188,171 @@ mod tests {
             })
         });
         assert!(overflows);
+    }
+
+    /// The three X bands the Q696 reset-land fixture mirror builds, as the
+    /// pin's world seeds them: West at flags `0x101`, Middle at `0x202`, East
+    /// (two columns wide there, one band here) at `0x404`, each with its own
+    /// owner, group and name. The music URL is not a band field, so
+    /// [`test_bands_with_music`] sets it through [`ParcelMap::replaced`] after
+    /// the build, the way a region edit does.
+    fn test_reset_bands() -> [ParcelBand; 3] {
+        [
+            ParcelBand {
+                min_x: 0,
+                max_x: 4,
+                owner: Uuid::from_u128(0xa1),
+                group: Uuid::from_u128(0xb1),
+                flags: 0x101,
+                name: "West Band".to_owned(),
+            },
+            ParcelBand {
+                min_x: 4,
+                max_x: 8,
+                owner: Uuid::from_u128(0xa2),
+                group: Uuid::from_u128(0xb2),
+                flags: 0x202,
+                name: "Middle Band".to_owned(),
+            },
+            ParcelBand {
+                min_x: 8,
+                max_x: 16,
+                owner: Uuid::from_u128(0xa3),
+                group: Uuid::from_u128(0xb3),
+                flags: 0x404,
+                name: "East Band".to_owned(),
+            },
+        ]
+    }
+
+    /// The bands with the fixture's music URLs written through `replaced`.
+    fn test_bands_with_music() -> ParcelMap {
+        let mut map = test_parcel_bands(&test_reset_bands());
+        for (index, music) in ["http://west.test/stream", "http://middle.test/stream", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let mut parcel = map.parcels()[index].clone();
+            parcel.music_url = Arc::from(music);
+            map = map
+                .replaced(parcel.local_id, parcel)
+                .expect("the band parcel");
+        }
+        map
+    }
+
+    /// [`ParcelMap::reset_land`] (P5.76b, Q696): the pin's loop writes the
+    /// request's parsed fields onto every parcel of the region
+    /// (`RemoteAdminPlugin.cs` 2296-2302, through `UpdateLandObject`), so all
+    /// three parcels keep them, and a field the request did not parse keeps
+    /// the seed's own value. The writes carry no other field: the owners,
+    /// names and local ids stand, and the cell grid and the estate ban are
+    /// shared with the map the reset started from, not rewritten.
+    #[test]
+    fn reset_land_writes_the_parsed_fields_onto_every_parcel() {
+        let map = test_bands_with_music();
+        assert_eq!(map.parcels().len(), 3);
+
+        // All three fields parsed: every parcel keeps them.
+        let group = Uuid::from_u128(0xc1);
+        let next = map.reset_land(&ResetLand {
+            group: Some(group),
+            music: Some("http://reset.test/stream".to_owned()),
+            flags: Some(305419896),
+        });
+        for parcel in next.parcels() {
+            assert_eq!(parcel.group, group);
+            assert_eq!(&*parcel.music_url, "http://reset.test/stream");
+            assert_eq!(parcel.flags, 305419896);
+        }
+        // Everything the request does not carry stands, per parcel.
+        let owners: Vec<u128> = next
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.owner.as_u128())
+            .collect();
+        assert_eq!(owners, vec![0xa1, 0xa2, 0xa3]);
+        let names: Vec<&str> = next
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.name.as_str())
+            .collect();
+        assert_eq!(names, ["West Band", "Middle Band", "East Band"]);
+        let local_ids: Vec<i32> = next.parcels().iter().map(|p| p.local_id).collect();
+        assert_eq!(local_ids, vec![1, 2, 3]);
+        // The grid is shared, not rewritten: a cell reads the parcel the band
+        // covers before and after the reset.
+        assert!(std::sync::Arc::ptr_eq(&next.cells, &map.cells));
+        assert!(std::sync::Arc::ptr_eq(&next.ban, &map.ban));
+        assert_eq!(next.at_cell(0, 0).unwrap().local_id, 1);
+        assert_eq!(next.at_cell(1, 0).unwrap().local_id, 2);
+        assert_eq!(next.at_cell(2, 0).unwrap().local_id, 3);
+        // The map the reset started from is untouched: the writes go into a
+        // new parcel vector.
+        assert_eq!(map.parcels()[0].group, Uuid::from_u128(0xb1));
+        assert_eq!(&*map.parcels()[0].music_url, "http://west.test/stream");
+        assert_eq!(map.parcels()[2].flags, 0x404);
+
+        // One field alone: the music write lands, and the group and flags the
+        // request did not parse keep each parcel's own seed. An empty write is
+        // a write like any other at this level — it overwrites the URL with
+        // the empty text — though the reset body never hands one out from an
+        // empty member: the deserializer boxes those as null and the guard
+        // skips them (docs/found/Q696.md).
+        let only_music = map.reset_land(&ResetLand {
+            group: None,
+            music: Some(String::new()),
+            flags: None,
+        });
+        let seeded_groups: Vec<u128> = only_music
+            .parcels()
+            .iter()
+            .map(|parcel| parcel.group.as_u128())
+            .collect();
+        assert_eq!(seeded_groups, vec![0xb1, 0xb2, 0xb3]);
+        let seeded_flags: Vec<u32> = only_music.parcels().iter().map(|p| p.flags).collect();
+        assert_eq!(seeded_flags, vec![0x101, 0x202, 0x404]);
+        for parcel in only_music.parcels() {
+            assert_eq!(&*parcel.music_url, "");
+        }
+
+        // An empty reset reads the same everywhere: the pin swaps each
+        // `LandData` for an identical copy here (which no caller can read),
+        // and Ferroan's frame skips the rebuild; either way the map agrees.
+        let none = map.reset_land(&ResetLand {
+            group: None,
+            music: None,
+            flags: None,
+        });
+        assert!(
+            none.parcels()
+                .iter()
+                .zip(map.parcels())
+                .all(|(left, right)| left == right)
+        );
+        assert!(
+            ResetLand {
+                group: None,
+                music: None,
+                flags: None,
+            }
+            .is_empty()
+        );
+        assert!(
+            !ResetLand {
+                group: Some(Uuid::nil()),
+                music: None,
+                flags: None,
+            }
+            .is_empty()
+        );
+        assert!(
+            !ResetLand {
+                group: None,
+                music: Some(String::new()),
+                flags: None,
+            }
+            .is_empty()
+        );
     }
 }

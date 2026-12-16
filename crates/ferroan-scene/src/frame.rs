@@ -1666,6 +1666,14 @@ pub(crate) enum Request {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
+    /// One `XmlRpcResetLand` request (P5.76b, Q696), parsed by the
+    /// remote-admin listener: the three writes the request asked for, applied
+    /// to every parcel of the region. The answer is the map the region holds
+    /// afterwards, or nothing when the region has no parcel map.
+    ResetLand {
+        reset: crate::parcels::ResetLand,
+        reply: oneshot::Sender<Option<Arc<crate::parcels::ParcelMap>>>,
+    },
     /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
     /// writes at offset 18. Installed from the loaded region and estate
     /// settings before logins, beside the parcel region values. `None` reads
@@ -4202,6 +4210,29 @@ impl TerrainFrame {
     /// `sendClientInitialLandInfo` reads the live `LandData` (Q647).
     pub fn parcels(&self) -> Option<&crate::parcels::ParcelMap> {
         self.parcels.as_deref()
+    }
+
+    /// One `XmlRpcResetLand` request (P5.76b, Q696): the frame thread writes
+    /// the request's fields onto every parcel of the region's live map and
+    /// answers with the map it then holds — the store the pin's method leaves
+    /// behind (`RemoteAdminPlugin.cs` 2291-2305 into `UpdateLandObject`,
+    /// LandManagementModule.cs 252-275). No viewer packet goes out and the
+    /// door writes no storage: the pin's `UpdateLandObject` keeps the land rows
+    /// in memory, and a production region's event subscriptions persist them —
+    /// a difference this door does not carry, recorded in docs/found/Q696.md.
+    ///
+    /// The answer is what a test reads the store through; the production body
+    /// drops it and answers the request as soon as the frame has taken it,
+    /// which is the one ordering the pin — synchronous on its own thread —
+    /// does not have (docs/found/Q696.md records it). A region that holds no
+    /// parcel map answers nothing; the production region always holds one.
+    pub fn reset_land(
+        &self,
+        reset: crate::parcels::ResetLand,
+    ) -> Result<Pending<Option<Arc<crate::parcels::ParcelMap>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ResetLand { reset, reply })?;
+        Ok(answer)
     }
 
     /// Install the sink `SendLandUpdateToClient` writes through. The region
@@ -7777,6 +7808,9 @@ fn answer(
         Request::ParcelRegion { region, reply } => {
             scene.parcel_region = region;
             let _ = reply.send(());
+        }
+        Request::ResetLand { reset, reply } => {
+            let _ = reply.send(scene.apply_reset_land(reset));
         }
         Request::StatsRegionFlags { flags, reply } => {
             if let Some(value) = flags {
@@ -13751,6 +13785,34 @@ impl Scene {
         if let Some(next) = map.replaced(local_id, updated) {
             self.parcels = Some(Arc::new(next));
         }
+    }
+
+    /// `XmlRpcResetLand`'s scene loop (`RemoteAdminPlugin.cs` 2291-2305,
+    /// Q696): every parcel of the region takes the request's writes and the
+    /// map the frame holds becomes the written one. The pin's `UpdateLandObject`
+    /// (LandManagementModule.cs 252-275) replaces each land object's `LandData`
+    /// with a copy and fires `TriggerLandObjectUpdated`, which delegates to
+    /// `TriggerLandObjectAdded` (EventManager.cs 2057-2060): a production
+    /// region's subscriptions there re-store the land row (Scene.cs 953),
+    /// re-check the parcel's scripts and taint the prim count, and the
+    /// fixture's light world holds none of them — docs/found/Q696.md records
+    /// the difference. No viewer packet goes out here either, and the viewer
+    /// hears of the write at its next parcel read.
+    ///
+    /// A request that asked for no write answers the map it found: the pin
+    /// still swaps every `LandData` for an identical copy there, which no
+    /// caller of this map can read apart from the write it already has.
+    fn apply_reset_land(
+        &mut self,
+        reset: crate::parcels::ResetLand,
+    ) -> Option<Arc<crate::parcels::ParcelMap>> {
+        let map = self.parcels.clone()?;
+        if reset.is_empty() {
+            return Some(map);
+        }
+        let next = Arc::new(map.reset_land(&reset));
+        self.parcels = Some(Arc::clone(&next));
+        Some(next)
     }
 
     /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
@@ -23960,6 +24022,37 @@ mod tests {
         let frame = TerrainFrame::start_without_map().unwrap();
         let pose = wait_for_physics_steps(&frame, 1);
         assert!(pose.stock_box.is_none());
+    }
+
+    /// The reset door's refusal (P5.76b, Q696): with the frame thread stopped
+    /// the request channel's receiver is gone and the door answers
+    /// `TerrainError::Stopped` — the state the ported body answers with the
+    /// pin's throw shape for a reset that cannot reach its parcels
+    /// (docs/found/Q696.md). The region's own stop path drops every handle,
+    /// the listener's included, so a stopped frame under a serving listener
+    /// is a dead thread; this is the door's half of that refusal.
+    #[test]
+    fn the_reset_door_refuses_a_stopped_frame() {
+        let mut frame = TerrainFrame::start_without_map().unwrap();
+        // Stop the loop the way the drop does, then let the thread finish so
+        // the receiver is gone before the door is asked.
+        frame.tx.send(Request::Stop).unwrap();
+        if let Some(thread) = frame.thread.take() {
+            thread.join().unwrap();
+        }
+        // The Ok half holds a `Pending` whose answer type carries no `Debug`,
+        // so the refusal is matched rather than printed.
+        assert!(
+            matches!(
+                frame.reset_land(crate::parcels::ResetLand {
+                    group: None,
+                    music: None,
+                    flags: None,
+                }),
+                Err(TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the door"
+        );
     }
 
     /// The frame keeps the stock pose from the heartbeat reply and matches
@@ -42674,7 +42767,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,
