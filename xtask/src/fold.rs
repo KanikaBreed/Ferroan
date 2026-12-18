@@ -897,6 +897,69 @@ mod tests {
     }
 
     #[test]
+    fn regions_out_of_order_are_refused_not_sliced() {
+        // `fold` walks a document's regions in the order its `Doc` declares
+        // and copies the text between them, so a document whose marker pairs
+        // sit in another order would slice `text[cursor..body_start]` with
+        // `body_start` behind `cursor` and panic where every sibling refusal
+        // returns an error (first-pass self-review of dabac32e6, check 4). A
+        // merge resolution that moved one of docs/TESTING.md's five regions
+        // past another is the shape that reaches it. Refuse, naming the
+        // document and the region whose markers fell behind the cursor.
+        let sample = Sample::new();
+        sample.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin notes -->\nFirst.\n\
+             <!-- ferroan-fold:end notes -->\n\
+             mid\n\
+             <!-- ferroan-fold:begin rows -->\n\
+             | Crate | Phase |\n| --- | --- |\n| a | 0 |\n\
+             <!-- ferroan-fold:end rows -->\n\
+             <!-- ferroan-fold:begin sets -->\nEvery set is named here, one in all: `x`.\n\
+             <!-- ferroan-fold:end sets -->\n",
+        );
+        sample.write("entries/rows/001-a.md", "| a | 0 |\n");
+        sample.write("entries/notes/001-n.md", "First.\n");
+        sample.write("entries/001-set-x.md", "`x`");
+        let owned = sample.doc();
+        let docs: Vec<&Doc> = vec![&owned];
+        let err = fold(sample.root(), &owned).expect_err("regions out of order");
+        assert!(err.contains("SAMPLE.md"), "{err}");
+        assert!(
+            err.contains("the `notes` region's markers are out of order"),
+            "{err}"
+        );
+        let err = stale(sample.root(), &docs).expect_err("stale on an order");
+        assert!(err.contains("SAMPLE.md"), "{err}");
+        // The same content in the declared order folds to itself and checks
+        // clean, so the refusal is about the order and not the entries.
+        let single = Sample::new();
+        single.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin rows -->\n\
+             | Crate | Phase |\n| --- | --- |\n| a | 0 |\n\
+             <!-- ferroan-fold:end rows -->\n\
+             mid\n\
+             <!-- ferroan-fold:begin notes -->\nFirst.\n\
+             <!-- ferroan-fold:end notes -->\n\
+             <!-- ferroan-fold:begin sets -->\nEvery set is named here, one in all: `x`.\n\
+             <!-- ferroan-fold:end sets -->\n",
+        );
+        single.write("entries/rows/001-a.md", "| a | 0 |\n");
+        single.write("entries/notes/001-n.md", "First.\n");
+        single.write("entries/001-x.md", "`x`");
+        let owned = single.doc();
+        let folded = fold(single.root(), &owned).expect("the declared order folds");
+        assert_eq!(folded, single.read("SAMPLE.md"));
+        let docs: Vec<&Doc> = vec![&owned];
+        assert!(
+            stale(single.root(), &docs)
+                .expect("stale on the declared order")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_missing_an_empty_and_a_stray_folder_are_each_an_error() {
         let sample = Sample::new();
         marked_document(&sample);
