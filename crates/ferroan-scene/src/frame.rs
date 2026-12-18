@@ -95,19 +95,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
     SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
     SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
-    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
     SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
     SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
@@ -124,16 +126,16 @@ use ferroan_scripting::scene_ids::{
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -1468,6 +1470,34 @@ pub(crate) enum Request {
         agent: Uuid,
         pose: Presence,
         reply: oneshot::Sender<Option<Presence>>,
+    },
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400): the
+    /// root-presence count `XmlRpcGetAgentCount` reports.
+    AdminAgentCount {
+        reply: oneshot::Sender<i32>,
+    },
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432): the answer is whether the root-presence
+    /// lookup found the agent, the packet itself being the pin's
+    /// `SendAlertMessage` to that presence's client.
+    AdminAlertUser {
+        agent: Uuid,
+        message: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminBroadcast {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminDialog {
+        message: String,
+        reply: oneshot::Sender<usize>,
     },
     /// Rewind the region-start stamp so the autoreturn sweep sees a region
     /// that started `seconds` ago (Q707). Test-only: a box the region
@@ -4416,6 +4446,59 @@ impl TerrainFrame {
     ) -> Result<Pending<Result<(), ServerTeleportRefusal>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ServerTeleport { agent, spec, reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432), the request-shaped form of the region's
+    /// admin door. The answer is whether the root-presence lookup found the
+    /// agent — the pin's `success` true/false — and the `AlertMessage` the pin
+    /// sends to that presence's client goes to the presence's viewer feed. A
+    /// stopped frame refuses the question.
+    pub fn admin_alert_user(
+        &self,
+        agent: Uuid,
+        message: String,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked; the
+    /// pin's reply does not carry a count, the frame's own tests read this
+    /// one, and the region's body drops it as the pin drops any count —
+    /// nothing logs it. A stopped frame refuses the question.
+    pub fn admin_broadcast(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminBroadcast { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked, as
+    /// [`Self::admin_broadcast`]'s does. A stopped frame refuses the question.
+    pub fn admin_dialog(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminDialog { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
+    /// count `XmlRpcGetAgentCount` reports: the root-presence count
+    /// [`Scene::root_agent_count`] reads, which is
+    /// `SceneGraph.m_numRootAgents`'s counterpart. A stopped frame refuses the
+    /// question.
+    pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAgentCount { reply })?;
         Ok(answer)
     }
 
@@ -7852,6 +7935,26 @@ impl TerrainFrame {
         }
         Ok(())
     }
+
+    /// Stops the frame's worker without dropping the frame: the run loop
+    /// answers this request by returning, every later request is refused
+    /// with [`TerrainError::Stopped`], and requests already queued when it
+    /// arrives are dropped without an answer, whose waits answer that error
+    /// too. The frame does not restart, and a second call is harmless.
+    ///
+    /// Production shuts a frame down by dropping it — [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished — and a
+    /// region process holds its frame for the life of the listener that
+    /// reads it, so no production state stops a frame under a caller. The
+    /// method exists for the tests that drive a stopped frame's refusal
+    /// arms: the region's admin bodies answer "the region's scene is not
+    /// running" through the pin's catch shape when a door refuses (Q691's
+    /// review round), and no reachable production state answers that throw.
+    /// [`Self::start_without_map`] is the constructor the same tests build
+    /// the frames with.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Request::Stop);
+    }
 }
 
 impl Drop for TerrainFrame {
@@ -8245,6 +8348,22 @@ fn answer(
             } else {
                 let _ = reply.send(None);
             }
+        }
+        Request::AdminAgentCount { reply } => {
+            let _ = reply.send(scene.root_agent_count());
+        }
+        Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.admin_alert_user(agent, &message));
+        }
+        Request::AdminBroadcast { message, reply } => {
+            let _ = reply.send(scene.admin_broadcast(&message));
+        }
+        Request::AdminDialog { message, reply } => {
+            let _ = reply.send(scene.admin_dialog(&message));
         }
         #[cfg(test)]
         Request::AgeRegionStart { seconds, reply } => {
@@ -11387,6 +11506,18 @@ fn consider_culling(scene: &mut Scene) {
 /// there could never answer the question.
 fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
     script.is_none_or(|thread| caller != thread)
+}
+
+/// What a script's colour or alpha call asks one part's texture entry to do
+/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
+/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
+/// parts their link number selects, one part at a time, as the pin's loops do.
+enum TextureRule {
+    /// `SetColor(part, colour, face)`.
+    Colour { colour: [f32; 3], face: i32 },
+    /// `SetAlpha(part, alpha, face)`.
+    Alpha { alpha: f32, face: i32 },
 }
 
 impl Scene {
@@ -15073,6 +15204,98 @@ impl Scene {
         sent
     }
 
+    /// `XmlRpcAlertUserMethod`'s send (`RemoteAdminPlugin.cs` 401–432, Q691):
+    /// the `SendAlertMessage` (`LLClientView.cs` 3186–3192) one root presence's
+    /// controlling client gets, answered with whether the lookup found the
+    /// presence at all.
+    ///
+    /// The lookup is `SceneManager.TryGetRootScenePresence`
+    /// (`SceneManager.cs` 469–481), which reaches
+    /// `SceneGraph.TryGetSceneRootPresence` (`SceneGraph.cs` 1091–1102): the
+    /// presence map's hit and the `!IsChildAgent` flag. The pin walks every
+    /// scene the manager holds; a Ferroan region process hosts one, so the walk
+    /// is this map and the flag is the frame's root test — the same
+    /// [`Self::is_root`] reads, the one [`Self::root_agent_count`] counts with.
+    /// The pin's `IsDeleted` skip has no counterpart here: a departed presence
+    /// leaves the map with its circuit, so the map is the pin's live list.
+    ///
+    /// The send is the packet the region's viewer glue encodes as the
+    /// `AlertMessage` (134) the pin's `SendAlertMessage` writes: the text as
+    /// `Util.StringToBytes256` cuts it, and an empty `AlertInfo`. An NPC root
+    /// answers found like the pin does — its `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922) is empty — and [`Self::send`] drops the packet
+    /// when the presence holds no viewer feed, which is the NPC's state here.
+    /// A viewer whose circuit has gone drops it the same way, as the pin's
+    /// `OutPacket` to a closed client does.
+    fn admin_alert_user(&self, agent: Uuid, message: &str) -> bool {
+        if !self.is_root(&agent) {
+            return false;
+        }
+        self.send(&agent, AvatarPacket::Alert(message.to_owned()));
+        true
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (`DialogModule.cs` 112–118), which
+    /// `XmlRpcAlertMethod` (`RemoteAdminPlugin.cs` 434–456) runs through
+    /// `SceneManager.ForEachScene`: the `AlertMessage` to every root presence's
+    /// controlling client.
+    ///
+    /// The walk is `Scene.ForEachRootClient` (`Scene.cs` 5944–5950) into
+    /// `SceneGraph.ForEachRootScenePresence` (`SceneGraph.cs` 1449–1466): every
+    /// presence that is not a child and not deleted, exceptions inside the
+    /// action logged and the walk continuing. The pin's per-presence catch has
+    /// no Ferroan counterpart — [`Self::send`] cannot throw, and a packet to a
+    /// viewer that is gone is dropped, which is the pin's `OutPacket` to a
+    /// closed client. An NPC root is walked like the pin walks it
+    /// (`Scene.cs` 5784–5789's own comment: avatars may be an NPC), and its
+    /// `NPCAvatar.SendAlertMessage` is empty where [`Self::send`] has no feed to
+    /// write to.
+    ///
+    /// The answer counts the presences the walk reached, which is not the pin's
+    /// reply — 444–445 answer `success` true before the walk runs and never
+    /// count — and the frame's own tests read it; the region's body drops it,
+    /// as the pin's reply drops any count, and nothing logs it.
+    fn admin_broadcast(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::Alert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195), which `XmlRpcDialogMethod`
+    /// (`RemoteAdminPlugin.cs` 458–481) runs through
+    /// `SceneManager.ForEachScene`: the `SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3244) to every root presence's controlling
+    /// client, non-modal.
+    ///
+    /// The walk is [`Self::admin_broadcast`]'s, and so are its notes: the two
+    /// methods differ only in the client call, the notification carrying the
+    /// method's own "/" rule and the receiving viewer's agent id, which the
+    /// region's viewer glue stamps when it encodes the `AgentAlertMessage`
+    /// (135). The `fromAvatarID` and `fromAvatarName` the method is handed are
+    /// not read by the pinned body — the packet carries neither — so the walk
+    /// takes the message alone.
+    ///
+    /// The answer counts the presences the walk reached, as
+    /// [`Self::admin_broadcast`]'s does.
+    fn admin_dialog(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::AgentAlert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
+    }
+
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
     /// parameters and height. The region's worker re-reads the stored row and
     /// writes it back through `setavatar`. A full queue refuses the job and
@@ -17994,8 +18217,8 @@ impl Scene {
         }
     }
 
-    /// One scene call a script made inline (Q432c): the frame's handler for
-    /// the id the binding names. The pin's body is the contract, cited per
+    /// One scene call a script made inline (Q432c, Q499): the frame's handler
+    /// for the id the binding names. The pin's body is the contract, cited per
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
@@ -18013,6 +18236,15 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_GET_COLOUR => self.scene_get_colour(call),
+            SCENE_SET_COLOUR => self.scene_set_colour(call),
+            SCENE_GET_ALPHA => self.scene_get_alpha(call),
+            SCENE_SET_ALPHA => self.scene_set_alpha(call),
+            SCENE_SET_LINK_COLOUR => self.scene_set_link_colour(call),
+            SCENE_SET_LINK_ALPHA => self.scene_set_link_alpha(call),
+            SCENE_GET_NUMBER_OF_SIDES => self.scene_get_number_of_sides(call),
+            SCENE_GET_LINK_NUMBER_OF_SIDES => self.scene_get_link_number_of_sides(call),
+
             SCENE_LOOK_AT => self.scene_look_at(call),
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
@@ -18665,6 +18897,236 @@ impl Scene {
         self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The colour and alpha calls of the G12.5 row (Q499) ───────────────────
+    //
+    // The pin's bodies are cited per handler. Every one of them reads or
+    // writes the part the script belongs to, resolved here against the stored
+    // scene as `scene_get_scale` resolves it, and the gone part answers what
+    // the pin's null host answers: a zero colour, a zero alpha, a zero side
+    // count, and nothing at all for a write.
+
+    /// `llGetColor` (Q499): `ColorOf(m_host, face)` (`LSLSystemAPI.cs` 9485 at
+    /// Pin10 7dbaf74dd6, the helper at 9488-9513). A gone part and a part with
+    /// no texture entry answer <0, 0, 0> as the pin's null part and null entry
+    /// do; ALL_SIDES averages every face's RGB over the side count in float
+    /// accumulation order and answers zero when the count is not positive; a
+    /// face inside [0, sides) answers that face; any other face answers zero.
+    fn scene_get_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some(face) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its face is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llGetColor arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(crate::prim_appearance::colour_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetAlpha` (Q499): `GetAlpha(m_host, face)` (`LSLSystemAPI.cs` 9520 at
+    /// Pin10 7dbaf74dd6, the helper at 7306-7321). A gone part and a part with
+    /// no texture entry answer 0; ALL_SIDES sums every face's alpha in a
+    /// `double` and casts the sum once, which is the form the pin's comment
+    /// gives scripts to compare with `llGetNumberOfSides`; a face inside
+    /// [0, sides) answers that face's alpha; any other face answers 0.
+    fn scene_get_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some(face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetAlpha arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::alpha_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetNumberOfSides` (Q499): `m_host?.GetNumberOfSides() ?? 0`
+    /// (`LSLSystemAPI.cs` 1849 at Pin10 7dbaf74dd6, the body at
+    /// `SceneObjectPart.cs` 4031-4174). A gone part answers 0, as the pin's
+    /// null host does; otherwise the count the part's own shape gives through
+    /// [`crate::prim_appearance::number_of_sides`], the port of that body.
+    fn scene_get_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(sides) = self.objects.part_sides(local_id) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llGetLinkNumberOfSides` (Q499): `LSLSystemAPI.cs` 9468-9476 at Pin10
+    /// 7dbaf74dd6 — 0 for a null host, and otherwise the sum of
+    /// `GetNumberOfSides` over every part `GetLinkParts` (7050-7080) selects,
+    /// the comment there being Halcyon's "the sides of every prim the link
+    /// number selects". A link number past the group's part count selects
+    /// nothing and so answers 0. The sum is saturating: every part contributes
+    /// at most nine and the group is bounded by the region's object cap —
+    /// `region.objects`, the hard 100,000-prim cap of
+    /// `docs/limits/region.objects.md`, recorded under D42 and enforced in
+    /// `objects.rs` and `stored_scene.rs` — so nine times the cap is 900,000,
+    /// far below `i32::MAX`, and the pin's wrapping `+=` cannot be reached.
+    fn scene_get_link_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkNumberOfSides arrived without its link".into());
+        };
+        let parts = self.objects.link_parts(local_id, *link);
+        let mut sides = 0i32;
+        for part in parts {
+            if let Some(count) = self.objects.part_sides(part) {
+                sides = sides.saturating_add(count);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llSetColor` (Q499): `SetColor(m_host, color, face)`
+    /// (`LSLSystemAPI.cs` 9480-9483 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(colour), Some(face)) = (
+            call.args.vectors.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetColor arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Colour { colour, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetAlpha` (Q499): `SetAlpha(m_host, alpha, face)`
+    /// (`LSLSystemAPI.cs` 9515-9518 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(alpha), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetAlpha arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Alpha { alpha, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkColor` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetColor(part, color, face)` for each (`LSLSystemAPI.cs`
+    /// 9634-9638 at Pin10 7dbaf74dd6). A gone part selects nothing, as the
+    /// pin's null host does, and a link number past the group's part count
+    /// selects nothing too: the loop runs over no part and changes nothing.
+    fn scene_set_link_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(colour), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.vectors.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkColor arrived without its arguments".into());
+        };
+        let rule = TextureRule::Colour { colour, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkAlpha` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetAlpha(part, alpha, face)` for each (`LSLSystemAPI.cs`
+    /// 9628-9632 at Pin10 7dbaf74dd6), with the same two empty selections.
+    fn scene_set_link_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(alpha), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.floats.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkAlpha arrived without its arguments".into());
+        };
+        let rule = TextureRule::Alpha { alpha, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// One part's colour or alpha write (Q499): read the part's stored texture
+    /// entry, run the pin's rule over it, and store the result through the
+    /// scene's own appearance write, which revises the part's viewer update and
+    /// stamps the persistence window as a viewer's texture edit does. The pin's
+    /// `SetColor` then calls `SendFullUpdateToAllClients` (`LSLSystemAPI.cs`
+    /// 7262) and its `SetAlpha` leaves the entry's dirty flags to
+    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413);
+    /// [`crate::prim_appearance::update_texture`]'s effect says which update a
+    /// changed entry produces, and the frame offers it here, so the viewers see
+    /// the change with this frame's offer, in frame order (D39).
+    ///
+    /// The pin makes that send unconditional, so it runs for a colour the face
+    /// already holds and for a face outside `[0, sides)` that left the entry
+    /// untouched too, while the offer below waits for a stored change. The
+    /// alpha form agrees with the pin: `SetAlpha` sends nothing either, and
+    /// `UpdateTextureEntry` returns on a clean entry (`SceneObjectPart.cs`
+    /// 5394-5395). `docs/found/Q499.md` records the divergence and why this
+    /// row does not reproduce it.
+    ///
+    /// The offer half is the viewer-edit path's own shape, `apply_appearance`
+    /// under `if effect.full`. The recording's replay builds its frame with no
+    /// viewer, so what those tests prove is the stored entry and the say lines
+    /// and not the update a viewer receives;
+    /// `a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not`
+    /// in this file's `colour_replay` module is the one that logs a viewer in
+    /// and reads the feed, and killing this call reddens that test and no other
+    /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
+    /// pin sends on a write that stores nothing and why this row does not
+    /// reproduce it.
+    fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
+        let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
+            // The part is gone or hidden: as the pin's null part, nothing runs.
+            return;
+        };
+        match rule {
+            TextureRule::Colour { colour, face } => {
+                crate::prim_appearance::set_face_colour(&mut entry, sides, *face, *colour);
+            }
+            TextureRule::Alpha { alpha, face } => {
+                crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
+            }
+        }
+        let effect = self.objects.apply_appearance(
+            local_id,
+            &crate::AppearanceEdit::Texture {
+                local_id,
+                bytes: entry.to_bytes(),
+            },
+        );
+        if effect.full {
+            self.offer_appearance(local_id, effect.anim);
+        }
     }
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
@@ -22599,48 +23061,73 @@ impl Scene {
     // changed handler and no delay — and docs/found/Q505.md records each.
 
     /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
-    /// names, in `LinkNum` order. The host is the script's own part; a link
-    /// that names several prims, one past the last prim, or a gone host names
-    /// none.
+    /// names. The host is the script's own part; a link that names several
+    /// prims, one past the last prim, or a gone host names none. The pin keeps
+    /// two orders apart and so does this: the three set-shaped cases walk
+    /// `group.Parts.OrderBy(p => p.LinkNum)` (7057, 7060 and 7063) and sort,
+    /// while the numeric branch's `GetLinkNumPart` reads `m_parts.GetArray()` —
+    /// the group's storage order, `MapAndArray.cs` 168-179 — for both its
+    /// position check and its scan (`SceneObjectGroup.cs` 4201-4213).
+    /// [`StoredScene::link_parts`] resolves the same function over local ids and
+    /// reads the same two orders, so the two name the same part.
     fn get_link_parts(&self, owner_local: u32, link: i32) -> Vec<ObjectPart> {
         let Some(root_id) = self.objects.root_local(owner_local) else {
             return Vec::new();
         };
         // `group.Parts`: the live group walk, root first, as the pin's group
         // method sees it (Q71). A hidden member fails the view, as a gone part
-        // does.
-        let Some(mut all) = self.live_group_parts(root_id) else {
+        // does. The list is `StoredScene::group_local_ids`, which answers the
+        // store-facing group's own array for a group admitted from storage and
+        // `PartsInLinkOrder` for a runtime linkset; either way it is the same
+        // list [`StoredScene::link_parts`] reads, so the two resolvers of
+        // `GetLinkParts` cannot name different parts, and the sort the three
+        // set-shaped cases apply is the pin's and not this list's.
+        let Some(stored) = self.live_group_parts(root_id) else {
             return Vec::new();
         };
-        // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is admission
-        // order, and the sort is the pin's for a group whose numbers do not
-        // follow its order.
-        all.sort_by_key(|part| part.link_num);
         match link {
-            LINK_SET => all,
-            LINK_ALL_OTHERS => all
-                .into_iter()
-                .filter(|p| p.local_id != owner_local)
-                .collect(),
-            LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
-            LINK_THIS => all
+            LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
+                // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is
+                // admission order, and the sort is the pin's for a group whose
+                // numbers do not follow its order.
+                let mut all = stored;
+                all.sort_by_key(|part| part.link_num);
+                match link {
+                    LINK_SET => all,
+                    LINK_ALL_OTHERS => all
+                        .into_iter()
+                        .filter(|p| p.local_id != owner_local)
+                        .collect(),
+                    LINK_ALL_CHILDREN => {
+                        all.into_iter().filter(|p| p.local_id != root_id).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            LINK_THIS => stored
                 .into_iter()
                 .filter(|p| p.local_id == owner_local)
                 .collect(),
-            0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
-            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
+            0 | LINK_ROOT => stored
+                .into_iter()
+                .filter(|p| p.local_id == root_id)
+                .collect(),
+            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= stored.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n. The pin's
-                // position check reads the raw parts array
-                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
-                // sorted one; where the link numbers are unique the
-                // by-number scan under either position answers the one part
-                // the number names, and the two converge.
+                // number matches, else the one whose number is n. Both of the
+                // pin's reads are unsorted — the position check
+                // `parts[linknum - 1]` at `SceneObjectGroup.cs` 4201-4207 and
+                // the scan under it at 4209-4213 — so both read `stored`, and
+                // where two parts share a link number this answers the same
+                // part [`StoredScene::link_parts`] does, which reads the same
+                // list. Sorting first would answer a different one, and that is
+                // how the two resolvers disagreed before this row read one order
+                // in both.
                 let at = (n - 1) as usize;
-                let found = if all[at].link_num == n {
-                    Some(all[at].clone())
+                let found = if stored[at].link_num == n {
+                    Some(stored[at].clone())
                 } else {
-                    all.iter().find(|p| p.link_num == n).cloned()
+                    stored.iter().find(|p| p.link_num == n).cloned()
                 };
                 found.into_iter().collect()
             }
@@ -27778,6 +28265,8 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod changed_replay;
+    mod colour_replay;
+
     mod creation_replay;
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
@@ -37342,6 +37831,278 @@ mod tests {
             None,
         ));
         arrive.blocking_wait().unwrap();
+    }
+
+    // ── The Q691 remote-admin doors ───────────────────────────────────────
+    //
+    // The three message methods and the count (`RemoteAdminPlugin.cs` 401,
+    // 434, 458, 2377 at Pin10 `7dbaf74dd6`) read the presences the same way
+    // the pin reads them: `TryGetRootScenePresence` for the one,
+    // `ForEachRootScenePresence` for the walks and `GetRootAgentCount` for the
+    // number. The delivery itself is the pin's client call — `SendAlertMessage`
+    // and `SendAgentAlertMessage` — which here is the `AvatarPacket` the
+    // region's viewer glue encodes, so these tests read the feeds and the
+    // wire-level rules stay the ferroan-client builders' and captures'.
+
+    /// Seat a child presence through the door the view-child path uses, so the
+    /// flag and the missing actor are the seated state and not a reflection.
+    fn seat_child(answer_scene: &mut Scene, agent: Uuid, owner: Uuid) {
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent,
+                pose: pose_at([130.0, 130.0, 25.0]),
+                owner,
+                reply,
+            },
+            answer_scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        stored.blocking_wait().unwrap();
+    }
+
+    /// Q691: `admin_broadcast` is `DialogModule.SendGeneralAlert`'s walk
+    /// (`DialogModule.cs` 112–118): the `AlertMessage` to every root
+    /// presence's client, the child's skipped (`SceneGraph.cs` 1449–1466), and
+    /// the answer counting the presences walked.
+    #[test]
+    fn admin_broadcast_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6911);
+        let root_b = Uuid::from_u128(6912);
+        let child = Uuid::from_u128(6913);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_broadcast("the region word");
+        assert_eq!(walked, 2, "the two roots are walked, the child is not");
+        assert_eq!(alert_texts(&feed_a), vec!["the region word".to_owned()]);
+        assert_eq!(alert_texts(&feed_b), vec!["the region word".to_owned()]);
+        assert!(
+            feed_child.take_avatar_packets(usize::MAX).is_empty(),
+            "the child's feed carries nothing at all"
+        );
+    }
+
+    /// Q691: `admin_dialog` is `SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195): the same recipients and the same count,
+    /// carrying the `AgentAlert` the glue encodes as the non-modal
+    /// `AgentAlertMessage` (135).
+    #[test]
+    fn admin_dialog_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6921);
+        let root_b = Uuid::from_u128(6922);
+        let child = Uuid::from_u128(6923);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_dialog("a notification");
+        assert_eq!(walked, 2);
+        assert_eq!(
+            agent_alert_texts(&feed_a),
+            vec!["a notification".to_owned()]
+        );
+        assert_eq!(
+            agent_alert_texts(&feed_b),
+            vec!["a notification".to_owned()]
+        );
+        assert!(feed_child.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691: `admin_alert_user` is `XmlRpcAlertUserMethod`'s lookup
+    /// (`RemoteAdminPlugin.cs` 422, `SceneGraph.cs` 1091–1102): the answer is
+    /// the root-presence lookup's, and the packet goes to that presence's
+    /// client only. A child, a stranger and a departed presence all answer
+    /// false with nothing sent — the pin's "User not found or not online".
+    #[test]
+    fn admin_alert_user_answers_the_root_lookup_and_sends_to_that_viewer() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6931);
+        let child = Uuid::from_u128(6932);
+        let stranger = Uuid::from_u128(6933);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert!(scene.admin_alert_user(root, "for you"));
+
+        assert!(
+            !scene.admin_alert_user(child, "never lands"),
+            "a child presence is not found"
+        );
+        assert!(
+            !scene.admin_alert_user(stranger, "nobody"),
+            "an unknown agent is not found"
+        );
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+        // Drained once, after all three calls: a miss that wrote a packet
+        // would show here, and the feed carries the found root's alone.
+        assert_eq!(
+            alert_texts(&feed),
+            vec!["for you".to_owned()],
+            "the two misses wrote nothing to the root's feed either"
+        );
+    }
+
+    /// Q691: `GetRootAgentCount` (`Scene.cs` 5703–5705) counts the root
+    /// presences, NPCs among them (`RecalculateStats`, `SceneGraph.cs`
+    /// 831–853) and children out. An NPC root holds no viewer, so its walked
+    /// send is the pin's empty `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922): counted, never written.
+    #[test]
+    fn admin_count_and_walks_include_the_npc_and_miss_the_child() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6941);
+        let child = Uuid::from_u128(6942);
+        let npc = Uuid::from_u128(6943);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        // The whole create (Q628), not `AddNpc`'s partial seat: the pin's
+        // `CreateNPC` runs `CompleteMovement`, and a root NPC is counted in
+        // `m_numRootAgents` like any other root (`SceneGraph.cs` 831–853).
+        let (reply, seated) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert_eq!(
+            seated.blocking_wait().unwrap(),
+            Some(npc),
+            "the module is enabled in the bare scene"
+        );
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert_eq!(scene.root_agent_count(), 2, "the root and the NPC");
+        assert_eq!(
+            scene.admin_broadcast("to the roots"),
+            2,
+            "the NPC is walked; its send finds no feed"
+        );
+        // Found like the pin finds it — the NPC presence answers the lookup —
+        // and its send writes nowhere, `NPCAvatar.SendAlertMessage` being
+        // empty. Drained once after both calls, so a packet written to the
+        // root's feed by either would show.
+        assert!(scene.admin_alert_user(npc, "an NPC's alert"));
+        assert_eq!(alert_texts(&feed), vec!["to the roots".to_owned()]);
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691 through the frame's own thread and the public doors: the region
+    /// reaches these four the way it reaches every other frame request, and
+    /// the answers come back over the wire the region's HTTP server carries.
+    #[tokio::test]
+    async fn the_admin_doors_answer_over_the_frame_thread() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let root = Uuid::from_u128(6951);
+        let child = Uuid::from_u128(6952);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(root, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), [0.0; 3])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .seat_view_child(child, pose_at([130.0, 130.0, 25.0]), root)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // Drain the seating traffic first: the arrival's own packets are not
+        // the admin methods', and the order assertion below reads only what
+        // they wrote.
+        feed.take_avatar_packets(usize::MAX);
+
+        assert_eq!(
+            frame.admin_agent_count().unwrap().wait().await.unwrap(),
+            1,
+            "the root counts and the child does not"
+        );
+        assert!(
+            frame
+                .admin_alert_user(root, "one".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !frame
+                .admin_alert_user(child, "none".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            frame
+                .admin_broadcast("two".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            frame
+                .admin_dialog("three".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let texts: Vec<_> = packets
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::Alert(text) => format!("alert:{text}"),
+                AvatarPacket::AgentAlert(text) => format!("agent:{text}"),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "alert:one".to_owned(),
+                "alert:two".to_owned(),
+                "agent:three".to_owned()
+            ],
+            "the three sends arrive in the order the region made them"
+        );
     }
 
     /// Q628: `CreateNPC` with a caller-chosen agent id (`NPCModule.cs`

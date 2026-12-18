@@ -31,7 +31,8 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The remote-admin XML-RPC listener and its auth (P5.74, Q688).
+//! The remote-admin XML-RPC listener, its auth (P5.74, Q688) and the five
+//! method bodies of P5.75b (Q691).
 //!
 //! Everything here follows `RemoteAdminPlugin.cs` at Pin10 `7dbaf74dd6`: the
 //! configuration read (91–121 and 170), the name table (124–167 and 177), the
@@ -42,20 +43,26 @@
 //! `fixtures/remote-admin/`, written by `tools/remote-admin-oracle` from the
 //! pinned C#: `auth.json` runs the plugin's own `InvokeXmlRpcMethod`,
 //! `http.json` runs the pinned `BaseHttpServer` and posts to it, `methods.json`
-//! is the two-way cross-read of the name table and `ini.json` is the pin's own
-//! Nini answering for the shipped file.
+//! is the two-way cross-read of the name table, `ini.json` is the pin's own
+//! Nini answering for the shipped file, and `messages.json` (Q691) seats
+//! presences on three real pinned scenes and runs the same
+//! `InvokeXmlRpcMethod` over the five P5.75b bodies.
 //!
-//! # What this module is not
+//! # What this module carries
 //!
-//! It carries no method body. Every name in [`METHOD_NAMES`] belongs to a later
-//! row: P5.75 creates a region, P5.75b alerts, broadcasts, dialogs and reports
-//! the version, P5.76 lists agents and teleports, P5.76a manages users, P5.76b
-//! resets land, P5.77 loads and saves an OAR, P5.77b reads the access list and
-//! runs a console command, and P5.77a does the XML and the heightmap. A
-//! registered name whose body has not landed answers what the pin answers when
-//! a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
-//! false and a message. The message is Ferroan's own and is recorded in
-//! [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the pin's.
+//! The listener's own auth and the bodies of `admin_alert_user`,
+//! `admin_broadcast`, `admin_dialog`, `admin_get_opensim_version` and
+//! `admin_get_agent_count` (Q691, `RemoteAdminPlugin.cs` 401–481 and
+//! 2365–2400). Every other name in [`METHOD_NAMES`] belongs to a later row:
+//! P5.75 creates a region, P5.76 lists agents and teleports, P5.76a manages
+//! users, P5.76b resets land, P5.77 loads and saves an OAR, P5.77b reads the
+//! access list and runs a console command, and P5.77a does the XML and the
+//! heightmap. A registered name whose body has not landed answers what the pin
+//! answers when a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so
+//! `success` false and a message. The message is Ferroan's own and is recorded
+//! in [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
+//! pin's. [docs/found/Q691.md](../../../docs/found/Q691.md) records the
+//! version text Ferroan answers and the readings the five bodies made.
 //!
 //! # The bind policy
 //!
@@ -100,8 +107,48 @@ use std::pin::Pin;
 
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
 use ferroan_llsd::xml::{self, Element};
+use ferroan_scene::TerrainFrame;
+use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
+use crate::xmlrpc::{construct_uuid_option, try_parse_uuid};
+
+/// `XmlRpcAlertUserMethod` (401–432), registered as `admin_alert_user` (124).
+const ADMIN_ALERT_USER: &str = "admin_alert_user";
+/// `XmlRpcAlertMethod` (434–456), registered as `admin_broadcast` (125).
+const ADMIN_BROADCAST: &str = "admin_broadcast";
+/// `XmlRpcDialogMethod` (458–481), registered as `admin_dialog` (132).
+const ADMIN_DIALOG: &str = "admin_dialog";
+/// `XmlRpcGetOpenSimVersion` (2365–2375), registered as
+/// `admin_get_opensim_version` (166).
+const ADMIN_GET_OPENSIM_VERSION: &str = "admin_get_opensim_version";
+/// `XmlRpcGetAgentCount` (2377–2400), registered as
+/// `admin_get_agent_count` (167).
+const ADMIN_GET_AGENT_COUNT: &str = "admin_get_agent_count";
+
+/// The region the P5.75b method bodies read (Q691).
+///
+/// The pin reaches its scene through `m_application.SceneManager`
+/// (`GetSceneFromRegionParams` 2475–2505, and the root-presence lookup
+/// `SceneManager.cs` 469–481 and the scene walk 454–467 behind the alert,
+/// broadcast and dialog bodies). A Ferroan region process hosts one scene, so
+/// the identity resolves the region-parameter lookup and the frame behind it
+/// holds the presences the three walks and the single-agent lookup reach.
+#[derive(Clone)]
+pub struct AdminRegion {
+    /// `Scene.RegionInfo.RegionID` — `[RegionInfo] id`, which
+    /// `GetSceneFromRegionParams` compares against the parsed `region_id`
+    /// (2481).
+    pub id: Uuid,
+    /// `Scene.Name` — the configured region name, which the same helper
+    /// compares against a `region_name` (2492).
+    pub name: String,
+    /// The frame that holds the presences, or `None` before the scene loaded.
+    /// `None` is the pin's "no scene matches" case for every lookup: the pin's
+    /// manager holds loaded scenes only, so a region whose frame is not there
+    /// answers the not-found text, and the presence walks reach nobody.
+    pub frame: Option<Arc<TerrainFrame>>,
+}
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
 ///
@@ -252,6 +299,12 @@ pub struct RemoteAdmin {
     allowed: HashSet<String>,
     /// The names `AddXmlRPCHandler` registered (185, 192).
     registered: HashSet<String>,
+    /// The region the P5.75b bodies read (Q691). `None` on a listener built
+    /// without one — a test, or a region whose scene has not loaded — which is
+    /// the pin's "no scene matches" case: the root lookup finds nobody, the
+    /// two walks reach nobody, and every region-parameter lookup answers the
+    /// not-found text.
+    region: Option<AdminRegion>,
 }
 
 impl RemoteAdmin {
@@ -270,7 +323,20 @@ impl RemoteAdmin {
             password: settings.access_password.clone(),
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
+            region: None,
         })
+    }
+
+    /// Attach the region the P5.75b method bodies read (Q691, P5.75b). The
+    /// pin's plugin reaches it through `m_application.SceneManager`, which the
+    /// constructor sets from the `IOpenSimBase` (84–86), while Ferroan builds
+    /// the listener from the configuration alone and attaches the region the
+    /// frame holds here, at both of `serve`'s construction points. A listener
+    /// without one answers the pin's not-found text for every region parameter
+    /// and reaches nobody with an alert.
+    pub fn with_region(mut self, region: AdminRegion) -> Self {
+        self.region = Some(region);
+        self
     }
 
     /// What the configuration decides about the listener.
@@ -322,10 +388,15 @@ impl RemoteAdmin {
     /// `BaseHttpServer.HandleXmlRpcRequests` (1133–1287) for one request body,
     /// with `RemoteAdminPlugin.InvokeXmlRpcMethod` (215–242) inside it.
     ///
+    /// The method is async because the P5.75b bodies wait on the frame thread:
+    /// each door of `TerrainFrame` posts its `Request` and answers over a
+    /// oneshot, and the wait runs on the caller's task (`Pending::wait`, never
+    /// `blocking_wait`, which panics on a tokio worker).
+    ///
     /// `caller` is the address the pin compares against the list, which is
     /// `remoteClient.Address.ToString()` (228). `gzip` is true when either
     /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158).
-    pub fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+    pub async fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
         // 1140–1153: an unreadable or empty body is 404 with no body and the
         // connection closed.
         if body.is_empty() {
@@ -367,11 +438,11 @@ impl RemoteAdmin {
         } else {
             body
         };
-        self.dispatch(body, caller)
+        self.dispatch(body, caller).await
     }
 
     /// The dispatch once the body is plain text.
-    fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
         let request = match MethodCall::parse(body) {
             Ok(request) => request,
             Err(error) => {
@@ -418,37 +489,63 @@ impl RemoteAdmin {
             };
         }
         Reply::Xml {
-            body: self.invoke(name, &request, caller),
+            body: self.invoke(name, &request, caller).await,
             cors: true,
         }
     }
 
     /// `InvokeXmlRpcMethod` (215–242): the password and address checks, then
     /// the method body, with every failure answered as the pin answers it.
-    fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
+    async fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
         let mut data: Vec<(String, Value)> = Vec::new();
-        if let Err(message) = self.check(request, caller, &mut data) {
-            // 232–239: a check threw, the catch logs and records the message.
-            // `accepted` is already false when a check set it.
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
-        } else {
-            // The body of a method this row does not own. What the pin answers
-            // when a method throws is what answers here.
-            let message = format!("method {name} is not implemented in this build");
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
+        let outcome = match self.check(request, caller, &mut data) {
+            Ok(()) => self.body(name, request_members(request)).await,
+            Err(message) => Err(Throw::from(message)),
+        };
+        match outcome {
+            Ok(rows) => data.extend(rows),
+            // 232–239: the body threw, the catch logs and records the message.
+            // Members the body set before it threw stand —
+            // `CheckRegionParams`' `accepted` false at 2470 — and `accepted`
+            // is already false when a check set it.
+            Err(throw) => {
+                let Throw { members, message } = throw;
+                tracing::error!(
+                    target: "ferroan::remote-admin",
+                    "Method {name} failed.  Exception {message}"
+                );
+                data.extend(members);
+                data.push(("success".to_owned(), Value::Boolean(false)));
+                data.push(("error".to_owned(), Value::String(message)));
+            }
         }
         data.sort_by(|left, right| left.0.cmp(&right.0));
         response(&data)
+    }
+
+    /// One method body, in the pin's own order of names.
+    ///
+    /// `members` is the request struct the two checks at 224–228 admitted. A
+    /// name this build has not ported answers what the pin answers when a
+    /// method throws: `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
+    /// false and a message. The message is Ferroan's own and is recorded in
+    /// [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
+    /// pin's.
+    async fn body(
+        &self,
+        name: &str,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        match name {
+            ADMIN_ALERT_USER => self.alert_user(members).await,
+            ADMIN_BROADCAST => self.broadcast(members).await,
+            ADMIN_DIALOG => self.dialog(members).await,
+            ADMIN_GET_OPENSIM_VERSION => self.version().await,
+            ADMIN_GET_AGENT_COUNT => self.agent_count(members).await,
+            _ => Err(Throw::new(format!(
+                "method {name} is not implemented in this build"
+            ))),
+        }
     }
 
     /// The two checks and the body call, in the pin's order.
@@ -528,6 +625,395 @@ impl RemoteAdmin {
             return Err("wrong password".to_owned());
         }
         Ok(())
+    }
+
+    /// `XmlRpcAlertUserMethod` (401–432), registered as [`ADMIN_ALERT_USER`]:
+    /// one `AlertMessagePacket` to one root presence's viewer.
+    ///
+    /// The pin's order decides the reply's members. Both reads at 408–409 run
+    /// before `accepted` is set at 411: a value that is neither text nor
+    /// `<nil/>` throws the cast fault into the catch at 232–239 with no
+    /// `accepted` in the reply, while an absent key reads the `Hashtable`
+    /// indexer's null and goes on as the empty text (the face `messages.json`
+    /// records for `agent_id` is `Invalid agent_id` with the flag set). The
+    /// parse at 413 answers `success` false with `Invalid agent_id` for text
+    /// it refuses, and the root lookup at 421 —
+    /// `SceneManager.TryGetRootScenePresence` (469–481), which requires a
+    /// non-child presence — answers `User not found or not online` on a miss.
+    /// A presence the frame finds answers `success` true; an NPC root answers
+    /// it too, because `NPCAvatar.SendAlertMessage` (NPCAvatar.cs 920–922) is
+    /// an empty override and the packet lands nowhere.
+    async fn alert_user(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 408–409: both reads before the flag. A `<nil/>` member and an
+        // absent key alike cast to null and read as the empty text, which
+        // fails the parse below — `messages.json` records both faces
+        // answering `Invalid agent_id` with the flag set, the parse
+        // refusing the null the same way it refuses the empty string.
+        let agent_id = required_string(members, "agent_id")?;
+        let message = required_string(members, "message")?;
+        let mut data = vec![("accepted".to_owned(), Value::Boolean(true))];
+        // 413: OpenMetaverse's `UUID.TryParse`, whose nineteen probed spellings
+        // `crate::xmlrpc::try_parse_uuid` carries; the same callee
+        // (`XMLRPCModule.cs` 707) the probe fixture recorded them from.
+        let Some(agent) = try_parse_uuid(&agent_id) else {
+            // 414–419: the flag stands, `success` is false, and the log line
+            // carries the caller's own two texts, bounded through [`sample`].
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "alert to agent got invalid uuid: {}: {}",
+                sample(&agent_id),
+                sample(&message)
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push((
+                "error".to_owned(),
+                Value::String("Invalid agent_id".to_owned()),
+            ));
+            return Ok(data);
+        };
+        // 421: the root lookup. A listener with no region, or a region whose
+        // scene has not loaded, holds no presences, so the lookup answers its
+        // miss text — what the pin answers when its manager holds no scene.
+        let frame = self
+            .region
+            .as_ref()
+            .and_then(|region| region.frame.as_ref());
+        let Some(frame) = frame else {
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "Fail to send alert to not found agent {}: {}",
+                sample(&agent_id),
+                sample(&message)
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push((
+                "error".to_owned(),
+                Value::String("User not found or not online".to_owned()),
+            ));
+            return Ok(data);
+        };
+        // 423: `sp.ControllingClient.SendAlertMessage(message)` — the door's
+        // walk to that one viewer's feed, which the region glue encodes as
+        // packet 134. The text is cut to one recipient's bound first
+        // ([`bounded_message`]); the feed builder re-applies the pin's own
+        // 255-byte rule, so the wire bytes are the pin's either way.
+        //
+        // A frame that refused or stopped between the guard above and this
+        // request has no answer of the pin's — its manager holds the scene or
+        // the lookup misses — so the failure rides the catch shape as
+        // Ferroan's own message, which docs/found/Q691.md records, with the
+        // error logged where the reply cannot carry it. The pin's own
+        // equivalent is a send that throws inside 423, which the same catch
+        // at 232–239 answers — and that catch leaves the members the body
+        // set standing, so the `accepted` true at 411 rides the throw here
+        // too rather than being dropped with the local.
+        let found = match frame.admin_alert_user(agent, bounded_message(&message)) {
+            Ok(pending) => match pending.wait().await {
+                Ok(found) => found,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the alert to {agent} could not reach the frame: {error}"
+                    );
+                    return Err(Throw {
+                        members: data,
+                        message: SCENE_NOT_RUNNING.to_owned(),
+                    });
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the alert to {agent} could not reach the frame: {error}"
+                );
+                return Err(Throw {
+                    members: data,
+                    message: SCENE_NOT_RUNNING.to_owned(),
+                });
+            }
+        };
+        match found {
+            true => {
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "Sent alert to agent {}: {}",
+                    sample(&agent_id),
+                    sample(&message)
+                );
+                data.push(("success".to_owned(), Value::Boolean(true)));
+            }
+            // 429–430: the lookup missed — the presence is not there, or it
+            // is a child, which `TryGetRootScenePresence` refuses (469–481).
+            false => {
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "Fail to send alert to not found agent {}: {}",
+                    sample(&agent_id),
+                    sample(&message)
+                );
+                data.push(("success".to_owned(), Value::Boolean(false)));
+                data.push((
+                    "error".to_owned(),
+                    Value::String("User not found or not online".to_owned()),
+                ));
+            }
+        }
+        Ok(data)
+    }
+
+    /// `XmlRpcAlertMethod` (434–456), registered as [`ADMIN_BROADCAST`]: one
+    /// `AlertMessagePacket` to every root presence of every scene.
+    ///
+    /// The reply is the pin's whole answer — `accepted` and `success` true, no
+    /// count. 441 reads the message before the flags at 444–445: a non-text
+    /// value throws into the catch with no `accepted`, and an absent key
+    /// reads the indexer's null, which the walk carries as the empty text
+    /// (`messages.json` records the delivery it answers). The walk at
+    /// 447–453 reaches every scene's `IDialogModule.SendGeneralAlert`
+    /// (DialogModule.cs 112–118), which is
+    /// `m_scene.ForEachRootClient(client => client.SendAlertMessage(message))`:
+    /// the root, non-deleted presences, NPCs included, their empty
+    /// `NPCAvatar.SendAlertMessage` (920–922) sending nothing. The pin's walk
+    /// catches a per-presence exception and moves on, so a walk that reaches
+    /// nobody still answers `success` true; a Ferroan frame that stopped
+    /// answers the same, logged.
+    async fn broadcast(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        let message = required_string(members, "message")?;
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Broadcasting: {}",
+            sample(&message)
+        );
+        let data = vec![
+            ("accepted".to_owned(), Value::Boolean(true)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        if let Some(frame) = self
+            .region
+            .as_ref()
+            .and_then(|region| region.frame.as_ref())
+        {
+            // 450–452: `SendGeneralAlert(message)` per scene — the door's walk
+            // to every root presence's viewer feed, packet 134 each. The
+            // walked count is not a reply member; the door returns it for the
+            // frame's own tests, and the body drops it as the pin drops it.
+            match frame.admin_broadcast(bounded_message(&message)) {
+                Ok(pending) => {
+                    let _walked = pending.wait().await.unwrap_or(0);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the broadcast could not reach the frame: {error}"
+                    );
+                }
+            }
+        }
+        Ok(data)
+    }
+
+    /// `XmlRpcDialogMethod` (458–481), registered as [`ADMIN_DIALOG`]: one
+    /// `AgentAlertMessagePacket` to every root presence of every scene.
+    ///
+    /// The reply is `accepted` and `success` true, as [`RemoteAdmin::broadcast`]
+    /// 's is, and the walk is `IDialogModule.SendNotificationToUsersInRegion`
+    /// (DialogModule.cs 189–195), which is
+    /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(message, false))`
+    /// — the modal flag false, the "/" rule the feed builder owns. 466–467
+    /// read the message and the `from` before the flags at 470–471: a
+    /// non-text value throws into the catch with no `accepted`. The `from`
+    /// text itself is read and then dropped: the pin passes it into
+    /// `SendNotificationToUsersInRegion` and that implementation never reads
+    /// it, which `messages.json` records by delivering the alert to every
+    /// root whatever the `from` says.
+    ///
+    /// The message's null is the one face this body treats differently from
+    /// the other two: a `<nil/>` member, an absent key and an empty
+    /// `<string></string>` member alike read the null — the pinned
+    /// deserializer boxes an empty string element as null (its `_text` is
+    /// reset at every `<value>` start and assigned only when a text node set
+    /// it), so the wire has no empty-text message face at all — and the null
+    /// reaches `LLClientView.SendAgentAlertMessage` (3232–3244), whose
+    /// `message.StartsWith` at 3237 dereferences it. The per-presence catch
+    /// (SceneGraph.cs 1457–1464) swallows the null reference, so the walk
+    /// delivers nothing to anybody and the reply keeps both flags. Ferroan
+    /// follows that outcome — a null message skips the walk — and
+    /// `messages.json`'s "the message is the empty text" case records the
+    /// face on both walks. [TB395](../../../docs/tranquillity-bugs/tb395-sendagentalertmessage-dereferences-a-null-message.md)
+    /// records the dereference.
+    async fn dialog(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 466: the message, as the null-or-text face above decides.
+        let message = match find(members, "message") {
+            None | Some(Value::Nil) => None,
+            Some(value) => Some(cast_string(value)?.to_owned()),
+        };
+        // 467: the `from`, read and dropped — the pin's own null reads as
+        // the empty text here and reaches nothing.
+        let _from = required_string(members, "from")?;
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Broadcasting: {}",
+            sample(message.as_deref().unwrap_or_default())
+        );
+        let data = vec![
+            ("accepted".to_owned(), Value::Boolean(true)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        if let (Some(text), Some(frame)) = (
+            message.as_deref(),
+            self.region
+                .as_ref()
+                .and_then(|region| region.frame.as_ref()),
+        ) {
+            match frame.admin_dialog(bounded_message(text)) {
+                Ok(pending) => {
+                    let _walked = pending.wait().await.unwrap_or(0);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the dialog could not reach the frame: {error}"
+                    );
+                }
+            }
+        }
+        Ok(data)
+    }
+
+    /// `XmlRpcGetOpenSimVersion` (2365–2375), registered as
+    /// [`ADMIN_GET_OPENSIM_VERSION`]: the version text and `success` true.
+    ///
+    /// The body reads no request data at all — not even the flag the other
+    /// four set — so its reply is `version` and `success`. The pin answers
+    /// `m_openSimVersion`, which `Initialise` set to
+    /// `openSim.GetVersionText()` (86): `ServerBase.cs` 766–769's
+    /// `Version: {m_version} (SIM-0.3/0.8)`, the two constants being
+    /// `VersionInfo.SimulationServiceVersionSupportedMin/Max` (VersionInfo.cs
+    /// 78–79), which `0.3f` and `0.8f` write in any culture. Ferroan answers
+    /// its own build text in the pin's layout, per the Q435 answer 5 reading
+    /// `docs/found/Q460.md` records; the divergence, including the pin's
+    /// 48-character padding of `m_version` which Ferroan does not carry, is
+    /// docs/found/Q691.md's.
+    async fn version(&self) -> Result<Vec<(String, Value)>, Throw> {
+        Ok(vec![
+            ("version".to_owned(), Value::String(opensim_version_text())),
+            ("success".to_owned(), Value::Boolean(true)),
+        ])
+    }
+
+    /// `XmlRpcGetAgentCount` (2377–2400), registered as
+    /// [`ADMIN_GET_AGENT_COUNT`]: the root-agent count of the region a
+    /// `region_id` or a `region_name` names.
+    ///
+    /// 2384 calls [`RemoteAdmin::region_for`]'s two helpers in the pin's order:
+    /// `CheckRegionParams` (2460–2473) first, whose failure is the one throw
+    /// that carries a member — `accepted` false at 2470, which the catch at
+    /// 232–239 does not clear — and then `GetSceneFromRegionParams`
+    /// (2475–2505), whose miss sets `error` and throws the same text, so the
+    /// catch writes it back over itself. A scene the lookup finds answers
+    /// `count` — `scene.GetRootAgentCount()` (Scene.cs 5703–5705), the
+    /// `m_numRootAgents` counter that includes root NPCs — and `success` true.
+    /// The reply carries no `accepted` on that path: the pin never sets it
+    /// here.
+    async fn agent_count(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 2460–2473: the fold `optional_string` carries — an absent key, a
+        // `<nil/>` member and an empty string all fail
+        // `!String.IsNullOrEmpty((string)…)`, and a member that is neither
+        // text nor nil throws the cast fault from the condition itself, before
+        // the `accepted` member exists.
+        let has_id = optional_string(members, "region_id")?.is_some();
+        let has_name = optional_string(members, "region_name")?.is_some();
+        if !has_id && !has_name {
+            return Err(Throw {
+                members: vec![("accepted".to_owned(), Value::Boolean(false))],
+                message: "no region_name or region_id given".to_owned(),
+            });
+        }
+        // The frame the lookup named: `region_for` answers the miss text for
+        // a region the manager does not hold, so what it returns is the
+        // loaded scene itself.
+        let frame = self.region_for(members)?;
+        match frame.admin_agent_count() {
+            Ok(pending) => match pending.wait().await {
+                Ok(count) => Ok(vec![
+                    // `GetRootAgentCount()` returns an `int`, which the
+                    // serializer writes as `<i4>` (Scene.cs 5703–5705).
+                    ("count".to_owned(), Value::Integer(i64::from(count))),
+                    ("success".to_owned(), Value::Boolean(true)),
+                ]),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the agent count could not be read from the frame: {error}"
+                    );
+                    Err(Throw::new(SCENE_NOT_RUNNING))
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the agent count could not be read from the frame: {error}"
+                );
+                Err(Throw::new(SCENE_NOT_RUNNING))
+            }
+        }
+    }
+
+    /// `GetSceneFromRegionParams` (2475–2505): the frame a `region_id` or a
+    /// `region_name` names, or the pin's throw text.
+    ///
+    /// The pin walks every scene the simulator hosts through
+    /// `SceneManager.TryGetScene` (363–371), a dictionary hit on the id or on
+    /// the name, so the name comparison is ordinal, not case-insensitive. A
+    /// Ferroan region process hosts one scene, so the walk resolves to this
+    /// region's own identity or answers the not-found text. The manager holds
+    /// loaded scenes only, so a region whose frame is `None` — before the
+    /// scene loads, or after the frame stops — is not in the manager either,
+    /// and answers the same text: the guard and the miss are one read here,
+    /// and no state answers a frame the caller must re-check. A malformed
+    /// `region_id` throws: `(UUID)(string)` at 2482 is OpenMetaverse's
+    /// constructor, not `TryParse` — it reads the uuid head and ignores
+    /// everything after it, so a trailing non-space is accepted and the head
+    /// resolved, where [`try_parse_uuid`] would refuse the tail — and only
+    /// the text the head itself refuses answers `Invalid UUID` rather than
+    /// reading the nil uuid. `messages.json` records both faces at this call
+    /// site: the throw's text, which the catch writes as the reply's `error`
+    /// with no `accepted` and no region's text before it, and the three
+    /// trailing-junk cases, which name the host or miss with the parsed
+    /// head's canonical form.
+    fn region_for(&self, members: &[(String, Value)]) -> Result<&Arc<TerrainFrame>, String> {
+        // 2479–2488: `region_id` first, and only when the key is present and
+        // not empty after the `(string)` cast. An empty value, a `<nil/>`
+        // member and an absent key all fall through to the name.
+        if let Some(text) = optional_string(members, "region_id")? {
+            let Some(id) = construct_uuid_option(&text) else {
+                return Err("Invalid UUID".to_owned());
+            };
+            return match &self.region {
+                Some(region) if region.id == id => region
+                    .frame
+                    .as_ref()
+                    .ok_or_else(|| format!("Region ID {id} not found")),
+                _ => Err(format!("Region ID {id} not found")),
+            };
+        }
+        if let Some(text) = optional_string(members, "region_name")? {
+            return match &self.region {
+                Some(region) if region.name == text => region
+                    .frame
+                    .as_ref()
+                    .ok_or_else(|| format!("Region {text} not found")),
+                _ => Err(format!("Region {text} not found")),
+            };
+        }
+        // 2499–2503: no parameter at all. Unreachable after
+        // `CheckRegionParams` answered the same condition, which is why the
+        // agent-count body folds it first; the arm answers the pin's own text
+        // rather than panicking on an outside request.
+        Err("no region_name or region_id given".to_owned())
     }
 
     /// The router a server of its own serves (`MainServer.cs` 387–399).
@@ -775,7 +1261,7 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
             }
         }
     }
-    admin.handle(&collected, caller, gzip).into_response()
+    admin.handle(&collected, caller, gzip).await.into_response()
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
@@ -915,12 +1401,34 @@ impl Value {
 
     fn parse(element: &Element) -> Result<Self, String> {
         // A bare `<value>text</value>` is a string, as the spec and the
-        // deserializer both read it.
+        // deserializer both read it. The pinned deserializer's rule is
+        // narrower than "no child element, so a string", though: its `_text`
+        // is reset at every `<value>` start and set only by a text node, and
+        // `</value>` assigns it while `_value` is still null — so a value
+        // whose text is empty boxes as null, `<value></value>` and
+        // `<value><string></string></value>` alike, and the bodies read that
+        // null the way they read `<nil/>`. The fixtures record the face:
+        // `auth.json`'s "the password is empty" and `messages.json`'s
+        // empty-`message` cases all send `<string></string>`, and the pin
+        // answers the null path for each — the dialog's TB395 skip among
+        // them, which an empty text boxed as a string would deliver instead.
         let Some(kind) = element.elements().next() else {
-            return Ok(Self::String(element.text()));
+            let text = element.text();
+            return Ok(if text.is_empty() {
+                Self::Nil
+            } else {
+                Self::String(text)
+            });
         };
         Ok(match kind.name.as_str() {
-            "string" => Self::String(kind.text()),
+            "string" => {
+                let text = kind.text();
+                if text.is_empty() {
+                    Self::Nil
+                } else {
+                    Self::String(text)
+                }
+            }
             // Int32 is the pinned width: `http.json` records the member past
             // it answering 404, and the whitespace, `+` and leading-zero
             // spellings the pinned reader takes are the ones a trim plus this
@@ -1170,6 +1678,172 @@ fn response(members: &[(String, Value)]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// A body's throw: the exception message the pin's catch at 232–239 records,
+/// plus the reply members the body set **before** it threw.
+///
+/// Most throws carry no members: the pin's catch writes `success` false and
+/// `error` over a reply nothing else set. `CheckRegionParams` (2460–2473) is
+/// the exception in this row — it sets `accepted` false at 2470 before it
+/// throws, and the catch does not clear it, so the reply keeps that member.
+/// `GetSceneFromRegionParams` (2475–2505) sets `error` before it throws too,
+/// but throws the same text the catch writes back over it, so an empty member
+/// list and the message read alike there.
+pub(crate) struct Throw {
+    members: Vec<(String, Value)>,
+    message: String,
+}
+
+impl Throw {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            members: Vec::new(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for Throw {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+/// The request struct a passed check admitted, for the body to read.
+///
+/// [`RemoteAdmin::check`] has already answered 224's cast, so `Params[0]` is a
+/// struct here; the empty slice is the internal invariant's answer and no
+/// outside request reaches it.
+fn request_members(request: &MethodCall) -> &[(String, Value)] {
+    match request.params.first() {
+        Some(Value::Struct(members)) => members,
+        _ => &[],
+    }
+}
+
+/// One member of a request struct, by key. A repeated member name never reaches
+/// here: [`MethodCall::parse`] refuses the whole request first, as the pin's
+/// deserializer does.
+fn find<'a>(members: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    members
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+}
+
+/// `Unable to cast object of type '{0}' to type '{1}'.` (2440 and every
+/// `(string)` the bodies make), with the type the pinned deserializer boxed the
+/// value as.
+fn cast_fault(value: &Value, target: &str) -> String {
+    format!(
+        "Unable to cast object of type '{0}' to type '{1}'.",
+        value.clr_type(),
+        target
+    )
+}
+
+/// `(string)value`: the member as text, or the cast fault. A `<nil/>` member
+/// casts to null and reads as the empty text here; what the pinned runtime
+/// does with the null itself — `UUID.TryParse(null, …)` at 413,
+/// `StringToBytes256(null)` at 3189 — is what `messages.json` records.
+fn cast_string(value: &Value) -> Result<&str, String> {
+    match value {
+        Value::String(text) => Ok(text),
+        Value::Nil => Ok(""),
+        other => Err(cast_fault(other, "System.String")),
+    }
+}
+
+/// The `(string)requestData[key]` read at 408–409, 441 and 466–467: the
+/// member's text, the cast fault for a value that is neither text nor
+/// `<nil/>`, and the empty text for a key the request does not carry.
+///
+/// The absent key does not throw: the deserializer builds a
+/// `System.Collections.Hashtable`, whose indexer answers null for a key it
+/// does not hold, and `(string)null` reads. `messages.json` records what each
+/// of the three bodies then does with the null — the empty parse text for
+/// `agent_id` (413 refuses it and answers `Invalid agent_id` with the flag
+/// already set), an empty delivery for `message` (the send runs and
+/// succeeds), and nothing at all for `from` (whose implementation never
+/// reads it). The password the checks read is the one key the pin guards
+/// with `Contains` first (2435), which is why [`RemoteAdmin::check`] answers
+/// `missing string parameter password` instead.
+fn required_string(members: &[(String, Value)], key: &str) -> Result<String, Throw> {
+    match find(members, key) {
+        None => Ok(String::new()),
+        Some(value) => Ok(cast_string(value)?.to_owned()),
+    }
+}
+
+/// The `(string)` cast at 2463–2464, 2479–2480 and 2489–2490, and in
+/// [`RemoteAdmin::check`]'s own password read, folded with the `Contains` and `IsNullOrEmpty` test around
+/// it: `None` for an absent key, a `<nil/>` member and an empty string alike,
+/// because every one of the three fails the pin's
+/// `!String.IsNullOrEmpty((string)…)`.
+fn optional_string(members: &[(String, Value)], key: &str) -> Result<Option<String>, String> {
+    match find(members, key) {
+        None => Ok(None),
+        Some(value) => match cast_string(value)? {
+            "" => Ok(None),
+            text => Ok(Some(text.to_owned())),
+        },
+    }
+}
+
+/// Ferroan's own message for a frame the body could not reach after its guard
+/// matched one (a scene that stopped between the two reads), carried through
+/// the pin's catch shape. The pin has no state this answers: its manager holds
+/// the scene or the lookup misses. docs/found/Q691.md records it.
+const SCENE_NOT_RUNNING: &str = "the region's scene is not running";
+
+/// `VersionInfo.SimulationServiceVersionSupportedMin` and `…Max`
+/// (VersionInfo.cs 78–79), the two floats `ServerBase.GetVersionText`
+/// (ServerBase.cs 766–769) writes into the version text. `0.3f` and `0.8f`
+/// write as `0.3` and `0.8` in the invariant culture, which is the only
+/// culture a float formats identically in on both sides.
+const SIM_VERSION_MIN: &str = "0.3";
+const SIM_VERSION_MAX: &str = "0.8";
+
+/// The `version` member [`RemoteAdmin::version`] answers: the pin's layout
+/// (`Version: {m_version} (SIM-0.3/0.8)`, ServerBase.cs 766–769) around
+/// Ferroan's own build text, the `Ferroan <version>` spelling Q435's answer 5
+/// and `docs/found/Q460.md`'s recording convention hold. The pin's middle is
+/// `VersionInfo.Version` padded to 48 characters with a `.version` or git
+/// suffix appended (`EnhanceVersionInformation`, ServerBase.cs 735–764); the
+/// padding and the suffix are the pin's build environment, not its behavior,
+/// and docs/found/Q691.md records their absence as the row's one divergence
+/// in this text.
+fn opensim_version_text() -> String {
+    format!(
+        "Version: {} (SIM-{SIM_VERSION_MIN}/{SIM_VERSION_MAX})",
+        concat!("Ferroan ", env!("CARGO_PKG_VERSION"))
+    )
+}
+
+/// The caller's message cut to one recipient's bound, on the rule the feed
+/// builders re-apply (Q691).
+///
+/// The pin passes `message` by reference to every recipient's
+/// `SendAlertMessage`/`SendAgentAlertMessage`, and each call runs
+/// `Util.StringToBytes256` (Util.cs 2880–2883 → `Utils.StringToBytes(str,
+/// 255)`): the field is the text up to its first NUL, cut whole at 254 bytes,
+/// plus a terminator — `crates/ferroan-client/src/arrival.rs`'s
+/// `string_to_bytes`, whose 255-maximal rule the packet builders own. Ferroan
+/// clones the text once per recipient at the door, so the body cuts it here,
+/// at `floor_char_boundary(min(len, 254))` — the builder's own cut point
+/// before it appends the terminator. The builder re-applies the whole rule to
+/// the cut and answers the same bytes it would answer for the caller's whole
+/// text (the NUL stop and the terminator are idempotent over the cut, and the
+/// "/" the agent-alert builder prepends shifts both readings by the same one
+/// byte), while the per-recipient clones stay bounded where
+/// [`MAX_REQUEST_BODY`]'s 250 MB does not.
+fn bounded_message(message: &str) -> String {
+    let mut end = message.len().min(254);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message[..end].to_owned()
+}
+
 /// A `methodResponse` carrying a fault, in the layout `http.json` records for
 /// "a method nobody registered": `faultCode` as an `i4` and `faultString` as a
 /// string, members in ordinal order.
@@ -1395,5 +2069,609 @@ mod tests {
 
         assert_eq!(sample(&"a".repeat(160)).len(), 160);
         assert_eq!(sample("password"), "password");
+    }
+}
+
+/// The P5.75b bodies' own rules (Q691), checked without the oracle.
+///
+/// The recording is `fixtures/remote-admin/messages.json`, written by
+/// `tools/remote-admin-oracle` from real pinned scenes and verified against
+/// the pin by `cargo xtask remote-admin verify`; the tests that replay it sit
+/// in `crates/ferroan-region/tests/remote_admin.rs`. What these carry is what
+/// does not need a seated scene — the version text, the read orders that
+/// decide whether `accepted` stands, `CheckRegionParams`' fold and the
+/// bounded message — plus one frame-backed path, because the wiring from
+/// `handle` to the door to the `Scene` is the part a unit test can kill that
+/// the fixture tests cannot: a body that reads the wrong frame answers the
+/// count of another region, and only a seated presence shows it.
+#[cfg(test)]
+mod p575b_rules {
+    use super::*;
+    use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
+    use std::sync::atomic::AtomicBool;
+
+    const REGION_ID: &str = "00000691-0000-4000-8000-000000000001";
+    const REGION_NAME: &str = "Ferroan Messages";
+
+    fn listener() -> RemoteAdmin {
+        RemoteAdmin::new(&RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        })
+        .expect("a listener")
+    }
+
+    fn region(frame: Option<Arc<TerrainFrame>>) -> AdminRegion {
+        AdminRegion {
+            id: Uuid::parse_str(REGION_ID).expect("an id"),
+            name: REGION_NAME.to_owned(),
+            frame,
+        }
+    }
+
+    /// One `admin_request` body: the password the checks admit, then the
+    /// caller's own members, spelled the way `messages.json` records requests.
+    fn admin_request(method: &str, extra: &str) -> Vec<u8> {
+        format!(
+            "<methodCall><methodName>{method}</methodName><params><param><value>\
+             <struct><member><name>password</name><value><string>s3cret-pass\
+             </string></value></member>{extra}</struct></value></param></params>\
+             </methodCall>"
+        )
+        .into_bytes()
+    }
+
+    fn string_member(name: &str, text: &str) -> String {
+        format!("<member><name>{name}</name><value><string>{text}</string></value></member>")
+    }
+
+    async fn call(admin: &RemoteAdmin, body: &[u8]) -> String {
+        let Reply::Xml { body, .. } = admin
+            .handle(body, "127.0.0.1".parse().expect("a caller"), false)
+            .await
+        else {
+            panic!("a reply body");
+        };
+        String::from_utf8(body).expect("utf-8")
+    }
+
+    /// `ServerBase.GetVersionText` (766–769)'s layout around Ferroan's own
+    /// build text: `Version: Ferroan <crate version> (SIM-0.3/0.8)`, the two
+    /// SIM constants being `VersionInfo.cs` 78–79's `0.3f` and `0.8f`. The
+    /// reply carries no `accepted`: the pin never sets it in this body (2365–
+    /// 2375), and the version member is the text itself, not a hash of it.
+    #[tokio::test]
+    async fn the_version_text_is_the_pin_s_layout_around_ferroan_s_own() {
+        let middle = concat!("Ferroan ", env!("CARGO_PKG_VERSION"));
+        let layout = format!("Version: {middle} (SIM-0.3/0.8)");
+        assert_eq!(opensim_version_text(), layout);
+        let reply = call(&listener(), &admin_request("admin_get_opensim_version", "")).await;
+        assert!(
+            reply.contains(&format!(
+                "<name>version</name><value><string>{layout}</string>"
+            )),
+            "{reply}"
+        );
+        assert!(
+            reply.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{reply}"
+        );
+        assert!(!reply.contains("accepted"), "{reply}");
+    }
+
+    /// `CheckRegionParams` (2460–2473): no usable parameter throws with
+    /// `accepted` false already set — the one pre-throw member the catch at
+    /// 232–239 does not clear. A member that is neither text nor `<nil/>`
+    /// throws the cast fault from the condition itself, before `accepted`
+    /// exists, and a `<nil/>` member folds with the absent key and the empty
+    /// string into the same throw.
+    #[tokio::test]
+    async fn the_count_fold_answers_accepted_false_only_for_the_absent_case() {
+        let admin = listener().with_region(region(None));
+
+        let none = call(&admin, &admin_request("admin_get_agent_count", "")).await;
+        assert!(
+            none.contains("<name>accepted</name><value><boolean>0</boolean>"),
+            "{none}"
+        );
+        assert!(
+            none.contains("<string>no region_name or region_id given</string>"),
+            "{none}"
+        );
+        assert!(
+            none.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{none}"
+        );
+
+        // An empty and a nil member both fold to the absent key.
+        let empty = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &format!(
+                    "{}{}",
+                    string_member("region_id", ""),
+                    "<member><name>region_name</name><value><nil/></value></member>"
+                ),
+            ),
+        )
+        .await;
+        assert!(empty.contains("<name>accepted</name>"), "{empty}");
+        assert!(
+            empty.contains("<string>no region_name or region_id given</string>"),
+            "{empty}"
+        );
+
+        // A member that is neither text nor nil throws from the condition at
+        // 2463–2464, before the flag: no `accepted` in the reply.
+        let integer = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                "<member><name>region_id</name><value><i4>5</i4></value></member>",
+            ),
+        )
+        .await;
+        assert!(
+            integer.contains(
+                "<string>Unable to cast object of type 'System.Int32' to type 'System.String'."
+            ),
+            "{integer}"
+        );
+        assert!(!integer.contains("accepted"), "{integer}");
+    }
+
+    /// `GetSceneFromRegionParams` (2475–2505) through the count body: the id
+    /// first and only when present and not empty, then the name, each a
+    /// dictionary miss that sets `error` and throws the same text. A malformed
+    /// id throws before the lookup — `(UUID)(string)` at 2482 answers
+    /// `Invalid UUID` on refused text, and `messages.json` records the face —
+    /// and the name comparison is ordinal, so a case difference misses. None
+    /// of these faces carries `accepted`: the pin sets it only on
+    /// `CheckRegionParams`' failure.
+    #[tokio::test]
+    async fn the_region_lookup_answers_the_pins_three_miss_texts() {
+        let admin = listener().with_region(region(None));
+
+        let far = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &string_member("region_id", &Uuid::max().to_string()),
+            ),
+        )
+        .await;
+        assert!(
+            far.contains(&format!(
+                "<string>Region ID {} not found</string>",
+                Uuid::max()
+            )),
+            "{far}"
+        );
+        assert!(!far.contains("accepted"), "{far}");
+
+        let malformed = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &string_member("region_id", "not-a-uuid"),
+            ),
+        )
+        .await;
+        // `(UUID)(string)` at 2482 throws on text the parse refuses, and the
+        // catch writes the throw's text: `messages.json` records exactly
+        // this face for "the region id is not a uuid".
+        assert!(
+            malformed.contains("<string>Invalid UUID</string>"),
+            "{malformed}"
+        );
+        assert!(!malformed.contains("accepted"), "{malformed}");
+
+        // The region's own id, but the region's frame has not loaded: the
+        // pin's manager holds loaded scenes only, so this reads as a miss
+        // rather than as an answer about a scene that is not there.
+        let unloaded = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &string_member("region_id", REGION_ID),
+            ),
+        )
+        .await;
+        assert!(
+            unloaded.contains(&format!("<string>Region ID {REGION_ID} not found</string>")),
+            "{unloaded}"
+        );
+
+        let named = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &string_member("region_name", REGION_NAME),
+            ),
+        )
+        .await;
+        assert!(
+            named.contains(&format!("<string>Region {REGION_NAME} not found</string>")),
+            "{named}"
+        );
+        let case = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &string_member("region_name", "ferroan messages"),
+            ),
+        )
+        .await;
+        assert!(
+            case.contains("<string>Region ferroan messages not found</string>"),
+            "{case}"
+        );
+
+        // An empty id falls through to the name rather than answering a miss.
+        let empty_then_name = call(
+            &admin,
+            &admin_request(
+                "admin_get_agent_count",
+                &format!(
+                    "{}{}",
+                    string_member("region_id", ""),
+                    string_member("region_name", REGION_NAME)
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            empty_then_name.contains(&format!("<string>Region {REGION_NAME} not found</string>")),
+            "{empty_then_name}"
+        );
+    }
+
+    /// The read orders at 408–409, 441 and 466–467, as `messages.json`
+    /// records them: a value that is neither text nor `<nil/>` throws the
+    /// cast fault into the catch with no `accepted`, while an absent key
+    /// reads the `Hashtable` indexer's null and goes on — the empty parse
+    /// text answers `Invalid agent_id` with the flag set, and the two walks
+    /// carry the empty text and still answer both flags. The named cases in
+    /// the recording are "the agent_id key is missing", "the message member
+    /// is an integer" and "the from key is missing".
+    #[tokio::test]
+    async fn an_absent_key_reads_the_null_and_a_wrong_type_throws() {
+        let admin = listener();
+
+        let no_agent = call(
+            &admin,
+            &admin_request("admin_alert_user", &string_member("message", "hello")),
+        )
+        .await;
+        assert!(
+            no_agent.contains("<string>Invalid agent_id</string>"),
+            "{no_agent}"
+        );
+        assert!(
+            no_agent.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{no_agent}"
+        );
+        assert!(
+            no_agent.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{no_agent}"
+        );
+
+        let no_message = call(
+            &admin,
+            &admin_request("admin_alert_user", &string_member("agent_id", REGION_ID)),
+        )
+        .await;
+        // No region on this listener, so the empty message still reaches the
+        // lookup, and the lookup's miss text is the answer.
+        assert!(
+            no_message.contains("<string>User not found or not online</string>"),
+            "{no_message}"
+        );
+
+        let cast = call(
+            &admin,
+            &admin_request(
+                "admin_alert_user",
+                &format!(
+                    "{}<member><name>message</name><value><i4>7</i4></value></member>",
+                    string_member("agent_id", REGION_ID)
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            cast.contains(
+                "<string>Unable to cast object of type 'System.Int32' to type 'System.String'."
+            ),
+            "{cast}"
+        );
+        assert!(!cast.contains("accepted"), "{cast}");
+
+        let no_dialog_from = call(
+            &admin,
+            &admin_request("admin_dialog", &string_member("message", "hello")),
+        )
+        .await;
+        assert!(
+            no_dialog_from.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{no_dialog_from}"
+        );
+        assert!(
+            no_dialog_from.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{no_dialog_from}"
+        );
+        assert!(
+            !no_dialog_from.contains("<name>error</name>"),
+            "{no_dialog_from}"
+        );
+    }
+
+    /// The three walk bodies and the version body answer with no scene at
+    /// all: the two walks reach nobody and still answer `accepted` and
+    /// `success` true (the pin's `ForEachScene` over an empty manager), and a
+    /// `<nil/>` message reads as the empty text, which the walks carry like
+    /// any other.
+    #[tokio::test]
+    async fn the_walks_answer_without_a_scene() {
+        let admin = listener();
+        for (method, extra) in [
+            ("admin_broadcast", string_member("message", "to nobody")),
+            (
+                "admin_dialog",
+                format!(
+                    "{}{}",
+                    string_member("message", "to nobody"),
+                    string_member("from", "00000691-0000-4000-8000-0000000000ff")
+                ),
+            ),
+        ] {
+            let reply = call(&admin, &admin_request(method, &extra)).await;
+            assert!(
+                reply.contains("<name>accepted</name><value><boolean>1</boolean>"),
+                "{method}: {reply}"
+            );
+            assert!(
+                reply.contains("<name>success</name><value><boolean>1</boolean>"),
+                "{method}: {reply}"
+            );
+            assert!(!reply.contains("<name>error</name>"), "{method}: {reply}");
+        }
+
+        // The nil message: cast to the empty text, carried, no error.
+        let nil = call(
+            &admin,
+            &admin_request(
+                "admin_broadcast",
+                "<member><name>message</name><value><nil/></value></member>",
+            ),
+        )
+        .await;
+        assert!(
+            nil.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{nil}"
+        );
+    }
+
+    #[test]
+    fn the_bounded_message_is_the_builder_s_own_cut() {
+        assert_eq!(bounded_message("short"), "short");
+        assert_eq!(bounded_message(""), "");
+        assert_eq!(bounded_message("ab\0cd"), "ab\0cd");
+        assert_eq!(bounded_message(&"a".repeat(300)).len(), 254);
+        // The straddling cut drops the whole character, as the builder's walk
+        // does: 253 x's then é (bytes 253–254) cuts at 253, not 254.
+        let straddle = format!("{}é{}", "x".repeat(253), "y".repeat(50));
+        assert_eq!(bounded_message(&straddle), "x".repeat(253));
+        // 254 x's then é: byte 254 is a boundary, so the é drops whole.
+        let boundary = format!("{}é", "x".repeat(254));
+        assert_eq!(bounded_message(&boundary), "x".repeat(254));
+
+        // The composition claim, run through the client's real packet
+        // builders and not a copy of their rule: for texts that reach the
+        // walk, cutting first and building second answers the same wire
+        // field as building the caller's whole text. `alert_message` is
+        // `SendAlertMessage`'s field itself (LLClientView.cs 3186–3192, the
+        // `StringToBytes256` call at 3189), and `agent_alert_message`
+        // prepends its "/" before the same builder (3232–3244), so the
+        // agent-alert reading's one extra byte is in the comparison too.
+        let agent = Uuid::from_u128(691);
+        for text in [
+            String::new(),
+            "one".to_owned(),
+            "ab\0cd".to_owned(),
+            "x".repeat(253),
+            "x".repeat(254),
+            "x".repeat(255),
+            "x".repeat(300),
+            format!("{}é{}", "x".repeat(253), "y".repeat(50)),
+            format!("{}é", "x".repeat(254)),
+            format!("{}é{}", "x".repeat(255), "y".repeat(50)),
+            format!("tail\0{}", "x".repeat(300)),
+            format!("{}é\0{}", "x".repeat(250), "y".repeat(30)),
+        ] {
+            assert_eq!(
+                ferroan_client::alert_message(&bounded_message(&text))
+                    .alert_data
+                    .message,
+                ferroan_client::alert_message(&text).alert_data.message,
+                "the cut changes the wire field for {text:?}"
+            );
+        }
+        for text in [
+            "x".repeat(253),
+            "x".repeat(254),
+            "x".repeat(300),
+            format!("{}é{}", "x".repeat(253), "y".repeat(50)),
+        ] {
+            assert_eq!(
+                ferroan_client::agent_alert_message(agent, &bounded_message(&text))
+                    .alert_data
+                    .message,
+                ferroan_client::agent_alert_message(agent, &text)
+                    .alert_data
+                    .message,
+                "the cut changes the agent-alert wire field for {text:?}"
+            );
+        }
+    }
+
+    fn pose(position: [f32; 3]) -> Presence {
+        Presence {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
+    }
+
+    fn look(first_name: &str) -> Arc<AvatarLook> {
+        Arc::new(AvatarLook {
+            first_name: first_name.to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: vec![4, 5],
+            height: 1.9,
+            hover: 0.0,
+        })
+    }
+
+    /// The wiring from `handle` to the door to the `Scene`: a listener
+    /// attached to a started frame answers the count of that frame's roots and
+    /// finds that frame's presences, and a viewer seated as a child is missed
+    /// by the lookup and uncounted, exactly as the frame's own tests hold.
+    /// The frame carries the identity the request names, so a body that read
+    /// another region — or none — answers a miss here.
+    #[tokio::test]
+    async fn the_region_reads_the_frame_it_is_attached_to() {
+        let frame = TerrainFrame::start_without_map().expect("a frame");
+        let root = Uuid::from_u128(69101);
+        let child = Uuid::from_u128(69102);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(root, link)
+            .expect("the attach posts")
+            .wait()
+            .await
+            .expect("the attach answers");
+        frame
+            .arrive(root, pose([128.0, 128.0, 25.0]), [0.0; 3])
+            .expect("the arrive posts")
+            .wait()
+            .await
+            .expect("the arrive answers");
+        frame
+            .seat_view_child(child, pose([130.0, 130.0, 25.0]), root)
+            .expect("the seat posts")
+            .wait()
+            .await
+            .expect("the seat answers");
+
+        let admin = listener().with_region(region(Some(Arc::new(frame))));
+
+        // The count body, both parameter faces: the root counts, the child
+        // does not, and the reply carries no `accepted` (2389–2397).
+        for face in [
+            string_member("region_id", REGION_ID),
+            string_member("region_name", REGION_NAME),
+        ] {
+            let reply = call(&admin, &admin_request("admin_get_agent_count", &face)).await;
+            assert!(
+                reply.contains("<name>count</name><value><i4>1</i4>"),
+                "{face}: {reply}"
+            );
+            assert!(
+                reply.contains("<name>success</name><value><boolean>1</boolean>"),
+                "{face}: {reply}"
+            );
+            assert!(!reply.contains("accepted"), "{face}: {reply}");
+        }
+
+        // The single-agent lookup finds the root and misses the child, the
+        // child being one `TryGetRootScenePresence` refuses (469–481).
+        let found = call(
+            &admin,
+            &admin_request(
+                "admin_alert_user",
+                &format!(
+                    "{}{}",
+                    string_member("agent_id", &root.to_string()),
+                    string_member("message", "one")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            found.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{found}"
+        );
+        assert!(
+            found.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{found}"
+        );
+        assert!(!found.contains("<name>error</name>"), "{found}");
+
+        let missed = call(
+            &admin,
+            &admin_request(
+                "admin_alert_user",
+                &format!(
+                    "{}{}",
+                    string_member("agent_id", &child.to_string()),
+                    string_member("message", "none")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            missed.contains("<string>User not found or not online</string>"),
+            "{missed}"
+        );
+        assert!(
+            missed.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{missed}"
+        );
+
+        // An invalid id answers the parse's face, not the lookup's: the flag
+        // stands and `success` is false (413–419).
+        let invalid = call(
+            &admin,
+            &admin_request(
+                "admin_alert_user",
+                &format!(
+                    "{}{}",
+                    string_member("agent_id", "not-a-uuid"),
+                    string_member("message", "none")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            invalid.contains("<string>Invalid agent_id</string>"),
+            "{invalid}"
+        );
+        assert!(
+            invalid.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "{invalid}"
+        );
+        assert!(
+            invalid.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{invalid}"
+        );
     }
 }

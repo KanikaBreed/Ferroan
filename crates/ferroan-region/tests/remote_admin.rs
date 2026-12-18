@@ -2,27 +2,35 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The remote-admin listener and auth (P5.74, Q688), checked against
-//! `fixtures/remote-admin/`, which `tools/remote-admin-oracle` writes from the
-//! pinned C# at Pin10 `7dbaf74dd6`.
+//! The remote-admin listener, auth (P5.74, Q688) and the five P5.75b method
+//! bodies (Q691), checked against `fixtures/remote-admin/`, which
+//! `tools/remote-admin-oracle` writes from the pinned C# at Pin10
+//! `7dbaf74dd6`.
 //!
 //! Nothing here is compared against a Ferroan round trip. `auth.json` carries
 //! the reply the plugin's own `InvokeXmlRpcMethod` wrote, `http.json` the reply
 //! the pinned `BaseHttpServer` gave to a real POST, `methods.json` the name
-//! table lifted out of `RemoteAdminPlugin.cs`, and `ini.json` the answers the
-//! pin's own Nini gives for the shipped `RegionServerDefaults.ini`.
+//! table lifted out of `RemoteAdminPlugin.cs`, `ini.json` the answers the
+//! pin's own Nini gives for the shipped `RegionServerDefaults.ini`, and
+//! `messages.json` the replies and the viewer deliveries the five bodies wrote
+//! on seated presences.
 //!
 //! Regenerate with `cargo xtask remote-admin generate`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{
-    BindPolicy, BindRefusal, CONSOLE_COMMAND_METHOD, MAX_REQUEST_BODY, METHOD_NAMES, RemoteAdmin,
-    Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
+    AdminRegion, BindPolicy, BindRefusal, CONSOLE_COMMAND_METHOD, MAX_REQUEST_BODY, METHOD_NAMES,
+    RemoteAdmin, Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
 };
+use ferroan_scene::terse::ViewerFeed;
+use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, Presence, TerrainFrame, ViewerLink};
 use serde_json::Value;
+use uuid::Uuid;
 
 fn fixture(name: &str) -> Value {
     let path =
@@ -80,11 +88,17 @@ async fn listener(admin: RemoteAdmin) -> String {
 ///
 /// A case whose body did not run has a complete pin reply, so the bytes must
 /// match. A case whose body did run carries the member the fixture's own
-/// handler added, because no method body is ported here, so its bytes are not
-/// the pin's and are not compared; what the recording settles for those cases
-/// is the member set the pin's passing checks leave — the fixture handler's
-/// member alone, with no `accepted` and nothing else — and the test reads that
-/// set out of `reply_members` rather than restating it.
+/// stub handler added in place of the body, so its recorded bytes are the
+/// stub's and are not compared; what the recording settles for those cases
+/// is the member set the pin's passing checks leave — the stub's member
+/// alone, with no `accepted` and nothing else — and the test reads that set
+/// out of `reply_members` rather than restating it. Since Q691 the recorded
+/// method, `admin_broadcast`, has a real body: for it the test asserts the
+/// pin's whole reply to that request on a listener with no scene, read out
+/// of `fixtures/remote-admin/messages.json`'s empty-host broadcast case,
+/// which records the same reply from a real scene — the flags set before
+/// the walk and the walk's answer out of the reply; every other name still
+/// has no body, and answers the catch shape below.
 #[tokio::test]
 async fn the_pins_failure_is_the_answer() {
     let recorded = fixture("auth.json");
@@ -110,7 +124,7 @@ async fn the_pins_failure_is_the_answer() {
             let caller: std::net::IpAddr = caller_text
                 .parse()
                 .unwrap_or_else(|e| panic!("{label}: {e}"));
-            let bytes = match admin.handle(request.as_bytes(), caller, false) {
+            let bytes = match admin.handle(request.as_bytes(), caller, false).await {
                 Reply::Xml { body, .. } => body,
                 Reply::NotFound => {
                     panic!(
@@ -157,17 +171,19 @@ async fn the_pins_failure_is_the_answer() {
 }
 
 /// What the recording settles for one case: the pin's whole reply for a case
-/// whose body did not run, the member set its passing checks leave for one
-/// whose body did.
+/// whose body did not run, and for one whose body did, the member set its
+/// passing checks leave plus — since Q691 — the pin's whole reply to a
+/// request whose method now has a real body.
 fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
     if case["body_ran"].as_bool().expect("a flag") {
         // The pin's passing reply, read from the recording: the fixture's
-        // handler adds `body_ran` and nothing else, because neither check
-        // writes a member on the pass — `accepted` appears only where a
-        // check threw. Ferroan cannot reproduce the handler's member (no
-        // method body is ported), so the bytes are not compared; the
-        // shared invariant is the absence of `accepted`, and this reads
-        // the pin's side of it from the capture instead of restating it.
+        // stub handler adds `body_ran` and nothing else, because neither
+        // check writes a member on the pass — `accepted` appears only where
+        // a check threw. The stub's bytes are not Ferroan's answer for a
+        // ported body, so for the one method these six cases drive the test
+        // asserts the pin's whole reply instead, read out of
+        // `messages.json` below rather than restated — and for every other
+        // name the catch shape still proves the absence of `accepted`.
         let expected: serde_json::Value = serde_json::json!([
             { "name": "body_ran", "type": "Boolean", "value": 1 }
         ]);
@@ -175,19 +191,50 @@ fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
             case["reply_members"], expected,
             "{label}: the pin's passing reply is the fixture handler's member alone, so no check wrote one"
         );
+        let request = case["request"].as_str().expect("a request");
+        let method = request
+            .split("<methodName>")
+            .nth(1)
+            .and_then(|rest| rest.split("</methodName>").next())
+            .expect("a method name");
         let got = members(bytes);
-        assert!(
-            !got.iter().any(|(name, _)| name == "accepted"),
-            "{label}: no check threw, so `accepted` is absent: {got:?}"
-        );
-        assert_eq!(
-            got,
-            vec![
-                ("error".to_owned(), "string".to_owned()),
-                ("success".to_owned(), "boolean".to_owned()),
-            ],
-            "{label}: the body this build does not have, in the shape the pin's catch at 232-239 writes"
-        );
+        if method == "admin_broadcast" {
+            // Q691's body on a listener with no scene: 444–445 sets both
+            // flags before the walk, and the walk the empty manager answers
+            // adds nothing — the same reply `messages.json` records from the
+            // empty scene, whose walk found no presence either. The expected
+            // bytes are read out of the recording, not restated: the
+            // empty-host case is the listener's own answer at the pin, and
+            // the member order inside it is the reply's ordinal one.
+            let recorded = fixture("messages.json");
+            let empty_host = recorded["cases"]
+                .as_array()
+                .expect("an array")
+                .iter()
+                .find(|case| {
+                    case["label"].as_str()
+                        == Some("the broadcast over an empty host still answers accepted")
+                })
+                .expect("the recording's empty-host broadcast case");
+            assert_eq!(
+                bytes,
+                hex(empty_host["reply_hex"].as_str().expect("hex")),
+                "{label}: the pin's broadcast reply, member set and values"
+            );
+        } else {
+            assert!(
+                !got.iter().any(|(name, _)| name == "accepted"),
+                "{label}: no check threw, so `accepted` is absent: {got:?}"
+            );
+            assert_eq!(
+                got,
+                vec![
+                    ("error".to_owned(), "string".to_owned()),
+                    ("success".to_owned(), "boolean".to_owned()),
+                ],
+                "{label}: the body this build does not have, in the shape the pin's catch at 232-239 writes"
+            );
+        }
     } else {
         assert_eq!(
             bytes,
@@ -1041,4 +1088,460 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2)
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex pair"))
         .collect()
+}
+
+// ---------------------------------------------------------------- messages
+
+/// The password the recording's requests carry, and the empty list that
+/// admits every address (246).
+const REPLAY_PASSWORD: &str = "s3cret-pass";
+
+/// One seated Ferroan host: the listener the recording's scenes answer
+/// through, and each root's viewer feed.
+struct Host {
+    admin: RemoteAdmin,
+    feeds: HashMap<Uuid, Arc<ViewerFeed>>,
+}
+
+/// The five bodies of P5.75b (Q691) against `messages.json`: every recorded
+/// case driven through the dispatch on a Ferroan frame that seats the
+/// recorded presences, the reply compared byte for byte and every delivery
+/// read off the feed the recording says received it.
+///
+/// The roots seat through the doors the login path ends at — attach, arrive
+/// — and the children as view children, which is Ferroan's true child: the
+/// flag and no actor, no viewer of its own, so the recording's child rows
+/// read as the empty deliveries the walk's skip answers (the frame's own
+/// tests hold the skip). Each host is built once and every feed drained
+/// before each case, so the packets read after a call are the call's alone
+/// and a delivery the recording does not carry fails here.
+///
+/// Two readings the recording cannot carry, applied where they belong and
+/// documented in docs/found/Q691.md: the version member's middle is
+/// Ferroan's own build text behind the pin's layout, and the dialog's null
+/// message is the pin's client-side dereference the per-presence catch
+/// swallows (TB395), which the replay reads as the walk Ferroan skips.
+#[tokio::test]
+async fn the_five_bodies_answer_the_recording() {
+    let recorded = fixture("messages.json");
+    let regions: Vec<&Value> = recorded["regions"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .collect();
+    assert_eq!(regions.len(), 3, "the recording seats three hosts");
+
+    // One host per recorded region, and the merged host the multi-scene
+    // cases ran against: all three scenes' presences on one frame, which is
+    // what a one-region Ferroan process answers for the same requests.
+    let mut hosts: HashMap<String, Host> = HashMap::new();
+    for region in &regions {
+        let name = region["name"].as_str().expect("a name").to_owned();
+        hosts.insert(name.clone(), seated_host(&[region], region).await);
+    }
+    let merged = seated_host(&regions, regions[0]).await;
+
+    let mut seen = 0;
+    for case in recorded["cases"].as_array().expect("an array") {
+        let label = case["label"].as_str().expect("a label");
+        let method = case["method"].as_str().expect("a method");
+        let names: Vec<&str> = case["host"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|name| name.as_str().expect("a name"))
+            .collect();
+        let host = if names.len() == 1 {
+            hosts
+                .get(names[0])
+                .unwrap_or_else(|| panic!("{label}: no host named {}", names[0]))
+        } else {
+            assert_eq!(
+                names.len(),
+                regions.len(),
+                "{label}: the recorded hosts are not the three regions"
+            );
+            &merged
+        };
+        // Drain first: the packets read after the call are the call's alone.
+        for feed in host.feeds.values() {
+            feed.take_avatar_packets(usize::MAX);
+        }
+        // The request the oracle sent is recorded as the body's UTF-8 text,
+        // the reply as both hex and text: the hex is the byte-for-byte
+        // comparison, the text the version case's layout reading takes.
+        let request = case["request"].as_str().expect("a request").as_bytes();
+        let Reply::Xml { body, cors } = host
+            .admin
+            .handle(request, "127.0.0.1".parse().expect("a caller"), false)
+            .await
+        else {
+            panic!("{label}: the dispatch did not answer a body");
+        };
+        assert!(
+            cors,
+            "{label}: a method was found, so 1258 adds the CORS header"
+        );
+        if method == "XmlRpcGetOpenSimVersion" {
+            assert_version_reply(label, case, &body);
+        } else {
+            assert_eq!(
+                &body,
+                &hex(case["reply_hex"].as_str().expect("hex")),
+                "{label}: the reply the pinned body wrote"
+            );
+        }
+        deliveries(label, method, case, host);
+        seen += 1;
+    }
+    assert_eq!(seen, 50, "every recorded case ran");
+}
+
+async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
+    let frame = TerrainFrame::start_without_map().expect("a frame");
+    let mut feeds: HashMap<Uuid, Arc<ViewerFeed>> = HashMap::new();
+    let mut roots: Vec<Uuid> = Vec::new();
+    for region in regions {
+        let mut region_roots: Vec<Uuid> = Vec::new();
+        for presence in region["presences"].as_array().expect("presences") {
+            let agent = Uuid::parse_str(presence["agent"].as_str().expect("an agent"))
+                .unwrap_or_else(|error| panic!("the recorded agent: {error}"));
+            if presence["is_child_agent"].as_bool().expect("a flag") {
+                // The owner is the region's first root; the seat's only use
+                // of it is cleanup, as the frame's own tests hold.
+                let owner = region_roots
+                    .first()
+                    .copied()
+                    .or(roots.first().copied())
+                    .expect("a root to own the child");
+                frame
+                    .seat_view_child(agent, pose([130.0, 130.0, 25.0]), owner)
+                    .expect("the seat posts")
+                    .wait()
+                    .await
+                    .expect("the seat answers");
+            } else {
+                let feed = frame.new_feed();
+                feeds.insert(agent, Arc::clone(&feed));
+                let link = ViewerLink {
+                    feed,
+                    seeds_sent: Arc::new(AtomicBool::new(true)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: look(agent),
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                    viewer_god: false,
+                };
+                frame
+                    .attach(agent, link)
+                    .expect("the attach posts")
+                    .wait()
+                    .await
+                    .expect("the attach answers");
+                frame
+                    .arrive(agent, pose([128.0, 128.0, 25.0]), [0.0; 3])
+                    .expect("the arrive posts")
+                    .wait()
+                    .await
+                    .expect("the arrive answers");
+                region_roots.push(agent);
+                roots.push(agent);
+            }
+        }
+    }
+    // Drain the seating traffic: the arrival's own packets are not the
+    // bodies', and the replay reads only what a call wrote.
+    for feed in feeds.values() {
+        feed.take_avatar_packets(usize::MAX);
+    }
+    let admin = RemoteAdmin::new(&settings(REPLAY_PASSWORD, &[]))
+        .expect("a listener")
+        .with_region(AdminRegion {
+            id: Uuid::parse_str(identity["id"].as_str().expect("an id"))
+                .unwrap_or_else(|error| panic!("the recorded id: {error}")),
+            name: identity["name"].as_str().expect("a name").to_owned(),
+            frame: Some(Arc::new(frame)),
+        });
+    Host { admin, feeds }
+}
+
+/// One recorded case's deliveries against the feeds the call wrote.
+fn deliveries(label: &str, method: &str, case: &Value, host: &Host) {
+    for delivery in case["deliveries"].as_array().expect("deliveries") {
+        let agent = Uuid::parse_str(delivery["agent"].as_str().expect("an agent"))
+            .unwrap_or_else(|error| panic!("{label}: the recorded agent: {error}"));
+        let packets = match host.feeds.get(&agent) {
+            Some(feed) => feed.take_avatar_packets(usize::MAX),
+            // The recording's child: Ferroan's view child has no viewer of
+            // its own, so the row can only read empty — and it does, because
+            // the walk skips children.
+            None => {
+                assert!(
+                    delivery["alerts"].as_array().expect("alerts").is_empty()
+                        && delivery["agent_alerts"]
+                            .as_array()
+                            .expect("agent_alerts")
+                            .is_empty(),
+                    "{label}: the child {agent} received nothing in the recording"
+                );
+                continue;
+            }
+        };
+        let alerts: Vec<String> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let agent_alerts: Vec<String> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let expected_alerts: Vec<String> = delivery["alerts"]
+            .as_array()
+            .expect("alerts")
+            .iter()
+            .filter_map(|text| feed_text(text, method))
+            .collect();
+        let expected_agent_alerts: Vec<String> = delivery["agent_alerts"]
+            .as_array()
+            .expect("agent_alerts")
+            .iter()
+            .filter_map(|entry| {
+                // The pin's dialog walk always sends the modal flag false
+                // (DialogModule.cs 192), and the feed carries the text the
+                // builder turns into the flag. A dialog null records no
+                // delivery on Ferroan's side (TB395), and `feed_text` answers
+                // `None` for it, so the entry drops here.
+                assert!(
+                    !entry["modal"].as_bool().expect("a modal flag"),
+                    "{label}: the pin's dialog walk is not modal"
+                );
+                feed_text(&entry["text"], method)
+            })
+            .collect();
+        assert_eq!(alerts, expected_alerts, "{label}: the alert deliveries");
+        assert_eq!(
+            agent_alerts, expected_agent_alerts,
+            "{label}: the agent-alert deliveries"
+        );
+    }
+}
+
+/// One recorded delivery text as the Ferroan feed must carry it.
+///
+/// The recorded null is the pin's null message: `messages.json` records the
+/// body-to-client contract, and the pinned `TestClient` fires with the null
+/// the body handed it — including for the empty-text cases, because the
+/// pinned deserializer boxes an empty `<string>` element as the same null. What the feed sees is Ferroan's reading of it — the
+/// alert and broadcast paths carry the null as the empty text, the pin's
+/// `StringToBytes256` reading the null as the empty span and answering the
+/// empty field — and the dialog walk, whose client-side dereference the
+/// per-presence catch swallows (TB395, `LLClientView.cs` 3237), the walk
+/// Ferroan skips for the null, so the entry delivers nothing.
+fn feed_text(recorded: &Value, method: &str) -> Option<String> {
+    match recorded {
+        Value::Null if method == "XmlRpcDialogMethod" => None,
+        Value::Null => Some(String::new()),
+        Value::String(text) => Some(field_text(text)),
+        other => panic!("the recorded delivery is not a text: {other}"),
+    }
+}
+
+/// One recorded delivery text as the feed must carry it, past the body's
+/// cut — and not a copy of the cut. The one recorded text past one
+/// recipient's field is the 300-x message, and its feed text is the pin's
+/// field rule stated as a literal: 254 bytes of 'x'. The replay therefore
+/// anchors the value against the pin's rule and not against the production
+/// code it checks — a copy of `bounded_message` here would drift with it,
+/// the mistake commit `b7294d256` removed from the wire rule for exactly
+/// this reason — while the cut's own rule (the first NUL, the
+/// character-boundary floor, the terminator) is pinned by the crate's
+/// composition test against the client's real builders. Every other
+/// recorded text sits inside the field and passes through whole.
+fn field_text(text: &str) -> String {
+    if text.len() <= 254 {
+        return text.to_owned();
+    }
+    assert!(
+        text.len() == 300 && text.chars().all(|c| c == 'x'),
+        "a recorded delivery text past the field is not the 300-x case the literal stands for"
+    );
+    "x".repeat(254)
+}
+
+/// The version reply against the recording: Ferroan's own build text behind
+/// the pin's layout, and nothing else different.
+fn assert_version_reply(label: &str, case: &Value, body: &[u8]) {
+    let recorded = case["reply"].as_str().expect("a reply").to_owned();
+    let ferroan = String::from_utf8(body.to_vec()).expect("utf-8");
+    let recorded_version = version_member(label, &recorded);
+    let ferroan_version = version_member(label, &ferroan);
+    // The recorded layout is the pin's: `ServerBase.GetVersionText`
+    // (766–769) around `VersionInfo.Version`, the SIM pair `VersionInfo.cs`
+    // 78–79's 0.3 and 0.8.
+    assert!(
+        recorded_version.starts_with("Version: OpenSim-NGC Tranquillity "),
+        "{label}: the recorded version: {recorded_version}"
+    );
+    assert!(
+        recorded_version.ends_with(" (SIM-0.3/0.8)"),
+        "{label}: the recorded version's SIM pair: {recorded_version}"
+    );
+    // Ferroan answers the same layout around its own build text — the Q435
+    // answer 5 reading `docs/found/Q460.md`'s recording holds, and
+    // docs/found/Q691.md records the divergence, the pin's 48-character
+    // padding and build suffixes among it.
+    let middle = concat!("Ferroan ", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        ferroan_version,
+        format!("Version: {middle} (SIM-0.3/0.8)"),
+        "{label}: the version Ferroan answers"
+    );
+    // And the version member's value is the only difference between the two
+    // replies: the members, their order and the success flag are the pin's.
+    assert_eq!(
+        ferroan.replace(&ferroan_version, &recorded_version),
+        recorded,
+        "{label}: the reply differs in the version member alone"
+    );
+}
+
+/// The `version` member's `<string>` value.
+fn version_member(label: &str, reply: &str) -> String {
+    const MARKER: &str = "<name>version</name><value><string>";
+    let start = reply
+        .find(MARKER)
+        .unwrap_or_else(|| panic!("{label}: no version member in the reply"))
+        + MARKER.len();
+    let end = start
+        + reply[start..]
+            .find("</string>")
+            .unwrap_or_else(|| panic!("{label}: no version text in the reply"));
+    reply[start..end].to_owned()
+}
+
+fn pose(position: [f32; 3]) -> Presence {
+    Presence {
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        velocity: [0.0, 0.0, 0.0],
+        control_flags: 0,
+        draw_distance: 255.0,
+    }
+}
+
+fn look(agent: Uuid) -> Arc<AvatarLook> {
+    Arc::new(AvatarLook {
+        first_name: agent.as_u128().to_string(),
+        last_name: "Resident".to_owned(),
+        title: String::new(),
+        visual_params: vec![1, 2, 3],
+        texture: vec![4, 5],
+        height: 1.9,
+        hover: 0.0,
+    })
+}
+
+// ------------------------------------------------- the stopped-frame arm
+
+/// The alert's frame-failure arm carries the `accepted` member through the
+/// throw, and the reply is the pin's catch shape around it.
+///
+/// The expectation's sources: the member shape is the pin's — the catch at
+/// `RemoteAdminPlugin.cs` 232–239 leaves the members the body set standing
+/// and writes `success` false and `error` over them, the shape
+/// `messages.json`'s "no region parameter at all" case records from the pin
+/// (`accepted` false there because `CheckRegionParams` set it at 2470, true
+/// here because the alert body sets it at 411 before the door) — and the
+/// error text is Ferroan's own, which the pin has no state to answer: its
+/// manager holds the scene or the lookup misses. docs/found/Q691.md records
+/// both beside the hook this test needs.
+///
+/// The hook: `TerrainFrame::stop` stops the worker without dropping the
+/// frame, the state no production read reaches because the listener holds
+/// the frame's arc for its life. The request is then either refused at the
+/// send or queued and dropped unanswered, and both of the body's arms
+/// answer the one throw, so the reply is the same whatever interleaving the
+/// worker's exit picks.
+#[tokio::test]
+async fn the_alert_to_a_stopped_frame_rides_the_catch_shape() {
+    let frame = TerrainFrame::start_without_map().expect("a frame");
+    frame.stop();
+    let admin = RemoteAdmin::new(&settings(REPLAY_PASSWORD, &[]))
+        .expect("a listener")
+        .with_region(AdminRegion {
+            id: Uuid::parse_str("00000691-0000-4000-8000-000000000001").expect("the recorded id"),
+            name: "Ferroan Messages".to_owned(),
+            frame: Some(Arc::new(frame)),
+        });
+    // The request the recording's alert cases send, with the host's own
+    // root as the agent: the parse at 413 accepts the text, so the door is
+    // reached with `accepted` true already in the members.
+    let request = "<methodCall><methodName>admin_alert_user</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>agent_id</name><value><string>00000691-0000-4000-8000-0000000000a1</string></value></member><member><name>message</name><value><string>hello</string></value></member></struct></value></param></params></methodCall>";
+    let Reply::Xml { body, .. } = admin
+        .handle(
+            request.as_bytes(),
+            "127.0.0.1".parse().expect("a caller"),
+            false,
+        )
+        .await
+    else {
+        panic!("the stopped frame still answers the dispatch");
+    };
+    assert_eq!(
+        member_values(&body),
+        vec![
+            ("accepted".to_owned(), "boolean".to_owned(), "1".to_owned()),
+            (
+                "error".to_owned(),
+                "string".to_owned(),
+                "the region's scene is not running".to_owned()
+            ),
+            ("success".to_owned(), "boolean".to_owned(), "0".to_owned()),
+        ],
+        "the throw carries the accepted true the body set at 411, and the catch writes its own two members over it"
+    );
+}
+
+/// Every `member` in a reply, as its name, the XML-RPC type its value
+/// carries and the value's text, in the order the reply wrote them — the
+/// reading for a reply whose text is Ferroan's own and so has no recorded
+/// bytes to compare against.
+fn member_values(reply: &[u8]) -> Vec<(String, String, String)> {
+    let document = ferroan_llsd::xml::parse_document(reply).expect("the reply parses");
+    assert_eq!(
+        document.name, "methodResponse",
+        "the reply is a methodResponse"
+    );
+    let mut found = Vec::new();
+    collect_values(&document, &mut found);
+    found
+}
+
+fn collect_values(element: &ferroan_llsd::xml::Element, found: &mut Vec<(String, String, String)>) {
+    if element.name == "member" {
+        let name = element
+            .child("name")
+            .map(|child| child.text())
+            .unwrap_or_default();
+        let (kind, value) = element
+            .child("value")
+            .and_then(|value| {
+                value
+                    .elements()
+                    .next()
+                    .map(|child| (child.name.clone(), child.text()))
+            })
+            .unwrap_or_default();
+        found.push((name, kind, value));
+        return;
+    }
+    for child in element.elements() {
+        collect_values(child, found);
+    }
 }

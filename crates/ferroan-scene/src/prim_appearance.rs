@@ -23,10 +23,44 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (GetNumberOfSides, GetPrimType, UpdateTextureEntry, UpdateShape,
-//      the Material setter)
+//      the Material setter, and Q499's SetFaceColorAlpha 3970-4025)
 //   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
 //     (UpdatePrimTexture, UpdatePrimShape, UpdateExtraParam, PrimClickAction,
 //      PrimMaterial)
@@ -36,6 +70,17 @@
 //     (HandleObjectShape, HandleObjectExtraParams, HandleObjectImage,
 //      HandleObjectClickAction, HandleObjectMaterial)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (Q499's ColorOf 9488-9513, GetAlpha 7306-7321, SetColor 7254-7263 and
+//      SetAlpha 7266-7299)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//     Q499 read LSLSystemAPI.cs and SceneObjectPart.cs at this second
+//     revision, the pin this row uses. Both files are byte-identical at
+//     the two, so the two readings are one reading:
+//       LSLSystemAPI.cs    ce9e43c791c4fede9d427156f26c87bc73c94d85
+//       SceneObjectPart.cs 58a7cbc5d4a0d086e633450d63a7d361e09877d4
+//     LSLSystemAPI.cs carries the InWorldz Halcyon BSD notice reproduced
+//     above, beside the OpenSimulator one this file has kept since Q210.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -49,7 +94,9 @@
 //! physics-properties send. Dynamics stay on the later physics row.
 
 use ferroan_diag::TEXTURE_BYTES;
-use ferroan_types::{MAX_TEXTURE_BYTES, TextureEntry, TextureFaceSet, TextureFaceView, WireError};
+use ferroan_types::{
+    Color4, MAX_TEXTURE_BYTES, TextureEntry, TextureFaceSet, TextureFaceView, WireError,
+};
 use uuid::Uuid;
 
 use crate::objects::{ObjectPart, ObjectShape};
@@ -448,6 +495,204 @@ fn compact_face0(entry: &TextureEntry) -> TextureEntry {
     fresh
 }
 
+// ── The colour and alpha rules of the G12.5 row (Q499) ───────────────────────
+//
+// The pin's four bodies and their helpers, over one parsed texture entry and
+// the part's own side count: `ColorOf` (`LSLSystemAPI.cs` 9488-9513 at Pin10
+// 7dbaf74dd6, the read `llGetColor` makes at 9485), `GetAlpha` (7306-7321, the
+// read `llGetAlpha` makes at 9520), `SetColor`'s
+// `SetFaceColorAlpha(face, colour, null)` (7254-7263 into
+// `SceneObjectPart.cs` 3970-4025, the write `llSetColor` makes at
+// 9480-9483) and `SetAlpha` (7266-7299, the write `llSetAlpha` makes at
+// 9515-9518). The two link forms (`llSetLinkColor` 9634-9638,
+// `llSetLinkAlpha` 9628-9632) run the same two per part their link number
+// selects, so the walk is the frame's and these stay per part.
+//
+// Every face a read here answers is the effective one: `TextureEntry.GetFace`
+// never answers null for an ordinary entry, so a face the wire leaves out
+// reads the default face, as [`effective_face`] already gives for the media
+// row's bit.
+
+/// `SceneObjectPart.ALL_SIDES`, the LSL constant of the same name
+/// (`SceneObjectPart.cs` 99 and `LSL_Constants.cs` 362 at Pin10). The two are
+/// one value, so a face argument of -1 names every face.
+const ALL_SIDES: i32 = -1;
+
+/// The component clamp `SetColor` applies before `SetFaceColorAlpha`
+/// (`LSLSystemAPI.cs` 7257-7259, `Math.Max(0f, Math.Min(1f, value))`).
+/// `f32::clamp` bounds every finite component and answers NaN for a NaN input
+/// exactly as .NET's two calls do, so `SetFaceColorAlpha`'s own
+/// `Vector3.Clamp(colour, 0, 1)` is the identity on what reaches it and is not
+/// ported. This row's recording carries no NaN component, so the port claims
+/// nothing of one.
+fn clamp_unit(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+
+/// The effective RGB of one face, zero when the entry carries neither that
+/// face nor a default face to inherit from. [`parsed_entry`] always answers an
+/// entry with a default, so the zero is the degenerate shape only.
+fn effective_rgb(entry: &TextureEntry, index: usize) -> (f32, f32, f32) {
+    effective_face(entry, index).map_or((0.0, 0.0, 0.0), |view| {
+        (view.rgba.r, view.rgba.g, view.rgba.b)
+    })
+}
+
+/// The effective alpha of one face, zero as [`effective_rgb`]'s is.
+fn effective_alpha(entry: &TextureEntry, index: usize) -> f32 {
+    effective_face(entry, index).map_or(0.0, |view| view.rgba.a)
+}
+
+/// One face's RGBA written back through the entry's own setters, so a face the
+/// wire leaves out is created (`CreateFace`) and the attribute bit is set only
+/// where the value differs from the inherited one, as `TextureEntryFace.RGBA`
+/// does. [`TextureEntry::apply_face`] refuses an index at or past `MAX_FACES`,
+/// and reports that refusal through `texture.faces` before it answers the
+/// `Err`, so the `let _` below keeps the readout and drops only the value. No
+/// caller here reaches the refusal: every one bounds the index by the part's
+/// own side count, and [`number_of_sides`] answers at most nine. Were a bound
+/// to lose that, the write would take no face and leave the diagnostic behind —
+/// which the recording's read-backs compare — rather than panic on a shape the
+/// part itself carries and a script can ask for.
+fn write_face_rgba(entry: &mut TextureEntry, index: usize, rgba: (f32, f32, f32, f32)) {
+    let _ = entry.apply_face(
+        index,
+        &TextureFaceSet {
+            rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+            ..TextureFaceSet::default()
+        },
+    );
+}
+
+/// The default texture's RGBA written back through its own setter. The caller
+/// has read the entry's default face first, so an entry with no default face
+/// has nothing to write: `SetAlpha` tests `DefaultTexture != null` here while
+/// `SetFaceColorAlpha`'s ALL_SIDES loop does not and would answer null on such
+/// an entry, which [`parsed_entry`] never produces.
+fn write_default_rgba(entry: &mut TextureEntry, rgba: (f32, f32, f32, f32)) {
+    // No `let _` here, unlike `write_face_rgba` above: `apply_default` answers
+    // `()`, and a `let` binding on a unit value is `clippy::let_unit_value`,
+    // which `-D warnings` turns into an error. `apply_face` answers a `Result`,
+    // so its binding is the one that has to be there.
+    entry.apply_default(&TextureFaceSet {
+        rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+        ..TextureFaceSet::default()
+    });
+}
+
+/// `ColorOf` (`LSLSystemAPI.cs` 9488-9513 at Pin10): the RGB `llGetColor`
+/// answers. A null part and a null entry are the caller's to answer and answer
+/// zero here as well. ALL_SIDES averages every face's RGB over the side count
+/// in float accumulation order, and answers zero when the count is not
+/// positive; a face inside [0, sides) answers that face's RGB; any other face
+/// answers zero.
+pub(crate) fn colour_of(entry: &TextureEntry, sides: i32, face: i32) -> [f32; 3] {
+    if face == ALL_SIDES {
+        if sides <= 0 {
+            return [0.0; 3];
+        }
+        let count = sides as usize;
+        let mut sum = [0.0f32; 3];
+        for index in 0..count {
+            let (r, g, b) = effective_rgb(entry, index);
+            sum[0] += r;
+            sum[1] += g;
+            sum[2] += b;
+        }
+        let total = count as f32;
+        [sum[0] / total, sum[1] / total, sum[2] / total]
+    } else if face >= 0 && face < sides {
+        let (r, g, b) = effective_rgb(entry, face as usize);
+        [r, g, b]
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// `GetAlpha` (`LSLSystemAPI.cs` 7306-7321 at Pin10): the alpha `llGetAlpha`
+/// answers. ALL_SIDES sums every face's alpha in a `double` and casts the sum
+/// to a float once — which is why the pin's comment says scripts compare it
+/// with `llGetNumberOfSides` — and a face inside [0, sides) answers that
+/// face's alpha; any other face answers zero. The pin has no `sides <= 0`
+/// guard here: the loop simply does not run and the sum stays zero.
+pub(crate) fn alpha_of(entry: &TextureEntry, sides: i32, face: i32) -> f32 {
+    if face == ALL_SIDES {
+        let mut sum = 0.0f64;
+        for index in 0..sides.max(0) as usize {
+            sum += f64::from(effective_alpha(entry, index));
+        }
+        sum as f32
+    } else if face >= 0 && face < sides {
+        effective_alpha(entry, face as usize)
+    } else {
+        0.0
+    }
+}
+
+/// `SetFaceColorAlpha(face, colour, null)` as `SetColor` calls it
+/// (`SceneObjectPart.cs` 3970-4025 at Pin10, reached from `LSLSystemAPI.cs`
+/// 7254-7263): the RGB of every face the argument names, each face's alpha
+/// left alone while the alpha is null. A face inside [0, sides) is created and
+/// written; ALL_SIDES writes every face that exists and the default texture's,
+/// in the pin's own order (the face first, then the default, once per face —
+/// the default's write is idempotent from the second face on); any other face
+/// writes nothing and leaves the entry as it was.
+pub(crate) fn set_face_colour(entry: &mut TextureEntry, sides: i32, face: i32, colour: [f32; 3]) {
+    let clipped = [
+        clamp_unit(colour[0]),
+        clamp_unit(colour[1]),
+        clamp_unit(colour[2]),
+    ];
+    if face >= 0 && face < sides {
+        let alpha = effective_alpha(entry, face as usize);
+        write_face_rgba(
+            entry,
+            face as usize,
+            (clipped[0], clipped[1], clipped[2], alpha),
+        );
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            // The pin tests `FaceTextures[i] != null` here and leaves a face
+            // the wire never created alone; the default texture takes the
+            // colour whether or not the face exists, and it is written once
+            // per face as the loop does, which from the second face on is the
+            // value it already holds.
+            if entry.has_face(index) {
+                let alpha = effective_alpha(entry, index);
+                write_face_rgba(entry, index, (clipped[0], clipped[1], clipped[2], alpha));
+            }
+            if let Some(alpha) = entry.default_view().map(|view| view.rgba.a) {
+                write_default_rgba(entry, (clipped[0], clipped[1], clipped[2], alpha));
+            }
+        }
+    }
+}
+
+/// `SetAlpha` (`LSLSystemAPI.cs` 7266-7299 at Pin10): the alpha
+/// `llSetAlpha` writes, clamped into [0, 1] and keeping each face's RGB. A
+/// face inside [0, sides) is created and written; ALL_SIDES creates and writes
+/// every face below the count and then the default texture's, when the entry
+/// has one (the pin's null check; [`parsed_entry`] always answers an entry
+/// with a default); any other face writes nothing. Unlike `SetColor` this
+/// body sends no full update of its own — the entry's dirty flags are what
+/// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413) schedules.
+pub(crate) fn set_face_alpha(entry: &mut TextureEntry, sides: i32, face: i32, alpha: f32) {
+    let alpha = clamp_unit(alpha);
+    if face >= 0 && face < sides {
+        let (r, g, b) = effective_rgb(entry, face as usize);
+        write_face_rgba(entry, face as usize, (r, g, b, alpha));
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            let (r, g, b) = effective_rgb(entry, index);
+            write_face_rgba(entry, index, (r, g, b, alpha));
+        }
+        if let Some(view) = entry.default_view() {
+            let (r, g, b) = (view.rgba.r, view.rgba.g, view.rgba.b);
+            write_default_rgba(entry, (r, g, b, alpha));
+        }
+    }
+}
+
 /// `UpdateShape`. Scale, texture and extra parameters stay.
 pub(crate) fn apply_shape(shape: &mut ObjectShape, fields: &ShapeFields) {
     shape.path_begin = fields.path_begin;
@@ -765,6 +1010,281 @@ mod tests {
         assert_eq!(widest, 9);
         assert_eq!(narrowest, -4);
         assert_eq!(counted, 3 * 6 * 5 * 3 * 2 * 2 * CUTS.len() * CUTS.len());
+    }
+
+    // ── The colour and alpha rules of the G12.5 row (Q499) ───────────────────
+    //
+    // The four bodies over one entry, each proven against the value a wrong
+    // rule answers: an average where the pin sums, a sum where it averages, a
+    // face created where the pin leaves it alone, an alpha dropped where the
+    // pin keeps it, and a clamp taken to a different bound. The entry is built
+    // through the codec's own setters and never sent through `to_bytes`, so
+    // every value below is the exact float the rule sees and not its 1/255
+    // quantum — the wire's quantization is the recording's subject, and
+    // `frame/tests/colour_replay.rs` compares it against the pin's.
+
+    /// One face's RGBA through the effective read `TextureEntry.GetFace` gives:
+    /// the face itself when the wire created it, else the default face's.
+    fn rgba_at(entry: &TextureEntry, index: usize) -> [f32; 4] {
+        effective_face(entry, index).map_or([0.0, 0.0, 0.0, 0.0], |view| {
+            [view.rgba.r, view.rgba.g, view.rgba.b, view.rgba.a]
+        })
+    }
+
+    fn face_set(rgba: (f32, f32, f32, f32)) -> TextureFaceSet {
+        TextureFaceSet {
+            rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+            ..TextureFaceSet::default()
+        }
+    }
+
+    /// An entry whose first `count` faces carry `rgba` and whose default face
+    /// is white and opaque, as `TextureEntry::new` leaves it. The faces at or
+    /// past `count` are absent, as a wire entry leaves them.
+    fn painted(count: usize, rgba: (f32, f32, f32, f32)) -> TextureEntry {
+        let mut entry = TextureEntry::new(Uuid::nil());
+        for index in 0..count {
+            entry
+                .apply_face(index, &face_set(rgba))
+                .expect("an index below MAX_FACES");
+        }
+        entry
+    }
+
+    /// The four faces the average is over: one of each primary and black, so
+    /// the sum over four sides is (1, 1, 1) and over six — the two absent ones
+    /// reading the default face's white — (3, 3, 3). Both answers are exact,
+    /// and they differ, so a loop that stopped at the painted faces or one
+    /// that read past the side count answers different text.
+    fn primaries() -> TextureEntry {
+        let mut entry = TextureEntry::new(Uuid::nil());
+        for (index, rgba) in [
+            (1.0, 0.0, 0.0, 1.0),
+            (0.0, 1.0, 0.0, 1.0),
+            (0.0, 0.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0, 1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            entry
+                .apply_face(index, &face_set(rgba))
+                .expect("an index below MAX_FACES");
+        }
+        entry
+    }
+
+    #[test]
+    fn colour_of_reads_one_face_and_averages_over_the_side_count() {
+        let entry = primaries();
+        // One face at a time: the face itself, and an absent one the default.
+        assert_eq!(colour_of(&entry, 6, 0), [1.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, 6, 2), [0.0, 0.0, 1.0]);
+        assert_eq!(colour_of(&entry, 6, 3), [0.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, 6, 5), [1.0, 1.0, 1.0]);
+        // ALL_SIDES: (1,1,1)/4 over the four painted faces and (3,3,3)/6 once
+        // the two absent ones read the default face.
+        assert_eq!(colour_of(&entry, 4, -1), [0.25, 0.25, 0.25]);
+        assert_eq!(colour_of(&entry, 6, -1), [0.5, 0.5, 0.5]);
+        // A face outside [0, sides) answers zero, past the count and negative
+        // and not ALL_SIDES alike, and a non-positive side count answers zero
+        // for ALL_SIDES as the pin's own guard does.
+        assert_eq!(colour_of(&entry, 4, 6), [0.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, 4, 45), [0.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, 4, -2), [0.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, 0, -1), [0.0, 0.0, 0.0]);
+        assert_eq!(colour_of(&entry, -4, -1), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn alpha_of_sums_where_colour_of_averages() {
+        // The pin's GetAlpha sums in a double and casts once, and its comment
+        // gives scripts the comparison with llGetNumberOfSides. Four faces at
+        // 0.25 over six sides, the two absent ones reading the default face's
+        // 1, sum to 3 and average to 0.5; over the four painted faces they sum
+        // to 1. A rule that averaged, or that skipped the absent faces, answers
+        // different text.
+        let entry = painted(4, (1.0, 1.0, 1.0, 0.25));
+        assert_eq!(alpha_of(&entry, 6, -1), 3.0);
+        assert_eq!(alpha_of(&entry, 4, -1), 1.0);
+        assert_eq!(alpha_of(&entry, 6, 2), 0.25);
+        assert_eq!(alpha_of(&entry, 6, 5), 1.0);
+        assert_eq!(alpha_of(&entry, 6, 6), 0.0);
+        assert_eq!(alpha_of(&entry, 6, -2), 0.0);
+        assert_eq!(alpha_of(&entry, 0, -1), 0.0);
+        assert_eq!(alpha_of(&entry, -4, -1), 0.0);
+    }
+
+    #[test]
+    fn set_face_colour_writes_one_face_and_keeps_the_alpha_and_the_rest() {
+        let mut entry = painted(3, (1.0, 1.0, 1.0, 0.5));
+        set_face_colour(&mut entry, 6, 1, [0.0, 1.0, 0.0]);
+        // The written face takes the colour and keeps its alpha; the faces
+        // beside it are untouched; nothing past the side count was created.
+        assert_eq!(rgba_at(&entry, 0), [1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(rgba_at(&entry, 1), [0.0, 1.0, 0.0, 0.5]);
+        assert_eq!(rgba_at(&entry, 2), [1.0, 1.0, 1.0, 0.5]);
+        // A face the wire never created reads the default face, and the paint
+        // above did not touch it: `TextureEntry::new` leaves the default white
+        // and opaque, so its alpha is 1 and not the painted faces' 0.5.
+        assert_eq!(rgba_at(&entry, 4), [1.0, 1.0, 1.0, 1.0]);
+        assert!(!entry.has_face(6), "a face past the count was created");
+        // A face inside the count that the wire never created is created here,
+        // at the alpha it inherits, as `CreateFace(face).RGBA` does.
+        set_face_colour(&mut entry, 6, 4, [1.0, 0.0, 0.0]);
+        assert_eq!(rgba_at(&entry, 4), [1.0, 0.0, 0.0, 1.0]);
+        assert!(entry.has_face(4));
+    }
+
+    #[test]
+    fn set_face_colour_all_sides_writes_the_faces_the_wire_has_and_the_default() {
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 0.5));
+        set_face_colour(&mut entry, 6, -1, [0.0, 0.0, 1.0]);
+        // The pin tests `FaceTextures[i] != null` in this loop, so a face the
+        // wire never created stays absent; the default texture takes the colour
+        // whether or not a face exists, and keeps its alpha.
+        assert_eq!(rgba_at(&entry, 0), [0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(rgba_at(&entry, 1), [0.0, 0.0, 1.0, 0.5]);
+        assert!(!entry.has_face(2), "an absent face was created");
+        assert!(!entry.has_face(5), "an absent face was created");
+        // The absent faces read the default, which took the colour and kept
+        // the alpha it already had.
+        assert_eq!(rgba_at(&entry, 5), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(
+            entry.default_view().map(|view| view.rgba),
+            Some(Color4::from_floats(0.0, 0.0, 1.0, 1.0))
+        );
+    }
+
+    #[test]
+    fn set_face_colour_clamps_and_writes_nothing_it_must_not_write() {
+        let mut entry = painted(1, (1.0, 1.0, 1.0, 1.0));
+        // A face past the count and a negative one that is not ALL_SIDES both
+        // write nothing and create nothing: the pin's body has no branch for
+        // either and returns without `UpdateTextureEntry`.
+        set_face_colour(&mut entry, 6, 6, [0.0, 1.0, 0.0]);
+        set_face_colour(&mut entry, 6, -2, [0.0, 1.0, 0.0]);
+        set_face_colour(&mut entry, 6, -3, [0.0, 1.0, 0.0]);
+        assert_eq!(rgba_at(&entry, 0), [1.0, 1.0, 1.0, 1.0]);
+        assert!(!entry.has_face(6), "a face past the count was created");
+        // The clamp is per component and into [0, 1], as `SetColor`'s two
+        // `Math.Max`/`Math.Min` calls and `Vector3.Clamp` together are.
+        set_face_colour(&mut entry, 6, 0, [2.0, -1.0, 0.5]);
+        assert_eq!(rgba_at(&entry, 0), [1.0, 0.0, 0.5, 1.0]);
+        set_face_colour(&mut entry, 6, 0, [-1.0, 2.0, 0.25]);
+        assert_eq!(rgba_at(&entry, 0), [0.0, 1.0, 0.25, 1.0]);
+    }
+
+    #[test]
+    fn set_face_alpha_creates_every_face_and_keeps_each_faces_colour() {
+        let mut entry = painted(2, (1.0, 0.5, 0.25, 1.0));
+        set_face_alpha(&mut entry, 6, -1, 0.25);
+        // Unlike `SetFaceColorAlpha` this body calls `CreateFace` on every face
+        // below the count, so the absent ones are created here at the colour
+        // they inherit, and the default texture takes the alpha last.
+        // The two painted faces keep their colour; the four the wire never
+        // created are created at the colour they inherit from the default
+        // face, which is white, and every face takes the new alpha.
+        for index in 0..2 {
+            assert_eq!(
+                rgba_at(&entry, index),
+                [1.0, 0.5, 0.25, 0.25],
+                "face {index}"
+            );
+        }
+        for index in 2..6 {
+            assert_eq!(
+                rgba_at(&entry, index),
+                [1.0, 1.0, 1.0, 0.25],
+                "face {index}"
+            );
+        }
+        assert!(entry.has_face(5), "an absent face was not created");
+        assert_eq!(
+            entry.default_view().map(|view| view.rgba),
+            Some(Color4::from_floats(1.0, 1.0, 1.0, 0.25))
+        );
+        // One face at a time keeps its colour and changes only the alpha.
+        set_face_alpha(&mut entry, 6, 2, 0.75);
+        assert_eq!(rgba_at(&entry, 2), [1.0, 1.0, 1.0, 0.75]);
+        assert_eq!(rgba_at(&entry, 3), [1.0, 1.0, 1.0, 0.25]);
+    }
+
+    #[test]
+    fn set_face_alpha_clamps_and_writes_nothing_past_the_count() {
+        let mut entry = painted(1, (1.0, 1.0, 1.0, 1.0));
+        set_face_alpha(&mut entry, 6, 6, 0.5);
+        set_face_alpha(&mut entry, 6, -2, 0.5);
+        assert_eq!(rgba_at(&entry, 0), [1.0, 1.0, 1.0, 1.0]);
+        assert!(!entry.has_face(6), "a face past the count was created");
+        // Low first, so the clamp's own bound is what the assert sees and not
+        // the value the entry already held.
+        set_face_alpha(&mut entry, 6, 0, -1.0);
+        assert_eq!(rgba_at(&entry, 0), [1.0, 1.0, 1.0, 0.0]);
+        set_face_alpha(&mut entry, 6, 0, 2.0);
+        assert_eq!(rgba_at(&entry, 0), [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn set_face_colour_and_alpha_keep_the_faces_texture_id() {
+        // The pin's SetFaceColorAlpha reads the face's RGBA, changes only the
+        // colour components, and writes RGBA back; the face's texture_id and
+        // every other attribute survive. The first-pass review flagged that the
+        // recording and unit tests never exercised a face with a texture_id, so
+        // a port that cleared the face's other attributes would pass. This test
+        // proves the texture_id is preserved on both the single-face and
+        // ALL_SIDES paths, for both llSetColor and llSetAlpha.
+        let default_id = Uuid::from_u128(0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA);
+        let face_id = Uuid::from_u128(0xBBBB_BBBB_BBBB_BBBB_BBBB_BBBB_BBBB_BBBB);
+
+        // Build an entry whose face 0 carries a texture_id distinct from the
+        // default, then write colour and alpha and check the id survives.
+        let mut entry = TextureEntry::new(default_id);
+        entry
+            .apply_face(
+                0,
+                &TextureFaceSet {
+                    texture_id: Some(face_id),
+                    rgba: Some(Color4::from_floats(1.0, 1.0, 1.0, 1.0)),
+                    ..TextureFaceSet::default()
+                },
+            )
+            .expect("face 0");
+
+        // llSetColor on face 0: the texture_id must not change.
+        set_face_colour(&mut entry, 6, 0, [0.0, 1.0, 0.0]);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetColor on face 0 cleared the texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [0.0, 1.0, 0.0, 1.0]);
+
+        // llSetAlpha on face 0: the texture_id must not change.
+        set_face_alpha(&mut entry, 6, 0, 0.25);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetAlpha on face 0 cleared the texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [0.0, 1.0, 0.0, 0.25]);
+
+        // ALL_SIDES: the pin's loop writes only RGBA on each face that exists,
+        // so the texture_id on face 0 must survive the ALL_SIDES write.
+        set_face_colour(&mut entry, 6, -1, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetColor ALL_SIDES cleared face 0's texture_id"
+        );
+
+        set_face_alpha(&mut entry, 6, -1, 0.5);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetAlpha ALL_SIDES cleared face 0's texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [1.0, 0.0, 0.0, 0.5]);
     }
 
     #[test]

@@ -14,14 +14,23 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using Nini.Config;
 using Nwc.XmlRpc;
+using OpenMetaverse;
 using OpenSim.ApplicationPlugins.RemoteController;
+using OpenSim.Framework;
+using OpenSim.Framework.Servers;
 using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Region.CoreModules.Avatar.Dialog;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Services.Interfaces;
+using OpenSim.Tests.Common;
 
 /// <summary>
-/// The remote-admin listener and auth fixtures for P5.74 (Q688), recorded from
-/// the pinned C# and not from any Ferroan code.
+/// The remote-admin listener and auth fixtures for P5.74 (Q688) and the five
+/// P5.75b method bodies for Q691, recorded from the pinned C# and not from any
+/// Ferroan code.
 ///
-/// Four recordings, all from the pin's checkout: the compiled assemblies from
+/// Five recordings, all from the pin's checkout: the compiled assemblies from
 /// the root the <c>FerroanRef</c> property names, the source readings from the
 /// root the environment names, which <c>Main</c> verifies is a clean checkout
 /// at the revision the fixtures record before any reading is lifted:
@@ -52,6 +61,16 @@ using OpenSim.Framework.Servers.HttpServer;
 /// reader the pin uses rather than against a guess. It also records the address
 /// list <c>Initialise</c> builds at 102-115 from those <c>GetString</c> values,
 /// through the pin's own <c>Util.SplitCommaArray</c>.
+///
+/// <c>messages.json</c> (Q691) runs the plugin's own <c>InvokeXmlRpcMethod</c>
+/// over the five P5.75b bodies — <c>XmlRpcAlertUserMethod</c> 401-432,
+/// <c>XmlRpcAlertMethod</c> 434-456, <c>XmlRpcDialogMethod</c> 458-481,
+/// <c>XmlRpcGetOpenSimVersion</c> 2365-2375 and <c>XmlRpcGetAgentCount</c>
+/// 2377-2400 — against three real pinned scenes that hold seated root and
+/// child presences. Every delivery is recorded per agent off the pinned
+/// <c>TestClient</c>'s own receive events, so who an alert or a dialog reached
+/// is the pin's answer and not a reading of it; the version case answers what
+/// <c>ServerBase.GetVersionText</c> answers on the build machine.
 ///
 /// A reply's struct members are written in ordinal key order. A <c>Hashtable</c>
 /// of strings enumerates in a per-process order because .NET randomises string
@@ -133,6 +152,7 @@ static class Program
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
             ["ini.json"] = Json(InICases(root, revision)),
+            ["messages.json"] = Json(MessageCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -1412,6 +1432,928 @@ static class Program
         return node;
     }
 
+    // ------------------------------------------------------------ messages
+
+    /// <summary>
+    /// The P5.75b recording (Q691): the five method bodies of
+    /// <c>RemoteAdminPlugin.cs</c> — <c>XmlRpcAlertUserMethod</c> 401-432,
+    /// <c>XmlRpcAlertMethod</c> 434-456, <c>XmlRpcDialogMethod</c> 458-481,
+    /// <c>XmlRpcGetOpenSimVersion</c> 2365-2375 and <c>XmlRpcGetAgentCount</c>
+    /// 2377-2400 — run through the plugin's own <c>InvokeXmlRpcMethod</c>
+    /// (215-242), so the checks, the catch at 232-239 and the reply assembly
+    /// are the pin's and the body inside them is the pinned one.
+    ///
+    /// <para>
+    /// Four hosts. Three regions are seated — the first with two roots and a
+    /// child, the second with a root and a child, the third with nobody — and
+    /// every case names the host it runs against: one scene, which is what a
+    /// region process holds and what a Ferroan region process answers for, or
+    /// all three, which records the <c>ForEachScene</c> walk the pin runs over
+    /// a multi-region host and the single-region Ferroan projects onto its own
+    /// scene. The child seats never promote (<c>AddChildScenePresence</c>
+    /// runs stages 1-2 alone), so the root count and the child filters read
+    /// the seat's own <c>IsChildAgent</c> and not a reflection's.
+    /// </para>
+    ///
+    /// <para>
+    /// Every delivery is recorded per agent off the pinned <c>TestClient</c>'s
+    /// own receive events (<c>OnReceivedAlertMessage</c>,
+    /// <c>OnReceivedAgentAlertMessage</c>), which is what the bodies call into:
+    /// who an alert or a dialog reached is the pin's answer. The recorded text
+    /// is the raw string the body passed — the 255-byte cut and the agent
+    /// alert's "/" are <c>LLClientView</c>'s packet legs, which a
+    /// <c>TestClient</c> does not run, and <c>messages.json</c> carries one
+    /// long-message case that says so in its label.
+    /// </para>
+    ///
+    /// <para>
+    /// Every id and name is fixed, and the version text comes from
+    /// <c>ServerBase.GetVersionText</c> on this build with the working
+    /// directory set below, so the reply bytes are reproducible between the
+    /// generate and the verify runs.
+    /// </para>
+    /// </summary>
+    static JsonNode MessageCases(string revision)
+    {
+        // The pinned scene loads its services by bare assembly name, and that
+        // name resolves against the process's current directory, not against
+        // the directory the executable is in. `SceneHelpers.SetupScene`
+        // starts the presence service, which reaches `ServerUtils.LoadPlugin`
+        // and so `Assembly.LoadFrom(dllName)` (ServerUtils.cs 240); a bare
+        // name the current directory does not hold answers null there and the
+        // connector throws its configuration text. The xtask runs the oracle
+        // with the repository root as its current directory, and the DLLs are
+        // beside the executable under
+        // `.scratch/remote-admin-oracle/artifacts/bin/RemoteAdminOracle/release`,
+        // so the directory is set here for the rest of the process. Every
+        // path this program writes is absolute — the fixture directory arrives
+        // as an argument and the checkout root comes from the environment — so
+        // nothing else reads the current directory, and it is left set rather
+        // than restored because a connector initialised later would load the
+        // same bare names again.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        TestHelpers.DisableLogging();
+        FireAndForgetMethod previous = Util.FireAndForgetMethod;
+        Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
+        try
+        {
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                // The culture the version text was recorded under:
+                // `GetVersionText` (ServerBase.cs 766-769) interpolates the
+                // two SIM floats with the current culture, so a machine whose
+                // culture parts company would answer `0,3` and `0,8` where
+                // this records `0.3` and `0.8`. The name here makes that a
+                // loud difference in the bytes rather than a silent one.
+                ["culture"] = CultureInfo.CurrentCulture.Name,
+            };
+            var first = MessageRegion(
+                "Ferroan Messages",
+                RegionOne,
+                (RootOne, "Admin", "One", true),
+                (RootTwo, "Admin", "Two", true),
+                (ChildOne, "Admin", "Child", false));
+            var second = MessageRegion(
+                "Ferroan Neighbour",
+                RegionTwo,
+                (RootThree, "Second", "Root", true),
+                (ChildTwo, "Second", "Child", false));
+            var empty = MessageRegion("Ferroan Empty", RegionEmpty);
+            // The version text the pin's own `ServerBase.GetVersionText`
+            // answers on this build. The plugin's `Initialise` sets
+            // `m_openSimVersion` from `openSim.GetVersionText()` (86), and the
+            // region server's chain (OpenSimBase, RegionApplicationBase,
+            // BaseOpenSimServer) overrides nothing, so the text is
+            // `ServerBase`'s. The working directory set above holds no
+            // `.version` file and no `../.git`, so
+            // `EnhanceVersionInformation` adds nothing and the text is
+            // `VersionInfo.Version` padded to 48 — deterministic for the
+            // revision the fixture records.
+            var version = new ServerBase().GetVersionText();
+            root["version"] = version;
+            root["regions"] = new JsonArray
+            {
+                RegionNode(first),
+                RegionNode(second),
+                RegionNode(empty),
+            };
+            var cases = new JsonArray();
+            foreach (var test in MessageCaseList(first, second, empty))
+                cases.Add(MessageCaseNode(test, version));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            Util.FireAndForgetMethod = previous;
+        }
+    }
+
+    /// <summary>One recorded call: a method name, a request, the reply, and the host it ran against.</summary>
+    sealed class MessageCall
+    {
+        public string Label = "";
+        public string Method = "";
+        public byte[] Body = [];
+        /// <summary>The scenes the call's manager holds — one host, or all three.</summary>
+        public FixtureRegionOf[] Host = [];
+    }
+
+    /// <summary>One pinned region and the presences seated on it.</summary>
+    sealed class FixtureRegionOf
+    {
+        public Scene Scene = null!;
+        public string Name = "";
+        public UUID Id = UUID.Zero;
+        public readonly List<WatchedAgent> Agents = [];
+    }
+
+    /// <summary>One seated presence and the deliveries its viewer client saw.</summary>
+    sealed class WatchedAgent
+    {
+        public UUID Id;
+        public string First = "";
+        public string Last = "";
+        public bool Child;
+        public readonly List<string?> Alerts = [];
+        public readonly List<(string? Text, bool Modal)> AgentAlerts = [];
+    }
+
+    static readonly UUID RegionOne = UUID.Parse("00000691-0000-4000-8000-000000000001");
+    static readonly UUID RegionTwo = UUID.Parse("00000691-0000-4000-8000-000000000002");
+    static readonly UUID RegionEmpty = UUID.Parse("00000691-0000-4000-8000-000000000003");
+    static readonly UUID RootOne = UUID.Parse("00000691-0000-4000-8000-0000000000a1");
+    static readonly UUID RootTwo = UUID.Parse("00000691-0000-4000-8000-0000000000a2");
+    static readonly UUID RootThree = UUID.Parse("00000691-0000-4000-8000-0000000000a3");
+    static readonly UUID ChildOne = UUID.Parse("00000691-0000-4000-8000-0000000000c1");
+    static readonly UUID ChildTwo = UUID.Parse("00000691-0000-4000-8000-0000000000c2");
+    static readonly UUID Absent = UUID.Parse("00000691-0000-4000-8000-0000000000ff");
+
+    /// <summary>
+    /// One pinned region with its presences seated and its viewers watched:
+    /// `SceneHelpers.SetupScene` for the scene, `AddScenePresence` for a root
+    /// (which runs the login sequence and `CompleteMovement`, so the presence
+    /// is a root by the time a body reads it) and `AddChildScenePresence` for
+    /// a child (which seats stages 1-2 alone and never promotes, so the
+    /// counter and the filters read the seat's own flag). The dialog module
+    /// the two walk bodies reach through `RequestModuleInterface` is
+    /// registered the way the module service registers it.
+    /// </summary>
+    static FixtureRegionOf MessageRegion(
+        string name,
+        UUID id,
+        params (UUID Agent, string First, string Last, bool Root)[] seats)
+    {
+        var region = new FixtureRegionOf { Name = name, Id = id };
+        var scene = new SceneHelpers().SetupScene(name, id, 1000, 1000);
+        region.Scene = scene;
+        var dialog = new DialogModule();
+        dialog.Initialise(new IniConfigSource());
+        dialog.AddRegion(scene);
+        foreach (var (agent, first, last, root) in seats)
+        {
+            var circuit = SceneHelpers.GenerateAgentData(agent);
+            circuit.firstname = first;
+            circuit.lastname = last;
+            var presence = root
+                ? SceneHelpers.AddScenePresence(scene, circuit)
+                : SceneHelpers.AddChildScenePresence(scene, circuit);
+            var watched = new WatchedAgent
+            {
+                Id = agent,
+                First = first,
+                Last = last,
+                Child = !root,
+            };
+            region.Agents.Add(watched);
+            Watch(watched, presence);
+        }
+        return region;
+    }
+
+    /// <summary>
+    /// Subscribes one seated presence's viewer client to the two receive
+    /// events the bodies' packets are sent through
+    /// (<c>TestClient.cs</c> 916-923), so every delivery lands in the watched
+    /// agent's own lists.
+    /// </summary>
+    static void Watch(WatchedAgent watched, ScenePresence presence)
+    {
+        var client = presence.ControllingClient as TestClient
+            ?? throw new InvalidOperationException(
+                $"{presence.ControllingClient?.GetType().FullName} is not a TestClient");
+        client.OnReceivedAlertMessage += message => watched.Alerts.Add(message);
+        client.OnReceivedAgentAlertMessage += (message, modal) =>
+            watched.AgentAlerts.Add((message, modal));
+    }
+
+    static void Clear(IEnumerable<WatchedAgent> agents)
+    {
+        foreach (var agent in agents)
+        {
+            agent.Alerts.Clear();
+            agent.AgentAlerts.Clear();
+        }
+    }
+
+    /// <summary>
+    /// The plugin with the host attached: allocated without a constructor, as
+    /// <see cref="Plugin"/> does, with `m_application` set to the scene
+    /// manager the call runs against and `m_openSimVersion` set to the text
+    /// `Initialise` sets at 86. Both are what the five bodies read and nothing
+    /// else of the application is: the version body reads its field, the count
+    /// body the manager's dictionaries, and the three walk bodies the manager's
+    /// scenes.
+    /// </summary>
+    static object MessagePlugin(FixtureRegionOf[] host, string versionText)
+    {
+        var manager = new SceneManager();
+        foreach (var region in host)
+            manager.Add(region.Scene);
+        var plugin = Plugin("s3cret-pass", []);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager));
+        typeof(RemoteAdminPlugin)
+            .GetField("m_openSimVersion", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, versionText);
+        return plugin;
+    }
+
+    /// <summary>
+    /// `InvokeXmlRpcMethod` 215-242 with one of the five P5.75b bodies as its
+    /// method, so the checks, the catch at 232-239 and the reply assembly are
+    /// the plugin's own and the body inside them is the pinned one. A body
+    /// that throws is rethrown unwrapped, because the reflection wrapper's own
+    /// text would replace the exception message the reply records.
+    /// </summary>
+    static XmlRpcResponse InvokeBody(
+        object plugin,
+        XmlRpcRequest request,
+        IPEndPoint caller,
+        string name)
+    {
+        var outer = typeof(RemoteAdminPlugin).GetMethod(
+            "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
+        // `XmlRpcDialogMethod` 458 is public and the other four are private,
+        // so the lookup carries both flags.
+        var body = typeof(RemoteAdminPlugin).GetMethod(
+            name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (outer is null || body is null)
+            throw new InvalidOperationException($"{name} is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> action = (req, resp, ep) =>
+        {
+            try
+            {
+                body.Invoke(plugin, [req, resp, ep]);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is not null)
+            {
+                throw error.InnerException;
+            }
+        };
+        try
+        {
+            return (XmlRpcResponse)outer.Invoke(plugin, [request, caller, action]);
+        }
+        catch (TargetInvocationException error) when (error.InnerException is not null)
+        {
+            throw error.InnerException;
+        }
+    }
+
+    /// <summary>
+    /// One request body: the password every case carries, then the case's own
+    /// members as the raw XML fragments <see cref="Str"/> and <see cref="Raw"/>
+    /// build.
+    /// </summary>
+    static byte[] MsgCall(string method, params string[] members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + method + "</methodName><params><param><value><struct>"
+        + "<member><name>password</name><value><string>s3cret-pass</string></value></member>"
+        + string.Concat(members)
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>One string member, encoded the way <see cref="Call"/> encodes one.</summary>
+    static string Str(string name, string value) =>
+        "<member><name>" + name + "</name><value><string>"
+        + WebUtility.HtmlEncode(value) + "</string></value></member>";
+
+    /// <summary>
+    /// One member whose value is the raw XML the case names — `<nil/>` and
+    /// `<i4>` among them, the faces `auth.json` records for the password.
+    /// </summary>
+    static string Raw(string name, string xml) =>
+        "<member><name>" + name + "</name><value>" + xml + "</value></member>";
+
+    static JsonNode RegionNode(FixtureRegionOf region) => new JsonObject
+    {
+        ["name"] = region.Scene.Name,
+        ["id"] = region.Scene.RegionInfo.RegionID.ToString(),
+        ["handle"] = region.Scene.RegionInfo.RegionHandle.ToString(),
+        ["scope_id"] = region.Scene.RegionInfo.ScopeID.ToString(),
+        // The module the two walk bodies reach through
+        // `RequestModuleInterface<IDialogModule>` (447-453, 473-478), named so
+        // the recording says what the scenes hold rather than leaving a reader
+        // to assume it.
+        ["dialog_module"] =
+            region.Scene.RequestModuleInterface<IDialogModule>()?.GetType().FullName ?? "<null>",
+        ["presences"] = new JsonArray(region.Agents.Select(agent => (JsonNode)new JsonObject
+        {
+            ["agent"] = agent.Id.ToString(),
+            ["name"] = $"{agent.First} {agent.Last}",
+            // `IsChildAgent` as the seated presence holds it: the root seats
+            // promoted and the child seats never promoted, so the flag the
+            // filters and the counter read is the seat's own and not a
+            // reflection's.
+            ["is_child_agent"] = region.Scene.GetScenePresence(agent.Id)?.IsChildAgent ?? false,
+        }).ToArray()),
+    };
+
+    static JsonNode MessageCaseNode(MessageCall test, string versionText)
+    {
+        Clear(test.Host.SelectMany(region => region.Agents));
+        var plugin = MessagePlugin(test.Host, versionText);
+        var request = Parse(test.Body);
+        // BaseHttpServer.HandleXmlRpcRequests 1216-1220 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        var reply = InvokeBody(plugin, request, caller, test.Method);
+        var bytes = Serialize(reply);
+        return new JsonObject
+        {
+            ["label"] = test.Label,
+            ["method"] = test.Method,
+            // The host the call ran against, by scene name: one scene is a
+            // region process and what a Ferroan region process answers for,
+            // three is the multi-region host the pin's walk spans.
+            ["host"] = new JsonArray(test.Host.Select(region => (JsonNode)region.Name).ToArray()),
+            ["request"] = Encoding.UTF8.GetString(test.Body),
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+            ["deliveries"] = new JsonArray(test.Host.SelectMany(DeliveryNodes).ToArray()),
+        };
+    }
+
+    static IEnumerable<JsonNode> DeliveryNodes(FixtureRegionOf region)
+    {
+        foreach (var agent in region.Agents)
+        {
+            yield return new JsonObject
+            {
+                ["region"] = region.Name,
+                ["agent"] = agent.Id.ToString(),
+                ["child"] = agent.Child,
+                ["alerts"] = new JsonArray(agent.Alerts
+                    .Select(text => text is null ? null : (JsonNode)text)
+                    .ToArray()),
+                ["agent_alerts"] = new JsonArray(agent.AgentAlerts
+                    .Select(delivery => (JsonNode)new JsonObject
+                    {
+                        ["text"] = delivery.Text is null ? null : (JsonNode)delivery.Text,
+                        ["modal"] = delivery.Modal,
+                    })
+                    .ToArray()),
+            };
+        }
+    }
+
+    /// <summary>
+    /// The recorded calls, in the five bodies' order of registration. Every
+    /// case carries the password the checks admit; the member faces the cases
+    /// turn on are the ones <c>auth.json</c> already records for the password
+    /// — absent, `<nil/>`, `<i4>` — plus the texts these bodies answer.
+    /// </summary>
+    static IEnumerable<MessageCall> MessageCaseList(
+        FixtureRegionOf first,
+        FixtureRegionOf second,
+        FixtureRegionOf empty)
+    {
+        FixtureRegionOf[] Host(FixtureRegionOf region) => [region];
+        FixtureRegionOf[] All() => [first, second, empty];
+        string One = RootOne.ToString();
+        string Three = RootThree.ToString();
+
+        // --- admin_alert_user (401-432) --------------------------
+        yield return new MessageCall
+        {
+            Label = "the id names a root in the host",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user", Str("agent_id", One), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the host holds a second root and it answers too",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", RootTwo.ToString()), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id names a root the host does not hold",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // The second region's root is no presence this host knows: the
+            // lookup walks the manager's scenes, and a region process holds
+            // one. This is the face a Ferroan region answers for an agent of
+            // another region.
+            Body = MsgCall("admin_alert_user", Str("agent_id", Three), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id names a child presence",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // TryGetRootScenePresence (SceneManager.cs 469-481) requires
+            // !IsChildAgent through TryGetSceneRootPresence (SceneGraph.cs
+            // 1091-1102), so the child the host holds is not the answer.
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", ChildOne.ToString()), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id names no presence",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", Absent.ToString()), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id is the nil uuid",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // The parse at 413 accepts the nil spelling and the lookup then
+            // misses: the reply is the not-found face, not the parse face.
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", UUID.Zero.ToString()), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id is not a uuid",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", "not-a-uuid"), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id is empty",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user", Str("agent_id", ""), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the agent_id member is nil",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // `(string)null` reads at 408 and `UUID.TryParse(null, …)` decides
+            // the answer: the recording carries what the pinned runtime does
+            // with the null, which is what Ferroan's reading has to match.
+            Body = MsgCall("admin_alert_user",
+                Raw("agent_id", "<nil/>"), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the agent_id member is an integer",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user",
+                Raw("agent_id", "<i4>5</i4>"), Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the agent_id key is missing",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // The indexer's null reads at 408 — an absent key does not throw
+            // — and the flag at 411 is already set when the parse at 413
+            // refuses the empty text: the recorded reply is the parse face,
+            // `Invalid agent_id`, with `accepted` 1.
+            Body = MsgCall("admin_alert_user", Str("message", "hello")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message key is missing",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user", Str("agent_id", One)),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message member is an integer",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", One), Raw("message", "<i4>7</i4>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message member is nil",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // `(string)null` at 409 reads and the send at 423 runs with it:
+            // the recording carries what the pinned client sees, which for the
+            // wire is what `StringToBytes256(null)` answers.
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", One), Raw("message", "<nil/>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message is longer than the wire field",
+            Method = "XmlRpcAlertUserMethod",
+            Host = Host(first),
+            // The body passes the text whole; the 255-byte cut is
+            // `LLClientView.SendAlertMessage`'s packet leg (3186-3192), which
+            // the `TestClient` the fixture seats does not run. The recorded
+            // delivery is the raw text, and Ferroan's bound is its own, cut at
+            // the body before the walk and re-applied by the wire builder.
+            Body = MsgCall("admin_alert_user",
+                Str("agent_id", One),
+                Str("message", new string('x', 300))),
+        };
+
+        // --- admin_alert_user across the multi-region host (421) -------------
+        yield return new MessageCall
+        {
+            Label = "the id names a root of another scene on a multi-region host",
+            Method = "XmlRpcAlertUserMethod",
+            Host = All(),
+            // The lookup walks every scene the manager holds (469-481), so on
+            // a multi-region host the second region's root answers. A
+            // Ferroan region process holds one scene and answers the
+            // not-found face above for this id; the case records what the
+            // walk spans, which is why `AdminRegion` holds one frame.
+            Body = MsgCall("admin_alert_user", Str("agent_id", Three), Str("message", "hello")),
+        };
+
+        // --- admin_broadcast (434-456) ---------------------------------------
+        yield return new MessageCall
+        {
+            Label = "the broadcast reaches every root of the host",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_broadcast", Str("message", "to everyone")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the broadcast reaches every root of a multi-region host",
+            Method = "XmlRpcAlertMethod",
+            Host = All(),
+            // `ForEachScene` (519-524) walks every scene and each scene's
+            // `SendGeneralAlert` (DialogModule.cs 112-118) walks its roots:
+            // all three roots receive, and neither child does.
+            Body = MsgCall("admin_broadcast", Str("message", "to everyone")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the broadcast over an empty host still answers accepted",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(empty),
+            // The flag is set before the walk (444-445) and the walk of a
+            // scene with no presences answers nothing, so the reply is the
+            // passing reply and the walk left no trace.
+            Body = MsgCall("admin_broadcast", Str("message", "to nobody")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message member is nil",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_broadcast", Raw("message", "<nil/>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message key is missing",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            // The indexer's null reads at 441 as the empty text — an absent
+            // key does not throw — and the flags at 444-445 are set before
+            // the walk, so the reply carries both flags; the delivery the
+            // recording carries is the null the pinned TestClient fires,
+            // which the production leg reads as the empty field.
+            Body = MsgCall("admin_broadcast"),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message member is an integer",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_broadcast", Raw("message", "<i4>7</i4>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message is the empty text",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            // The empty `<string>` element is the null member, not the empty
+            // text: the pinned deserializer boxes it as null — its `_text` is
+            // reset at every `<value>` start and assigned only when a text
+            // node set it — so 441 reads the null and the walk at 447-453
+            // carries it. The delivery the recording carries is the null the
+            // pinned TestClient fires, and the production leg's
+            // `StringToBytes256(null)` reads as the empty field. The case
+            // records that face on the broadcast path; the dialog case below
+            // is the one whose delivery turns on the boxing.
+            Body = MsgCall("admin_broadcast", Str("message", "")),
+        };
+
+        // --- admin_dialog (458-481) ------------------------------------------
+        yield return new MessageCall
+        {
+            Label = "the dialog reaches every root of the host",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_dialog",
+                Str("message", "to everyone"), Str("from", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the dialog reaches every root of a multi-region host",
+            Method = "XmlRpcDialogMethod",
+            Host = All(),
+            Body = MsgCall("admin_dialog",
+                Str("message", "to everyone"), Str("from", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the from member is nil and the deliveries do not change",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // `SendNotificationToUsersInRegion` (DialogModule.cs 189-195)
+            // takes the name and never reads it: the walk sends the message
+            // with the modal flag false whatever the `from` says.
+            Body = MsgCall("admin_dialog",
+                Str("message", "to everyone"), Raw("from", "<nil/>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the from key is missing",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // 466-467 read both keys before the flag at 470-471.
+            Body = MsgCall("admin_dialog", Str("message", "to everyone")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the from member is an integer",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            Body = MsgCall("admin_dialog",
+                Str("message", "to everyone"), Raw("from", "<i4>3</i4>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message member is nil",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // The recording shows the body-to-client contract: the pinned
+            // `TestClient.SendAgentAlertMessage` (921-923) fires with the
+            // null it is handed. The production `LLClientView`
+            // (3232-3244) dereferences the null at 3237 and the
+            // per-presence catch (SceneGraph.cs 1457-1464) swallows it, so
+            // what a viewer sees is no delivery at all — TB395 records the
+            // dereference, and the replay maps the recorded null to the
+            // walk Ferroan skips for it.
+            Body = MsgCall("admin_dialog",
+                Raw("message", "<nil/>"), Str("from", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message key is missing",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // The indexer's null reads as the `<nil/>` member above: the
+            // walk swallows the same dereference and the reply keeps both
+            // flags.
+            Body = MsgCall("admin_dialog", Str("from", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message is the empty text",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // The empty `<string>` element is the null member, not the empty
+            // text: the pinned deserializer boxes it as null, so the walk at
+            // 473-478 carries the null into `SendNotificationToUsersInRegion`
+            // and its `SendAgentAlertMessage`, whose production leg
+            // dereferences the null at 3237 and the per-presence catch
+            // swallows (TB395) — the delivery the recording carries is the
+            // null the pinned TestClient fires, and what a viewer sees is
+            // nothing. This is the case whose delivery turns on the boxing:
+            // an empty text boxed as a string would deliver here and still
+            // pass every case above.
+            Body = MsgCall("admin_dialog",
+                Str("message", ""), Str("from", Absent.ToString())),
+        };
+
+        // --- admin_get_opensim_version (2365-2375) ----------------------------
+        yield return new MessageCall
+        {
+            Label = "the version is the build's own",
+            Method = "XmlRpcGetOpenSimVersion",
+            Host = Host(first),
+            Body = MsgCall("admin_get_opensim_version"),
+        };
+        yield return new MessageCall
+        {
+            Label = "the version body reads nothing the request carries",
+            Method = "XmlRpcGetOpenSimVersion",
+            Host = Host(first),
+            // The reply is byte-identical to the case above: 2365-2375 reads
+            // no request member at all, not even one it ignores.
+            Body = MsgCall("admin_get_opensim_version", Str("message", "ignored")),
+        };
+
+        // --- admin_get_agent_count (2377-2400) --------------------------------
+        yield return new MessageCall
+        {
+            Label = "the region id names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // Two roots count and the child does not: `GetRootAgentCount`
+            // (Scene.cs 5703-5705) reads the `m_numRootAgents` counter, which
+            // `MakeRootAgent` raised for the two seats and never raised for
+            // the child that was never promoted.
+            Body = MsgCall("admin_get_agent_count", Str("region_id", RegionOne.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region name names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            Body = MsgCall("admin_get_agent_count", Str("region_name", "Ferroan Messages")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id names the one-root host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(second),
+            Body = MsgCall("admin_get_agent_count", Str("region_id", RegionTwo.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id names the empty host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(empty),
+            // Zero answers `success` true: the count is the scene's and the
+            // scene is there.
+            Body = MsgCall("admin_get_agent_count", Str("region_id", RegionEmpty.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id names no region",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            Body = MsgCall("admin_get_agent_count", Str("region_id", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region name names no region",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            Body = MsgCall("admin_get_agent_count", Str("region_name", "Ferroan Nowhere")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region name differs only in case",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // TryGetScene(string) is a dictionary hit (SceneManager.cs
+            // 363-366), so the comparison is ordinal and a case that differs
+            // misses.
+            Body = MsgCall("admin_get_agent_count", Str("region_name", "ferroan messages")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id is not a uuid",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // 2482's (UUID)(string) is OpenMetaverse's explicit operator,
+            // which throws "Invalid UUID" on text the parse refuses rather
+            // than reading the nil uuid; the catch writes the throw's text,
+            // so the reply carries the error and no `accepted`.
+            Body = MsgCall("admin_get_agent_count", Str("region_id", "not-a-uuid")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id is an uppercase spelling",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // `(UUID)(string)` at 2482 is case-insensitive — the probe in
+            // `fixtures/xmlrpc/literals.json` carries the uppercase spelling
+            // through `new UUID` — so the text reaches the miss, and
+            // `String.Format` at 2483-2484 writes the *parsed* UUID's own
+            // `ToString`, which OpenMetaverse documents as "lowercase and
+            // with hyphens", not the caller's text. The case pins both
+            // halves: the spelling is accepted, and the miss text is the
+            // canonical form — the face an implementation that echoed the
+            // caller's string would answer differently.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", "00000691-0000-4000-8000-0000000000FF")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id carries trailing junk and names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // `(UUID)(string)` at 2482 is OpenMetaverse's constructor, not
+            // `TryParse`: the `uuid-constructor-spellings` probe records it
+            // reading the head and ignoring the tail — `long`, `simple-33`
+            // and `hyphenated-38-junk` are each accepted where `TryParse`
+            // answers false — so a canonical spelling plus a trailing
+            // non-space still names the host and the reply carries the
+            // count. The first-pass review's check 7: the acceptance face
+            // at this call site, measured end to end through the plugin's
+            // own dispatch rather than read off the type's other call
+            // sites.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", RegionOne.ToString() + "x")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id carries trailing junk and names no region",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // The same acceptance on the miss face: the head parses to the
+            // absent region's uuid, the manager misses, and 2483-2484
+            // writes the parsed UUID's canonical form — the tail is not in
+            // the text.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", Absent.ToString() + "x")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the flat region id carries trailing junk and names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // The flat spelling's tail is the one face the nineteen
+            // spellings left unmeasured: `simple-33` carries a hex tail,
+            // this one carries a non-hex tail, which the hyphenated face
+            // accepts (`hyphenated-38-junk` ends in `z`). The head is
+            // RegionOne's own flat form, derived from its spelling rather
+            // than typed as a literal (`UUID` carries no
+            // `ToString(format)` overload), so the reply carries the count.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", RegionOne.ToString().Replace("-", "") + "x")),
+        };
+        yield return new MessageCall
+        {
+            Label = "no region parameter at all",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // `CheckRegionParams` (2460-2473) sets `accepted` false before it
+            // throws, and the catch at 232-239 does not clear it: the one
+            // pre-throw member of the five bodies.
+            Body = MsgCall("admin_get_agent_count"),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id member is an integer",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // The cast inside the condition at 2463 throws before `accepted`
+            // exists, so the reply carries the cast fault and no flag.
+            Body = MsgCall("admin_get_agent_count", Raw("region_id", "<i4>5</i4>")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id is empty and the name names the empty host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(empty),
+            // 2480's IsNullOrEmpty test fails on an empty value, so the
+            // branch falls through to the name rather than answering a miss.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", ""), Str("region_name", "Ferroan Empty")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the id and the name name different regions and the id wins",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // 2479 tests `region_id` first; the name is read only when the id
+            // is absent or empty, so the count is the id's region's — two —
+            // and not the name's — one.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", RegionOne.ToString()), Str("region_name", "Ferroan Neighbour")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id member is nil and the name names the host",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            Body = MsgCall("admin_get_agent_count",
+                Raw("region_id", "<nil/>"), Str("region_name", "Ferroan Messages")),
+        };
+    }
+
     // ------------------------------------------------------------- helpers
 
     static byte[] Call(string method, params (string, string)[] members)
@@ -1517,4 +2459,41 @@ static class SourceExtensions
                 count++;
         return count;
     }
+}
+/// <summary>
+/// The <c>IOpenSimBase</c> the P5.75b bodies read (Q691). Only
+/// <c>SceneManager</c> is reached — the root lookup at
+/// <c>SceneManager.cs</c> 469-481, the scene walk at 519-524 behind the two
+/// broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505 — so every
+/// other member throws, and a body that reached one is recorded as a failure
+/// rather than guessed at. The plugin's own constructor needs a whole
+/// application and binds an HTTP server; none of the five bodies reaches that
+/// half, and the version body answers the <c>m_openSimVersion</c> field
+/// <c>Initialise</c> set from <c>openSim.GetVersionText()</c> (86) rather than
+/// calling through this interface.
+/// </summary>
+sealed class FixtureApplication(SceneManager manager) : IOpenSimBase
+{
+    public IConfigSource ConfigSource => throw new NotSupportedException();
+    public IRegistryCore ApplicationRegistry => throw new NotSupportedException();
+    public IEstateDataService EstateDataService => throw new NotSupportedException();
+    public SceneManager SceneManager => manager;
+    public string GetVersionText() => throw new NotSupportedException();
+    public void Shutdown() => throw new NotSupportedException();
+
+    // `RegionInfo` is qualified because this file imports both
+    // `OpenSim.Framework` and `System.Globalization`, and the two share the name.
+    public void CreateRegion(
+        OpenSim.Framework.RegionInfo regionInfo, bool portadd_flag, out IScene scene) =>
+        throw new NotSupportedException();
+
+    public void CreateRegion(
+        OpenSim.Framework.RegionInfo regionInfo, out IScene scene) =>
+        throw new NotSupportedException();
+
+    public void RemoveRegion(Scene scene, bool cleanup) => throw new NotSupportedException();
+    public void CloseRegion(Scene scene) => throw new NotSupportedException();
+
+    public bool PopulateRegionEstateInfo(OpenSim.Framework.RegionInfo regInfo) =>
+        throw new NotSupportedException();
 }

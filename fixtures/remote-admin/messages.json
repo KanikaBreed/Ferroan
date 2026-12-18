@@ -1,0 +1,2439 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "",
+  "version": "Version: OpenSim-NGC Tranquillity Release 1.3.93-alpha\u002B7dbaf74dd6 (SIM-0.3/0.8)",
+  "regions": [
+    {
+      "name": "Ferroan Messages",
+      "id": "00000691-0000-4000-8000-000000000001",
+      "handle": "1099511628032000",
+      "scope_id": "00000000-0000-0000-0000-000000000000",
+      "dialog_module": "OpenSim.Region.CoreModules.Avatar.Dialog.DialogModule",
+      "presences": [
+        {
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "name": "Admin One",
+          "is_child_agent": false
+        },
+        {
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "name": "Admin Two",
+          "is_child_agent": false
+        },
+        {
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "name": "Admin Child",
+          "is_child_agent": true
+        }
+      ]
+    },
+    {
+      "name": "Ferroan Neighbour",
+      "id": "00000691-0000-4000-8000-000000000002",
+      "handle": "1099511628032000",
+      "scope_id": "00000000-0000-0000-0000-000000000000",
+      "dialog_module": "OpenSim.Region.CoreModules.Avatar.Dialog.DialogModule",
+      "presences": [
+        {
+          "agent": "00000691-0000-4000-8000-0000000000a3",
+          "name": "Second Root",
+          "is_child_agent": false
+        },
+        {
+          "agent": "00000691-0000-4000-8000-0000000000c2",
+          "name": "Second Child",
+          "is_child_agent": true
+        }
+      ]
+    },
+    {
+      "name": "Ferroan Empty",
+      "id": "00000691-0000-4000-8000-000000000003",
+      "handle": "1099511628032000",
+      "scope_id": "00000000-0000-0000-0000-000000000000",
+      "dialog_module": "OpenSim.Region.CoreModules.Avatar.Dialog.DialogModule",
+      "presences": []
+    }
+  ],
+  "cases": [
+    {
+      "label": "the id names a root in the host",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            "hello"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the host holds a second root and it answers too",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a2\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            "hello"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id names a root the host does not hold",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a3\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e55736572206e6f7420666f756e64206f72206e6f74206f6e6c696e653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser not found or not online\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "User not found or not online"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id names a child presence",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000c1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e55736572206e6f7420666f756e64206f72206e6f74206f6e6c696e653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser not found or not online\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "User not found or not online"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id names no presence",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e55736572206e6f7420666f756e64206f72206e6f74206f6e6c696e653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser not found or not online\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "User not found or not online"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id is the nil uuid",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e55736572206e6f7420666f756e64206f72206e6f74206f6e6c696e653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser not found or not online\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "User not found or not online"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id is not a uuid",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c6964206167656e745f69643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid agent_id\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid agent_id"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id is empty",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c6964206167656e745f69643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid agent_id\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid agent_id"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the agent_id member is nil",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c6964206167656e745f69643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid agent_id\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid agent_id"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the agent_id member is an integer",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the agent_id key is missing",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c6964206167656e745f69643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid agent_id\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid agent_id"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message key is missing",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message member is an integer",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E7\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message member is nil",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message is longer than the wire field",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a1\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Exxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the id names a root of another scene on a multi-region host",
+      "method": "XmlRpcAlertUserMethod",
+      "host": [
+        "Ferroan Messages",
+        "Ferroan Neighbour",
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_alert_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eagent_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000a3\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ehello\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000a3",
+          "child": false,
+          "alerts": [
+            "hello"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000c2",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the broadcast reaches every root of the host",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            "to everyone"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            "to everyone"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the broadcast reaches every root of a multi-region host",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages",
+        "Ferroan Neighbour",
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            "to everyone"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            "to everyone"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000a3",
+          "child": false,
+          "alerts": [
+            "to everyone"
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000c2",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the broadcast over an empty host still answers accepted",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto nobody\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": []
+    },
+    {
+      "label": "the message member is nil",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message key is missing",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message member is an integer",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E7\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message is the empty text",
+      "method": "XmlRpcAlertMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_broadcast\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [
+            null
+          ],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the dialog reaches every root of the host",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the dialog reaches every root of a multi-region host",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages",
+        "Ferroan Neighbour",
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000a3",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000c2",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the from member is nil and the deliveries do not change",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the from key is missing",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": "to everyone",
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the from member is an integer",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eto everyone\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E3\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message member is nil",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message key is missing",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the message is the empty text",
+      "method": "XmlRpcDialogMethod",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_dialog\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Efrom\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "text": null,
+              "modal": false
+            }
+          ]
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the version is the build\u0027s own",
+      "method": "XmlRpcGetOpenSimVersion",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_opensim_version\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76657273696f6e3c2f6e616d653e3c76616c75653e3c737472696e673e56657273696f6e3a204f70656e53696d2d4e4743205472616e7175696c6c6974792052656c6561736520312e332e39332d616c7068612b37646261663734646436202853494d2d302e332f302e38293c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eversion\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EVersion: OpenSim-NGC Tranquillity Release 1.3.93-alpha\u002B7dbaf74dd6 (SIM-0.3/0.8)\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "version",
+          "type": "String",
+          "value": "Version: OpenSim-NGC Tranquillity Release 1.3.93-alpha\u002B7dbaf74dd6 (SIM-0.3/0.8)"
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the version body reads nothing the request carries",
+      "method": "XmlRpcGetOpenSimVersion",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_opensim_version\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Emessage\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e76657273696f6e3c2f6e616d653e3c76616c75653e3c737472696e673e56657273696f6e3a204f70656e53696d2d4e4743205472616e7175696c6c6974792052656c6561736520312e332e39332d616c7068612b37646261663734646436202853494d2d302e332f302e38293c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eversion\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EVersion: OpenSim-NGC Tranquillity Release 1.3.93-alpha\u002B7dbaf74dd6 (SIM-0.3/0.8)\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "version",
+          "type": "String",
+          "value": "Version: OpenSim-NGC Tranquillity Release 1.3.93-alpha\u002B7dbaf74dd6 (SIM-0.3/0.8)"
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id names the host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region name names the host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Messages\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id names the one-root host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Neighbour"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-000000000002\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000a3",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Neighbour",
+          "agent": "00000691-0000-4000-8000-0000000000c2",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id names the empty host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-000000000003\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": []
+    },
+    {
+      "label": "the region id names no region",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639312d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000691-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000691-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region name names no region",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Nowhere\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e20466572726f616e204e6f7768657265206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion Ferroan Nowhere not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region Ferroan Nowhere not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region name differs only in case",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eferroan messages\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e20666572726f616e206d65737361676573206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ferroan messages not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ferroan messages not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id is not a uuid",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-a-uuid\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e76616c696420555549443c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EInvalid UUID\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Invalid UUID"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id is an uppercase spelling",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000FF\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639312d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000691-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000691-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id carries trailing junk and names the host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-000000000001x\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id carries trailing junk and names no region",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-0000000000ffx\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639312d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000691-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000691-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the flat region id carries trailing junk and names the host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691000040008000000000000001x\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "no region parameter at all",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id member is an integer",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id is empty and the name names the empty host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Empty"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Empty\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": []
+    },
+    {
+      "label": "the id and the name name different regions and the id wins",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000691-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Neighbour\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    },
+    {
+      "label": "the region id member is nil and the name names the host",
+      "method": "XmlRpcGetAgentCount",
+      "host": [
+        "Ferroan Messages"
+      ],
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_get_agent_count\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EFerroan Messages\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e636f756e743c2f6e616d653e3c76616c75653e3c69343e323c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Ecount\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "count",
+          "type": "Int32",
+          "value": 2
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "deliveries": [
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a1",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000a2",
+          "child": false,
+          "alerts": [],
+          "agent_alerts": []
+        },
+        {
+          "region": "Ferroan Messages",
+          "agent": "00000691-0000-4000-8000-0000000000c1",
+          "child": true,
+          "alerts": [],
+          "agent_alerts": []
+        }
+      ]
+    }
+  ]
+}

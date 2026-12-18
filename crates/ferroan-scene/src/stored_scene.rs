@@ -65,6 +65,7 @@ use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, OBJECT_TASK_ITEMS, REGION_OBJECTS, refuse};
 use ferroan_scripting::ItemFacts;
+use ferroan_types::TextureEntry;
 
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -2977,6 +2978,39 @@ impl StoredScene {
         Some(part.shape.scale)
     }
 
+    /// The side count and the parsed texture entry of the addressed part, for
+    /// a scene call's colour and alpha reads and writes (Q499):
+    /// `GetNumberOfSides` (`SceneObjectPart.cs` 4031 at Pin10 7dbaf74dd6)
+    /// through [`crate::prim_appearance::number_of_sides`], and
+    /// `Shape.Textures` through [`crate::prim_appearance::parsed_entry`], which
+    /// is what the part's own getter answers for bytes that do not parse. The
+    /// read is the view the edit authority writes — runtime, then posed, then
+    /// snapshot — as [`Self::part_scale`] does, so a colour or an alpha the
+    /// part's own script wrote reads back. A hidden part is absent, as every
+    /// live-state read is.
+    pub(crate) fn part_texture(&self, local_id: u32) -> Option<(i32, TextureEntry)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some((
+            crate::prim_appearance::number_of_sides(&view.part.shape),
+            crate::prim_appearance::parsed_entry(&view.part.shape.texture),
+        ))
+    }
+
+    /// The side count alone, for the two side-count reads (Q499): the count
+    /// `GetNumberOfSides` (`SceneObjectPart.cs` 4031 at Pin10 7dbaf74dd6)
+    /// gives without the texture entry those reads do not parse. A hidden or
+    /// unknown part is absent, as every live-state read is.
+    pub(crate) fn part_sides(&self, local_id: u32) -> Option<i32> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some(crate::prim_appearance::number_of_sides(&view.part.shape))
+    }
+
     /// The addressed part's `OffsetPosition` (`SceneObjectPart.cs` 928-936
     /// at Pin10), the field `llScaleByFactor` scales on every non-root part
     /// (`LSLSystemAPI.cs` 2070-2071, Q498). The same read authority
@@ -5364,25 +5398,35 @@ impl StoredScene {
     }
 
     /// `GetLinkParts` (LSLSystemAPI.cs 7050-7079): the parts a link number
-    /// selects, in the group's link order, or empty when the host resolves no
-    /// group. The set-shaped cases order by `LinkNum`; the group's order is
-    /// link order root-first (Q71), and the stable sort by the resolved link
-    /// number keeps that answer even where a stored order and the link numbers
-    /// disagree. `LINK_SET` is every prim including the script's own;
+    /// selects, or empty when the host resolves no group. The pin keeps two
+    /// orders apart and so does this: the set-shaped cases walk
+    /// `group.Parts.OrderBy(p => p.LinkNum)` (LSLSystemAPI.cs 7057-7064) and
+    /// sort, while `GetLinkNumPart` reads `m_parts.GetArray()` and stays in
+    /// storage order. `LINK_SET` is every prim including the script's own;
     /// `LINK_ALL_OTHERS` every prim but it; `LINK_ALL_CHILDREN` every prim but
     /// the root; `LINK_THIS` the script's own prim; `0` and `LINK_ROOT` the
-    /// root; a positive number the default branch's `1 < n <= PrimCount`
-    /// guard (LSLSystemAPI.cs 7072-7077) and then — inside that guard only —
-    /// `GetLinkNumPart`'s position-then-scan lookup (SceneObjectGroup.cs
-    /// 4192-4215): a number past the part count selects nothing even where a
-    /// stored part carries that LinkNum, as the pin's script path never calls
-    /// the scan outside the guard. An unknown negative number selects
-    /// nothing, as the pin's default branch does.
+    /// root. The group's own order is link order root-first (Q71), and the
+    /// stable sort by the resolved link number keeps that answer even where a
+    /// stored order and the link numbers disagree. A positive number takes the
+    /// default branch's `1 < n <= PrimCount` guard (LSLSystemAPI.cs
+    /// 7072-7077) and then — inside that guard only — `GetLinkNumPart`'s
+    /// position-then-scan lookup (SceneObjectGroup.cs 4192-4215) in storage
+    /// order: a number past the part count selects nothing even where a stored
+    /// part carries that LinkNum, as the pin's script path never calls the
+    /// scan outside the guard, and two stored parts sharing a link number
+    /// resolve to the one the storage order puts at the index or at the scan's
+    /// hit, not to the one the sorted order puts there. An unknown negative
+    /// number selects nothing, as the pin's default branch does.
     pub(crate) fn link_parts(&self, host: u32, link_number: i32) -> Vec<u32> {
-        let Some(ids) = self.group_local_ids(host) else {
+        // Storage order: the admitted rows for a stored group, `link_order`
+        // for a runtime one. This is the order `m_parts.GetArray()` gives the
+        // pin (MapAndArray.cs 168-179 copies `m_dict.Values`), and the order
+        // `GetLinkNumPart`'s position check and its scan both read
+        // (SceneObjectGroup.cs 4201-4213).
+        let Some(stored) = self.group_local_ids(host) else {
             return Vec::new();
         };
-        let mut ordered: Vec<(i32, u32)> = ids
+        let mut ordered: Vec<(i32, u32)> = stored
             .iter()
             .map(|&id| (self.part_link_num(id).unwrap_or(0), id))
             .collect();
@@ -5414,14 +5458,27 @@ impl StoredScene {
                 // original branch) and the MySQL loader keeps it (objects.rs'
                 // group build), where the pin's script path still selects
                 // nothing for it.
-                if n > ids.len() {
+                // Both of `GetLinkNumPart`'s reads are in storage order: the
+                // position check `parts[linknum - 1]` (SceneObjectGroup.cs
+                // 4201-4207) and the scan under it (4209-4213). Sorting before
+                // either answers a different part wherever two stored parts
+                // share a link number — for `[2, 2, 1]` in storage order the
+                // pin's `parts[1]` is the second 2 while the sorted vector
+                // puts the first at index 1, and for `[2, 3, 2]` the pin's
+                // scan reaches the first 2 while the sorted vector's index 1
+                // holds the later one — so `llSetLinkColor` and
+                // `llSetLinkAlpha` would paint the other part. The two vectors
+                // hold the same count, so the guard above reads the same
+                // either way.
+                if n > stored.len() {
                     return Vec::new();
                 }
-                let at = ids[n - 1];
+                let at = stored[n - 1];
                 if self.part_link_num(at) == Some(n as i32) {
                     return vec![at];
                 }
-                ids.into_iter()
+                stored
+                    .into_iter()
                     .find(|&id| self.part_link_num(id) == Some(n as i32))
                     .into_iter()
                     .collect()
@@ -8032,6 +8089,166 @@ mod appearance_tests {
         let root_id = scene.groups[0].parts[0].local_id;
         let child_id = scene.groups[0].parts[1].local_id;
         (scene, root_id, child_id)
+    }
+
+    /// A group admitted from storage with the given `LinkNum`s, in storage
+    /// order, and the local ids in that same order.
+    fn numbered_linkset(link_nums: &[i32]) -> (StoredScene, Vec<u32>) {
+        let mut parts: Vec<crate::ObjectPart> = Vec::new();
+        for (index, link_num) in link_nums.iter().enumerate() {
+            let mut part = crate::xml::blank_part();
+            part.uuid = uuid::Uuid::from_u128(100 + u128::try_from(index).unwrap_or(0));
+            part.link_num = *link_num;
+            parts.push(part);
+        }
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let ids: Vec<u32> = scene.groups[0]
+            .parts
+            .iter()
+            .map(|part| part.local_id)
+            .collect();
+        (scene, ids)
+    }
+
+    /// `GetLinkParts`' `default` branch guards its `GetLinkNumPart` call with
+    /// `linknumber > 1 && linknumber <= group.PrimCount` (`LSLSystemAPI.cs`
+    /// 7072-7077 at Pin10), so a number past the group's part count selects
+    /// nothing even when a part carries that stored number — the fallback scan
+    /// inside `GetLinkNumPart` (`SceneObjectGroup.cs` 4209-4213) is never
+    /// reached for it. Without the guard in [`StoredScene::link_parts`] the
+    /// scan answers that part, and a script writes to a prim the pin does not
+    /// address.
+    #[test]
+    fn a_link_number_past_the_part_count_selects_nothing() {
+        // Two parts, the child's stored link number past the count.
+        let (scene, ids) = numbered_linkset(&[1, 5]);
+        assert_eq!(
+            scene.link_parts(ids[0], 5),
+            Vec::<u32>::new(),
+            "5 is past a two-part group, however that part is numbered"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            Vec::<u32>::new(),
+            "no part carries link number 2"
+        );
+
+        // The guard does not close the path: three parts numbered 1, 2 and 3,
+        // and 3 is the part at that index.
+        let (scene, ids) = numbered_linkset(&[1, 2, 3]);
+        assert_eq!(scene.link_parts(ids[0], 3), vec![ids[2]]);
+
+        // A number inside the count whose index does not carry it still reaches
+        // the pin's fallback scan, which finds the part by its link number.
+        let (scene, ids) = numbered_linkset(&[1, 1, 2]);
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            vec![ids[2]],
+            "the index test fails and the scan answers"
+        );
+
+        // 0 and LINK_ROOT are the root, and a negative number that is not one
+        // of the four selectors is nothing.
+        let (scene, ids) = numbered_linkset(&[1, 2]);
+        assert_eq!(scene.link_parts(ids[0], 0), vec![ids[0]]);
+        assert_eq!(scene.link_parts(ids[0], 1), vec![ids[0]]);
+        assert_eq!(scene.link_parts(ids[0], -5), Vec::<u32>::new());
+    }
+
+    /// `GetLinkNumPart` reads `m_parts.GetArray()` twice — the position check
+    /// at `parts[linknum - 1]` and the scan under it (`SceneObjectGroup.cs`
+    /// 4201-4213) — and that array is the group's storage order
+    /// (`MapAndArray.cs` 168-179 copies `m_dict.Values`), never the
+    /// `OrderBy(p => p.LinkNum)` order the set-shaped selectors walk
+    /// (`LSLSystemAPI.cs` 7057-7064). Admission keeps the two apart the same
+    /// way: `PartsInLinkOrder` sorts only the runtime list and "the
+    /// store-facing group retains its original array" (Q71). Where two stored
+    /// parts share a link number the two orders name different parts, and the
+    /// default branch must read the storage one, because `llSetLinkColor` and
+    /// `llSetLinkAlpha` paint whatever it answers. The last assert of each
+    /// case holds the set-shaped selectors to the sorted order, so a change
+    /// that sorted everything, or stopped sorting, fails here too.
+    #[test]
+    fn a_repeated_link_number_resolves_in_storage_order() {
+        // The fixture's own premise, read before the answer it is asked for:
+        // the stored numbers are the ones given, in the order given, and the
+        // ids come back in that same storage order.
+        let premise = |scene: &StoredScene, ids: &[u32], want: &[i32]| {
+            let got: Vec<Option<i32>> = ids.iter().map(|&id| scene.part_link_num(id)).collect();
+            assert_eq!(got, want.iter().copied().map(Some).collect::<Vec<_>>());
+        };
+
+        // `[2, 2, 1]` in storage order: the pin's index is 1 and `parts[1]`
+        // carries 2, so link 2 is the *second* of the two 2s. Sorting first
+        // moves the trailing 1 in front and puts the first 2 at index 1, where
+        // its own position check then succeeds.
+        let (scene, ids) = numbered_linkset(&[2, 2, 1]);
+        premise(&scene, &ids, &[2, 2, 1]);
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            vec![ids[1]],
+            "the pin indexes m_parts in storage order, so parts[1] is the second 2"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], 3),
+            Vec::<u32>::new(),
+            "no part carries 3, past the position check and the scan alike"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], StoredScene::LINK_SET),
+            vec![ids[2], ids[0], ids[1]],
+            "LINK_SET still orders by LinkNum, stable within one number"
+        );
+
+        // `[2, 3, 2]` in storage order: the position check reads `parts[1]`,
+        // which carries 3, so the pin falls to its scan and answers the first
+        // 2 in storage order. The sorted vector puts the later 2 at index 1,
+        // where its own position check then succeeds on the wrong part.
+        let (scene, ids) = numbered_linkset(&[2, 3, 2]);
+        premise(&scene, &ids, &[2, 3, 2]);
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            vec![ids[0]],
+            "the pin's scan reaches the first 2 in storage order"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], 3),
+            vec![ids[1]],
+            "link 3 is the part at the pin's index, and its number matches"
+        );
+
+        // `[3, 2, 2]`: the position check hits in storage order and names the
+        // second slot, while the sorted vector's index 1 holds the other 2.
+        // LINK_ALL_CHILDREN keeps the sorted order and drops the root, which
+        // is the part at storage index 0 however it is numbered.
+        let (scene, ids) = numbered_linkset(&[3, 2, 2]);
+        premise(&scene, &ids, &[3, 2, 2]);
+        assert_eq!(
+            scene.link_parts(ids[0], 2),
+            vec![ids[1]],
+            "the pin's parts[1] carries 2 and answers there"
+        );
+        assert_eq!(
+            scene.link_parts(ids[0], StoredScene::LINK_ALL_CHILDREN),
+            vec![ids[1], ids[2]],
+            "LINK_ALL_CHILDREN still orders by LinkNum and drops the root"
+        );
     }
 
     #[test]

@@ -62,6 +62,20 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <!-- The pinned test stack, which owns `SceneHelpers`, `TestClient` and
+         `TestHelpers`: the only place in the repository that seats root and
+         child presences on a real `Scene` and watches what their clients
+         receive. The P5.75b recording (Q691) needs one, because the alert,
+         broadcast and dialog bodies reach the seated presences and the count
+         body reads the counter the seats raise, and `SceneHelpers` also
+         brings the region module graph transitively, which is where the
+         `DialogModule` the two walk bodies reach comes from. Every path to a
+         project carries `GeneratePackageOnBuild=false`, which the xtask also
+         passes on the command line, so this edge follows the rule the two
+         edges above carry (Q794). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <!-- The assembly the region and grid servers compile against. -->
     <Reference Include="xmlrpc">
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>

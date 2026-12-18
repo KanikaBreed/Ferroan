@@ -288,11 +288,24 @@ pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundT
     packet
 }
 
-/// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
-/// `AlertInfo` is a count of zero, and nothing follows it.
+/// `SendAlertMessage` (`LLClientView.cs` 3186–3192). The body is
+/// `Util.StringToBytes256(message)` — `Utils.StringToBytes` with a 255 length
+/// (`Util.cs` 2880–2883), the same rule and the same probed boundary inputs
+/// [`agent_alert`] carries: the text stops at its first NUL, the content is
+/// cut at 254 bytes on a character boundary, the terminator NUL is appended
+/// only when content was produced, and empty content is an empty field. An
+/// empty `AlertInfo` is a count of zero, and nothing follows it.
+///
+/// Q691 (P5.75b) routes caller-controlled text here — a remote-admin
+/// broadcast's message is as long as the request body allows — so the field
+/// is the pinned 255-byte one and not the whole text with a terminator
+/// appended: before this row the builder was `str_field`, which the short
+/// constants every earlier caller sends cannot tell from the pinned rule, and
+/// a long or NUL-carrying message would have written a field the pin never
+/// writes. docs/found/Q691.md records the change.
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
-    message.alert_data.message = str_field(text);
+    message.alert_data.message = crate::arrival::string_to_bytes(text, 255);
     message
 }
 
@@ -1183,6 +1196,51 @@ mod tests {
         assert_eq!(message.alert_data.message.len(), 255);
         assert!(message.alert_data.message.starts_with(b"/xxx"));
         assert_eq!(message.alert_data.message[254], 0);
+    }
+
+    /// Q691 (P5.75b): `SendAlertMessage`'s field is the same
+    /// `Util.StringToBytes256` the agent alert's is
+    /// (`LLClientView.cs` 3189, `Util.cs` 2880–2883), and the remote-admin
+    /// methods put caller-controlled text through it: the field stops at the
+    /// text's first NUL, is cut at 254 bytes on a character boundary, carries
+    /// its terminator only with content, and is empty for empty content.
+    #[test]
+    fn the_alert_message_carries_the_pinned_255_byte_field() {
+        // The short texts every caller sent before this row are unchanged:
+        // the terminator and the content are all the pinned rule adds.
+        assert_eq!(alert_message("abc").alert_data.message, b"abc\0");
+        // The content stops at the first NUL, terminator included.
+        assert_eq!(
+            alert_message("abc\0def").alert_data.message,
+            b"abc\0",
+            "the text after the first NUL never reaches the wire"
+        );
+        // The whole field is at most 255 bytes: 254 of content and the
+        // terminator, and a longer message loses its tail.
+        let long = alert_message(&"x".repeat(300)).alert_data.message;
+        assert_eq!(long.len(), 255);
+        assert_eq!(long[254], 0, "the terminator closes the cut field");
+        assert!(long.iter().take(254).all(|byte| *byte == b'x'));
+        // The cut lands on a character boundary: a two-byte character that
+        // would straddle byte 254 is dropped whole, and the field stays
+        // valid UTF-8 up to its terminator. Byte 254 here is the second byte
+        // of the é, so the content ends at 253 and the field is 254 bytes.
+        let straddling = "x".repeat(253) + "é" + &"y".repeat(50);
+        let multibyte = alert_message(&straddling).alert_data.message;
+        assert_eq!(multibyte.len(), 254);
+        assert!(multibyte.iter().take(253).all(|byte| *byte == b'x'));
+        assert_eq!(multibyte[253], 0, "the straddling character is cut whole");
+        let boundary = "x".repeat(254) + "é" + &"y".repeat(50);
+        let kept = alert_message(&boundary).alert_data.message;
+        assert_eq!(kept.len(), 255, "254 content bytes plus the terminator");
+        assert_eq!(kept[254], 0);
+        // Empty content is the empty field the pin emits, not a lone
+        // terminator — the same boundary the agent alert's probe read.
+        assert!(alert_message("").alert_data.message.is_empty());
+        // The AlertInfo block stays empty and nothing follows it.
+        let message = alert_message("one alert");
+        assert!(message.alert_info.is_empty());
+        assert_eq!(message.omitted_trailing_blocks, 0);
     }
 
     /// Q73: the alert the rez sends is the pinned capture's packet shape.
