@@ -1023,6 +1023,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelDwellRequest { .. }
+            | SceneCall::ParcelDivide { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ParcelAccessRequest { .. }
@@ -1053,6 +1054,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
+            | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
@@ -6010,6 +6012,112 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
 }
 
+/// Q649: the UDP `ParcelDivide` forwards its four bounds the way
+/// `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them —
+/// `(int)MathF.Round(...)`, midpoint to even and saturating — and its arm
+/// reads no AgentData id of its own, so the generic `NeedValidateIDs` check
+/// is the only gate on the packet. The packet is `Unencoded` in the template,
+/// so the body is read as it arrived.
+#[tokio::test]
+async fn the_parcel_divide_forwards_its_four_bounds() {
+    let expect = identity(Uuid::from_u128(2));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let divide = |west: f32, south: f32, east: f32, north: f32, sequence: u32| {
+        let mut packet = ferroan_protocol::msgs::ParcelDivide::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.parcel_data.west = west;
+        packet.parcel_data.south = south;
+        packet.parcel_data.east = east;
+        packet.parcel_data.north = north;
+        wire(&packet, sequence, &[])
+    };
+
+    // Midpoint to even: 255.5 rounds to 256 and 256.5 back to 256, which the
+    // probe of the pin's runtime recorded for both `MathF.Round` and
+    // `Math.Round` over a double.
+    let bytes = divide(0.0, 0.0, 255.5, 256.5, 1);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelDivide {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, 0, 256, 256));
+            }
+            other => panic!("expected a divide post, got {other:?}"),
+        }
+    }
+
+    // The saturating cast: a NaN bound answers 0 and an infinity an `i32`
+    // limit, as .NET 10 does. The scene refuses a bound past the region edge.
+    let bytes = divide(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5, 2);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelDivide {
+                west,
+                south,
+                east,
+                north,
+            } => {
+                assert_eq!((*west, *south, *east, *north), (0, i32::MAX, i32::MIN, 0));
+            }
+            other => panic!("expected a divide post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check, which is the packet's
+    // only id gate: `HandleParcelDivide` reads no AgentData of its own.
+    let mut foreign = ferroan_protocol::msgs::ParcelDivide::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(97);
+    foreign.parcel_data.east = 64.0;
+    foreign.parcel_data.north = 64.0;
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the divide mismatch posted nothing");
+}
+
 /// Q701b: `ParcelInfoRequest` posts the requested parcel id — the one field
 /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836). The arm
 /// re-reads no id; the general check is the packet's only gate, and a
@@ -7887,6 +7995,165 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// The 260 `terrain`/`bake` packet (Q739) posts the parameterless bake call:
+/// the case (`LLClientView.cs` 11235-11262) reads the method name and the
+/// first parameter block only, and the handler carries no parameter of the
+/// packet onward (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553). The
+/// gate at 11236 is the region's, so this posts for any client whose
+/// AgentData matches. The method's other parameter words — `download
+/// filename` (Q737) and `upload filename` (Q738) — post nothing here until
+/// they land, and neither does a doubled NUL in the name or the parameter, a
+/// packet with no block, or another method name carrying the same word.
+#[tokio::test]
+async fn estate_owner_message_terrain_bake_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the call.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // One trailing NUL drops with the name (Utils.BytesToString); the
+    // parameter's own NULs follow the same rule, and two of them leave a
+    // word the pin's comparison does not match.
+    message.method_data.method = b"terrain\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.method_data.method = b"terrain".to_vec();
+    message.param_list[0].parameter = b"bake\0\0".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The method's other parameter words post nothing here.
+    message.param_list[0].parameter = b"download filename".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list[0].parameter = b"upload filename".to_vec();
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // No parameter block: the case reads the first at 11240 and finds none.
+    message.param_list.clear();
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name carrying the same word posts nothing: `bake` is
+    // the `terrain` case's parameter, not a command of its own.
+    message.method_data.method = b"setregionterrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    let bytes = wire(&message, 11, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        2,
+        "only the matching and the NUL-dropped-name packets post"
+    );
+    assert!(matches!(seen[0], SceneCall::BakeTerrain));
+    assert!(matches!(seen[1], SceneCall::BakeTerrain));
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.

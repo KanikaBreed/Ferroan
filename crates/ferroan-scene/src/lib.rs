@@ -258,8 +258,8 @@ pub use ferroan_scripting::{
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
-    object_chat_packet,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
+    landed_z, object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};

@@ -89,6 +89,8 @@ tools/time-oracle/bin/
 tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/
+tools/parcel-divide-oracle/probe/bin/
+tools/parcel-divide-oracle/probe/obj/
 tools/webutil-oracle/bin/
 tools/webutil-oracle/obj/
 tools/dwell-oracle/bin/

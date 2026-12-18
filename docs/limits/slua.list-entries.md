@@ -1,0 +1,5 @@
+# `slua.list-entries`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `slua.list-entries` | 8192 case names | `xtask/src/slua_conformance.rs` | hard | no | No C# counterpart: the conformance task is a Ferroan test tool. The case list the `Luau.Conformance` binary reports for itself is outside input bounded only by `slua.output-bytes`, and a list of short lines turns that many bytes into that many `String`s, so the scan counts the names it collects and refuses the 8193rd before it is pushed, through this id, instead of growing with the stream. The pinned tree's binary lists 494. A list past the cap means the binary is not the pinned tree's, so the command fails rather than comparing a truncated list against the run's own case count. |

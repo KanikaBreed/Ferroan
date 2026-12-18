@@ -30,6 +30,16 @@ namespace Ferroan.TerrainBrushOracle;
 /// 1537-1541), and the terrain check's patch send
 /// (<c>EventManager_TerrainCheckUpdatesAsync</c> 907-943 through the legacy
 /// <c>SendToClients</c> 1126-1165).
+///
+/// Q739 (P5.18h) adds the terrain bake: <c>client_OnBakeTerrain</c>
+/// (1546-1554) behind the packet's <c>terrain</c>/<c>bake</c> case
+/// (<c>LLClientView.cs</c> 11235-11262), with both <c>CanIssueEstateCommand</c>
+/// verdicts recorded on every case (the packet's <c>false</c> flag at 11236,
+/// the handler's <c>true</c> at 1551), the baked map's digest before and
+/// after the delegate, the <c>StoreBakedTerrain</c> calls
+/// <c>UpdateBakedMap</c> ends with (757, <c>Scene.cs</c> 2291-2296) with the
+/// stored map's digest, the live map's fate, and the after-bake brushes that
+/// prove the revert baseline moved.
 /// </summary>
 /// <remarks>
 /// The scene is a real <c>Scene</c> over a real <c>RegionInfo</c> with a real
@@ -182,7 +192,22 @@ static class Program
         // Fires the check through the public `TriggerTerrainCheckUpdates` and
         // waits for `OnTerrainTainted`, proving the wiring the synchronous
         // walk cases invoke directly.
-        bool Wiring = false);
+        bool Wiring = false,
+        // Q739: fires the `OnBakeTerrain` delegate the module subscribed
+        // (`TerrainModule.cs` 1003) after the brushes, the way
+        // `HandleEstateOwnerMessage`'s `terrain`/`bake` case fires it
+        // (LLClientView.cs 11243-11245) once the packet's gate at 11236 has
+        // passed. The two `CanIssueEstateCommand` verdicts are recorded on
+        // every case, baked or not; the bake block itself is recorded only
+        // where this is set.
+        bool Bake = false,
+        // Q739: brushes fired after the bake, each 30 ms after the last —
+        // the bake stamps no cooldown of its own, but the brush before it
+        // did, and the pin's window (1369-1370, 1537-1541) refuses a brush
+        // inside it. The `bake-then-revert` case uses these to prove the
+        // revert baseline moved: the second raise lifts the map above the
+        // new baked, and the revert at full strength comes back down to it.
+        Brush[] AfterBake = null);
 
     static readonly Case[] Cases =
     [
@@ -442,6 +467,111 @@ static class Program
             Map: new MapSpec("bump", 18f),
             Parcels: [new Parcel("all", "owner")],
             Actor: "owner", Wiring: true),
+
+        // ---- Q739 (P5.18h): the terrain bake. `client_OnBakeTerrain`
+        // (TerrainModule.cs 1546-1554) behind the packet's `terrain`/`bake`
+        // case (LLClientView.cs 11235-11262): the row closes on the baked
+        // heightmap when the caller is the estate owner or an administrator,
+        // and on a manager who is neither writing nothing past the packet's
+        // gate. Every case records both gates' verdicts — the packet's
+        // `CanIssueEstateCommand(agentId, false)` at 11236 and the
+        // handler's with the owner flag at 1551 — and the bake block records
+        // the baked map's digest before and after, the `StoreBakedTerrain`
+        // calls `UpdateBakedMap` ends with (757, Scene.cs 2291-2296) with
+        // the stored map's digest, and the live map's fate. The seven pure
+        // rows set `Brushes: []` — without it the case's brush loop fires
+        // the default raise brush (`c.Brushes ?? [new Brush()]`) and paints
+        // the map the row bakes; `bake-then-revert` keeps its explicit
+        // brushes on purpose.
+
+        // The estate owner bakes: the live flat 18 replaces the flat 20
+        // baseline, the row is written with the same cells, and the live map
+        // is untouched. The owner passes both gates — the owner is an estate
+        // manager by `IsEstateManagerOrOwner` (EstateSettings.cs 376-379),
+        // so the packet's gate answers through `IsEstateManager` too.
+        new("bake-estate-owner",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "estate-owner", Brushes: [], Bake: true),
+        // The bake copies the live map cell for cell, not a resampled or
+        // rebuilt one: the non-flat bump goes in whole, over the flat 20
+        // baseline.
+        new("bake-captures-nonflat-map",
+            Map: new MapSpec("bump", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "estate-owner", Brushes: [], Bake: true),
+        // A grid administrator bakes without being estate staff: the packet
+        // gate answers through `IsAdministrator` (617-631, the grid level
+        // through `IsGridAdministrator` 640-660), and so does the handler's.
+        new("bake-administrator",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "stranger", UserLevel: 200, Brushes: [], Bake: true),
+        // The row's closing case: a manager who is neither the owner nor an
+        // administrator. The packet's gate admits the manager (the
+        // `IsEstateManager` arm at 1559), the delegate fires, and
+        // `client_OnBakeTerrain`'s owner-flag ask (1551,
+        // `IsEstateOwner` at EstateSettings.cs 381-384) refuses: the bake
+        // writes nothing — the baked map stands and no row is stored.
+        new("bake-manager-not-owner-not-admin",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "manager", EstateManagers: true, Brushes: [], Bake: true),
+        // A stranger fails the packet's gate itself (11236): the pin never
+        // fires the delegate. The case fires it anyway — the handler's own
+        // owner gate refuses as well — so the recording shows the write is
+        // nothing's to do, whichever gate the region runs.
+        new("bake-stranger-refused",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "stranger", Brushes: [], Bake: true),
+        // The bypass key (`serverside_object_permissions = false`,
+        // PermissionsModule.cs 158): both gates answer
+        // `m_bypassPermissionsValue` (1551, true at 82) before any rule, and
+        // the stranger's bake writes.
+        new("bake-bypass",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "stranger", Bypass: true, Brushes: [], Bake: true),
+        // No permissions module: the facade finds no handler and answers
+        // true to both flags (Scene.Permissions.cs 867-880), and the
+        // stranger's bake writes.
+        new("bake-no-module",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "stranger", NoModule: true, Brushes: [], Bake: true),
+        // The baseline moved, and so did what `Revert` blends toward: the
+        // estate owner raises (18 up toward the cos-sphere's +4 — the parcel
+        // belongs to the account owner, so the pin's estate override is what
+        // admits the brush, `CanTerraformLand`'s `GenericEstatePermission`
+        // arm at PermissionsModule.cs 2034-2036 through `IsEstateManager`
+        // (674-679), and the same override passes both bake gates), the bake
+        // copies the raised map into `m_baked` and rebuilds the revert
+        // effects over it (755-756), a second raise at strength 2 lifts the
+        // box again (centre 22.0 to 24.0), and the revert at full strength
+        // comes back down to the new baseline: the centre cell records the
+        // first raise's own 22.0 (`41b00000`), where a baseline left at the
+        // flat 20 would record 20.0 (`41a00000`) there — the pin's revert
+        // lands its centre on `m_baked` exactly, as `revert-to-baked` shows
+        // — and the eight rim cells record what the moved baseline blends
+        // them to. A revert that never ran would record nothing changed at
+        // all.
+        new("bake-then-revert",
+            Map: new MapSpec("flat", 18f),
+            Baked: new MapSpec("flat", 20f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "estate-owner",
+            Brushes: [new Brush(Action: 1, Seconds: 4f)],
+            Bake: true,
+            AfterBake: [new Brush(Action: 1, Seconds: 2f),
+                        new Brush(Action: 5, Seconds: 1f)]),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
@@ -458,6 +588,11 @@ static class Program
             ScopeID = Scope,
             RegionSizeX = Map,
             RegionSizeY = Map,
+            // Q739: the id `SaveBakedTerrain` stores the row under
+            // (`Scene.cs` 2294-2295 passes `RegionInfo.RegionID`), recorded
+            // with each `StoreBakedTerrain` call so the row is proven to be
+            // the region's own and not some other's.
+            RegionID = Id("739"),
         };
         info.EstateSettings.EstateOwner = EstateOwner;
         if (c.EstateManagers)
@@ -487,6 +622,32 @@ static class Program
                 ? new GroupMembershipData { GroupPowers = c.Powers }
                 : null;
         }));
+
+        // Q739: the bakedterrain write. `UpdateBakedMap` ends with
+        // `m_scene.SaveBakedTerrain()` (TerrainModule.cs 757), which is
+        // `SimulationDataService.StoreBakedTerrain(Bakedmap.GetTerrainData(),
+        // RegionID)` (Scene.cs 2291-2296) — the recording service stands in
+        // for the grid connector's and records every call with the stored
+        // map's digest, so the replay proves the row's content and not
+        // merely that a write happened. A case that does not bake must
+        // record no call: the proxy answers nothing else, so any other
+        // method fails the run loudly.
+        var storeCalls = new List<object>();
+        scene.RegisterModuleInterface<ISimulationDataService>(
+            InputProxy.For<ISimulationDataService>((m, a) =>
+            {
+                if (m != "StoreBakedTerrain"
+                    || a.Length != 2
+                    || a[0] is not TerrainData data
+                    || a[1] is not UUID stored)
+                    throw Unexpected(m);
+                storeCalls.Add(new
+                {
+                    region = stored.ToString(),
+                    digest = DigestTerrainData(data),
+                });
+                return null;
+            }));
 
         if (!c.NoModule)
         {
@@ -556,6 +717,13 @@ static class Program
         // 3433) so `ForEachClient` (5957-5960) reaches it.
         var patches = new List<int[]>();
         var fired = new ModifyTerrain[1];
+        // Q739: the bake delegate, the one the module subscribed on
+        // `EventManager_OnNewClient` (TerrainModule.cs 1003) beside the
+        // brush's (1002). Firing it is the pin's
+        // `c.OnBakeTerrain?.Invoke(c)` (LLClientView.cs 11244) with the
+        // client the packet gate at 11236 admitted; the handler's own
+        // owner gate (1551) runs inside it, as in the pin.
+        var bakeFired = new BakeTerrain[1];
         var endpoint = new IPEndPoint(IPAddress.Loopback, 20000 + parcels.Count);
         var client = InputProxy.For<IClientAPI>((m, a) => m switch
         {
@@ -564,6 +732,8 @@ static class Program
             "SendLayerData" => RecordPatch(patches, a),
             "add_OnModifyTerrain" => CaptureBrush(fired, a),
             "remove_OnModifyTerrain" => fired[0] = null,
+            "add_OnBakeTerrain" => CaptureBake(bakeFired, a),
+            "remove_OnBakeTerrain" => bakeFired[0] = null,
             _ => throw Unexpected(m),
         });
         scene.EventManager.TriggerOnNewClient(client);
@@ -594,6 +764,73 @@ static class Program
                 digest = Digest(after),
             });
             current = after;
+        }
+
+        // Q739: the two gates, on every case — the packet's
+        // `CanIssueEstateCommand(agentId, false)` (LLClientView.cs 11236)
+        // and the handler's with the owner flag (TerrainModule.cs 1551) —
+        // read straight off the facade, the same calls the pin makes, in the
+        // pin's order. The replay reads them into the region's two-fold
+        // gate, so a fold that swapped the manager arm for the owner arm, or
+        // dropped one, reddens a row here.
+        var gates = new
+        {
+            manager = scene.Permissions.CanIssueEstateCommand(actor, false),
+            owner = scene.Permissions.CanIssueEstateCommand(actor, true),
+        };
+
+        // The bake block: the delegate fired, the baked map's digest before
+        // and after, the `StoreBakedTerrain` calls, the live map's fate, and
+        // any after-bake brushes' steps. `bakedBefore` is recorded even for
+        // a case that writes nothing, so the replay can prove the baseline
+        // stood still.
+        object bake = null;
+        if (c.Bake)
+        {
+            var bakedBefore = Snapshot(scene.Bakedmap);
+            var liveBefore = Snapshot(channel);
+            if (bakeFired[0] is null)
+                throw new InvalidOperationException("the module did not subscribe OnBakeTerrain");
+            bakeFired[0](client);
+            var bakedAfter = Snapshot(scene.Bakedmap);
+            var liveAfter = Snapshot(channel);
+            var stores = storeCalls.ToArray();
+            var afterBrushes = new List<object>();
+            if (c.AfterBake is { } after)
+            {
+                for (int i = 0; i < after.Length; i++)
+                {
+                    // The bake stamps no cooldown — `client_OnBakeTerrain`
+                    // never touches `NextModifyTerrainTime` — but the brush
+                    // before it did, and the pin's window (1369-1370,
+                    // 1537-1541) refuses a brush inside it. Every
+                    // after-bake brush waits out the 20 ms, the way
+                    // `WaitMsBefore` does for the pre-bake ones.
+                    Thread.Sleep(30);
+                    var brush = after[i];
+                    if (brush.North != brush.South || brush.East != brush.West)
+                        throw new InvalidOperationException($"case {c.Id} after-bake brush {i} is not a point");
+                    var before = Snapshot(channel);
+                    fired[0](actor, brush.Height, brush.Seconds, SizeOf(brush), brush.Action,
+                        brush.North, brush.West, brush.South, brush.East,
+                        LocalIdOf(specs, parcels, brush));
+                    var afterHeights = Snapshot(channel);
+                    afterBrushes.Add(new
+                    {
+                        changed = Changed(before, afterHeights),
+                        digest = Digest(afterHeights),
+                    });
+                }
+            }
+            bake = new
+            {
+                bakedBefore = Digest(bakedBefore),
+                bakedAfter = Digest(bakedAfter),
+                storeCalls = stores,
+                liveChanged = Changed(liveBefore, liveAfter),
+                liveDigest = Digest(liveAfter),
+                afterBrushes = afterBrushes.ToArray(),
+            };
         }
 
         // The check walk. The synchronous cases invoke the module's own async
@@ -699,6 +936,10 @@ static class Program
             bodies,
             unknownActionLogs = unknownLines,
             taintedEvent,
+            // Q739: the two gates' verdicts, and the bake block where the
+            // case fired the delegate.
+            gates,
+            bake,
         };
     }
 
@@ -815,6 +1056,38 @@ static class Program
             throw Unexpected("add_OnModifyTerrain");
         fired[0] = handler;
         return null;
+    }
+
+    /// <summary>
+    /// The bake delegate's capture (Q739): the module subscribes
+    /// <c>OnBakeTerrain</c> on <c>EventManager_OnNewClient</c>
+    /// (<c>TerrainModule.cs</c> 1003), the same way it subscribes the brush,
+    /// and the packet's case fires it with the client alone
+    /// (<c>LLClientView.cs</c> 11244).
+    /// </summary>
+    static object CaptureBake(BakeTerrain[] fired, object[] a)
+    {
+        if (a.Length != 1 || a[0] is not BakeTerrain handler)
+            throw Unexpected("add_OnBakeTerrain");
+        fired[0] = handler;
+        return null;
+    }
+
+    /// <summary>
+    /// The digest of the <c>TerrainData</c> a <c>StoreBakedTerrain</c> call
+    /// carried (Q739): the same raster SHA-256 the fixture's other digests
+    /// use, over the stored map's exact <c>f32</c> bits, so the replay
+    /// proves the row's content cell for cell.
+    /// </summary>
+    static string DigestTerrainData(TerrainData data)
+    {
+        var heights = new float[data.SizeX * data.SizeY];
+        for (int y = 0; y < data.SizeY; y++)
+        {
+            for (int x = 0; x < data.SizeX; x++)
+                heights[y * data.SizeX + x] = data[x, y];
+        }
+        return Digest(heights);
     }
 
     /// <summary>

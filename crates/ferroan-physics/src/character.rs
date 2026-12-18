@@ -19,7 +19,10 @@
 //!
 //! `JoltCharacter.cs` 115–153 builds the capsule and the mass. 183–211 applies
 //! one drain, including the latch release. 221–234 keeps the avatar inside the
-//! region. 236–265 is the intent push. 364–407 and 499–518 reject a non-finite
+//! region. 236–265 is the intent push. 281–319 is the position set and the two
+//! stands: the `Position` setter's guard, `ReGround` and `PlaceBackOnGround`,
+//! whose backend calls (`SetCharacterTransform`, `ReGroundCharacter`)
+//! `native/avatar.rs` ports. 364–407 and 499–518 reject a non-finite
 //! target, size or buoyancy and keep the previous value.
 //!
 //! `CharacterDesc.Default` (`IPhysicsBackend.cs` 346–357) supplies the friction,
@@ -396,6 +399,99 @@ pub fn store_buoyancy(stored: f32, value: f32) -> (bool, f32) {
 #[must_use]
 pub fn store_target(next: [f32; 3]) -> Option<[f32; 3]> {
     if finite3(next) { Some(next) } else { None }
+}
+
+/// `Position` setter (`JoltCharacter.cs` 281–293), the teleport or direct set
+/// ScenePresence writes. `NonFiniteGuard.Ok` (`NonFiniteGuard.cs`, the
+/// per-component finiteness the `TargetVelocity` setter's guard already is)
+/// refuses first and the previous position stays; a finite value is stored.
+/// `None` means the guard refused. Whether `SetCharacterTransform` is then
+/// forwarded is the character's validity, which the caller holds: the pin
+/// forwards `ToS(value)` and `ToS(_orientation)` when `_character.IsValid`.
+/// The drain writes `_position` directly and never trips this setter, so the
+/// force-transform never fights passive physics motion (the comment at
+/// 285–287).
+#[must_use]
+pub fn store_position(next: [f32; 3]) -> Option<[f32; 3]> {
+    if finite3(next) { Some(next) } else { None }
+}
+
+/// What `ReGround` (`JoltCharacter.cs` 298–307) writes: the actor's own state
+/// after the un-bury, and whether the backend call goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reground {
+    /// The position stored, as given. The actor has no guard here: a
+    /// non-finite one is stored in `_position` and the backend's
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819–3839) refuses it,
+    /// counting the refusal and leaving the character where it was.
+    pub position: [f32; 3],
+    /// `_velocity`, zeroed: the un-bury does not carry the accumulated fall
+    /// speed into the next step.
+    pub velocity: [f32; 3],
+    /// `_targetVelocity`, zeroed with it.
+    pub target_velocity: [f32; 3],
+    /// Whether `ReGroundCharacter` is forwarded — the character's validity,
+    /// which the caller holds.
+    pub forwards: bool,
+}
+
+/// `ReGround`: the un-bury. Snap the capsule to `position` (region coords,
+/// capsule centre) and clear velocity, so a live terrain raise that left the
+/// avatar below the new surface lifts it back onto the ground without carrying
+/// the accumulated fall speed into the next step. Called only from the scene's
+/// post-`SetTerrain` re-ground pass; the next drain reads the new position
+/// back.
+#[must_use]
+pub fn reground(position: [f32; 3], character_valid: bool) -> Reground {
+    Reground {
+        position,
+        velocity: [0.0; 3],
+        target_velocity: [0.0; 3],
+        forwards: character_valid,
+    }
+}
+
+/// What `PlaceBackOnGround` (`JoltCharacter.cs` 311–319) writes: the actor's
+/// state after the carry-back, and whether the backend call goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceBack {
+    /// `objectNow + (positionBeforeStep - objectBefore)`, lane by lane in
+    /// that association: the avatar goes to the same place on the object that
+    /// it had before the step.
+    pub position: [f32; 3],
+    /// `_velocity`, zeroed — the velocity the object gave it on the way out is
+    /// lost, so it is not thrown off the object. The walking request
+    /// (`_targetVelocity`) stays (the comment at 310–311).
+    pub velocity: [f32; 3],
+    /// Whether `ReGroundCharacter` is forwarded — the character's validity,
+    /// which the caller holds.
+    pub forwards: bool,
+}
+
+/// `PlaceBackOnGround`: the object the avatar stands on was set back
+/// (`JoltPrim.FinishBorderPin`) from where it stood before the step to
+/// `object_now`; the avatar goes to the same place on it that it had before
+/// the step, and loses the velocity the object gave it on the way out.
+/// `position_before_step` is where the last drain before this one left the
+/// avatar (`_positionBeforeStep`, written at 185). The pin's
+/// `RequestPhysicsterseUpdate` at 318 is the scene-side terse-update
+/// notification, which has no counterpart in this port yet.
+#[must_use]
+pub fn place_back_on_ground(
+    object_before: [f32; 3],
+    object_now: [f32; 3],
+    position_before_step: [f32; 3],
+    character_valid: bool,
+) -> PlaceBack {
+    PlaceBack {
+        position: [
+            object_now[0] + (position_before_step[0] - object_before[0]),
+            object_now[1] + (position_before_step[1] - object_before[1]),
+            object_now[2] + (position_before_step[2] - object_before[2]),
+        ],
+        velocity: [0.0; 3],
+        forwards: character_valid,
+    }
 }
 
 /// `SubscribeEvents`: the backend wants contact events when `ms` is above zero.

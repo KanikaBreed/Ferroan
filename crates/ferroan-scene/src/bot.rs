@@ -56,6 +56,10 @@
 //      1270–1278, `ResumeBotMovement` 1280–1298, `SetBotSpeed` 1300–1309,
 //      `WanderWithin`'s option read 1324–1333 and `NewWanderPath`'s point pick
 //      1341–1373; the doors themselves are the frame's, cited there)
+//     (Q633 adds the two console commands `RegionLoaded` registers:
+//      `RegisterConsoleCommands` 1821–1834, `HandleListPersistentBots`
+//      1836–1867 and `HandleClearPersistentBots` 1869–1887, ported as the
+//      three render functions beside the create door)
 //   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
 //     (the `IBotManager` surface 77–251, `TravelMode` 63–70, and Q634 adds
 //      `BotMovementResult` 51–57)
@@ -128,6 +132,7 @@ use std::collections::HashMap;
 use md5::{Digest, Md5};
 use uuid::Uuid;
 
+use crate::bot_persistence::ActiveBot;
 use crate::npc::{NpcAppearance, NpcCreate};
 
 /// The route the bot create door reports its refusals under, beside the NPC
@@ -1089,6 +1094,78 @@ pub(crate) fn npc_create_input(
     }
 }
 
+// ── Q633 (P5.45b): the two console commands the bot module registers in
+// `RegionLoaded` (`BotManager.cs` 226, 1821–1834). The data behind them —
+// `ListActiveBots`, `ClearAllPersistentBots` and `ClearOwnerPersistentBots` —
+// is `crate::bot_persistence`'s and is measured against the pin there; these
+// three render what `HandleListPersistentBots` (1836–1867) and
+// `HandleClearPersistentBots` (1869–1887) write. ───────────────────────────────
+
+/// The line both commands write when `RegionLoaded` never ran, so
+/// `m_persistence` (157) is still null (1838–1842, 1871–1875). Q633.
+#[must_use]
+pub fn persistent_bots_disabled() -> &'static str {
+    "Bot persistence is not enabled."
+}
+
+/// `HandleListPersistentBots` (1836–1867): the lines `list persistent bots`
+/// writes, one per `MainConsole.Instance.Output` call. The count header, the
+/// column header, the 140-dash rule and one row per bot, each field left-aligned
+/// at the pin's width and the position at `F0`. Q633.
+#[must_use]
+pub fn list_persistent_bots(bots: &[ActiveBot]) -> Vec<String> {
+    if bots.is_empty() {
+        // 1845–1849.
+        return vec!["No active persistent bots.".to_owned()];
+    }
+    let mut lines = vec![format!("Active persistent bots: {}", bots.len())];
+    // 1852–1853: the column header, each field left-aligned at its width.
+    lines.push(format!(
+        "{:<38} {:<25} {:<38} {:<20} Expires",
+        "Bot ID", "Name", "Owner", "Position"
+    ));
+    // 1854: `new string('-', 140)`.
+    lines.push("-".repeat(140));
+    for bot in bots {
+        // 1858–1865: the name is the two words joined, the position is the three
+        // components at `F0` inside angle brackets, and the expiry is the pin's
+        // `yyyy-MM-dd HH:mm` or `never`.
+        let name = format!("{} {}", bot.first_name, bot.last_name);
+        let position = format!(
+            "<{:.0},{:.0},{:.0}>",
+            bot.position.x, bot.position.y, bot.position.z
+        );
+        let expires = match bot.expires_at {
+            Some(moment) => moment.format("%Y-%m-%d %H:%M").to_string(),
+            None => "never".to_owned(),
+        };
+        // The uuids go in as strings: `{:<38}` pads through the type's `Display`,
+        // which `str` honours by calling `Formatter::pad` but `Uuid`'s does not —
+        // it writes its 36 hex characters raw and drops the width. C# composite
+        // formatting pads the interpolated `UUID.ToString()` (1863–1865), so the
+        // pin's row carries the padding and the port must too.
+        lines.push(format!(
+            "{:<38} {:<25} {:<38} {:<20} {expires}",
+            bot.bot_id.to_string(),
+            name,
+            bot.owner_id.to_string(),
+            position
+        ));
+    }
+    lines
+}
+
+/// `HandleClearPersistentBots` (1869–1887): the line `clear persistent bots`
+/// writes. An owner argument clears that owner's bots and names them (1877–
+/// 1880); with no argument every bot in the region is cleared (1882–1886). Q633.
+#[must_use]
+pub fn clear_persistent_bots(cleared: usize, owner: Option<Uuid>) -> String {
+    match owner {
+        Some(owner) => format!("Cleared {cleared} persistent bots for owner {owner}"),
+        None => format!("Cleared {cleared} persistent bots"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1552,5 +1629,105 @@ mod tests {
         let mut floaty = BotOptions::new();
         floaty.insert(1, BotOptionValue::Float(1.0));
         assert!(follow_settings(&floaty).allow_running);
+    }
+
+    /// Q633: the two console commands render the pin's lines, in full: the count
+    /// header, the column header and every row variant asserted against the pin's
+    /// own format expressions run on .NET — the literals in the test are those
+    /// outputs, not hand-padded — the 140-dash rule, and the owner filter on the
+    /// clear.
+    #[test]
+    fn the_console_commands_render_the_pins_lines() {
+        assert_eq!(
+            persistent_bots_disabled(),
+            "Bot persistence is not enabled."
+        );
+        assert_eq!(
+            list_persistent_bots(&[]),
+            vec!["No active persistent bots.".to_owned()],
+            "the empty list is the pin's 1847 line"
+        );
+
+        let bot_id = Uuid::parse_str("00000632-0000-4000-8000-000000b00001").expect("literal");
+        let owner_id = Uuid::parse_str("00000632-0000-4000-8000-000000c00001").expect("literal");
+        let moment = chrono::DateTime::parse_from_rfc3339("2026-03-04T05:06:00Z")
+            .expect("literal")
+            .with_timezone(&chrono::Utc);
+        let bot = ActiveBot {
+            bot_id,
+            owner_id,
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: glam::Vec3::new(128.0, 256.0, 300.0),
+            parcel_id: Uuid::nil(),
+            created_at: moment,
+            expires_at: Some(moment),
+        };
+
+        let lines = list_persistent_bots(std::slice::from_ref(&bot));
+        assert_eq!(lines.len(), 4, "header, columns, rule, one row");
+        assert_eq!(lines[0], "Active persistent bots: 1");
+        // The header and row literals are the pin's own format expressions
+        // (1852-1853, 1863-1865) run on .NET 10.0.114 with these values, so the
+        // padding is .NET's and a width, column-order or separator drift fails
+        // here in full instead of passing a substring check. The probe that
+        // produces them is committed: from the repository root,
+        // `dotnet run fixtures/bot-persistence/console-render-probe.cs` (it
+        // needs the .NET 10 SDK) prints the marker lines these literals were
+        // transcribed from, unchanged.
+        assert_eq!(
+            lines[1],
+            "Bot ID                                 Name                      Owner                                  Position             Expires",
+            "the pin's 1852 column header, field for field"
+        );
+        assert_eq!(lines[2].len(), 140, "the rule is 140 dashes");
+        assert!(lines[2].chars().all(|ch| ch == '-'));
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,256,300>        2026-03-04 05:06",
+            "the pin's 1863-1865 row, at its widths, order and fields"
+        );
+
+        // An expiry of null reads `never` (1858–1860).
+        let no_expiry = ActiveBot {
+            expires_at: None,
+            ..bot
+        };
+        let lines = list_persistent_bots(&[no_expiry]);
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,256,300>        never",
+            "a null expiry reads never, at the pin's row shape"
+        );
+
+        // The `F0` position rounds ties to even, as .NET 10's `F0` does — the
+        // pin runs on net10.0 and this was measured on 10.0.114, where
+        // `128.5f.ToString("F0")` is "128", `2.5f` is "2" and `0.5f` is "0",
+        // not the away-from-zero "129"/"3"/"1". Rust's `{:.0}` rounds the same
+        // way, so a position of 128.5 renders `<128,…>` here and at the pin
+        // alike; a rounding that went away from zero would write `<129,3,1>`.
+        let tie = ActiveBot {
+            bot_id,
+            owner_id,
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: glam::Vec3::new(128.5, 2.5, 0.5),
+            parcel_id: Uuid::nil(),
+            created_at: moment,
+            expires_at: Some(moment),
+        };
+        let lines = list_persistent_bots(&[tie]);
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,2,0>            2026-03-04 05:06",
+            "the F0 tie rounds to even, as .NET 10 and Rust both do"
+        );
+
+        // The clear, with and without the owner filter (1877–1886).
+        assert_eq!(clear_persistent_bots(3, None), "Cleared 3 persistent bots");
+        assert_eq!(
+            clear_persistent_bots(2, Some(owner_id)),
+            format!("Cleared 2 persistent bots for owner {owner_id}")
+        );
     }
 }

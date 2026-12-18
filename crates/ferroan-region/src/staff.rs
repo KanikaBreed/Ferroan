@@ -266,14 +266,16 @@ impl StaffGate {
 
     /// `Scene.Permissions.CanIssueEstateCommand` (`Scene.Permissions.cs`
     /// 867-880) with the permissions module's handler behind it
-    /// (`PermissionsModule.cs` 1548-1560). Both region-info write paths ask
-    /// with `ownerCommand` false (`DispatchRegionInfo.cs` 30,
-    /// `LLClientView.cs` 11031), so the chain is the bypass value, then
-    /// `IsAdministrator` (617-631), then `IsEstateManager` (674-679) — each
-    /// rejecting the nil UUID first. With no module the event has no handler
-    /// and every caller is allowed; the module's bypass returns its value,
-    /// which defaults to true (82) and only the console changes (483),
-    /// unmodeled here as everywhere else.
+    /// (`PermissionsModule.cs` 1548-1560). The region-info write paths and
+    /// the (260) packet gates ask with `ownerCommand` false
+    /// (`DispatchRegionInfo.cs` 30, `LLClientView.cs` 11031 and its sibling
+    /// cases), so the chain is the bypass value, then `IsAdministrator`
+    /// (617-631), then `IsEstateManager` (674-679) — each rejecting the nil
+    /// UUID first. With no module the event has no handler and every caller
+    /// is allowed; the module's bypass returns its value, which defaults to
+    /// true (82) and only the console changes (483), unmodeled here as
+    /// everywhere else. The one caller that asks with the owner flag is
+    /// [`Self::can_issue_owner_estate_command`].
     pub fn can_issue_estate_command(&self, agent: Uuid) -> bool {
         match self.permissions {
             StaffPermissions::NoModule => true,
@@ -281,6 +283,32 @@ impl StaffGate {
             StaffPermissions::Enforce => {
                 !agent.is_nil() && (self.is_administrator(agent) || self.is_estate_staff(agent))
             }
+        }
+    }
+
+    /// The same chain with `ownerCommand` true — `CanIssueEstateCommand`'s
+    /// owner arm (`PermissionsModule.cs` 1556-1557): the bypass value, then
+    /// `IsAdministrator` (617-631), then
+    /// `RegionInfo.EstateSettings.IsEstateOwner` (`EstateSettings.cs`
+    /// 381-384, `m_EstateOwner.Equals(avatarID)`) in place of
+    /// `IsEstateManager`. Q739's bake is the path that asks with it
+    /// (`TerrainModule.client_OnBakeTerrain` 1551, after the packet's own
+    /// false-flag gate at `LLClientView.cs` 11236).
+    ///
+    /// The one difference below the administrator rule is nil:
+    /// `IsEstateManager` rejects the nil UUID first (674-676), and
+    /// `IsEstateOwner` carries no such guard, so the pin answers
+    /// `EstateOwner.Equals(nil)` — true only for an estate whose owner is
+    /// unset. Ferroan's owner is a real identity from the estate store or
+    /// the config, and the circuit's agent id matched the packet before
+    /// either gate runs, so the nil comparison is unreachable from the
+    /// wire; it is ported as written rather than guarded, and the guard the
+    /// manager arm carries above is the pin's own at 619-620 and 675-676.
+    pub fn can_issue_owner_estate_command(&self, agent: Uuid) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass => true,
+            StaffPermissions::Enforce => self.is_administrator(agent) || agent == self.owner,
         }
     }
 
@@ -460,6 +488,57 @@ mod tests {
         let gate = sample(false, false, false, false);
         gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
         assert!(!gate.can_issue_estate_command(Uuid::from_u128(3)));
+    }
+
+    /// `CanIssueEstateCommand` with `ownerCommand` true
+    /// (`PermissionsModule.cs` 1548-1560, the owner arm at 1556-1557): the
+    /// estate owner or an administrator — an estate **manager** no longer
+    /// answers, which is the split Q739's bake closes on (a manager passes
+    /// the packet's false-flag gate and writes nothing). The two
+    /// handler-less modes answer true for anyone, as the manager arm does
+    /// (`Scene.Permissions.cs` 867-880), and the administrator arm is the
+    /// same rule at the same level boundary.
+    #[test]
+    fn owner_commands_need_the_owner_or_a_god_not_the_managers() {
+        let mut gate = sample(false, false, false, false);
+        assert!(
+            gate.can_issue_owner_estate_command(Uuid::from_u128(1)),
+            "the estate owner"
+        );
+        assert!(
+            !gate.can_issue_owner_estate_command(Uuid::from_u128(2)),
+            "an estate manager is not the owner (1556-1557)"
+        );
+        assert!(
+            !gate.can_issue_owner_estate_command(Uuid::from_u128(3)),
+            "a stranger is neither"
+        );
+        // `IsEstateOwner` (EstateSettings.cs 381-384) carries no IsZero
+        // guard, so a nil agent answers `owner.Equals(nil)` — false while
+        // the estate has an owner. The manager arm's nil refusal above is
+        // the pin's at 675-676; this arm has none to mirror.
+        assert!(!gate.can_issue_owner_estate_command(Uuid::nil()));
+        // No module: the event has no handler, and the default is true.
+        gate.permissions = StaffPermissions::NoModule;
+        assert!(gate.can_issue_owner_estate_command(Uuid::from_u128(3)));
+        assert!(gate.can_issue_owner_estate_command(Uuid::nil()));
+        // Bypass: the module returns its value, which defaults to true (82).
+        gate.permissions = StaffPermissions::Bypass;
+        assert!(gate.can_issue_owner_estate_command(Uuid::from_u128(3)));
+        // A grid god is an administrator (617-631 through IsGridAdministrator
+        // 641-660) whatever the estate: level 200 and above answers, one
+        // below does not — the same boundary the manager arm measures.
+        let gate = sample(true, false, false, false);
+        gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
+        assert!(gate.can_issue_owner_estate_command(Uuid::from_u128(3)));
+        gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL - 1);
+        assert!(!gate.can_issue_owner_estate_command(Uuid::from_u128(3)));
+        // The manager gate still admits the manager the owner gate refuses:
+        // the packet's 11236 gate and the handler's 1551 gate are the two
+        // this row runs in that order.
+        let gate = sample(false, false, false, false);
+        assert!(gate.can_issue_estate_command(Uuid::from_u128(2)));
+        assert!(!gate.can_issue_owner_estate_command(Uuid::from_u128(2)));
     }
 
     #[test]

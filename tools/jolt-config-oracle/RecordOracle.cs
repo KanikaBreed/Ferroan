@@ -345,6 +345,12 @@ static partial class RecordOracle
         // live backend, the new descriptor, the new mass and the query at the
         // new radius with the old shape gone.
         manifest.Append("avatar-size").Append('\n');
+        // Q150 (P3.14d): the avatar position set — the pin's
+        // SetCharacterTransform and ReGroundCharacter against a live backend,
+        // the velocity carry and clear through steps, the stand-up set-out
+        // inside the harness's own cube, the rotation lane, the five refusals
+        // and the actor's three position laws.
+        manifest.Append("avatar-position").Append('\n');
         manifest.Append("boat").Append('\n');
         manifest.Append("script-force").Append('\n');
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
@@ -592,6 +598,10 @@ static partial class RecordOracle
         string avatarSize = AvatarSizeText();
         RejectMachinePaths(avatarSize, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-size.txt"), avatarSize);
+        // Q150 (P3.14d): the avatar position set.
+        string avatarPosition = AvatarPositionText();
+        RejectMachinePaths(avatarPosition, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-position.txt"), avatarPosition);
         // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
         string boat = BoatText();
         RejectMachinePaths(boat, reference);

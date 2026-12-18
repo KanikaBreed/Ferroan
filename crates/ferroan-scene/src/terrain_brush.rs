@@ -761,6 +761,19 @@ mod tests {
     #[derive(Deserialize)]
     struct Row {
         observed: Observed,
+        input: Input,
+    }
+
+    /// The case's `input` section, read only for what the `observed` section
+    /// does not echo: the after-bake brushes' specs (Q739). The observed
+    /// section resolves `brushes` and `baked` against their defaults; the
+    /// after-bake list has no observed echo, so the replay reads it here
+    /// where the oracle recorded it (`AfterBake`, null where the case fired
+    /// none).
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        after_bake: Option<Vec<BrushSpec>>,
     }
 
     /// One case as the oracle recorded it. The `input` section can leave
@@ -802,6 +815,42 @@ mod tests {
         bodies: Vec<Body>,
         unknown_action_logs: Vec<String>,
         tainted_event: bool,
+        /// Q739: the bake block, recorded where the case's `Bake` fired the
+        /// delegate and null where it did not. The two `CanIssueEstateCommand`
+        /// verdicts ride on every case beside it; the region's gate replay
+        /// (`crates/ferroan-region/src/main.rs`) is what reads them, and this
+        /// replay reads the block's observations of the bake itself.
+        bake: Option<BakeBlock>,
+    }
+
+    /// What the pin recorded of one bake: the `Scene.Bakedmap` digest before
+    /// the delegate and after it, every `StoreBakedTerrain` call
+    /// `UpdateBakedMap` ends with (`TerrainModule.cs` 757, `Scene.cs`
+    /// 2291-2296) with the stored map's digest, the live map's fate through
+    /// the bake, and the after-bake brushes' steps — each brush's changed
+    /// cells and the map's digest after it, 30 ms apart.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeBlock {
+        baked_before: String,
+        baked_after: String,
+        store_calls: Vec<StoreCall>,
+        live_changed: Vec<Changed>,
+        live_digest: String,
+        after_brushes: Vec<Step>,
+    }
+
+    /// One `StoreBakedTerrain` call. The digest is what the mirror reads —
+    /// the stored map is the baked map — and the region the call stored
+    /// under is recorded evidence neither replay compares: the pin's
+    /// `SaveBakedTerrain` passes the scene's `RegionInfo.RegionID`
+    /// (`Scene.cs` 2291-2296), and Ferroan stamps the row's region in the
+    /// store worker, from the id captured at `terrain_save::spawn` — the
+    /// claim `terrain_save.rs`'s worker test reads back from the store — so
+    /// this struct does not carry it.
+    #[derive(Deserialize)]
+    struct StoreCall {
+        digest: String,
     }
 
     #[derive(Deserialize)]
@@ -987,8 +1036,11 @@ mod tests {
 
     /// Every fixture case, end to end: the generators rebuild the pin's map,
     /// each brush changes exactly the pin's cells to exactly the pin's bits,
-    /// the taint walk finds exactly the pin's patches in the pin's order, and
-    /// each patch's `LayerData` body is byte for byte the pinned compressor's.
+    /// where a case baked the bake moves the baseline and the stored row the
+    /// way the pin's block records, the after-bake brushes land on exactly
+    /// the pin's cells and digests, the taint walk finds exactly the pin's
+    /// patches in the pin's order, and each patch's `LayerData` body is byte
+    /// for byte the pinned compressor's.
     #[test]
     fn every_case_matches_the_pin() {
         let fixture = fixture();
@@ -1004,12 +1056,15 @@ mod tests {
             fixture.cases.len()
         );
         for row in &fixture.cases {
-            check_case(&fixture, &row.observed);
+            check_case(&fixture, row);
         }
     }
 
-    fn check_case(fixture: &Fixture, obs: &Observed) {
+    fn check_case(fixture: &Fixture, row: &Row) {
+        let obs = &row.observed;
         let id = obs.id.as_str();
+        // The after-bake brushes' specs: null where the case fired none.
+        let after_bake: &[BrushSpec] = row.input.after_bake.as_deref().unwrap_or(&[]);
         let size = fixture.map_size;
         let mut map = Heightmap::from_cells(size, size, heights(&obs.map, size));
         assert_eq!(
@@ -1149,7 +1204,98 @@ mod tests {
             before = after;
         }
 
-        // The walk: the taints the steps left are the patches the pin sent, in
+        // Q739's bake: where the case fired the delegate after its brushes
+        // (LLClientView.cs 11243-11245), the replay performs what the pin
+        // recorded of it — `UpdateBakedMap` (TerrainModule.cs 752-759) copies
+        // the live map into `m_baked` and `Scene.SaveBakedTerrain` (2291-2296)
+        // stores the copy — then fires the after-bake brushes against the
+        // baseline the bake left, so the walk below reads the same map the
+        // pin's walk ran over. The live map stands: the pin's bake copies it
+        // and never writes it, and the copy the bake installs is the
+        // heightfield with the taints cleared (`TerrainData.Clone`, 327-333)
+        // — the digest the block records as `bakedAfter`.
+        if let Some(bake) = &obs.bake {
+            assert!(
+                bake.live_changed.is_empty(),
+                "{id}: the bake leaves the live map alone"
+            );
+            assert_eq!(
+                digest(map.cells()),
+                bake.live_digest,
+                "{id}: the live map at the bake"
+            );
+            assert_eq!(
+                digest(baked.cells()),
+                bake.baked_before,
+                "{id}: the recorded baseline is the row's baked map"
+            );
+            let installed = map.baked_copy();
+            let baseline: &Heightmap = if bake.store_calls.is_empty() {
+                // The owner gate refused — or the packet gate never fired the
+                // delegate — so the pin installs nothing: the recorded
+                // baseline stands and no row is stored. Which of the two it
+                // was, the region's gate replay says from the case's verdicts.
+                assert_eq!(
+                    bake.baked_after, bake.baked_before,
+                    "{id}: a refused bake leaves the baseline"
+                );
+                &baked
+            } else {
+                assert_eq!(
+                    digest(installed.cells()),
+                    bake.baked_after,
+                    "{id}: the installed copy is the live map's"
+                );
+                for call in &bake.store_calls {
+                    assert_eq!(
+                        call.digest, bake.baked_after,
+                        "{id}: the stored row is the baked map"
+                    );
+                }
+                &installed
+            };
+            let mut world_after = BrushWorld {
+                map: &mut map,
+                baked: baseline,
+                // The bake moves the estate-limit baseline and `Revert`'s
+                // blend target, never the admission rule: the same world,
+                // over the moved baseline.
+                may_terraform: &may_terraform,
+                god: obs.is_god,
+                raise_limit: obs.raise_limit as f32,
+                lower_limit: obs.lower_limit as f32,
+            };
+            assert_eq!(
+                bake.after_brushes.len(),
+                after_bake.len(),
+                "{id}: one step per after-bake brush"
+            );
+            let mut before_after = world_after.map.cells().to_vec();
+            for (index, spec) in after_bake.iter().enumerate() {
+                let step = &bake.after_brushes[index];
+                let outcome = point_brush(&brush_input(spec), &mut world_after);
+                assert_eq!(
+                    outcome.known_action,
+                    spec.action <= effects::REVERT,
+                    "{id} after-bake step {index}: the action's knownness"
+                );
+                let after = world_after.map.cells().to_vec();
+                assert_eq!(
+                    changed_cells(&before_after, &after, size),
+                    step.changed,
+                    "{id} after-bake step {index}: the changed cells"
+                );
+                assert_eq!(
+                    digest(&after),
+                    step.digest,
+                    "{id} after-bake step {index}: the map"
+                );
+                before_after = after;
+            }
+        }
+
+        // The walk: the taints the steps — and the after-bake brushes — left
+        // are the patches the pin sent, in
         // the pin's order — `GetAndClearNextTaint` walks the taint array
         // ascending (907-943), and `SendToClients` folds each index to its
         // patch the way the replay does (1126-1165).

@@ -348,5 +348,35 @@ The same command writes `avatar-size.txt` (`AvatarOracle.cs`): P3.14e's avatar s
 
 The same command also writes `boat.txt` (`BoatOracle.cs`), the C# side of Q161's vehicle envelope: the harness's own `boat` scenario (`Harness.cs` 973–989) — `VEHICLE_TYPE_BOAT` with the shipped `[Jolt]` section's presets (`VehicleBehaviour = InWorldz`, the Legacy preset set), on 10 m of water, a flat terrain level under a water plane at 20 m, a 3 × 1.5 × 0.5 m box at density 1000 with the simulator-default material, motor `<5, 0, 0>` held for 5 s then released, 30 s, stop at rest — at physics rate 0, one backend step per 1/11 s heartbeat with the shipped `CollisionSteps` 6, on the deterministic linux-x64 joltc the pin records, with the harness's injected `VehicleClock`. The recording carries the run's inputs, the box as `Setup` placed it, the motor schedule `HoldMotor` derives from those constants, one sample line per heartbeat and the pin's own `Summary` figures. The four mode words and the box are read off the run itself, not transcribed: `BoatWatch.Read` takes them from the scene `Harness.Run` built and the actor its `Setup` placed while both are still live, and `BoatWatch.Confirm` refuses to record when any of them is not the stock mode the row requires or not a word the shipped section sets for itself; `BoatText` captures twice and compares ordinal before writing, so a run that is not stable cannot be recorded, and a pin whose stock mode moved fails the capture instead of writing a word nothing ran under. `BoatOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. The evidence is [docs/found/Q161.md](../../docs/found/Q161.md).
 
+The same command writes `avatar-position.txt` (`AvatarOracle.cs`): Q150's
+P3.14d position set — the pinned backend and the pinned actor driven directly,
+as `avatar-marker.txt` and `avatar-size.txt` are, no scenario and no terrain,
+fourteen cases each on its own backend and each stepped through the record's
+own `StepCharacter` at 1/11 s so a carry and a clear are observable through
+motion. Nine backend cases close `SetCharacterTransform`
+(`JoltPhysicsBackend.cs` 3795–3807: the `IsFinite`/`IsUsable` guard 2033–2041
+before the table, the position, the rotation and `Placed` under the gate, the
+velocity carried, a refusal counted once 2044–2045) and `ReGroundCharacter`
+(3819–3839) — the fall and carry, the clear, the stand-up set-out inside the
+harness scenario's own cube with `AvatarStandUpSetOutTests.cs`'s bounds, a
+quarter turn that an identity-only case could not tell from a dropped write,
+and the five refusals. Five drive a real `JoltCharacter` built by reflection
+over a real backend, as `avatar-size.txt` does, and close the actor's
+`Position` setter (`JoltCharacter.cs` 281–293), the guardless `ReGround`
+(298–307) and the carry-back `PlaceBackOnGround` (311–319); that pair of
+guards is the point of the two NaN cases. Every descriptor lane of those five
+is read off the pin — the capsule, the mass, the slope, the step height, the
+push strength, the jump speed and the contact flag off the character record,
+the size, the centre and the user data the probe's own arguments, and the
+facing off the actor's `_orientation` field, which `CreateCharacterInternal`
+assigns to `desc.Orientation` at 159 from the initialiser at 47 and whose only
+writer is the `Orientation` setter at 328–336 — so the recording is the pin's
+value lane by lane and `record-verify` goes red on a move of any of them. The
+facing lane was a hand-written identity literal until Q150's review round, the
+one shape of lane a recording can carry and still never fail while its only
+consumer is a pass-through comparison. Two reads must match; the pinned
+checkout is not modified. The evidence is
+[docs/found/Q150.md](../../docs/found/Q150.md).
+
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

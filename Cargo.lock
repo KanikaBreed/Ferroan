@@ -3273,6 +3273,7 @@ dependencies = [
  "sha1",
  "sha2",
  "sqlx",
+ "tar",
  "tokio",
  "tracing",
  "tracing-subscriber",

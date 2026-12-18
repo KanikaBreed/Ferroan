@@ -318,7 +318,12 @@ static class BotPersistenceOracle
             + "BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent "
             + "BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits "
             + "BotPersistenceManager.RemovePersistent "
-            + "BotPersistenceManager.CheckRezRights BotPersistError");
+            + "BotPersistenceManager.CheckRezRights BotPersistError "
+            + "BotPersistenceManager.RunCleanup BotPersistenceManager.SaveAllPositions "
+            + "BotPersistenceManager.ListActiveBots BotPersistenceManager.ClearAllPersistentBots "
+            + "BotPersistenceManager.ClearOwnerPersistentBots BotPersistenceManager.DeactivateRecord "
+            + "BotPersistenceManager.MarkAppearanceDirty BotPersistenceManager.LoadPersistentBots "
+            + "BotPersistenceManager.ValidateForRespawn BotPersistenceManager.UpdateBotIDInDb");
         lines.Header("module-section", "[BotPersistence]");
 
         ErrorCodes(lines);
@@ -338,6 +343,10 @@ static class BotPersistenceOracle
         CapsConfigured(lines);
         Ttl(lines);
         AppearanceData(lines);
+        CleanupPass(lines);
+        SavePositionsPass(lines);
+        ListClearPass(lines);
+        RespawnPass(lines);
 
         return lines.ToString();
     }
@@ -1409,6 +1418,359 @@ static class BotPersistenceOracle
     /// A fresh manager over a fresh doubled world, with the database file the pin
     /// is about to create removed first so `file_created` means what it says.
     /// </summary>
+    // --- Q633 (P5.45b): cleanup, position save, the admin controls and the
+    // respawn plan. These four drive the pinned RunCleanup (778-853),
+    // SaveAllPositions (684-764), ListActiveBots (1287-1330),
+    // ClearAllPersistentBots (1212-1240), ClearOwnerPersistentBots (1245-1282),
+    // DeactivateRecord (1184-1207), MarkAppearanceDirty (560-565) and
+    // LoadPersistentBots (903-1016) over the doubles, and read the rows back with
+    // a second connection. Nothing here reimplements the manager. ─────────────
+
+    /// <summary>
+    /// Scenario 18: the pinned <c>RunCleanup</c> (778-853). One row expires on the
+    /// text comparison at 792-797, one is left standing because its creator object
+    /// still exists (817-819), one is orphaned because its creator is gone, and one
+    /// is left standing because its creator column does not parse and the
+    /// <c>UUID.TryParse</c> at 814 skips it. The expired row is taken inactive
+    /// before the orphan SELECT runs (914 calls cleanup first inside the load, but
+    /// this scenario calls cleanup directly), so it is not in the orphan sweep's
+    /// <c>active = 1</c> set.
+    /// <para>
+    /// Rows inserted: bots 1-4 under owner 1 on parcel 1. Bot 1's expiry is a day
+    /// in the past, bot 2's a day in the future, bot 3's is set to SQL NULL, and
+    /// bot 4's creator column is overwritten with text that is not a UUID. Only
+    /// bot 2's creator object is told to exist, so bot 3 — active, unexpired and
+    /// with a gone creator — is the one the sweep orphans.
+    /// </para>
+    /// </summary>
+    static void CleanupPass(Lines lines)
+    {
+        long active1 = -1;
+        string reason1 = "";
+        long active2 = -1;
+        string reason2 = "";
+        long active3 = -1;
+        string reason3 = "";
+        long active4 = -1;
+        string reason4 = "";
+        long expiredRows;
+        long orphanedRows;
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the cleanup sub-run did not initialise the manager");
+            Require(AddBot(rig, 1, 1, 1, 600) == BotPersistError.OK, "cleanup bot 1 was not persisted");
+            Require(AddBot(rig, 2, 1, 1, 600) == BotPersistError.OK, "cleanup bot 2 was not persisted");
+            Require(AddBot(rig, 3, 1, 1, 600) == BotPersistError.OK, "cleanup bot 3 was not persisted");
+            Require(AddBot(rig, 4, 1, 1, 600) == BotPersistError.OK, "cleanup bot 4 was not persisted");
+
+            // Bot 1 expires yesterday, bot 2 tomorrow, bot 3 never.
+            WriteColumn(rig, BotId(1), "expires_at", DateTime.UtcNow.AddDays(-1).ToString("o", CultureInfo.InvariantCulture));
+            WriteColumn(rig, BotId(2), "expires_at", DateTime.UtcNow.AddDays(1).ToString("o", CultureInfo.InvariantCulture));
+            WriteColumn(rig, BotId(3), "expires_at", DBNull.Value);
+            // Bot 4's creator column is not a UUID, so 814 skips it.
+            WriteColumn(rig, BotId(4), "creator_object", "not-a-uuid");
+
+            // Bot 2's creator object still exists, so its row stands. Bot 3's is
+            // gone, so the sweep orphans it; bot 1 was already taken expired and
+            // is not in the active set the sweep reads, and bot 4's creator does
+            // not parse so 814 skips it.
+            rig.Scene.AddPart(ObjectId(2));
+
+            // RunCleanup (778) is void; the observable is the rows it left.
+            rig.Manager.RunCleanup();
+            (active1, reason1) = ReadRowState(rig, BotId(1));
+            (active2, reason2) = ReadRowState(rig, BotId(2));
+            (active3, reason3) = ReadRowState(rig, BotId(3));
+            (active4, reason4) = ReadRowState(rig, BotId(4));
+            expiredRows = CountReason(rig, "expired");
+            orphanedRows = CountReason(rig, "orphaned");
+        }
+
+        lines.Scenario("cleanup-pass");
+        lines.Value("expired_rows", expiredRows);
+        lines.Value("orphaned_rows", orphanedRows);
+        lines.Value("bot1_active", active1);
+        lines.Value("bot1_reason", reason1);
+        lines.Value("bot2_active", active2);
+        lines.Value("bot2_reason", reason2);
+        lines.Value("bot3_active", active3);
+        lines.Value("bot3_reason", reason3);
+        lines.Value("bot4_active", active4);
+        lines.Value("bot4_reason", reason4);
+    }
+
+    /// <summary>How many rows carry one <c>deactivation_reason</c>.</summary>
+    static long CountReason(Rig rig, string reason)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT COUNT(*) FROM persistent_bots WHERE deactivation_reason = @reason";
+        command.Parameters.AddWithValue("@reason", reason);
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Scenario 19: the pinned <c>SaveAllPositions</c> (684-764). Both bots move;
+    /// only the one marked dirty by <c>MarkAppearanceDirty</c> (560-565) has its
+    /// appearance column rewritten (710-731), and the dirty set is cleared by the
+    /// save (692-697) so a second save leaves it alone. The position and rotation
+    /// are written for both (743-752).
+    /// <para>
+    /// Rows inserted: bots 1 and 2 under owner 1 on parcel 1, each seated with a
+    /// look of its own. Both presences then move and change their look marker; bot
+    /// 1 is marked dirty and bot 2 is not.
+    /// </para>
+    /// </summary>
+    static void SavePositionsPass(Lines lines)
+    {
+        string bot1Marker;
+        string bot2Marker;
+        string bot1Position;
+        string bot2Position;
+        bool bot1Rotated;
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the position-save sub-run did not initialise the manager");
+            Require(AddBot(rig, 1, 1, 1, 600, MarkerAlfa) == BotPersistError.OK, "save bot 1 was not persisted");
+            Require(AddBot(rig, 2, 1, 1, 600, MarkerBeta) == BotPersistError.OK, "save bot 2 was not persisted");
+
+            // Move both presences and change both looks.
+            ScenePresence first = rig.Scene.GetScenePresence(BotId(1));
+            first.AbsolutePosition = new Vector3(111.5f, 222.25f, 33.75f);
+            first.Rotation = new Quaternion(0.5f, 0.25f, 0.125f, 0.0625f);
+            first.Appearance = new AvatarAppearance { Marker = "q633-first-new" };
+            ScenePresence second = rig.Scene.GetScenePresence(BotId(2));
+            second.AbsolutePosition = new Vector3(44.5f, 55.25f, 66.5f);
+            second.Appearance = new AvatarAppearance { Marker = "q633-second-new" };
+
+            // Only bot 1 is dirty.
+            rig.Manager.MarkAppearanceDirty(BotId(1));
+
+            // SaveAllPositions (684) is void; the observable is the rows it left.
+            rig.Manager.SaveAllPositions();
+
+            bot1Marker = DecodeUtf8(ReadAppearance(rig, BotId(1)) ?? Array.Empty<byte>());
+            bot2Marker = DecodeUtf8(ReadAppearance(rig, BotId(2)) ?? Array.Empty<byte>());
+            bot1Position = ReadPosition(rig, BotId(1));
+            bot2Position = ReadPosition(rig, BotId(2));
+            bot1Rotated = ReadRotation(rig, BotId(1)) == "0.5,0.25,0.125,0.0625";
+        }
+
+        lines.Scenario("save-positions");
+        lines.Value("bot1_position", bot1Position);
+        lines.Value("bot2_position", bot2Position);
+        lines.Flag("bot1_carries_new_look", bot1Marker.Contains("q633-first-new", StringComparison.Ordinal));
+        lines.Flag("bot1_dropped_old_look", !bot1Marker.Contains(MarkerAlfa, StringComparison.Ordinal));
+        lines.Flag("bot2_keeps_old_look", bot2Marker.Contains(MarkerBeta, StringComparison.Ordinal));
+        lines.Flag("bot2_did_not_write_new_look", !bot2Marker.Contains("q633-second-new", StringComparison.Ordinal));
+        lines.Flag("bot1_rotation_written", bot1Rotated);
+    }
+
+    /// <summary>The row's four rotation components as the pin stored them.</summary>
+    static string ReadRotation(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT rotation_x, rotation_y, rotation_z, rotation_w FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        using SQLiteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"bot {botID} has no row to read");
+        return string.Join(
+            ",",
+            Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture).ToString("0.####", CultureInfo.InvariantCulture),
+            Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture).ToString("0.####", CultureInfo.InvariantCulture),
+            Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture).ToString("0.####", CultureInfo.InvariantCulture),
+            Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture).ToString("0.####", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Scenario 20: the three admin controls the console commands reach. Two bots
+    /// under two owners are listed in <c>created_at ASC</c> order (1301), then
+    /// <c>ClearOwnerPersistentBots</c> (1245-1282) takes the first owner's rows and
+    /// <c>ClearAllPersistentBots</c> (1212-1240) takes the rest. Each row's
+    /// <c>deactivation_reason</c> is the literal its UPDATE writes
+    /// (<c>admin_clear_owner</c> at 1254, <c>admin_clear</c> at 1221), which is
+    /// what tells the two clears apart.
+    /// <para>
+    /// Rows inserted: bot 1 under owner 1 and bot 2 under owner 2, both on parcel
+    /// 1, with bot 1's <c>created_at</c> set before bot 2's.
+    /// </para>
+    /// </summary>
+    static void ListClearPass(Lines lines)
+    {
+        int listed;
+        string firstListed;
+        string secondListed;
+        string firstOwner;
+        int ownerCleared;
+        long bot1AfterOwner;
+        string bot1ReasonAfterOwner;
+        long bot2AfterOwner;
+        int allCleared;
+        long bot2AfterAll;
+        string bot2ReasonAfterAll;
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the admin sub-run did not initialise the manager");
+            Require(AddBot(rig, 1, 1, 1, 600) == BotPersistError.OK, "admin bot 1 was not persisted");
+            Require(AddBot(rig, 2, 2, 1, 600) == BotPersistError.OK, "admin bot 2 was not persisted");
+            // Bot 2 carries the earlier created_at, so the pin's `created_at ASC`
+            // list answers bot 2 first and the recorded order is distinguishable
+            // from a bot_id order; a Ferroan list that ordered by bot_id would
+            // answer bot 1 first and fail against these recorded values.
+            WriteColumn(rig, BotId(1), "created_at", "2026-01-02T00:00:00.0000000Z");
+            WriteColumn(rig, BotId(2), "created_at", "2026-01-01T00:00:00.0000000Z");
+
+            var listedBots = rig.Manager.ListActiveBots();
+            listed = listedBots.Count;
+            firstListed = listedBots.Count > 0 ? listedBots[0].BotID.ToString() : "<short>";
+            secondListed = listedBots.Count > 1 ? listedBots[1].BotID.ToString() : "<short>";
+            firstOwner = listedBots.Count > 0 ? listedBots[0].OwnerID.ToString() : "<short>";
+
+            ownerCleared = rig.Manager.ClearOwnerPersistentBots(OwnerId(1));
+            (bot1AfterOwner, bot1ReasonAfterOwner) = ReadRowState(rig, BotId(1));
+            (bot2AfterOwner, _) = ReadRowState(rig, BotId(2));
+
+            allCleared = rig.Manager.ClearAllPersistentBots();
+            (bot2AfterAll, bot2ReasonAfterAll) = ReadRowState(rig, BotId(2));
+        }
+
+        lines.Scenario("list-clear");
+        lines.Value("listed", listed);
+        lines.Value("first_listed", firstListed);
+        lines.Value("second_listed", secondListed);
+        lines.Value("first_listed_owner", firstOwner);
+        lines.Value("owner_cleared", ownerCleared);
+        lines.Value("bot1_active_after_owner_clear", bot1AfterOwner);
+        lines.Value("bot1_reason_after_owner_clear", bot1ReasonAfterOwner);
+        lines.Value("bot2_active_after_owner_clear", bot2AfterOwner);
+        lines.Value("all_cleared", allCleared);
+        lines.Value("bot2_active_after_all_clear", bot2AfterAll);
+        lines.Value("bot2_reason_after_all_clear", bot2ReasonAfterAll);
+    }
+
+    /// <summary>
+    /// Scenario 21: the pinned <c>LoadPersistentBots</c> (903-1016). Three valid
+    /// bots are queued in the SELECT's <c>created_at ASC</c> order (931) and the
+    /// respawn timer runs at <c>1000 / RespawnRate</c> ms (1011); a fourth whose
+    /// position is under no parcel is refused <c>parcel_not_found</c> (1028-1029)
+    /// and deactivated. The respawn timer is stopped as soon as the load answers so
+    /// the queue is read before a tick can spawn it.
+    /// <para>
+    /// Rows inserted: bots 1-3 under owner 1 on parcel 1 with increasing
+    /// <c>created_at</c>, and bot 4 moved to an X no parcel band covers. Every
+    /// creator object is told to exist so the cleanup the load runs first (914)
+    /// orphans nothing and the validation is what refuses bot 4.
+    /// </para>
+    /// </summary>
+    static void RespawnPass(Lines lines)
+    {
+        string order;
+        int queued;
+        string interval;
+        string badOrder;
+        long bot4Active;
+        string bot4Reason;
+        string badInterval;
+        long bot1ActiveAfter;
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the respawn sub-run did not initialise the manager");
+            for (int index = 1; index <= 3; index++)
+            {
+                Require(AddBot(rig, index, 1, 1, 600) == BotPersistError.OK, $"respawn bot {index} was not persisted");
+                rig.Scene.AddPart(ObjectId(index));
+            }
+            WriteColumn(rig, BotId(1), "created_at", "2026-02-01T00:00:00.0000000Z");
+            WriteColumn(rig, BotId(2), "created_at", "2026-02-02T00:00:00.0000000Z");
+            WriteColumn(rig, BotId(3), "created_at", "2026-02-03T00:00:00.0000000Z");
+
+            // LoadPersistentBots (903) is void; the queue and the timer it started
+            // are the observables. The timer is stopped before a tick can spawn.
+            rig.Manager.LoadPersistentBots();
+            StopRespawnTimer(rig.Manager);
+            order = ReadRespawnQueueOrder(rig.Manager);
+            queued = order == "<none>" || order.Length == 0 ? 0 : order.Split(',').Length;
+            interval = FormatInterval(ReadRespawnTimerInterval(rig.Manager));
+            (bot1ActiveAfter, _) = ReadRowState(rig, BotId(1));
+        }
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(AddBot(rig, 4, 1, 1, 600) == BotPersistError.OK, "respawn bot 4 was not persisted");
+            rig.Scene.AddPart(ObjectId(4));
+            // An X below every parcel band, so GetLandObject answers null at 1024.
+            WriteColumn(rig, BotId(4), "position_x", -5000.0);
+
+            rig.Manager.LoadPersistentBots();
+            StopRespawnTimer(rig.Manager);
+            badOrder = ReadRespawnQueueOrder(rig.Manager);
+            badInterval = FormatInterval(ReadRespawnTimerInterval(rig.Manager));
+            (bot4Active, bot4Reason) = ReadRowState(rig, BotId(4));
+        }
+
+        lines.Scenario("respawn-pass");
+        lines.Value("queued", queued);
+        lines.Value("queue_order", order);
+        lines.Value("interval_ms", interval);
+        lines.Value("bot1_active_after_load", bot1ActiveAfter);
+        lines.Value("bad_queue_order", badOrder);
+        lines.Value("bad_interval_ms", badInterval);
+        lines.Value("bad_bot4_active", bot4Active);
+        lines.Value("bad_bot4_reason", bot4Reason);
+    }
+
+    /// <summary>The timer interval, or a marker when no timer was started.</summary>
+    static string FormatInterval(double intervalMs) =>
+        double.IsNaN(intervalMs) ? "<none>" : intervalMs.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Overwrite one column of one row through a second connection.</summary>
+    static void WriteColumn(Rig rig, UUID botID, string column, object value)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText = $"UPDATE persistent_bots SET {column} = @value WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@value", value);
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>The row's <c>active</c> flag and <c>deactivation_reason</c>.</summary>
+    static (long Active, string Reason) ReadRowState(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT active, deactivation_reason FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        using SQLiteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"bot {botID} has no row to read");
+        long active = reader.GetInt64(0);
+        string reason = reader.IsDBNull(1) ? "<null>" : reader.GetString(1);
+        return (active, reason);
+    }
+
+    /// <summary>The row's three position components as the pin stored them.</summary>
+    static string ReadPosition(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT position_x, position_y, position_z FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        using SQLiteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"bot {botID} has no row to read");
+        return string.Join(
+            ",",
+            Convert.ToDouble(reader.GetValue(0), CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture),
+            Convert.ToDouble(reader.GetValue(1), CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture),
+            Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture));
+    }
+
     static Rig NewRig(string section, string databaseFile = DefaultDatabaseFile)
     {
         Purge(databaseFile);
@@ -1623,6 +1985,45 @@ static class BotPersistenceOracle
         if (info == null)
             throw new InvalidOperationException($"{name} is not a private instance field of the compiled pin");
         return info.GetValue(manager);
+    }
+
+    /// <summary>
+    /// The bot ids in <c>m_respawnQueue</c> (103) in dequeue order, the order
+    /// <c>LoadPersistentBots</c> (982-996) built from the SELECT's
+    /// <c>created_at ASC</c> (931). Q633.
+    /// </summary>
+    static string ReadRespawnQueueOrder(BotPersistenceManager manager)
+    {
+        object queue = PrivateField(manager, "m_respawnQueue");
+        if (queue is not Queue<PersistentBotRecord> records)
+            return "<none>";
+        var ids = new List<string>();
+        foreach (PersistentBotRecord record in records)
+            ids.Add(record.BotID.ToString());
+        return string.Join(",", ids);
+    }
+
+    /// <summary>
+    /// The interval <c>m_respawnTimer</c> (102) was started at, the pin's
+    /// <c>1000.0 / Math.Max(1, m_respawnRate)</c> (1011). NaN when no timer was
+    /// started, which is the pin's <c>toSpawn == 0</c> early return (1000-1005).
+    /// Q633.
+    /// </summary>
+    static double ReadRespawnTimerInterval(BotPersistenceManager manager)
+    {
+        object timer = PrivateField(manager, "m_respawnTimer");
+        return timer is System.Timers.Timer respawn ? respawn.Interval : double.NaN;
+    }
+
+    /// <summary>
+    /// Stop <c>m_respawnTimer</c> (102) so a tick cannot spawn the queue out from
+    /// under the reading. Q633.
+    /// </summary>
+    static void StopRespawnTimer(BotPersistenceManager manager)
+    {
+        object timer = PrivateField(manager, "m_respawnTimer");
+        if (timer is System.Timers.Timer respawn)
+            respawn.Stop();
     }
 
     static void Require(bool condition, string message)

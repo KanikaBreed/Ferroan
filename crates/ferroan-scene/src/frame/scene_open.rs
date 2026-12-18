@@ -331,6 +331,7 @@ impl TerrainFrame {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
@@ -544,11 +545,13 @@ impl TerrainFrame {
             .take()
     }
 
-    /// The region's store worker takes this once and drains the tainted
-    /// heightmaps the terrain tick hands off, writing each one's `terrain`
-    /// row (`EventManager_OnTerrainTick`, `TerrainModule.cs` 949–971 at
-    /// Pin10). `None` when it was already taken.
-    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<Heightmap>> {
+    /// The region's store worker takes this once and drains the heightmaps
+    /// the frame hands off: the tainted live map of each due tick, writing
+    /// its `terrain` row (`EventManager_OnTerrainTick`, `TerrainModule.cs`
+    /// 949–971 at Pin10), and the baked copy of each bake, writing its
+    /// `bakedterrain` row (`UpdateBakedMap`, 752–759, Q739). `None` when it
+    /// was already taken.
+    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainSaveJob>> {
         self.terrain_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())

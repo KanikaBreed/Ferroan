@@ -70,6 +70,14 @@ type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
 #[cfg(test)]
 type SizeReadout = (f32, f32, f32, f32, f32, f32, u32, u32, u32, u32, f32);
 
+/// The position read-out as a plain tuple — the controller's position, its
+/// rotation, its own linear velocity and its raw ground body id. Q150's
+/// test-only plumbing, on the size read-out's precedent:
+/// `Physics::scene_character_pose` destructures the native module's
+/// `PoseReadout` into this, so the test type never leaves that module.
+#[cfg(test)]
+type PoseReadout = ([f32; 3], [f32; 4], [f32; 3], u32);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -1264,6 +1272,43 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_shape(handle, half_height, radius))
     }
 
+    /// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807): the
+    /// position set, which the actor's `Position` setter
+    /// (`JoltCharacter.cs` 281-293 — the teleport or direct set ScenePresence
+    /// writes) forwards while the character is valid. The controller takes the
+    /// position and the rotation and is marked `Placed`, so the next step
+    /// reads the placed set-out; the velocity is carried, not cleared — the
+    /// un-bury that clears it is [`Self::reground_scene_character`]. C# counts
+    /// a non-finite position or an unusable orientation and leaves the
+    /// character alone; the thread API refuses it and leaves the scene
+    /// unchanged. A handle the scene does not hold answers `Body`.
+    pub fn set_scene_character_transform(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_transform(handle, position, orientation))
+    }
+
+    /// `ReGroundCharacter` (`JoltPhysicsBackend.cs` 3819-3839): snap the
+    /// capsule to `position` and clear what the step carries — the
+    /// controller's velocity and the record's moved velocity — so a
+    /// just-lifted avatar does not bring its accumulated fall speed into the
+    /// next step. The actor's `ReGround` law (`character.rs`) zeroes its own
+    /// two velocity fields and forwards here while the character is valid;
+    /// the scene's post-terrain-edit pass reaches the same call. C# counts a
+    /// non-finite position and leaves the character alone; the thread API
+    /// refuses it and leaves the scene unchanged. A handle the scene does not
+    /// hold answers `Body`.
+    pub fn reground_scene_character(
+        &self,
+        handle: u32,
+        position: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.re_ground_character(handle, position))
+    }
+
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
@@ -1298,6 +1343,30 @@ impl Physics {
                     read.user_data,
                     read.controller_id,
                     read.support_plane_distance,
+                )
+            }))
+        })
+    }
+
+    /// Test read-out: the controller's pose for one character — position,
+    /// rotation, its own linear velocity and its raw ground body id — or
+    /// `None` when the scene holds no such character. Q150's position
+    /// recording reflects the same fields off the pin's controller
+    /// (`avatar-position.txt`), so its transform writes, the velocity a set
+    /// carries and a reground clears, and its ground comparisons read back
+    /// through this instead of through a second derivation of 3795-3807 and
+    /// 3819-3839 inside the test. Destructured into a plain tuple the way the
+    /// size and gate read-outs are, so the native module's test type never
+    /// leaves it.
+    #[cfg(test)]
+    pub fn scene_character_pose(&self, handle: u32) -> Result<Option<PoseReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene.read_character_pose(handle).map(|read| {
+                (
+                    read.position,
+                    read.rotation,
+                    read.linear_velocity,
+                    read.ground,
                 )
             }))
         })

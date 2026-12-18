@@ -1,0 +1,16 @@
+runtime: .NET 10.0.15
+NaN              MathF.Round=0            Math.Round=0            raw=0            agree=True
+Infinity         MathF.Round=2147483647   Math.Round=2147483647   raw=2147483647   agree=True
+-Infinity        MathF.Round=-2147483648  Math.Round=-2147483648  raw=-2147483648  agree=True
+255.5            MathF.Round=256          Math.Round=256          raw=255          agree=True
+256.5            MathF.Round=256          Math.Round=256          raw=256          agree=True
+-0.5             MathF.Round=0            Math.Round=0            raw=0            agree=True
+0.5              MathF.Round=0            Math.Round=0            raw=0            agree=True
+1.5              MathF.Round=2            Math.Round=2            raw=1            agree=True
+2.5              MathF.Round=2            Math.Round=2            raw=2            agree=True
+-2.5             MathF.Round=-2           Math.Round=-2           raw=-2           agree=True
+3E+09            MathF.Round=2147483647   Math.Round=2147483647   raw=2147483647   agree=True
+-3E+09           MathF.Round=-2147483648  Math.Round=-2147483648  raw=-2147483648  agree=True
+2.1474835E+09    MathF.Round=2147483520   Math.Round=2147483520   raw=2147483520   agree=True
+2.1474836E+09    MathF.Round=2147483647   Math.Round=2147483647   raw=2147483647   agree=True
+-2.1474836E+09   MathF.Round=-2147483648  Math.Round=-2147483648  raw=-2147483648  agree=True

@@ -566,6 +566,37 @@ impl ParcelMap {
         }
     }
 
+    /// [`ParcelMap::update_geometry`]'s box for one parcel, read from the cell
+    /// grid, with the Z the parcel already holds.
+    ///
+    /// `LandObject.SetLandBitmap` (`LandObject.cs` 1342-1346) ends in
+    /// `ForceUpdateLandInfo` (1188-1192), so a parcel whose cells move is
+    /// re-sampled: `Subdivide` does it to the new parcel at 1284 and to the
+    /// parent at 1295. The box's X and Y are the bitmap's own
+    /// (1295-1322); its Z is a `m_scene.Heightmap` sample at each corner
+    /// (1306-1309, 1324-1327), and by the time an inbound divides the frame
+    /// has handed its heightmap to the physics thread (`frame.rs` 3166), so
+    /// none is in reach. The re-sample therefore takes the grid's X and Y and
+    /// keeps the Z the load stored: exact where the box moves, and never a step
+    /// back from a real sample to zero on a region with terrain.
+    /// `docs/found/Q649.md` records the departure and names the row that can
+    /// close it.
+    pub(crate) fn refresh_box(&mut self, local_id: i32) {
+        let (cells_x, cells_y) = self.cell_size();
+        let Some(parcel) = self
+            .parcels
+            .iter_mut()
+            .find(|parcel| parcel.local_id == local_id)
+        else {
+            return;
+        };
+        let (mut min, mut max) = aabb(&self.cells, cells_x, cells_y, local_id, None);
+        min[2] = parcel.aabb_min[2];
+        max[2] = parcel.aabb_max[2];
+        parcel.aabb_min = min;
+        parcel.aabb_max = max;
+    }
+
     /// One `ParcelProperties` element, the bytes `EndEventToBytes` returns.
     pub fn parcel_properties(&self, local_id: i32, send: &ParcelPropertiesSend) -> Option<Vec<u8>> {
         let parcel = self

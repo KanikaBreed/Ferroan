@@ -2531,4 +2531,1116 @@ static partial class RecordOracle
             return text.ToString();
         }
     }
+
+    // Q150 (P3.14d): the avatar position set. `SetCharacterTransform`
+    // (JoltPhysicsBackend.cs 3795-3807) is the position set the actor's
+    // `Position` setter (JoltCharacter.cs 281-293 — the teleport or direct set
+    // ScenePresence writes) forwards while the character is valid: the guard
+    // (`IsFinite` position, `IsUsable` orientation, 2033-2041) before the
+    // table, the count (`CountRejectedNonFinite` 2044-2045, called at 3797),
+    // then the position, the rotation and `Placed` under the gate — and no
+    // velocity: a position set carries the velocity the character had.
+    // `ReGroundCharacter` (3819-3839) is the stand that clears it: the
+    // position, the controller's `LinearVelocity`, the record's
+    // `MovedVelocity`, `HoverCarry` and `HoverRise` and `Placed`, under the
+    // same gate. The actor's `ReGround` (298-307) has no guard of its own —
+    // it stores the position as given, zeroes `_velocity` and
+    // `_targetVelocity` and forwards; `PlaceBackOnGround` (311-319) places
+    // the avatar at `objectNow + (_positionBeforeStep - objectBefore)`,
+    // zeroes `_velocity`, keeps the walking request ("Its walking request
+    // stays.", 310-311), forwards the same backend call and requests the
+    // terse update (318 — `RequestPhysicsterseUpdate` fires the public
+    // event at PhysicsActor.cs 184 and 329-332, counted here).
+    //
+    // The probe drives the pinned backend directly, as avatar-guard and
+    // avatar-size do, and steps the record's own `StepCharacter` the way
+    // avatar-mass and avatar-loose-gate do — no scenario, no terrain: one
+    // 10 x 10 x 0.5 m ground box whose top is z = 0, created before the
+    // character so it takes the first body handle as the Rust scene's ground
+    // box does, and for the set-out case the fixed 2 m cube the harness's
+    // stand-up-inside scenario stands (AvatarHitScenarios.cs
+    // "avatar-stand-up-inside": the cube centred a centimetre over the
+    // ground, the avatar written into its middle with no clearance check,
+    // as ScenePresence.StandUp places one) — the row's "a live character,
+    // not only the pure intent" (TASKS.md P3.14d). The placed set-out
+    // (4287-4292), `SetClear` (4335-4343) and the refresh after it
+    // (4312-4318) are recorded through the trace the pin fires at 4296:
+    // `CharacterStepTrace` (5590) is internal, so its six fields are read
+    // off the very sources the trace is built from — the controller position
+    // before and after the step for the displacement (4285-4286:
+    // `ch.Position - startPos`), the record's `StepVelocity`,
+    // `MovedVelocity` and `Placed` as the trace carries them, and the step's
+    // dt.
+    //
+    // Fourteen cases, each on its own backend so no case sees another's
+    // character:
+    //
+    //   - `transform-carry` and `reground-clear` are the two stands of the
+    //     velocity, through motion. Each creates the character three quarters
+    //     of a metre up, steps it once so it falls with a real downward
+    //     velocity, then writes: the position set a metre above where it
+    //     stands, the reground to its own place. The position set carries the
+    //     velocity — the controller's `LinearVelocity` and the record's
+    //     `MovedVelocity` are the pre-write bits afterwards — and the next
+    //     step falls on with it; the reground clears them and the next step
+    //     falls from rest, its displacement a fraction of the carry's. A
+    //     setter that cleared, or a reground that did not, moves a different
+    //     number of metres here;
+    //   - `set-out-inside` is the stand-up inside an obstacle, on the
+    //     harness scenario's own placement: the cube centred at z = 1.01, the
+    //     character written into its middle at z = 1.0, and the update that
+    //     placed it sets it out — the trace reports the placement and a
+    //     displacement past what the asked velocity takes it, with no speed
+    //     reported across for that update — and the updates after leave it
+    //     clear of the cube, never moving up faster than a tenth of a metre a
+    //     second and no more than a centimetre across
+    //     (`AvatarStandUpSetOutTests.cs`'s bounds, on the pin's own numbers);
+    //   - `transform-rotate` is the rotation lane: the position set writes
+    //     `rec.Character.Rotation` beside the position (3803), and the record
+    //     reads a quarter turn about Z back, which the identity-only cases
+    //     could not tell from a write that dropped it;
+    //   - `transform-nan-position`, `transform-inf-position`,
+    //     `transform-zero-orientation`, `transform-nan-orientation` and
+    //     `reground-nan-position` are the refusals: the guard before the
+    //     table (a NaN and the positive infinity — the pin's own `Bad` pair,
+    //     NonFiniteGuardTests.cs 29 — for the position; the zero-length and
+    //     the NaN-component quaternion for `IsUsable`), each counted once and
+    //     each leaving the character exactly in the falling state the step
+    //     before the write left it — the state lines ground "unchanged"
+    //     against the pin, not against an assumption;
+    //   - the five `actor-*` cases drive the pinned actor, as avatar-size
+    //     does: a real `JoltCharacter` (the nine-parameter internal
+    //     constructor, size 0.6 x 0.6 x 1.5, which `CapsuleFromSize` gives
+    //     the same 0.45/0.3 capsule `CharacterDesc.Default` carries) against
+    //     the live backend. `actor-set-finite` and `actor-set-nan` are the
+    //     `Position` setter's guard and store (281-293): the finite set
+    //     forwards and carries, the NaN is refused by the actor's own guard —
+    //     which logs and does not count (NonFiniteGuard.cs 68-74), so the
+    //     backend's rejection counter does not move and the previous position
+    //     stays. `actor-reground` is the actor's un-bury over a walk request
+    //     and a real controller velocity: both of the actor's velocity fields
+    //     and the backend's three clear. `actor-reground-nan` is the case
+    //     that tells the two guards apart: the actor has none, so it stores
+    //     the NaN in `_position` and clears its own velocities while the
+    //     backend counts the refusal and leaves the character.
+    //     `actor-placeback` is the carry-back: the drain
+    //     (`ApplyCharacterState`, 183-212) first, so `_positionBeforeStep`
+    //     and a real `_velocity` exist, then `PlaceBackOnGround` over a
+    //     support that was set back — the exact float association
+    //     `objectNow + (positionBeforeStep - objectBefore)`, `_velocity`
+    //     cleared, the walking request kept, the backend call made and the
+    //     terse update requested once.
+    //
+    // The descriptor's user data continues the backend-probe series (the size
+    // probe runs 4245). Two reads must match. The pinned checkout is not
+    // modified.
+    const uint PositionProbeUserData = 4246u;
+    const float PositionProbeDt = 1f / 11f;
+    const float PositionProbeX = 128f;
+    const float PositionProbeY = 128f;
+    // The creation centre: the default capsule's stand half is 0.75, so the
+    // feet stand 0.75 m over the ground box's top at z = 0.
+    const float PositionProbeCreateZ = 1.5f;
+    const float PositionProbeGroundHalfX = 5f;
+    const float PositionProbeGroundHalfZ = 0.25f;
+    const float PositionProbeGroundZ = -0.25f;
+    // The obstacle: a 2 m cube centred a centimetre over the ground box's top,
+    // the harness scenario's placement (AvatarHitScenarios.cs adds it at
+    // ground + 1.01), spanning z 0.01..2.01.
+    const float PositionProbeObstacleHalf = 1f;
+    const float PositionProbeObstacleZ = 1.01f;
+    // The harness scenario writes the avatar into the cube's middle at
+    // ground + 1 (AvatarHitScenarios.cs "avatar-stand-up-inside").
+    const float PositionProbeInsideZ = 1.0f;
+    // The quarter turn about Z the rotation case writes: the f32 nearest the
+    // sine and the cosine of 45 degrees.
+    const float PositionProbeTurnZ = 0.70710678f;
+    // The actor cases' size: `CapsuleFromSize` over (0.6, 0.6, 1.5) gives the
+    // 0.45/0.3 capsule `CharacterDesc.Default` carries.
+    const float PositionProbeActorX = 0.6f;
+    const float PositionProbeActorY = 0.6f;
+    const float PositionProbeActorZ = 1.5f;
+    // The walking request the actor cases keep: a walk's worth in the record's
+    // units.
+    const float PositionProbeWalk = 3.2f;
+    // The probe's box contact knobs, written into the header from these same
+    // values so the run is described by its own header (the push-box rule).
+    const float PositionProbeBoxFriction = 0.6f;
+    const float PositionProbeBoxRestitution = 0.5f;
+    // The drain's synthetic state for the place-back case: the avatar a step
+    // has carried down at two metres a second.
+    const float PositionProbeDrainVz = -2f;
+
+    static readonly Num.Quaternion PositionProbeIdentity = new Num.Quaternion(0f, 0f, 0f, 1f);
+    static readonly Num.Quaternion PositionProbeZero = new Num.Quaternion(0f, 0f, 0f, 0f);
+    static readonly Num.Quaternion PositionProbeTurned =
+        new Num.Quaternion(0f, 0f, PositionProbeTurnZ, PositionProbeTurnZ);
+    static readonly Num.Quaternion PositionProbeNaNComponent =
+        new Num.Quaternion(0f, float.NaN, 0f, 1f);
+
+    static string AvatarPositionText()
+    {
+        string first = CaptureAvatarPosition();
+        string second = CaptureAvatarPosition();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-position recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatarPosition()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-position\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 3795-3807\n");
+        text.Append("source_regound JoltPhysicsBackend.cs 3819-3839\n");
+        text.Append("source_guard JoltPhysicsBackend.cs 2033-2041\n");
+        text.Append("source_count JoltPhysicsBackend.cs 2044-2045\n");
+        text.Append("source_setout JoltPhysicsBackend.cs 4285-4297\n");
+        text.Append("source_setclear JoltPhysicsBackend.cs 4335-4343\n");
+        text.Append("source_trace JoltPhysicsBackend.cs 4296\n");
+        text.Append("source_trace_record JoltPhysicsBackend.cs 5590\n");
+        text.Append("source_actor_position JoltCharacter.cs 281-293\n");
+        text.Append("source_actor_reground JoltCharacter.cs 298-307\n");
+        text.Append("source_actor_placeback JoltCharacter.cs 311-319\n");
+        text.Append("source_drain JoltCharacter.cs 183-212\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        text.Append("dt ").Append(F(PositionProbeDt)).Append('\n');
+        text.Append("ground_half ")
+            .Append(F(PositionProbeGroundHalfX)).Append(' ').Append(F(PositionProbeGroundHalfX))
+            .Append(' ').Append(F(PositionProbeGroundHalfZ)).Append('\n');
+        text.Append("ground_pos ")
+            .Append(F(PositionProbeX)).Append(' ').Append(F(PositionProbeY))
+            .Append(' ').Append(F(PositionProbeGroundZ)).Append('\n');
+        text.Append("obstacle_half ").Append(F(PositionProbeObstacleHalf)).Append(' ')
+            .Append(F(PositionProbeObstacleHalf)).Append(' ').Append(F(PositionProbeObstacleHalf)).Append('\n');
+        text.Append("obstacle_pos ")
+            .Append(F(PositionProbeX)).Append(' ').Append(F(PositionProbeY))
+            .Append(' ').Append(F(PositionProbeObstacleZ)).Append('\n');
+        text.Append("ground_friction ").Append(F(PositionProbeBoxFriction)).Append('\n');
+        text.Append("ground_restitution ").Append(F(PositionProbeBoxRestitution)).Append('\n');
+        text.Append("obstacle_friction ").Append(F(PositionProbeBoxFriction)).Append('\n');
+        text.Append("obstacle_restitution ").Append(F(PositionProbeBoxRestitution)).Append('\n');
+        text.Append("inside_z ").Append(F(PositionProbeInsideZ)).Append('\n');
+        text.Append("user_data ").Append(PositionProbeUserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        // The descriptor the backend cases create from: `CharacterDesc.Default`
+        // at the creation centre, the same block the guard and mass probes
+        // write. The set-out case creates beside the obstacle and names its
+        // own `create_pos`; the actor cases build their descriptor through the
+        // actor and record it per case.
+        CharacterDesc desc = CharacterDesc.Default;
+        desc.Position = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ);
+        desc.UserData = PositionProbeUserData;
+        AppendPushDesc(text, desc);
+
+        AppendPositionCarry(text);
+        AppendPositionRegroundClear(text);
+        AppendPositionSetOut(text);
+        AppendPositionRotate(text);
+        AppendPositionPositionReject(text, "transform-nan-position",
+            new Num.Vector3(float.NaN, PositionProbeY, PositionProbeCreateZ));
+        AppendPositionPositionReject(text, "transform-inf-position",
+            new Num.Vector3(float.PositiveInfinity, PositionProbeY, PositionProbeCreateZ));
+        AppendPositionOrientationReject(text, "transform-zero-orientation", PositionProbeZero);
+        AppendPositionOrientationReject(text, "transform-nan-orientation", PositionProbeNaNComponent);
+        AppendPositionRegroundReject(text);
+        AppendActorSetFinite(text);
+        AppendActorSetNan(text);
+        AppendActorReground(text);
+        AppendActorRegroundNan(text);
+        AppendActorPlaceBack(text);
+
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    // ---- The cases' scene and reads --------------------------------------
+
+    /// <summary>One case's scene and character: the backend, the character and
+    /// its record, the reflected step, and the obstacle's raw Jolt body id when
+    /// the case has one — the same numbering the controller's `GroundBodyId`
+    /// reads, so the replay can say the ground after the set-out is not the
+    /// obstacle. Every case runs on its own backend, as avatar-size's cases do.
+    /// The ground box is created first so it takes the first body handle as the
+    /// Rust scene's ground box does, and the obstacle, when the case has one,
+    /// before the character.</summary>
+    private readonly record struct PositionCase(
+        JoltPhysicsBackend Backend,
+        CharacterId Id,
+        object Rec,
+        object Controller,
+        MethodInfo Step,
+        uint ObstacleJolt);
+
+    static PositionCase NewPositionCase(bool obstacle, Num.Vector3? createOverride = null)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            AppendProbeGround(backend);
+            uint obstacleJolt = 0;
+            if (obstacle)
+                obstacleJolt = NativeBodyIdOf(backend, AppendProbeObstacle(backend));
+            CharacterDesc desc = CharacterDesc.Default;
+            desc.Position = createOverride ?? new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ);
+            desc.UserData = PositionProbeUserData;
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the position probe's character was refused");
+            object rec = CharacterRecordOf(backend, id);
+            object controller = Member(rec, "Character")
+                ?? throw new InvalidOperationException("the position probe's controller is missing");
+            MethodInfo step = typeof(JoltPhysicsBackend)
+                    .GetMethod("StepCharacter", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("StepCharacter is missing");
+            return new PositionCase(backend, id, rec, controller, step, obstacleJolt);
+        }
+        catch
+        {
+            backend.Dispose();
+            throw;
+        }
+    }
+
+    // The ground: the loose-gate probe's own 10 x 10 x 0.5 m static box, its
+    // top at z = 0, under the case's x and y.
+    static BodyId AppendProbeGround(JoltPhysicsBackend backend)
+    {
+        ShapeId groundShape = backend.CreateBoxShape(new Num.Vector3(
+            PositionProbeGroundHalfX, PositionProbeGroundHalfX, PositionProbeGroundHalfZ));
+        BodyDesc groundDesc = BodyDesc.Default;
+        groundDesc.Shape = groundShape;
+        groundDesc.Position = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeGroundZ);
+        groundDesc.MotionType = BodyMotionType.Static;
+        groundDesc.Layer = PhysicsLayer.Static;
+        groundDesc.Friction = PositionProbeBoxFriction;
+        groundDesc.Restitution = PositionProbeBoxRestitution;
+        BodyId ground = backend.CreateBody(groundDesc);
+        if (!ground.IsValid)
+            throw new InvalidOperationException("the position probe's ground box was refused");
+        return ground;
+    }
+
+    // The obstacle: the fixed 2 m cube the harness scenario stands, centred a
+    // centimetre over the ground box's top.
+    static BodyId AppendProbeObstacle(JoltPhysicsBackend backend)
+    {
+        ShapeId obstacleShape = backend.CreateBoxShape(new Num.Vector3(
+            PositionProbeObstacleHalf, PositionProbeObstacleHalf, PositionProbeObstacleHalf));
+        BodyDesc obstacleDesc = BodyDesc.Default;
+        obstacleDesc.Shape = obstacleShape;
+        obstacleDesc.Position = new Num.Vector3(
+            PositionProbeX, PositionProbeY, PositionProbeObstacleZ);
+        obstacleDesc.MotionType = BodyMotionType.Static;
+        obstacleDesc.Layer = PhysicsLayer.Static;
+        obstacleDesc.Friction = PositionProbeBoxFriction;
+        obstacleDesc.Restitution = PositionProbeBoxRestitution;
+        BodyId obstacle = backend.CreateBody(obstacleDesc);
+        if (!obstacle.IsValid)
+            throw new InvalidOperationException("the position probe's obstacle was refused");
+        return obstacle;
+    }
+
+    // The body's raw Jolt id — the record's `NativeBodyId` (5490), the same
+    // numbering the controller's `GroundBodyId` reads — through the backend's
+    // own body table, the reflection `CharacterRecordOf` runs over the
+    // character table.
+    static uint NativeBodyIdOf(JoltPhysicsBackend backend, BodyId body)
+    {
+        object table = Member(backend, "_bodies");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+            ?? throw new InvalidOperationException("body TryGet is missing");
+        object[] args = { body.Value, null };
+        if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("the body record is missing");
+        return (uint)Member(args[1], "NativeBodyId");
+    }
+
+    /// <summary>One step of the record's own `StepCharacter`, read the way the
+    /// trace at 4296 is built: the controller position and the record's
+    /// `Placed` before it, and the controller pose, the record's
+    /// `StepVelocity`, `MovedVelocity` and `Placed` and the controller's
+    /// ground state after it. The displacement is `ch.Position - startPos`
+    /// (4285-4286) over the two reads.</summary>
+    private readonly record struct PositionStep(
+        Num.Vector3 PrePos,
+        Num.Vector3 Pos,
+        Num.Vector3 Vel,
+        Num.Vector3 Moved,
+        Num.Vector3 Asked,
+        bool PrePlaced,
+        bool Placed,
+        uint Ground,
+        bool Supported,
+        string GState)
+    {
+        public Num.Vector3 Displacement => Pos - PrePos;
+    }
+
+    static PositionStep RunPositionStep(PositionCase c)
+    {
+        Num.Vector3 prePos = (Num.Vector3)Member(c.Controller, "Position");
+        bool prePlaced = (bool)Member(c.Rec, "Placed");
+        c.Step.Invoke(c.Backend, new object[] { c.Rec, PositionProbeDt });
+        Num.Vector3 pos = (Num.Vector3)Member(c.Controller, "Position");
+        Num.Vector3 vel = (Num.Vector3)Member(c.Controller, "LinearVelocity");
+        Num.Vector3 moved = (Num.Vector3)Member(c.Rec, "MovedVelocity");
+        Num.Vector3 asked = (Num.Vector3)Member(c.Rec, "StepVelocity");
+        bool placed = (bool)Member(c.Rec, "Placed");
+        uint ground = (uint)Member(c.Controller, "GroundBodyId");
+        bool supported = (bool)Member(c.Controller, "IsSupported");
+        string gstate = Member(c.Controller, "GroundState")!.ToString()
+            ?? throw new InvalidOperationException("the ground state is missing");
+        return new PositionStep(prePos, pos, vel, moved, asked, prePlaced, placed, ground, supported, gstate);
+    }
+
+    /// <summary>One step's state and trace lines under the prefix `s<i>`: the
+    /// state the drain would read, and the trace the step fired, off the
+    /// sources the pin builds it from. `t<i>_placed` is the trace's `Placed`
+    /// field — the flag as the trace carries it at 4296, which is the flag the
+    /// step started with; the backend clears it after the trace (4297), which
+    /// is what `s<i>_placed` (the record's flag after the step) shows.</summary>
+    static void AppendStepFields(StringBuilder text, int index, PositionStep s)
+    {
+        string sKey = "s" + index.ToString(CultureInfo.InvariantCulture);
+        text.Append("  ").Append(sKey).Append("_pos ");
+        AppendVecWords(text, s.Pos);
+        text.Append('\n');
+        text.Append("  ").Append(sKey).Append("_vel ");
+        AppendVecWords(text, s.Vel);
+        text.Append('\n');
+        text.Append("  ").Append(sKey).Append("_moved ");
+        AppendVecWords(text, s.Moved);
+        text.Append('\n');
+        text.Append("  ").Append(sKey).Append("_asked ");
+        AppendVecWords(text, s.Asked);
+        text.Append('\n');
+        text.Append("  ").Append(sKey).Append("_placed ")
+            .Append(AvatarCapture.Bit(s.Placed)).Append('\n');
+        text.Append("  ").Append(sKey).Append("_ground ")
+            .Append(s.Ground.ToString("X8", CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("  ").Append(sKey).Append("_supported ")
+            .Append(AvatarCapture.Bit(s.Supported)).Append('\n');
+        text.Append("  ").Append(sKey).Append("_gstate ")
+            .Append(s.GState).Append('\n');
+        string t = "t" + index.ToString(CultureInfo.InvariantCulture);
+        text.Append("  ").Append(t).Append("_placed ").Append(AvatarCapture.Bit(s.PrePlaced)).Append('\n');
+        text.Append("  ").Append(t).Append("_disp ");
+        AppendVecWords(text, s.Displacement);
+        text.Append('\n');
+        text.Append("  ").Append(t).Append("_asked ");
+        AppendVecWords(text, s.Asked);
+        text.Append('\n');
+        text.Append("  ").Append(t).Append("_reported ");
+        AppendVecWords(text, s.Moved);
+        text.Append('\n');
+        text.Append("  ").Append(t).Append("_seconds ").Append(F(PositionProbeDt)).Append('\n');
+    }
+
+    /// <summary>The record's and the controller's state after one write, under
+    /// the prefix `w`: the pose the position set or the reground leaves, the
+    /// velocity lanes the case turns on, the placed flag and the ground state.
+    /// The reground's other two lanes — `HoverCarry` and `HoverRise` (3833-
+    /// 3834) — are not written: nothing here sets a hover, so they read the
+    /// zeros the record was created with and the recording does not carry
+    /// them.</summary>
+    static void AppendWriteState(StringBuilder text, PositionCase c)
+    {
+        Num.Vector3 pos = (Num.Vector3)Member(c.Controller, "Position");
+        Num.Quaternion rot = (Num.Quaternion)Member(c.Controller, "Rotation");
+        Num.Vector3 vel = (Num.Vector3)Member(c.Controller, "LinearVelocity");
+        Num.Vector3 moved = (Num.Vector3)Member(c.Rec, "MovedVelocity");
+        Num.Vector3 asked = (Num.Vector3)Member(c.Rec, "StepVelocity");
+        bool placed = (bool)Member(c.Rec, "Placed");
+        uint ground = (uint)Member(c.Controller, "GroundBodyId");
+        bool supported = (bool)Member(c.Controller, "IsSupported");
+        string gstate = Member(c.Controller, "GroundState")!.ToString()
+            ?? throw new InvalidOperationException("the ground state is missing");
+        text.Append("  w_pos ");
+        AppendVecWords(text, pos);
+        text.Append('\n');
+        text.Append("  w_rot ");
+        AppendQuatWords(text, rot);
+        text.Append('\n');
+        text.Append("  w_vel ");
+        AppendVecWords(text, vel);
+        text.Append('\n');
+        text.Append("  w_moved ");
+        AppendVecWords(text, moved);
+        text.Append('\n');
+        text.Append("  w_asked ");
+        AppendVecWords(text, asked);
+        text.Append('\n');
+        text.Append("  w_placed ").Append(AvatarCapture.Bit(placed)).Append('\n');
+        text.Append("  w_ground ").Append(ground.ToString("X8", CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("  w_supported ").Append(AvatarCapture.Bit(supported)).Append('\n');
+        text.Append("  w_gstate ").Append(gstate).Append('\n');
+    }
+
+    /// <summary>The state before a write, under the prefix `b`: the same lanes
+    /// `w` reads, so the rotate case's write is grounded against what it
+    /// changed and not only against the constants.</summary>
+    static void AppendBeforeState(StringBuilder text, PositionCase c)
+    {
+        Num.Vector3 pos = (Num.Vector3)Member(c.Controller, "Position");
+        Num.Quaternion rot = (Num.Quaternion)Member(c.Controller, "Rotation");
+        Num.Vector3 vel = (Num.Vector3)Member(c.Controller, "LinearVelocity");
+        Num.Vector3 moved = (Num.Vector3)Member(c.Rec, "MovedVelocity");
+        bool placed = (bool)Member(c.Rec, "Placed");
+        text.Append("  b_pos ");
+        AppendVecWords(text, pos);
+        text.Append('\n');
+        text.Append("  b_rot ");
+        AppendQuatWords(text, rot);
+        text.Append('\n');
+        text.Append("  b_vel ");
+        AppendVecWords(text, vel);
+        text.Append('\n');
+        text.Append("  b_moved ");
+        AppendVecWords(text, moved);
+        text.Append('\n');
+        text.Append("  b_placed ").Append(AvatarCapture.Bit(placed)).Append('\n');
+    }
+
+    static void AppendRejected(StringBuilder text, string key, long value)
+    {
+        text.Append("  ").Append(key).Append(' ')
+            .Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    static void AppendQuatWords(StringBuilder text, Num.Quaternion value)
+    {
+        text.Append(F(value.X)).Append(' ').Append(F(value.Y)).Append(' ')
+            .Append(F(value.Z)).Append(' ').Append(F(value.W));
+    }
+
+    // ---- The backend cases ------------------------------------------------
+
+    /// <summary>`transform-carry`: the position set carries the velocity. One
+    /// step falls the character, the set moves it a metre up, the controller's
+    /// velocity is the pre-write bits afterwards, and the next step falls on
+    /// with the carried speed.</summary>
+    static void AppendPositionCarry(StringBuilder text)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case transform-carry\n");
+            AppendStepFields(text, 0, RunPositionStep(c));
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ + 1f);
+            c.Backend.SetCharacterTransform(c.Id, to, PositionProbeIdentity);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeIdentity);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendStepFields(text, 1, RunPositionStep(c));
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`reground-clear`: the reground clears the velocity. The same
+    /// fall, the reground back to the character's own place, every lane the
+    /// backend zeroes (3829-3835) at zero, and the next step falls from
+    /// rest.</summary>
+    static void AppendPositionRegroundClear(StringBuilder text)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case reground-clear\n");
+            AppendStepFields(text, 0, RunPositionStep(c));
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ);
+            c.Backend.ReGroundCharacter(c.Id, to);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendStepFields(text, 1, RunPositionStep(c));
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`set-out-inside`: the stand-up inside an obstacle, on the
+    /// harness scenario's own placement (AvatarHitScenarios.cs
+    /// "avatar-stand-up-inside": the cube at ground + 1.01, the avatar written
+    /// at ground + 1). The character is set into the cube's middle and the
+    /// update that placed it sets it out: the trace's displacement past the
+    /// asked velocity's, no speed reported across for that update, the ground
+    /// not the obstacle afterwards, and the updates after it clear of the
+    /// cube, never up faster than 0.1 m/s and no more than 0.01 m across
+    /// (`AvatarStandUpSetOutTests.cs`'s bounds).</summary>
+    static void AppendPositionSetOut(StringBuilder text)
+    {
+        // Beside the obstacle, in the air: the cube spans x 127..129, so the
+        // creation centre clears it by 1.2 m of capsule surface.
+        Num.Vector3 create = new Num.Vector3(PositionProbeX - 2.5f, PositionProbeY, PositionProbeCreateZ);
+        PositionCase c = NewPositionCase(obstacle: true, createOverride: create);
+        try
+        {
+            text.Append("case set-out-inside\n");
+            text.Append("  create_pos ");
+            AppendVecWords(text, create);
+            text.Append('\n');
+            text.Append("  obstacle_jolt ")
+                .Append(c.ObstacleJolt.ToString("X8", CultureInfo.InvariantCulture)).Append('\n');
+            AppendStepFields(text, 0, RunPositionStep(c));
+            Num.Vector3 into = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeInsideZ);
+            c.Backend.SetCharacterTransform(c.Id, into, PositionProbeIdentity);
+            text.Append("  write_pos ");
+            AppendVecWords(text, into);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeIdentity);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendStepFields(text, 1, RunPositionStep(c));
+            AppendStepFields(text, 2, RunPositionStep(c));
+            AppendStepFields(text, 3, RunPositionStep(c));
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`transform-rotate`: the rotation lane. The set writes
+    /// `rec.Character.Rotation` beside the position (3803); a quarter turn
+    /// about Z reads back off the controller, which the identity-only cases
+    /// could not tell from a write that dropped it.</summary>
+    static void AppendPositionRotate(StringBuilder text)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case transform-rotate\n");
+            AppendBeforeState(text, c);
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ + 1.5f);
+            c.Backend.SetCharacterTransform(c.Id, to, PositionProbeTurned);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeTurned);
+            text.Append('\n');
+            AppendWriteState(text, c);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>One refusal of the position set: the guard before the table
+    /// (3797), the count (2044-2045) and the character left exactly in the
+    /// falling state the step before the write left it — the `s0` lines are
+    /// the ground for "unchanged", so a refusal that still moved the
+    /// character, or counted, reads differently here.</summary>
+    static void AppendPositionPositionReject(StringBuilder text, string name, Num.Vector3 to)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case ").Append(name).Append('\n');
+            AppendStepFields(text, 0, RunPositionStep(c));
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            c.Backend.SetCharacterTransform(c.Id, to, PositionProbeIdentity);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeIdentity);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>The orientation lane's refusal: `IsUsable` (2038-2041) refuses
+    /// a zero-length and a non-finite-component quaternion, counted like the
+    /// position's, with the position left where the step before the write left
+    /// it.</summary>
+    static void AppendPositionOrientationReject(StringBuilder text, string name, Num.Quaternion rot)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case ").Append(name).Append('\n');
+            AppendStepFields(text, 0, RunPositionStep(c));
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ + 1.5f);
+            c.Backend.SetCharacterTransform(c.Id, to, rot);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, rot);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`reground-nan-position`: the reground's own refusal (3821),
+    /// counted once, the character left in the falling state the step before
+    /// the write left it and its velocity lanes untouched — the clear only
+    /// runs on an accepted write.</summary>
+    static void AppendPositionRegroundReject(StringBuilder text)
+    {
+        PositionCase c = NewPositionCase(obstacle: false);
+        try
+        {
+            text.Append("case reground-nan-position\n");
+            AppendStepFields(text, 0, RunPositionStep(c));
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            Num.Vector3 to = new Num.Vector3(float.NaN, PositionProbeY, PositionProbeCreateZ);
+            c.Backend.ReGroundCharacter(c.Id, to);
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            AppendWriteState(text, c);
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    // ---- The actor cases ---------------------------------------------------
+    //
+    // A real `JoltCharacter` over the live backend, as avatar-size builds one:
+    // the nine-parameter internal constructor (JoltCharacter.cs 93-94) against
+    // an uninitialised `JoltScene` for the one module field the create reads
+    // (`AvatarJumpSpeed`, 163). The actor cases step the record the same way;
+    // the actor's own members go through reflection, as the size case's
+    // setter does through the property.
+
+    static Type PositionActorType() =>
+        typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltCharacter", true);
+
+    static object NewPositionActor(
+        Type actorType,
+        JoltPhysicsBackend backend,
+        Num.Vector3 position,
+        Num.Vector3 size,
+        uint userData)
+    {
+        ConstructorInfo ctor = actorType
+            .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(candidate => candidate.GetParameters().Length == 9);
+        ParameterInfo[] parameters = ctor.GetParameters();
+        var scene = new JoltScene();
+        typeof(JoltScene).GetField("_regionSizeX", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, 256);
+        typeof(JoltScene).GetField("_regionSizeY", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, 256);
+        object[] args = new object[9];
+        args[0] = scene;
+        args[1] = backend;
+        args[2] = userData;
+        args[3] = "Position Probe";
+        args[4] = Activator.CreateInstance(parameters[4].ParameterType, position.X, position.Y, position.Z)!;
+        args[5] = Activator.CreateInstance(parameters[5].ParameterType, size.X, size.Y, size.Z)!;
+        args[6] = 0f;
+        args[7] = false;
+        args[8] = false;
+        try
+        {
+            return ctor.Invoke(args);
+        }
+        catch (TargetInvocationException exception)
+        {
+            throw exception.InnerException ?? exception;
+        }
+    }
+
+    /// <summary>The actor's case: the backend, the actor and its public base
+    /// (the terse-update event's owner), its character, record and controller,
+    /// the reflected step, and the terse-update count.</summary>
+    private readonly record struct PositionActor(
+        JoltPhysicsBackend Backend,
+        object Actor,
+        PhysicsActor Base,
+        CharacterId Id,
+        object Rec,
+        object Controller,
+        MethodInfo Step,
+        int[] Terse)
+    {
+        public int TerseCount => Terse[0];
+    }
+
+    static PositionActor NewPositionActorCase()
+    {
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            AppendProbeGround(backend);
+            Type actorType = PositionActorType();
+            var terse = new int[1];
+            object actor = NewPositionActor(
+                actorType,
+                backend,
+                new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ),
+                new Num.Vector3(PositionProbeActorX, PositionProbeActorY, PositionProbeActorZ),
+                PositionProbeUserData);
+            PhysicsActor baseActor = (PhysicsActor)actor;
+            baseActor.OnRequestTerseUpdate += () => terse[0]++;
+            CharacterId id = (CharacterId)ActorValue(actorType, actor, "_character");
+            if (!id.IsValid)
+                throw new InvalidOperationException("the position probe's actor character was refused");
+            object rec = CharacterRecordOf(backend, id);
+            object controller = Member(rec, "Character")
+                ?? throw new InvalidOperationException("the position probe's actor controller is missing");
+            MethodInfo step = typeof(JoltPhysicsBackend)
+                    .GetMethod("StepCharacter", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("StepCharacter is missing");
+            return new PositionActor(backend, actor, baseActor, id, rec, controller, step, terse);
+        }
+        catch
+        {
+            backend.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The actor's own state under the prefix `a0` (before) or `a1`
+    /// (after): `_position`, `_velocity`, `_targetVelocity`,
+    /// `_positionBeforeStep` and the terse-update count.</summary>
+    static void AppendActorState(StringBuilder text, string prefix, Type actorType, object actor, PositionActor c)
+    {
+        Num.Vector3 position = ToNum((Vector3)ActorValue(actorType, actor, "_position"));
+        Num.Vector3 velocity = ToNum((Vector3)ActorValue(actorType, actor, "_velocity"));
+        Num.Vector3 target = ToNum((Vector3)ActorValue(actorType, actor, "_targetVelocity"));
+        Num.Vector3 beforeStep = ToNum((Vector3)ActorValue(actorType, actor, "_positionBeforeStep"));
+        text.Append("  ").Append(prefix).Append("_pos ");
+        AppendVecWords(text, position);
+        text.Append('\n');
+        text.Append("  ").Append(prefix).Append("_vel ");
+        AppendVecWords(text, velocity);
+        text.Append('\n');
+        text.Append("  ").Append(prefix).Append("_target ");
+        AppendVecWords(text, target);
+        text.Append('\n');
+        text.Append("  ").Append(prefix).Append("_before_step ");
+        AppendVecWords(text, beforeStep);
+        text.Append('\n');
+        text.Append("  ").Append(prefix).Append("_terse ")
+            .Append(c.TerseCount.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    /// <summary>The descriptor the actor's create built, for the Rust replay
+    /// to rebuild through `marker_descriptor` and compare, as the size probe's
+    /// cases do.</summary>
+    static void AppendActorDesc(StringBuilder text, PositionActor c)
+    {
+        text.Append("  a_size ");
+        text.Append(F(PositionProbeActorX)).Append(' ').Append(F(PositionProbeActorY)).Append(' ')
+            .Append(F(PositionProbeActorZ)).Append('\n');
+        text.Append("  a_desc_position ");
+        text.Append(F(PositionProbeX)).Append(' ').Append(F(PositionProbeY)).Append(' ')
+            .Append(F(PositionProbeCreateZ)).Append('\n');
+        // The orientation lane is the actor's own field, read through the same
+        // reflection helper as `_position` and its siblings in
+        // `AppendActorState`. `CreateCharacterInternal` assigns
+        // `desc.Orientation = ToS(_orientation)` (JoltCharacter.cs 159) from
+        // the field the initialiser at 47 sets, and the `Orientation` setter
+        // (328-336) is its only writer — which none of these five cases call.
+        // `PushMovement` (239-249) sends the intent only, the drain
+        // (`ApplyCharacterState` 183-212) writes position, velocity and the
+        // ground state, and `KeepInRegion` (218-232) reads the facing to
+        // forward it without touching it. So the recording carries the pin's
+        // value and `record-verify` goes red if that initialiser ever moves; a
+        // literal written here would have recorded identity whatever the pin
+        // did, and the replay's pass-through assert could not notice.
+        Num.Quaternion orientation =
+            ToNum((Quaternion)ActorValue(c.Actor.GetType(), c.Actor, "_orientation"));
+        text.Append("  a_desc_orientation ");
+        AppendQuatWords(text, orientation);
+        text.Append('\n');
+        text.Append("  a_half_height ").Append(F((float)Member(c.Rec, "CapsuleHalfHeight"))).Append('\n');
+        text.Append("  a_radius ").Append(F((float)Member(c.Rec, "CapsuleRadius"))).Append('\n');
+        text.Append("  a_mass ").Append(F((float)Member(c.Rec, "Mass"))).Append('\n');
+        text.Append("  a_friction ").Append(F(CharacterDesc.Default.Friction)).Append('\n');
+        text.Append("  a_slope ").Append(F((float)Member(c.Rec, "MaxSlopeAngle"))).Append('\n');
+        text.Append("  a_step_height ").Append(F((float)Member(c.Rec, "StepHeight"))).Append('\n');
+        text.Append("  a_push_strength ").Append(F((float)Member(c.Rec, "PushStrength"))).Append('\n');
+        text.Append("  a_jump_speed ").Append(F((float)Member(c.Rec, "JumpSpeed"))).Append('\n');
+        text.Append("  a_wants_contact_events ")
+            .Append(AvatarCapture.Bit((bool)Member(c.Rec, "WantsContactEvents"))).Append('\n');
+        text.Append("  a_user_data ").Append(PositionProbeUserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    /// <summary>The actor case's record/controller view, so `AppendWriteState`
+    /// reads the actor case's own character.</summary>
+    static PositionCase WriteCaseOf(PositionActor a) =>
+        new PositionCase(a.Backend, a.Id, a.Rec, a.Controller, a.Step, 0);
+
+    /// <summary>The actor case's reflected backend step: the record's
+    /// `StepCharacter` at the probe's dt, which is what gives the controller
+    /// its real velocity before a write.</summary>
+    static void RunActorStep(PositionActor c)
+    {
+        c.Step.Invoke(c.Backend, new object[] { c.Rec, PositionProbeDt });
+    }
+
+    /// <summary>The record's movement intent at the write (`DesiredVelocity`,
+    /// what the actor's `PushMovement` last sent): the walk request times the
+    /// config's walk factor for the two cases that set one, zero for the rest.
+    /// The replay's heartbeat runs the same intent, so its post-write state —
+    /// the asked velocity, the ground state — is the step the pin recorded and
+    /// not a second derivation of the factor here.</summary>
+    static void AppendDesired(StringBuilder text, PositionActor c)
+    {
+        Num.Vector3 desired = (Num.Vector3)Member(c.Rec, "DesiredVelocity");
+        text.Append("  d0_desired ");
+        AppendVecWords(text, desired);
+        text.Append('\n');
+    }
+
+    static Num.Vector3 ToNum(Vector3 v) => new Num.Vector3(v.X, v.Y, v.Z);
+
+    /// <summary>The actor's facing in the backend's terms: the pin's own
+    /// conversion is `new SQuaternion(q.X, q.Y, q.Z, q.W)` (JoltCharacter.cs
+    /// 275), component for component.</summary>
+    static Num.Quaternion ToNum(Quaternion q) => new Num.Quaternion(q.X, q.Y, q.Z, q.W);
+
+    static Vector3 ToOm(Num.Vector3 v) => new Vector3(v.X, v.Y, v.Z);
+
+    /// <summary>`actor-set-finite`: the actor's `Position` setter over a
+    /// character that has a real velocity. The guard passes, `_position` is
+    /// stored, and the backend call carries the velocity: the record's lanes
+    /// are the pre-write bits, the placed flag is set and the backend's
+    /// rejection counter does not move.</summary>
+    static void AppendActorSetFinite(StringBuilder text)
+    {
+        PositionActor c = NewPositionActorCase();
+        try
+        {
+            Type actorType = c.Actor.GetType();
+            text.Append("case actor-set-finite\n");
+            AppendActorDesc(text, c);
+            RunActorStep(c);
+            AppendActorState(text, "a0", actorType, c.Actor, c);
+            AppendDesired(text, c);
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ + 1f);
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            actorType.GetProperty("Position", BindingFlags.Instance | BindingFlags.Public)!
+                .GetSetMethod()!
+                .Invoke(c.Actor, new object[] { ToOm(to) });
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeIdentity);
+            text.Append('\n');
+            AppendActorState(text, "a1", actorType, c.Actor, c);
+            AppendWriteState(text, WriteCaseOf(c));
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`actor-set-nan`: the actor's own guard. The NaN is refused at
+    /// the setter (286): `_position` keeps the place it was, no backend call
+    /// is made and the character keeps its falling state, and the backend's
+    /// rejection counter does not move, because `NonFiniteGuard.Rejected`
+    /// only logs (NonFiniteGuard.cs 68-74).</summary>
+    static void AppendActorSetNan(StringBuilder text)
+    {
+        PositionActor c = NewPositionActorCase();
+        try
+        {
+            Type actorType = c.Actor.GetType();
+            text.Append("case actor-set-nan\n");
+            AppendActorDesc(text, c);
+            RunActorStep(c);
+            AppendActorState(text, "a0", actorType, c.Actor, c);
+            AppendDesired(text, c);
+            Num.Vector3 to = new Num.Vector3(float.NaN, PositionProbeY, PositionProbeCreateZ);
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            actorType.GetProperty("Position", BindingFlags.Instance | BindingFlags.Public)!
+                .GetSetMethod()!
+                .Invoke(c.Actor, new object[] { ToOm(to) });
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            text.Append("  write_rot ");
+            AppendQuatWords(text, PositionProbeIdentity);
+            text.Append('\n');
+            AppendActorState(text, "a1", actorType, c.Actor, c);
+            AppendWriteState(text, WriteCaseOf(c));
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`actor-reground`: the actor's un-bury (298-307) over a walk
+    /// request and a real controller velocity: both of the actor's velocity
+    /// fields and the backend's three clear, the position stores as given and
+    /// the placed flag is set.</summary>
+    static void AppendActorReground(StringBuilder text)
+    {
+        PositionActor c = NewPositionActorCase();
+        try
+        {
+            Type actorType = c.Actor.GetType();
+            text.Append("case actor-reground\n");
+            AppendActorDesc(text, c);
+            actorType.GetProperty("TargetVelocity", BindingFlags.Instance | BindingFlags.Public)!
+                .SetValue(c.Actor, ToOm(new Num.Vector3(PositionProbeWalk, 0f, 0f)));
+            RunActorStep(c);
+            AppendActorState(text, "a0", actorType, c.Actor, c);
+            AppendDesired(text, c);
+            Num.Vector3 to = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ);
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            actorType.GetMethod("ReGround", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(c.Actor, new object[] { ToOm(to) });
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            AppendActorState(text, "a1", actorType, c.Actor, c);
+            AppendWriteState(text, WriteCaseOf(c));
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`actor-reground-nan`: the case that tells the actor's lack of
+    /// a guard from the backend's. `ReGround` stores the NaN in `_position`
+    /// and clears its own two velocities (299-302: no `NonFiniteGuard.Ok`
+    /// there), while the backend refuses the position and counts it (3821):
+    /// the character keeps its pose and its falling velocity.</summary>
+    static void AppendActorRegroundNan(StringBuilder text)
+    {
+        PositionActor c = NewPositionActorCase();
+        try
+        {
+            Type actorType = c.Actor.GetType();
+            text.Append("case actor-reground-nan\n");
+            AppendActorDesc(text, c);
+            RunActorStep(c);
+            AppendActorState(text, "a0", actorType, c.Actor, c);
+            AppendDesired(text, c);
+            Num.Vector3 to = new Num.Vector3(float.NaN, PositionProbeY, PositionProbeCreateZ);
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            actorType.GetMethod("ReGround", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(c.Actor, new object[] { ToOm(to) });
+            text.Append("  write_pos ");
+            AppendVecWords(text, to);
+            text.Append('\n');
+            AppendActorState(text, "a1", actorType, c.Actor, c);
+            AppendWriteState(text, WriteCaseOf(c));
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
+
+    /// <summary>`actor-placeback`: the carry-back (311-319). The drain runs
+    /// first, so `_positionBeforeStep` is the creation centre and `_velocity`
+    /// is a real two metres a second down, then the support it stood on is set
+    /// back half a metre east and a quarter up: the actor goes to
+    /// `objectNow + (positionBeforeStep - objectBefore)` in that exact
+    /// association, `_velocity` clears, the walking request stays, the
+    /// backend's reground runs and the terse update is requested once — twice
+    /// counted, the drain's and the carry-back's. The three positions are
+    /// exact in binary floating point, so the association is not observable
+    /// in these numbers — any support within a factor of two of the
+    /// pre-step position subtracts exactly (Sterbenz) and both orderings
+    /// round the same real sum once; the association is source fidelity, and
+    /// the port carries the pin's own expression.</summary>
+    static void AppendActorPlaceBack(StringBuilder text)
+    {
+        PositionActor c = NewPositionActorCase();
+        try
+        {
+            Type actorType = c.Actor.GetType();
+            text.Append("case actor-placeback\n");
+            AppendActorDesc(text, c);
+            actorType.GetProperty("TargetVelocity", BindingFlags.Instance | BindingFlags.Public)!
+                .SetValue(c.Actor, ToOm(new Num.Vector3(PositionProbeWalk, 0f, 0f)));
+            // The drain's synthetic state: where the last step left it and
+            // the velocity it carried down.
+            var drain = new CharacterState
+            {
+                Character = c.Id,
+                UserData = PositionProbeUserData,
+                Position = new Num.Vector3(PositionProbeX, PositionProbeY, PositionProbeCreateZ),
+                LinearVelocity = new Num.Vector3(0f, 0f, PositionProbeDrainVz),
+                GroundNormal = Num.Vector3.UnitZ,
+                GroundBody = default,
+                GroundIsTerrain = false,
+                IsSupported = false,
+                IsSliding = false,
+            };
+            actorType.GetMethod("ApplyCharacterState", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(c.Actor, new object[] { drain });
+            Num.Vector3 objectBefore = new Num.Vector3(PositionProbeX + 2f, PositionProbeY, 1f);
+            Num.Vector3 objectNow = new Num.Vector3(PositionProbeX + 2.5f, PositionProbeY, 1.25f);
+            AppendActorState(text, "a0", actorType, c.Actor, c);
+            AppendDesired(text, c);
+            long before = c.Backend.GetCapacityStats().RejectedNonFinite;
+            actorType.GetMethod("PlaceBackOnGround", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(c.Actor, new object[] { ToOm(objectBefore), ToOm(objectNow) });
+            text.Append("  write_before ");
+            AppendVecWords(text, objectBefore);
+            text.Append('\n');
+            text.Append("  write_now ");
+            AppendVecWords(text, objectNow);
+            text.Append('\n');
+            AppendActorState(text, "a1", actorType, c.Actor, c);
+            AppendWriteState(text, WriteCaseOf(c));
+            AppendRejected(text, "rejected_before", before);
+            AppendRejected(text, "rejected_after", c.Backend.GetCapacityStats().RejectedNonFinite);
+        }
+        finally
+        {
+            c.Backend.Dispose();
+        }
+    }
 }

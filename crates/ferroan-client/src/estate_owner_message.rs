@@ -55,7 +55,8 @@
 //      11074–11091, the `texturecommit` case at 11092–11094, the
 //      `setregionterrain` case at 11095–11125 (Q622), the
 //      `estatechangecovenantid` case at 11137–11146 (Q724), the
-//      `setregiondebug` case at 11202–11214 and the `refreshmapvisibility`
+//      `setregiondebug` case at 11202–11214, the `terrain` case at
+//      11235–11262 (Q739) and the `refreshmapvisibility`
 //      case at 11290–11316)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (HandleEstateDebugRegionRequest 1633–1656)
@@ -79,8 +80,9 @@
 //! The estate owner message (260) methods this crate decodes, converted at the circuit:
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
 //! (Q621), `setregionterrain` (Q622), `estatechangecovenantid` (Q724),
-//! `refreshmapvisibility` (Q740), `texturecommit` (Q623) and `setregiondebug`
-//! (Q741). `texturecommit` reads nothing beyond the method name and its handler is
+//! `refreshmapvisibility` (Q740), `texturecommit` (Q623), `setregiondebug`
+//! (Q741) and the `terrain` method's `bake` parameter (Q739). `texturecommit`
+//! reads nothing beyond the method name and its handler is
 //! empty, so the commit changes no setting and resends no handshake.
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
 //! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
@@ -468,6 +470,43 @@ pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebu
 /// `default` (11329–11341), which logs the unknown method and answers nothing.
 pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool {
     bytes_to_string(&message.method_data.method) == "texturecommit"
+}
+
+/// `LLClientView.cs` 11235-11262, the `terrain` case: the viewer's terrain
+/// tool asks the region to `bake` (Q739). The case gates on
+/// `CanIssueEstateCommand(c.m_agentId, false)` (11236) — the manager fold,
+/// the region's to run where the staff state lives, and a refusal is the
+/// pin's silent `return` (11262): no alert, no event, the connection lives.
+/// It then reads the first parameter block (11240: a message with no block
+/// falls out of the case at 11238) and switches on it. `bake` (11243-11245)
+/// fires `OnBakeTerrain` with the client alone — the handler takes no
+/// parameter of the packet's (`client_OnBakeTerrain` receives the
+/// `IClientAPI`, and `InterfaceBakeTerrain(null)` drops what it is not given,
+/// `TerrainModule.cs` 1553) — so this carries nothing beyond the match.
+///
+/// The case's other two parameters are other rows': `download filename`
+/// (11247-11250, Q737) and `upload filename` (11252-11255, Q738), each of
+/// which reads a second block and fires its own event. Until those land —
+/// and for any other first parameter, whose `default` (11257-11258) breaks
+/// out — the case answers nothing and `false` here posts nothing.
+///
+/// The gate is not here, as every gated case's is: the region runs it before
+/// the bake, and the handler's own owner gate (`TerrainModule.cs` 1551)
+/// runs after it, so a manager who is neither the owner nor an
+/// administrator passes this recognizer's gate and writes nothing — the
+/// row's closing case, recorded at the pin by the terrain-brush oracle.
+/// A name that differs by case, by a second trailing NUL or by any other
+/// byte is another method: the pin's `switch` falls to its `default`
+/// (11329-11341), which logs the unknown method and answers nothing.
+pub fn bake_terrain(message: &msgs::EstateOwnerMessage) -> bool {
+    if bytes_to_string(&message.method_data.method) != "terrain" {
+        return false;
+    }
+    let params = message.param_list.as_slice();
+    let Some(first) = params.first() else {
+        return false;
+    };
+    bytes_to_string(&first.parameter) == "bake"
 }
 
 /// `LLClientView.cs` 11024–11029, the `getinfo` case: the viewer opened the
@@ -1004,7 +1043,7 @@ fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
 mod tests {
     use super::{
         ConversionError, Decimal, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
-        TerrainHeightsMessage, TerrainTextureMessage, bytes_to_string,
+        TerrainHeightsMessage, TerrainTextureMessage, bake_terrain, bytes_to_string,
         commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
         estate_covenant_change, estate_info_invoice, int16_from_text, parse_uuid_ctor,
         refresh_map_visibility, set_region_debug, set_region_info, set_region_terrain,
@@ -1622,6 +1661,61 @@ mod tests {
                 "{other:?} is another method"
             );
         }
+    }
+
+    /// The `terrain` method's `bake` parameter (Q739,
+    /// LLClientView.cs 11235-11262): the case reads the method name, then
+    /// only the first parameter block (11238-11240), and switches on it.
+    /// A message with no block falls out (11238), `download filename` and
+    /// `upload filename` are Q737's and Q738's, and any other first
+    /// parameter hits the `default` (11257-11258) — every one of those
+    /// posts nothing here, exactly as the pin fires no event.
+    #[test]
+    fn bake_terrain_matches_the_bake_parameter_of_the_terrain_method() {
+        // The bake: the case's one parameter this row ports.
+        assert!(bake_terrain(&message(b"terrain", &[b"bake"])));
+        // The pin reads only `ParamList[0]` (11240): blocks after the
+        // first ride along unseen, as `download filename`'s second block
+        // would.
+        assert!(bake_terrain(&message(b"terrain", &[b"bake", b"anything"])));
+        // One trailing NUL drops (Utils.BytesToString); two do not.
+        assert!(bake_terrain(&message(b"terrain", &[b"bake\0"])));
+        assert!(!bake_terrain(&message(b"terrain", &[b"bake\0\0"])));
+        // No parameter block: the length check at 11238 fails and the case
+        // falls to its `return` (11262) without firing.
+        assert!(!bake_terrain(&message(b"terrain", &[])));
+        // The case's other two parameters are other rows': download is
+        // Q737 (P5.18e) and upload Q738 (P5.18g), each reading a second
+        // block; until they land neither posts, and the first parameter's
+        // own second block does not turn them into a bake.
+        assert!(!bake_terrain(&message(
+            b"terrain",
+            &[b"download filename", b"terrain.raw"]
+        )));
+        assert!(!bake_terrain(&message(
+            b"terrain",
+            &[b"upload filename", b"terrain.raw"]
+        )));
+        assert!(!bake_terrain(&message(b"terrain", &[b"download filename"])));
+        // The switch compares the decoded string exactly: case, padding
+        // and a prefix or suffix are the `default`'s nothing.
+        for other in [
+            "Bake", "BAKE", "bake ", " bake", "bakey", "ybake", "bak", "", "baker",
+        ] {
+            assert!(
+                !bake_terrain(&message(b"terrain", &[other.as_bytes()])),
+                "{other:?} is another parameter"
+            );
+        }
+        // Only the first block is read: a later `bake` is not the case's.
+        assert!(!bake_terrain(&message(b"terrain", &[b"nothing", b"bake"])));
+        // The method name is exact too, and the other methods with a
+        // `bake`-shaped first parameter are not this case.
+        assert!(!bake_terrain(&message(b"Terrain", &[b"bake"])));
+        assert!(!bake_terrain(&message(b"terrain\0\0", &[b"bake"])));
+        assert!(bake_terrain(&message(b"terrain\0", &[b"bake"])));
+        assert!(!bake_terrain(&message(b"setregionterrain", &[b"bake"])));
+        assert!(!bake_terrain(&message(b"", &[b"bake"])));
     }
 
     /// The fixture's name rows, measured row by row against

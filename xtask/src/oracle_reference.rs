@@ -207,7 +207,7 @@ pub fn fetch_pin(
     Ok(())
 }
 
-fn row_revision(markdown: &str, checkout: &str) -> Result<String, String> {
+pub(crate) fn row_revision(markdown: &str, checkout: &str) -> Result<String, String> {
     let marker = format!("| `{checkout}`");
     for line in markdown.lines() {
         let trimmed = line.trim();

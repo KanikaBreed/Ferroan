@@ -165,6 +165,32 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `slua-conformance` builds the pinned `slua` tree's own CMake target
+//! `Luau.Conformance`, which ships `tests/SLConformance.test.cpp`, and runs
+//! that doctest as the tree ships it: a sorted per-file manifest fingerprint
+//! of the whole tree is checked against the pin before the build (D151), the
+//! full run must pass, and the VM-only cases the P4.28b row names are each
+//! listed and pass on their own. The sources come from
+//! `FERROAN_SLUA_ARCHIVE`, a clean `$FERROAN_REF/slua` checkout or the GitHub
+//! archive of the pin (D151), and the build stays out of source under
+//! `.scratch/slua-conformance`. The same unchanged sources are also built and
+//! run once under the engine's linked error mode — `LUAU_EXTERN_C=ON`, or the
+//! MSVC option set on a Windows MSVC host, the distinction
+//! `crates/ferroan-scripting/build.rs` makes — and that result is reported
+//! next to the tree-default verdict. The unchanged doctest fails there — it
+//! tests the exception-mode behaviour the tree ships with — and the three
+//! cases it fails are the ones D-Q293 accepts as upstream failures of the
+//! pinned engine: the report names each one it finds beside that decision
+//! file, names any case the decision does not accept, and names any accepted
+//! case the run did not report. A linked failure outside that set fails this
+//! command, because the row tests the build P4.1b links; the tree-default
+//! verdict, the doctest as the tree ships it, is still the row's subject, and
+//! a linked build this host could not produce is reported as absent
+//! evidence rather than as a failure, and a run that could not be reported
+//! at all fails it too. Source acquisition, the source walk,
+//! extraction and each run's captured output are bounded (`slua.*` ids in
+//! LIMITS.md). It is not part of `cargo xtask check`.
+//!
 //! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
 //! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
 //! fixture. Neither starts the live harness, and neither is part of
@@ -366,6 +392,7 @@ mod regionstore;
 mod schema;
 mod session_zone;
 mod signal;
+mod slua_conformance;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
@@ -505,6 +532,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask slua-conformance [source-dir]   (the pinned slua tree's own doctest, as shipped)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
@@ -552,6 +580,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask dwell generate|verify
+       cargo xtask parcel-divide generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
@@ -740,6 +769,12 @@ fn main() -> ExitCode {
         }
         ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
         ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
+        ["parcel-divide", "generate"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", true)
+        }
+        ["parcel-divide", "verify"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
+        }
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
@@ -1140,6 +1175,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["slua-conformance"] => slua_conformance::run(None),
+        ["slua-conformance", dir] => slua_conformance::run(Some(Path::new(dir))),
         ["yengine-globals", "generate"] => yengine_globals::generate(),
         ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {

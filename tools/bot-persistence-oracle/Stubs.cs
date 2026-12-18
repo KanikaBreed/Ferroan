@@ -295,6 +295,7 @@ namespace OpenSim.Region.Framework.Scenes
     public class Scene
     {
         private readonly Dictionary<UUID, ScenePresence> m_presences = new();
+        private readonly HashSet<UUID> m_parts = new();
 
         public RegionInfo RegionInfo { get; set; } = new RegionInfo();
 
@@ -307,10 +308,21 @@ namespace OpenSim.Region.Framework.Scenes
             m_presences.TryGetValue(agentID, out ScenePresence presence) ? presence : null;
 
         /// <summary>
-        /// Always null here: the only caller is the orphaned-script sweep at 817,
-        /// which <c>RunCleanup</c> reaches and this recording does not run.
+        /// Declares that a part exists under an id, so the orphaned-script sweep
+        /// at 817-819 finds it and leaves its row alone. Q633's cleanup recording
+        /// seeds the creator objects that still exist; an id never seeded answers
+        /// null and orphans the row that names it, as the pin does when the part
+        /// is gone.
         /// </summary>
-        public SceneObjectPart GetSceneObjectPart(UUID fullID) => null;
+        public void AddPart(UUID fullID) => m_parts.Add(fullID);
+
+        /// <summary>
+        /// The part the orphan sweep null-tests (817-819): non-null for an id
+        /// <see cref="AddPart"/> seeded, null otherwise. Q632 never ran
+        /// <c>RunCleanup</c>, so this answered null unconditionally there.
+        /// </summary>
+        public SceneObjectPart GetSceneObjectPart(UUID fullID) =>
+            m_parts.Contains(fullID) ? new SceneObjectPart() : null;
 
         /// <summary>
         /// Always the default here: the only caller is <c>SpawnBot</c> at 1110,

@@ -5,7 +5,7 @@ sqlite System.Data.SQLite 2.0.4 + SQLite 3.54.1
 source Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs
 source Source/OpenSim.Framework/EntityTransferContext.cs
 doubles VersionInfo LoggerProvider CapturingLogger RegionInfo EstateSettings AvatarAppearance LandData ILandObject IClientAPI ILandChannel INPCModule Scene ScenePresence SceneObjectPart StubClient StubParcel StubLandObject StubLandChannel BotManager
-sender BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits BotPersistenceManager.RemovePersistent BotPersistenceManager.CheckRezRights BotPersistError
+sender BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits BotPersistenceManager.RemovePersistent BotPersistenceManager.CheckRezRights BotPersistError BotPersistenceManager.RunCleanup BotPersistenceManager.SaveAllPositions BotPersistenceManager.ListActiveBots BotPersistenceManager.ClearAllPersistentBots BotPersistenceManager.ClearOwnerPersistentBots BotPersistenceManager.DeactivateRecord BotPersistenceManager.MarkAppearanceDirty BotPersistenceManager.LoadPersistentBots BotPersistenceManager.ValidateForRespawn BotPersistenceManager.UpdateBotIDInDb
 module-section [BotPersistence]
 scenario error-codes
 ok 0
@@ -296,3 +296,43 @@ throwing_pack_stores_sql_null true
 throwing_pack_returns_ok true
 throwing_pack_logs_warning true
 throwing_pack_warning_count 1
+scenario cleanup-pass
+expired_rows 1
+orphaned_rows 1
+bot1_active 0
+bot1_reason expired
+bot2_active 1
+bot2_reason <null>
+bot3_active 0
+bot3_reason orphaned
+bot4_active 1
+bot4_reason <null>
+scenario save-positions
+bot1_position 111.5,222.25,33.75
+bot2_position 44.5,55.25,66.5
+bot1_carries_new_look true
+bot1_dropped_old_look true
+bot2_keeps_old_look true
+bot2_did_not_write_new_look true
+bot1_rotation_written true
+scenario list-clear
+listed 2
+first_listed 00000632-0000-4000-8000-000000b00002
+second_listed 00000632-0000-4000-8000-000000b00001
+first_listed_owner 00000632-0000-4000-8000-000000c00002
+owner_cleared 1
+bot1_active_after_owner_clear 0
+bot1_reason_after_owner_clear admin_clear_owner
+bot2_active_after_owner_clear 1
+all_cleared 1
+bot2_active_after_all_clear 0
+bot2_reason_after_all_clear admin_clear
+scenario respawn-pass
+queued 3
+queue_order 00000632-0000-4000-8000-000000b00001,00000632-0000-4000-8000-000000b00002,00000632-0000-4000-8000-000000b00003
+interval_ms 500
+bot1_active_after_load 1
+bad_queue_order 
+bad_interval_ms <none>
+bad_bot4_active 0
+bad_bot4_reason parcel_not_found

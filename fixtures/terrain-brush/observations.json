@@ -51,7 +51,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-raise-across-parcels-owner",
@@ -236,7 +238,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -276,7 +283,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-raise-stranger-refused",
@@ -343,7 +352,12 @@
         "patches": [],
         "bodies": [],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -383,7 +397,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-raise-estate-manager",
@@ -718,7 +734,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -758,7 +779,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-raise-estate-owner",
@@ -1093,7 +1116,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -1115,7 +1143,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "block-terraform-owner-refused",
@@ -1175,7 +1205,12 @@
         "patches": [],
         "bodies": [],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -1197,7 +1232,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "block-terraform-manager-painted",
@@ -1525,7 +1562,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -1547,7 +1589,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "block-terraform-estate-owner-painted",
@@ -1875,7 +1919,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -1915,7 +1964,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "allow-terraform-flag-stranger",
@@ -2135,7 +2186,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -2165,7 +2221,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "group-member-with-power",
@@ -2493,7 +2551,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -2523,7 +2586,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "group-member-without-power",
@@ -2583,7 +2648,12 @@
         "patches": [],
         "bodies": [],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -2613,7 +2683,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "group-non-member",
@@ -2673,7 +2745,12 @@
         "patches": [],
         "bodies": [],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -2703,7 +2780,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "group-other-group",
@@ -2763,7 +2842,12 @@
         "patches": [],
         "bodies": [],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -2793,7 +2877,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "bypass-stranger-painted",
@@ -3121,7 +3207,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -3151,7 +3242,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "no-module-stranger-painted",
@@ -3479,7 +3572,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -3509,7 +3607,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "god-skips-limits",
@@ -3837,7 +3937,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -3867,7 +3972,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "no-module-skips-limits",
@@ -4195,7 +4302,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -4225,7 +4337,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "bypass-skips-limits",
@@ -4553,7 +4667,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": null
       }
     },
     {
@@ -4583,7 +4702,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "limits-clamp-nongod",
@@ -4911,7 +5032,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -4954,7 +5080,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "lower-limit-clamp",
@@ -5282,7 +5410,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -5328,7 +5461,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "lower-clamps-to-zero",
@@ -5656,7 +5791,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -5705,7 +5845,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "revert-to-baked",
@@ -5853,7 +5995,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -5899,7 +6046,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "smooth-nonflat",
@@ -6227,7 +6376,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -6273,7 +6427,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "noise-deterministic",
@@ -6601,7 +6757,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -6647,7 +6808,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "flatten-to-height",
@@ -7135,7 +7298,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -7181,7 +7349,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "flatten-assigns-at-full-strength",
@@ -7669,7 +7839,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -7712,7 +7887,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "unknown-action",
@@ -7774,7 +7951,12 @@
         "unknownActionLogs": [
           "Unknown terrain brush type 7"
         ],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -7829,7 +8011,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "multi-block-first-only",
@@ -8173,7 +8357,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -8231,7 +8420,9 @@
           0,
           30
         ],
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "after-window-paints",
@@ -8804,7 +8995,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -8850,7 +9046,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "size-8-raise",
@@ -9918,7 +10116,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -9964,7 +10167,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "index-fallback",
@@ -10112,7 +10317,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -10158,7 +10368,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "index-255-fallback",
@@ -10486,7 +10698,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -10532,7 +10749,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "huge-extended-brush",
@@ -15755,7 +15974,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -15801,7 +16025,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-at-min-edge",
@@ -15949,7 +16175,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -15995,7 +16226,9 @@
           }
         ],
         "waitMsBefore": null,
-        "wiring": false
+        "wiring": false,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "point-at-max-edge",
@@ -16143,7 +16376,12 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": false
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
       }
     },
     {
@@ -16176,7 +16414,9 @@
         "lowerLimit": -100,
         "brushes": null,
         "waitMsBefore": null,
-        "wiring": true
+        "wiring": true,
+        "bake": false,
+        "afterBake": null
       },
       "observed": {
         "id": "wiring-public-trigger",
@@ -16504,7 +16744,1383 @@
           }
         ],
         "unknownActionLogs": [],
-        "taintedEvent": true
+        "taintedEvent": true,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": null
+      }
+    },
+    {
+      "input": {
+        "id": "bake-estate-owner",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-estate-owner",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-captures-nonflat-map",
+        "map": {
+          "kind": "bump",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-captures-nonflat-map",
+        "map": {
+          "kind": "bump",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "ea161d902650bb16947246e6342113b12a1c52cd9fbabc14e6c5ec187e7a47a3",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "ea161d902650bb16947246e6342113b12a1c52cd9fbabc14e6c5ec187e7a47a3",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "ea161d902650bb16947246e6342113b12a1c52cd9fbabc14e6c5ec187e7a47a3"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "ea161d902650bb16947246e6342113b12a1c52cd9fbabc14e6c5ec187e7a47a3",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-administrator",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 200,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-administrator",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 200,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": true,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-manager-not-owner-not-admin",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "manager",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": true,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-manager-not-owner-not-admin",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "manager",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": true,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": false
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "storeCalls": [],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-stranger-refused",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-stranger-refused",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": false,
+          "owner": false
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "storeCalls": [],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-bypass",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": true,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-bypass",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": true,
+        "noModule": false,
+        "isGod": true,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-no-module",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": true,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": null
+      },
+      "observed": {
+        "id": "bake-no-module",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": true,
+        "isGod": true,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [],
+        "kind": 76,
+        "patches": [],
+        "bodies": [],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+          "afterBrushes": []
+        }
+      }
+    },
+    {
+      "input": {
+        "id": "bake-then-revert",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "brushes": [
+          {
+            "action": 1,
+            "height": 0,
+            "seconds": 4,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          }
+        ],
+        "waitMsBefore": null,
+        "wiring": false,
+        "bake": true,
+        "afterBake": [
+          {
+            "action": 1,
+            "height": 0,
+            "seconds": 2,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          },
+          {
+            "action": 5,
+            "height": 0,
+            "seconds": 1,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          }
+        ]
+      },
+      "observed": {
+        "id": "bake-then-revert",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 20
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "owner",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "estate-owner",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": false,
+        "isGod": false,
+        "raiseLimit": 100,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [
+          {
+            "action": 1,
+            "height": 0,
+            "seconds": 4,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          }
+        ],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [
+          {
+            "changed": [
+              [
+                14,
+                13,
+                "4194efdf"
+              ],
+              [
+                15,
+                13,
+                "419a5699"
+              ],
+              [
+                16,
+                13,
+                "419c3ef1"
+              ],
+              [
+                17,
+                13,
+                "419a5699"
+              ],
+              [
+                18,
+                13,
+                "4194efdf"
+              ],
+              [
+                13,
+                14,
+                "4194efdf"
+              ],
+              [
+                14,
+                14,
+                "419e3561"
+              ],
+              [
+                15,
+                14,
+                "41a46f84"
+              ],
+              [
+                16,
+                14,
+                "41a6a09e"
+              ],
+              [
+                17,
+                14,
+                "41a46f84"
+              ],
+              [
+                18,
+                14,
+                "419e3561"
+              ],
+              [
+                19,
+                14,
+                "4194efdf"
+              ],
+              [
+                13,
+                15,
+                "419a5699"
+              ],
+              [
+                14,
+                15,
+                "41a46f84"
+              ],
+              [
+                15,
+                15,
+                "41ab30d4"
+              ],
+              [
+                16,
+                15,
+                "41ad906c"
+              ],
+              [
+                17,
+                15,
+                "41ab30d4"
+              ],
+              [
+                18,
+                15,
+                "41a46f84"
+              ],
+              [
+                19,
+                15,
+                "419a5699"
+              ],
+              [
+                13,
+                16,
+                "419c3ef1"
+              ],
+              [
+                14,
+                16,
+                "41a6a09e"
+              ],
+              [
+                15,
+                16,
+                "41ad906c"
+              ],
+              [
+                16,
+                16,
+                "41b00000"
+              ],
+              [
+                17,
+                16,
+                "41ad906c"
+              ],
+              [
+                18,
+                16,
+                "41a6a09e"
+              ],
+              [
+                19,
+                16,
+                "419c3ef1"
+              ],
+              [
+                13,
+                17,
+                "419a5699"
+              ],
+              [
+                14,
+                17,
+                "41a46f84"
+              ],
+              [
+                15,
+                17,
+                "41ab30d4"
+              ],
+              [
+                16,
+                17,
+                "41ad906c"
+              ],
+              [
+                17,
+                17,
+                "41ab30d4"
+              ],
+              [
+                18,
+                17,
+                "41a46f84"
+              ],
+              [
+                19,
+                17,
+                "419a5699"
+              ],
+              [
+                13,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                18,
+                "419e3561"
+              ],
+              [
+                15,
+                18,
+                "41a46f84"
+              ],
+              [
+                16,
+                18,
+                "41a6a09e"
+              ],
+              [
+                17,
+                18,
+                "41a46f84"
+              ],
+              [
+                18,
+                18,
+                "419e3561"
+              ],
+              [
+                19,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                19,
+                "4194efdf"
+              ],
+              [
+                15,
+                19,
+                "419a5699"
+              ],
+              [
+                16,
+                19,
+                "419c3ef1"
+              ],
+              [
+                17,
+                19,
+                "419a5699"
+              ],
+              [
+                18,
+                19,
+                "4194efdf"
+              ]
+            ],
+            "digest": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e"
+          }
+        ],
+        "kind": 76,
+        "patches": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "bodies": [
+          {
+            "patchX": 0,
+            "patchY": 0,
+            "bits": "8b000090410500003fe7bbb03bb031f8330031f8392839e839e8392830b031383158313830b0386038c038e038e038c03860302830683090309830903068302838083830385038603860385038303808180818101818181c181818101808038083810381838183810380807010180418041804070101804180400601060100e020e020e020e020e020e020e020e020e0200601060106010601060106010601060100070107010701070107010000c020c020c020c02000070104",
+            "bitPos": 7
+          },
+          {
+            "patchX": 1,
+            "patchY": 0,
+            "bits": "8b000090410500203b9fb5703d9832f83c7032a831483a9032d039b830f839c031c0395830803018389030f03920310838783030388830a838a030603818381038183018300838383058385030301c040c060e080c060703060407020701060307040603070100e040c040e040c060e040c020e020c040e040c060e040c0201c0418081c0818081c0818081c08180c1c0818040c020e040c040e040c040e040c040e02000380830103810301038083008018041c0418041c041804000018041c0410",
+            "bitPos": 5
+          },
+          {
+            "patchX": 0,
+            "patchY": 1,
+            "bits": "8b000090410500013b9fbd98357032a83c7032f839b832d03a9031483080395831c039c030f838783108392030f03890301838103818306038a030a83888303018181c28182c1c1c1804180c1c0c1c0818101c0c0c060e080c0607010602070200e020c060e080c060e0206010702060307020602070106010702060307020601070206030702060207020602070206020701001c0418081c0818081c0818081c081804030083808301038103010380800018041c0418041c041804001c041804100",
+            "bitPos": 1
+          },
+          {
+            "patchX": 1,
+            "patchY": 1,
+            "bits": "8b000090410500213dbf7000700073c8364833c831c03388338831c0309831c0322831c0309818501888188818500e0c060b0610060b038303838384038103018301838103840383838203840383838183810381838383840382038083828383038303820382038303830382838081c041c0c1c141c101c101c101c141c0c1c040c020c02070207030703070307030702030083008180418040e020e020e040e020e02060106010180418041804006010601060100c020c020c0200601060106010018041804018041804100",
+            "bitPos": 1
+          }
+        ],
+        "unknownActionLogs": [],
+        "taintedEvent": false,
+        "gates": {
+          "manager": true,
+          "owner": true
+        },
+        "bake": {
+          "bakedBefore": "a0e4451c4f8dc3c02c959c93b6001cab73a15bc95768a107e172839d0fa37edd",
+          "bakedAfter": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e",
+          "storeCalls": [
+            {
+              "region": "00000000-0000-4000-8000-000000000739",
+              "digest": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e"
+            }
+          ],
+          "liveChanged": [],
+          "liveDigest": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e",
+          "afterBrushes": [
+            {
+              "changed": [
+                [
+                  14,
+                  13,
+                  "419767ce"
+                ],
+                [
+                  15,
+                  13,
+                  "419f81e6"
+                ],
+                [
+                  16,
+                  13,
+                  "41a25e6a"
+                ],
+                [
+                  17,
+                  13,
+                  "419f81e6"
+                ],
+                [
+                  18,
+                  13,
+                  "419767ce"
+                ],
+                [
+                  13,
+                  14,
+                  "419767ce"
+                ],
+                [
+                  14,
+                  14,
+                  "41a55011"
+                ],
+                [
+                  15,
+                  14,
+                  "41aea746"
+                ],
+                [
+                  16,
+                  14,
+                  "41b1f0ed"
+                ],
+                [
+                  17,
+                  14,
+                  "41aea746"
+                ],
+                [
+                  18,
+                  14,
+                  "41a55011"
+                ],
+                [
+                  19,
+                  14,
+                  "419767ce"
+                ],
+                [
+                  13,
+                  15,
+                  "419f81e6"
+                ],
+                [
+                  14,
+                  15,
+                  "41aea746"
+                ],
+                [
+                  15,
+                  15,
+                  "41b8c93e"
+                ],
+                [
+                  16,
+                  15,
+                  "41bc58a2"
+                ],
+                [
+                  17,
+                  15,
+                  "41b8c93e"
+                ],
+                [
+                  18,
+                  15,
+                  "41aea746"
+                ],
+                [
+                  19,
+                  15,
+                  "419f81e6"
+                ],
+                [
+                  13,
+                  16,
+                  "41a25e6a"
+                ],
+                [
+                  14,
+                  16,
+                  "41b1f0ed"
+                ],
+                [
+                  15,
+                  16,
+                  "41bc58a2"
+                ],
+                [
+                  16,
+                  16,
+                  "41c00000"
+                ],
+                [
+                  17,
+                  16,
+                  "41bc58a2"
+                ],
+                [
+                  18,
+                  16,
+                  "41b1f0ed"
+                ],
+                [
+                  19,
+                  16,
+                  "41a25e6a"
+                ],
+                [
+                  13,
+                  17,
+                  "419f81e6"
+                ],
+                [
+                  14,
+                  17,
+                  "41aea746"
+                ],
+                [
+                  15,
+                  17,
+                  "41b8c93e"
+                ],
+                [
+                  16,
+                  17,
+                  "41bc58a2"
+                ],
+                [
+                  17,
+                  17,
+                  "41b8c93e"
+                ],
+                [
+                  18,
+                  17,
+                  "41aea746"
+                ],
+                [
+                  19,
+                  17,
+                  "419f81e6"
+                ],
+                [
+                  13,
+                  18,
+                  "419767ce"
+                ],
+                [
+                  14,
+                  18,
+                  "41a55011"
+                ],
+                [
+                  15,
+                  18,
+                  "41aea746"
+                ],
+                [
+                  16,
+                  18,
+                  "41b1f0ed"
+                ],
+                [
+                  17,
+                  18,
+                  "41aea746"
+                ],
+                [
+                  18,
+                  18,
+                  "41a55011"
+                ],
+                [
+                  19,
+                  18,
+                  "419767ce"
+                ],
+                [
+                  14,
+                  19,
+                  "419767ce"
+                ],
+                [
+                  15,
+                  19,
+                  "419f81e6"
+                ],
+                [
+                  16,
+                  19,
+                  "41a25e6a"
+                ],
+                [
+                  17,
+                  19,
+                  "419f81e6"
+                ],
+                [
+                  18,
+                  19,
+                  "419767ce"
+                ]
+              ],
+              "digest": "dd8b00a94f6a5f9e1a3c3045d4deb97d63d5c4fa94a8f35189650f04813dec2b"
+            },
+            {
+              "changed": [
+                [
+                  15,
+                  15,
+                  "41b1fd09"
+                ],
+                [
+                  16,
+                  15,
+                  "41b1427a"
+                ],
+                [
+                  17,
+                  15,
+                  "41b1fd09"
+                ],
+                [
+                  15,
+                  16,
+                  "41b1427a"
+                ],
+                [
+                  16,
+                  16,
+                  "41b00000"
+                ],
+                [
+                  17,
+                  16,
+                  "41b1427a"
+                ],
+                [
+                  15,
+                  17,
+                  "41b1fd09"
+                ],
+                [
+                  16,
+                  17,
+                  "41b1427a"
+                ],
+                [
+                  17,
+                  17,
+                  "41b1fd09"
+                ]
+              ],
+              "digest": "2b19b4cf419af9f42796c8e4059d6f04497695de08cdaafdd1eeca9a065e2ec9"
+            }
+          ]
+        }
       }
     }
   ]

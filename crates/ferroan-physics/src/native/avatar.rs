@@ -9,7 +9,8 @@
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3187,
 //   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
-//   RemoveCharacter 3760-3793, CharacterShapeMaxPenetrationDepth 3862,
+//   RemoveCharacter 3760-3793, SetCharacterTransform 3795-3807,
+//   ReGroundCharacter 3819-3839, CharacterShapeMaxPenetrationDepth 3862,
 //   SetShapeWithoutScratch 3864-3865, SetCharacterShape 3867-3902,
 //   SetCharacterMass 3904-3912, ReplaceCharacterForSupportRadius
 //   3917-3932, SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
@@ -316,6 +317,29 @@ pub struct GateReadout {
     /// The ground body's Jolt body id, the controller's `GroundBodyId`.
     pub ground: u32,
     pub supported: bool,
+}
+
+/// The position probe's read-out (Q150): the controller's pose and its raw
+/// ground id, what `SetCharacterTransform` (3795-3807) writes and what
+/// `ReGroundCharacter` (3819-3839) clears, read back through the Jolt getters.
+/// The pin's probe (`avatar-position.txt`) reflects the same fields off the
+/// controller and the record, so the recording's writes and refusals compare
+/// against what the port really carries: the rotation and the controller's own
+/// velocity are in no state line, and the scene state's ground is the scene
+/// handle while the pin's trace names the Jolt id.
+#[cfg(test)]
+pub struct PoseReadout {
+    /// `CharacterVirtual.Position`, the controller's own pose.
+    pub position: [f32; 3],
+    /// `CharacterVirtual.Rotation`, which the position set writes beside the
+    /// position.
+    pub rotation: [f32; 4],
+    /// `CharacterVirtual.LinearVelocity`, the controller's own velocity — the
+    /// lane a position set carries and a reground clears.
+    pub linear_velocity: [f32; 3],
+    /// The ground body's Jolt body id, the controller's `GroundBodyId`, raw:
+    /// `u32::MAX` (the invalid id) when the controller has touched no ground.
+    pub ground: u32,
 }
 
 /// One character: the controller, the two shapes it references, its query
@@ -683,6 +707,54 @@ impl RegionScene {
             JPH_CharacterVirtual_SetLinearVelocity(ch, &zero_vec());
         }
         entry.moved_velocity = [0.0; 3];
+        entry.placed = true;
+        Ok(())
+    }
+
+    /// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807): the
+    /// position set, which the actor's `Position` setter
+    /// (`JoltCharacter.cs` 281-293, the teleport or direct set ScenePresence
+    /// writes) forwards while the character is valid. The pin checks the
+    /// position finite and the orientation usable (`IsFinite`/`IsUsable`
+    /// 2033-2041) before it takes the table and counts a refused one
+    /// (`CountRejectedNonFinite` 2044-2045, called at 3797); this port refuses
+    /// it with `Bounds` and leaves the character, and does not move that
+    /// counter, as the character setters' refusals do not either
+    /// (docs/found/Q145.md). A handle the scene does not hold answers `Body`,
+    /// as the pin's `TryGet` miss does.
+    ///
+    /// Under the gate `StepCharacter` runs under — this port's `system_lock`,
+    /// for the reason [`Self::re_ground_character`] states — a record with a
+    /// live controller takes the position and the rotation and is marked
+    /// `Placed`, so the next step reads the placed set-out (4287-4292) and
+    /// `SetClear` (4335-4343). The setter writes no velocity: a position set
+    /// carries the velocity the character had, and the un-bury that clears it
+    /// is [`Self::re_ground_character`].
+    pub(crate) fn set_character_transform(
+        &mut self,
+        handle: u32,
+        position: [f32; 3],
+        orientation: [f32; 4],
+    ) -> Result<(), NativeError> {
+        if !position.iter().all(|v| v.is_finite()) || !usable_orientation(orientation) {
+            return Err(NativeError::Bounds);
+        }
+        let entry = self.entry_mut(handle)?;
+        let ch = entry.character;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the setters write its pose.
+        // Lifetime: `vec3(position)` and `quat(orientation)` are temporaries
+        // Jolt copies from.
+        // Threading: this call holds `system_lock`, so no `Update2` or
+        // destroy runs during the writes; callers must not hold it themselves
+        // (the mutex is not reentrant).
+        // Bounds: one controller and two finite, usable vectors.
+        unsafe {
+            JPH_CharacterVirtual_SetPosition(ch, &vec3(position));
+            JPH_CharacterVirtual_SetRotation(ch, &quat(orientation));
+        }
         entry.placed = true;
         Ok(())
     }
@@ -1166,6 +1238,51 @@ impl RegionScene {
                         user_data: entry.user_data,
                         controller_id,
                         support_plane_distance: plane.distance,
+                    }
+                }
+            })
+    }
+
+    /// Test read-out: the controller's pose and its raw ground id for one
+    /// character, or `None` when the scene holds no such character. Q150's
+    /// position probe reflects the same fields off the pin's controller
+    /// (`avatar-position.txt`), so the recording's transform writes, its
+    /// carried and cleared velocities and its ground comparisons read back
+    /// through the getters below instead of through a second derivation of
+    /// 3795-3807 and 3819-3839 inside the test.
+    #[cfg(test)]
+    pub(crate) fn read_character_pose(&self, handle: u32) -> Option<PoseReadout> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // and is destroyed by `remove_character` or by `Drop`; nothing
+                // else touches it between two steps.
+                // Lifetime: the getters copy out into locals; no pointer
+                // escapes.
+                // Threading: this call holds `system_lock`, so no step or
+                // destroy runs during the read.
+                // Bounds: one controller, two vectors, one quaternion and one
+                // id, all of this scene's.
+                unsafe {
+                    let mut position = zero_vec();
+                    let mut rotation = identity_quat();
+                    let mut velocity = zero_vec();
+                    JPH_CharacterVirtual_GetPosition(entry.character, &mut position);
+                    JPH_CharacterVirtual_GetRotation(entry.character, &mut rotation);
+                    JPH_CharacterVirtual_GetLinearVelocity(entry.character, &mut velocity);
+                    let ground = JPH_CharacterBase_GetGroundBodyId(base(entry.character));
+                    PoseReadout {
+                        position: arr3(position),
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                        linear_velocity: arr3(velocity),
+                        // Raw, as the pin's trace and state name it: the
+                        // invalid id (u32::MAX) when the controller has
+                        // touched no ground.
+                        ground,
                     }
                 }
             })

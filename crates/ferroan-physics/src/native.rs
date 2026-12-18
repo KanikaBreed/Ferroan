@@ -37750,6 +37750,1224 @@ mod tests {
         }
     }
 
+    /// The pose read-out the position test destructures: the controller's
+    /// position, its rotation, the controller's own linear velocity and its
+    /// raw ground body id — `thread.rs`'s `PoseReadout` as the plain tuple.
+    type PositionPose = ([f32; 3], [f32; 4], [f32; 3], u32);
+
+    /// The position recording's parse (`avatar-position.txt`): the header's
+    /// unique keys, then one map per case keyed by the full key (`s0_pos`,
+    /// `t1_disp`, `w_vel`, `a1_terse`, …). Keys are unique inside a case —
+    /// the step index is part of each one — so beyond the case split this
+    /// needs only maps.
+    type PositionParse = (
+        std::collections::BTreeMap<String, String>,
+        Vec<(String, std::collections::BTreeMap<String, String>)>,
+    );
+
+    fn parse_avatar_position(text: &str) -> PositionParse {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<(String, std::collections::BTreeMap<String, String>)> = Vec::new();
+        let mut current: Option<(String, std::collections::BTreeMap<String, String>)> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            if key == "case" {
+                let name = rest
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| panic!("a position case line with no name"))
+                    .to_string();
+                if let Some(done) = current.take() {
+                    cases.push(done);
+                }
+                current = Some((name, std::collections::BTreeMap::new()));
+                continue;
+            }
+            let value = rest.join(" ");
+            match current.as_mut() {
+                Some((_, map)) => {
+                    map.insert(key.to_string(), value);
+                }
+                None => {
+                    fields.insert(key.to_string(), value);
+                }
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// One key's words, every one a 32-bit hex literal.
+    fn position_words(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> Vec<u32> {
+        map.get(key)
+            .unwrap_or_else(|| panic!("{what}: {key} is missing"))
+            .split(' ')
+            .map(|word| {
+                u32::from_str_radix(word, 16)
+                    .unwrap_or_else(|error| panic!("{what} {key}: {error}"))
+            })
+            .collect()
+    }
+
+    fn position_vec3(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> [u32; 3] {
+        let values = position_words(what, map, key);
+        assert_eq!(values.len(), 3, "{what} {key} carries three words");
+        [values[0], values[1], values[2]]
+    }
+
+    fn position_vec4(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> [u32; 4] {
+        let values = position_words(what, map, key);
+        assert_eq!(values.len(), 4, "{what} {key} carries four words");
+        [values[0], values[1], values[2], values[3]]
+    }
+
+    fn position_hex(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> u32 {
+        let values = position_words(what, map, key);
+        assert_eq!(values.len(), 1, "{what} {key} carries one word");
+        values[0]
+    }
+
+    fn position_decimal(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> u32 {
+        map.get(key)
+            .unwrap_or_else(|| panic!("{what}: {key} is missing"))
+            .parse()
+            .unwrap_or_else(|error| panic!("{what} {key}: {error}"))
+    }
+
+    fn position_count(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> i64 {
+        map.get(key)
+            .unwrap_or_else(|| panic!("{what}: {key} is missing"))
+            .parse()
+            .unwrap_or_else(|error| panic!("{what} {key}: {error}"))
+    }
+
+    fn position_flag(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> bool {
+        match map.get(key).map(String::as_str) {
+            Some("1") => true,
+            Some("0") => false,
+            other => panic!("{what} {key}: {other:?} is not a flag"),
+        }
+    }
+
+    fn position_text(
+        what: &str,
+        map: &std::collections::BTreeMap<String, String>,
+        key: &str,
+    ) -> String {
+        map.get(key)
+            .unwrap_or_else(|| panic!("{what}: {key} is missing"))
+            .clone()
+    }
+
+    /// One recorded step against the port's read of the same step: the `s<i>`
+    /// state lines and the `t<i>` trace lines over the reads before and after
+    /// the heartbeat. The displacement is the pin's own arithmetic — the
+    /// controller position after minus before (4285-4286) — over the two
+    /// reads on both sides.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_position_step(
+        what: &str,
+        case: &std::collections::BTreeMap<String, String>,
+        index: usize,
+        dt_bits: u32,
+        pre: (&crate::SceneCharacterState, PositionPose),
+        post: (&crate::SceneCharacterState, PositionPose),
+    ) {
+        let (pre_state, (pre_pos, _, _, _)) = pre;
+        let (post_state, (post_pos, _, post_vel, post_ground)) = post;
+        let s = |lane: &str| format!("s{index}_{lane}");
+        let t = |lane: &str| format!("t{index}_{lane}");
+        near_floats(
+            what,
+            &s("pos"),
+            post_pos,
+            position_vec3(what, case, &s("pos")),
+        );
+        near_floats(
+            what,
+            &s("vel"),
+            post_vel,
+            position_vec3(what, case, &s("vel")),
+        );
+        near_floats(
+            what,
+            &s("moved"),
+            post_state.linear_velocity,
+            position_vec3(what, case, &s("moved")),
+        );
+        near_floats(
+            what,
+            &s("asked"),
+            post_state.asked_velocity,
+            position_vec3(what, case, &s("asked")),
+        );
+        assert_eq!(
+            post_state.placed,
+            position_flag(what, case, &s("placed")),
+            "{what}: {} placed after the step",
+            s("placed")
+        );
+        assert_eq!(
+            post_ground,
+            position_hex(what, case, &s("ground")),
+            "{what}: raw ground body id"
+        );
+        assert_eq!(
+            post_state.supported,
+            position_flag(what, case, &s("supported")),
+            "{what}: support after the step"
+        );
+        assert_eq!(
+            ground_state_name(post_state.ground_state),
+            position_text(what, case, &s("gstate")),
+            "{what}: ground state after the step"
+        );
+        // The trace lines: the placed flag as the trace carries it — the flag
+        // the step started with (4296, cleared after at 4297) — the
+        // displacement, the asked and reported velocities and the length.
+        assert_eq!(
+            pre_state.placed,
+            position_flag(what, case, &t("placed")),
+            "{what}: trace placed"
+        );
+        let disp = [
+            post_pos[0] - pre_pos[0],
+            post_pos[1] - pre_pos[1],
+            post_pos[2] - pre_pos[2],
+        ];
+        near_floats(
+            what,
+            &t("disp"),
+            disp,
+            position_vec3(what, case, &t("disp")),
+        );
+        near_floats(
+            what,
+            &t("asked"),
+            post_state.asked_velocity,
+            position_vec3(what, case, &t("asked")),
+        );
+        near_floats(
+            what,
+            &t("reported"),
+            post_state.linear_velocity,
+            position_vec3(what, case, &t("reported")),
+        );
+        assert_eq!(
+            dt_bits,
+            position_hex(what, case, &t("seconds")),
+            "{what}: trace seconds"
+        );
+    }
+
+    /// One recorded write's state (the `w` lines) against the port's read
+    /// after the thread API answered. The rotation is a bit-for-bit lane:
+    /// the set writes the quaternion it was given (3803) and the controller
+    /// reads it back unchanged.
+    fn compare_position_write(
+        what: &str,
+        case: &std::collections::BTreeMap<String, String>,
+        state: &crate::SceneCharacterState,
+        pose: PositionPose,
+    ) {
+        let (pos, rot, vel, ground) = pose;
+        near_floats(what, "w_pos", pos, position_vec3(what, case, "w_pos"));
+        let want_rot = position_vec4(what, case, "w_rot");
+        for (lane, want) in want_rot.iter().enumerate() {
+            assert_eq!(rot[lane].to_bits(), *want, "{what}: w_rot lane {lane}");
+        }
+        near_floats(what, "w_vel", vel, position_vec3(what, case, "w_vel"));
+        near_floats(
+            what,
+            "w_moved",
+            state.linear_velocity,
+            position_vec3(what, case, "w_moved"),
+        );
+        near_floats(
+            what,
+            "w_asked",
+            state.asked_velocity,
+            position_vec3(what, case, "w_asked"),
+        );
+        assert_eq!(
+            state.placed,
+            position_flag(what, case, "w_placed"),
+            "{what}: placed after the write"
+        );
+        assert_eq!(
+            ground,
+            position_hex(what, case, "w_ground"),
+            "{what}: raw ground body id after the write"
+        );
+        assert_eq!(
+            state.supported,
+            position_flag(what, case, "w_supported"),
+            "{what}: support after the write"
+        );
+        assert_eq!(
+            ground_state_name(state.ground_state),
+            position_text(what, case, "w_gstate"),
+            "{what}: ground state after the write"
+        );
+    }
+
+    /// Q150 (P3.14d): the avatar position set. The row closes on the pin's
+    /// two backend stands — `SetCharacterTransform` (`JoltPhysicsBackend.cs`
+    /// 3795-3807), which the actor's `Position` setter (`JoltCharacter.cs`
+    /// 281-293) forwards, and `ReGroundCharacter` (3819-3839), which the
+    /// actor's `ReGround` (298-307) and `PlaceBackOnGround` (311-319) reach
+    /// — over the actor's three laws (`character.rs`). The channel is the
+    /// backend probe, not the row's free-flight recording: Ferroan has no
+    /// wired avatar path (`Physics::add_scene_character` has no caller
+    /// outside this crate's tests), the same reason D258 closed P3.14e on a
+    /// backend-direct probe (docs/found/Q150.md books it). The probe steps
+    /// the record's own `StepCharacter` the way avatar-mass and
+    /// avatar-loose-gate do; the replay runs the same sequence through the
+    /// thread API, and every recorded bit closes: the velocity a position set
+    /// carries and a reground clears, the stand-up set-out inside the
+    /// harness scenario's own cube, the rotation lane, the five refusals and
+    /// the actor's guard-versus-backend-guard pair.
+    ///
+    /// Three gaps the recording documents rather than closes: the pin counts
+    /// a refused write (`CountRejectedNonFinite`, 2044-2045) and this port
+    /// has no such counter — a refusal answers `Bounds` and leaves the scene,
+    /// as the character setters' refusals do (docs/found/Q145.md); the
+    /// reground's zeroing of `HoverCarry`/`HoverRise` (3833-3834) has no
+    /// fields here — `HoverAt` has no writer (the avatar.rs not-ported list)
+    /// — so the probe does not record them; and `RequestPhysicsterseUpdate`
+    /// has no counterpart — the terse counts are the pin's, read off the
+    /// recording. The carry-back's float association is source fidelity, not
+    /// an observable: every support within a factor of two of the pre-step
+    /// position subtracts exactly (Sterbenz), so both orderings round the
+    /// same real sum once, and the port carries the pin's own expression.
+    #[test]
+    fn avatar_position_matches_the_recording() {
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-position.txt");
+        let (fields, cases) = parse_avatar_position(TEXT);
+        let field = |key: &str| {
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("position {key}"))
+                .as_str()
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(field(key), 16).unwrap_or_else(|error| panic!("{key}: {error}"))
+        };
+        assert_eq!(field("format"), "1");
+        assert_eq!(field("channel"), "backend");
+        assert_eq!(field("scenario"), "avatar-position");
+        assert_eq!(field("baseline"), "det-886e0886-linux-x64");
+        // The capture's provenance is tied to the pinned deterministic joltc
+        // the way the sibling backend probes' is.
+        assert_eq!(field("native_file"), "libjoltc.so");
+        assert_eq!(field("native_size"), "2701768");
+        assert_eq!(
+            field("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(field("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(field("native_rid"), "linux-x64", "the anchor's rid");
+        assert_eq!(field("user_data"), "4246", "the descriptor's user data");
+
+        // The fourteen cases in the pin's order: the two velocity stands, the
+        // set-out, the rotation lane, the five refusals and the five actor
+        // cases.
+        assert_eq!(cases.len(), 14, "the probe's cases");
+        let names: Vec<&str> = cases.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "transform-carry",
+                "reground-clear",
+                "set-out-inside",
+                "transform-rotate",
+                "transform-nan-position",
+                "transform-inf-position",
+                "transform-zero-orientation",
+                "transform-nan-orientation",
+                "reground-nan-position",
+                "actor-set-finite",
+                "actor-set-nan",
+                "actor-reground",
+                "actor-reground-nan",
+                "actor-placeback",
+            ]
+        );
+
+        // The probe's dt, its ground box, its obstacle and its contact knobs,
+        // and the descriptor every backend case creates from.
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(dt.to_bits(), hex("dt"), "the probe's dt is the heartbeat's");
+        let ground_half: [f32; 3] =
+            position_vec3("position", &fields, "ground_half").map(f32::from_bits);
+        let ground_pos: [f32; 3] =
+            position_vec3("position", &fields, "ground_pos").map(f32::from_bits);
+        let obstacle_half: [f32; 3] =
+            position_vec3("position", &fields, "obstacle_half").map(f32::from_bits);
+        let obstacle_pos: [f32; 3] =
+            position_vec3("position", &fields, "obstacle_pos").map(f32::from_bits);
+        let ground_friction = f32::from_bits(position_hex("position", &fields, "ground_friction"));
+        let ground_restitution =
+            f32::from_bits(position_hex("position", &fields, "ground_restitution"));
+        let obstacle_friction =
+            f32::from_bits(position_hex("position", &fields, "obstacle_friction"));
+        let obstacle_restitution =
+            f32::from_bits(position_hex("position", &fields, "obstacle_restitution"));
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let factors = crate::SpeedFactors {
+            walk: jolt.avatar_walk_speed_factor,
+            run: jolt.avatar_run_speed_factor,
+            fly: jolt.avatar_fly_speed_factor,
+            fly_down: jolt.avatar_fly_down_speed_factor,
+        };
+
+        // The descriptor the backend cases create from: the pin's
+        // `CharacterDesc.Default` at the creation centre with the probe's
+        // user data, from its recorded bits.
+        let backend_desc = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: position_vec4("position", &fields, "desc_orientation").map(f32::from_bits),
+            half_height: f32::from_bits(position_hex("position", &fields, "desc_half_height")),
+            radius: f32::from_bits(position_hex("position", &fields, "desc_radius")),
+            mass: f32::from_bits(position_hex("position", &fields, "desc_mass")),
+            friction: f32::from_bits(position_hex("position", &fields, "desc_friction")),
+            max_slope_angle: f32::from_bits(position_hex("position", &fields, "desc_max_slope")),
+            step_height: f32::from_bits(position_hex("position", &fields, "desc_step_height")),
+            push_strength: f32::from_bits(position_hex("position", &fields, "desc_push_strength")),
+            jump_speed: f32::from_bits(position_hex("position", &fields, "desc_jump_speed")),
+            wants_contact_events: field("desc_wants_contact_events") == "1",
+            user_data: field("desc_user_data")
+                .parse()
+                .expect("the probe's user data"),
+        };
+        let desc =
+            backend_desc(position_vec3("position", &fields, "desc_position").map(f32::from_bits));
+        assert_eq!(
+            desc.half_height.to_bits(),
+            0.45f32.to_bits(),
+            "the default capsule's half-height"
+        );
+        assert_eq!(
+            desc.radius.to_bits(),
+            0.3f32.to_bits(),
+            "the default capsule's radius"
+        );
+        assert_eq!(desc.user_data, 4246, "the probe's user data");
+
+        // The scene every case builds: the ground box first, the obstacle
+        // before the character for the set-out, the character last — the
+        // probe's own creation order, so the raw body ids line up.
+        let new_ground = || ScenePrim {
+            local: 3001,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: ground_half }),
+            position: ground_pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: 3001,
+            friction: ground_friction,
+            restitution: ground_restitution,
+            rotation_axis_locks: 0,
+        };
+        let start_backend_case = |index: usize, obstacle: bool| -> (crate::Physics, u32) {
+            let (name, case) = &cases[index];
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            let mut prims = vec![new_ground()];
+            if obstacle {
+                prims.push(ScenePrim {
+                    local: 3002,
+                    shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: obstacle_half,
+                    }),
+                    position: obstacle_pos,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: None,
+                    link_root: 3002,
+                    friction: obstacle_friction,
+                    restitution: obstacle_restitution,
+                    rotation_axis_locks: 0,
+                });
+            }
+            assert_eq!(
+                physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+                if obstacle { 2 } else { 1 },
+                "{name} scene"
+            );
+            let position = match case.get("create_pos") {
+                Some(_) => position_vec3(name, case, "create_pos").map(f32::from_bits),
+                None => position_vec3("position", &fields, "desc_position").map(f32::from_bits),
+            };
+            let handle = physics
+                .add_scene_character(backend_desc(position))
+                .expect("character");
+            (physics, handle)
+        };
+
+        // One character's two read-outs: the drain's state and the
+        // controller's pose.
+        let read_character =
+            |physics: &crate::Physics, handle: u32| -> (crate::SceneCharacterState, PositionPose) {
+                let states = physics.scene_character_states().expect("states");
+                assert_eq!(states.len(), 1, "the scene holds one character");
+                let pose = physics
+                    .scene_character_pose(handle)
+                    .expect("the pose reaches the scene thread")
+                    .expect("the scene holds the character");
+                (states[0], pose)
+            };
+
+        // One recorded step: the reads around the heartbeat and the
+        // comparison of its state and trace lines.
+        let run_step = |physics: &crate::Physics,
+                        handle: u32,
+                        what: &str,
+                        case: &std::collections::BTreeMap<String, String>,
+                        index: usize| {
+            let (pre_state, pre_pose) = read_character(physics, handle);
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let (post_state, post_pose) = read_character(physics, handle);
+            compare_position_step(
+                what,
+                case,
+                index,
+                dt.to_bits(),
+                (&pre_state, pre_pose),
+                (&post_state, post_pose),
+            );
+        };
+
+        // `transform-carry`: the position set carries the velocity. The fall
+        // step, the set a metre up, the write state the pre-write bits — the
+        // recorded velocity lanes are the step's own, bit for bit — and the
+        // next step falling on with the carried speed.
+        {
+            let (physics, handle) = start_backend_case(0, false);
+            let (name, case) = &cases[0];
+            run_step(&physics, handle, name, case, 0);
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = position_vec4(name, case, "write_rot").map(f32::from_bits);
+            physics
+                .set_scene_character_transform(handle, write, rot)
+                .expect("the set is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            run_step(&physics, handle, name, case, 1);
+        }
+
+        // `reground-clear`: the reground clears the velocity. Every lane the
+        // backend zeroes (3829-3835) reads zero after the write, the asked
+        // velocity is untouched, and the next step falls from rest.
+        {
+            let (physics, handle) = start_backend_case(1, false);
+            let (name, case) = &cases[1];
+            run_step(&physics, handle, name, case, 0);
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            physics
+                .reground_scene_character(handle, write)
+                .expect("the reground is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            run_step(&physics, handle, name, case, 1);
+            // The clear, in the recording's own numbers: the controller and
+            // the report both zero, the placed flag set.
+            assert_eq!(
+                position_vec3(name, case, "w_vel"),
+                [0; 3],
+                "the reground zeroes the controller's velocity"
+            );
+            assert_eq!(
+                position_vec3(name, case, "w_moved"),
+                [0; 3],
+                "the reground zeroes the report"
+            );
+            assert!(position_flag(name, case, "w_placed"), "the reground places");
+        }
+
+        // `set-out-inside`: the stand-up inside an obstacle, on the harness
+        // scenario's own placement (AvatarHitScenarios.cs
+        // "avatar-stand-up-inside"). The replay walks the same steps; the
+        // bounds below are the harness test's own, on the pin's numbers.
+        {
+            let (physics, handle) = start_backend_case(2, true);
+            let (name, case) = &cases[2];
+            run_step(&physics, handle, name, case, 0);
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = position_vec4(name, case, "write_rot").map(f32::from_bits);
+            physics
+                .set_scene_character_transform(handle, write, rot)
+                .expect("the set is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            run_step(&physics, handle, name, case, 1);
+            run_step(&physics, handle, name, case, 2);
+            run_step(&physics, handle, name, case, 3);
+
+            // The placed update reports the placement and no speed across,
+            // and the set-out condition holds on the recorded numbers: the
+            // displacement past what the asked velocity takes it
+            // (`AvatarStandUpSetOutTests.cs`'s `SetOut`).
+            assert!(
+                position_flag(name, case, "t1_placed"),
+                "the update that placed it is marked"
+            );
+            let disp = position_vec3(name, case, "t1_disp").map(f32::from_bits);
+            let asked = position_vec3(name, case, "t1_asked").map(f32::from_bits);
+            let disp_len = (disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]).sqrt();
+            let asked_len =
+                (asked[0] * asked[0] + asked[1] * asked[1] + asked[2] * asked[2]).sqrt();
+            assert!(
+                disp_len > asked_len * dt + 0.01,
+                "the placement moved it {disp_len} m against an ask of {asked_len} m/s"
+            );
+            assert_eq!(
+                position_vec3(name, case, "t1_reported"),
+                [0; 3],
+                "the set-out update reports no speed"
+            );
+            // Clear of the cube: past the face by the capsule's radius less a
+            // tenth of a metre (`AvatarStandUpSetOutTests.cs`'s `outFrom`).
+            let pos = position_vec3(name, case, "s1_pos").map(f32::from_bits);
+            let out_from = (pos[0] - obstacle_pos[0])
+                .abs()
+                .max((pos[1] - obstacle_pos[1]).abs());
+            let reach = obstacle_half[0] + desc.radius - 0.1;
+            assert!(
+                out_from >= reach,
+                "the set-out left it {out_from} m from the cube's middle, under {reach}"
+            );
+            // Never up, in every recorded update: it never moves up faster
+            // than a tenth of a metre a second and never reports moving up.
+            for index in 0..=3usize {
+                let step_disp =
+                    position_vec3(name, case, &format!("t{index}_disp")).map(f32::from_bits);
+                let reported =
+                    position_vec3(name, case, &format!("t{index}_reported")).map(f32::from_bits);
+                assert!(
+                    step_disp[2] / dt < 0.1,
+                    "update {index} moved up at {}",
+                    step_disp[2] / dt
+                );
+                assert!(reported[2] < 0.1, "update {index} reported {}", reported[2]);
+            }
+            // The updates after the set-out stand on ground that is not the
+            // obstacle, and move no more than a centimetre across.
+            let obstacle_jolt = position_hex(name, case, "obstacle_jolt");
+            for index in 1..=3usize {
+                assert_ne!(
+                    position_hex(name, case, &format!("s{index}_ground")),
+                    obstacle_jolt,
+                    "update {index} stands on the obstacle"
+                );
+            }
+            for index in 2..=3usize {
+                let step_disp =
+                    position_vec3(name, case, &format!("t{index}_disp")).map(f32::from_bits);
+                let across = (step_disp[0] * step_disp[0] + step_disp[1] * step_disp[1]).sqrt();
+                assert!(
+                    across < 0.01,
+                    "update {index} moved {across} m across after the set-out"
+                );
+            }
+        }
+
+        // `transform-rotate`: the rotation lane. The fresh character reads
+        // identity and placed, and the quarter turn writes back off the
+        // controller bit for bit — the case an identity-only write could not
+        // tell from a dropped rotation.
+        {
+            let (physics, handle) = start_backend_case(3, false);
+            let (name, case) = &cases[3];
+            let (state, pose) = read_character(&physics, handle);
+            near_floats(name, "b_pos", pose.0, position_vec3(name, case, "b_pos"));
+            let want_rot = position_vec4(name, case, "b_rot");
+            for (lane, want) in want_rot.iter().enumerate() {
+                assert_eq!(pose.1[lane].to_bits(), *want, "{name}: b_rot lane {lane}");
+            }
+            near_floats(name, "b_vel", pose.2, position_vec3(name, case, "b_vel"));
+            near_floats(
+                name,
+                "b_moved",
+                state.linear_velocity,
+                position_vec3(name, case, "b_moved"),
+            );
+            assert_eq!(
+                state.placed,
+                position_flag(name, case, "b_placed"),
+                "{name}: the fresh character is placed"
+            );
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = position_vec4(name, case, "write_rot").map(f32::from_bits);
+            physics
+                .set_scene_character_transform(handle, write, rot)
+                .expect("the set is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The turn is the recorded bits: not the identity the pre-write
+            // state held.
+            assert_ne!(
+                position_vec4(name, case, "w_rot"),
+                position_vec4(name, case, "b_rot"),
+                "{name}: the rotation moved"
+            );
+        }
+
+        // The five refusals: each stepped once so "unchanged" is grounded
+        // against the pin's own falling state, each answered by the port with
+        // `Bounds`, each leaving every lane the write touches exactly where
+        // the step before it left it, and each counted once by the pin.
+        for (index, (name, case)) in cases.iter().enumerate().skip(4).take(5) {
+            let (physics, handle) = start_backend_case(index, false);
+            run_step(&physics, handle, name, case, 0);
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = match case.get("write_rot") {
+                Some(_) => position_vec4(name, case, "write_rot").map(f32::from_bits),
+                // The reground carries no orientation lane.
+                None => [0.0, 0.0, 0.0, 1.0],
+            };
+            let refused = if index == 8 {
+                physics
+                    .reground_scene_character(handle, write)
+                    .expect_err("the port refuses the NaN reground")
+            } else {
+                physics
+                    .set_scene_character_transform(handle, write, rot)
+                    .expect_err("the port refuses the write")
+            };
+            assert!(
+                matches!(refused, crate::NativeError::Bounds),
+                "{name}: the refusal is the bounds error"
+            );
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The write left nothing: the pose is the step's, and the placed
+            // flag the step cleared stays cleared.
+            assert_eq!(
+                position_vec3(name, case, "w_pos"),
+                position_vec3(name, case, "s0_pos"),
+                "{name}: the refusal left the position"
+            );
+            assert!(
+                !position_flag(name, case, "w_placed"),
+                "{name}: the refusal left the placed flag"
+            );
+        }
+
+        // The actor cases: the pinned actor's own state is the recording's
+        // (`a0`/`a1`), and the port's laws over it are what the replay runs —
+        // `store_position`, `reground` and `place_back_on_ground` — with the
+        // backend stands below them driven through the thread API.
+        let start_actor_case = |index: usize| -> (crate::Physics, u32) {
+            let (name, case) = &cases[index];
+            let request = crate::MarkerRequest {
+                position: position_vec3(name, case, "a_desc_position").map(f32::from_bits),
+                orientation: position_vec4(name, case, "a_desc_orientation").map(f32::from_bits),
+                size: position_vec3(name, case, "a_size").map(f32::from_bits),
+                jump_speed: f32::from_bits(position_hex(name, case, "a_jump_speed")),
+                // The create reads no subscription: `_subscribedMs` is zero,
+                // so the descriptor wants no contact events.
+                subscribed_ms: 0,
+                user_data: position_decimal(name, case, "a_user_data"),
+            };
+            let desc = crate::marker_descriptor(request);
+            // The descriptor the actor's create built, field for field.
+            assert_eq!(
+                desc.position, request.position,
+                "{name} descriptor position"
+            );
+            assert_eq!(
+                desc.orientation, request.orientation,
+                "{name} descriptor orientation"
+            );
+            assert_eq!(
+                desc.half_height.to_bits(),
+                position_hex(name, case, "a_half_height"),
+                "{name} capsule half-height"
+            );
+            assert_eq!(
+                desc.radius.to_bits(),
+                position_hex(name, case, "a_radius"),
+                "{name} capsule radius"
+            );
+            assert_eq!(
+                desc.mass.to_bits(),
+                position_hex(name, case, "a_mass"),
+                "{name} mass"
+            );
+            assert_eq!(
+                desc.friction.to_bits(),
+                position_hex(name, case, "a_friction"),
+                "{name} friction"
+            );
+            assert_eq!(
+                desc.max_slope_angle.to_bits(),
+                position_hex(name, case, "a_slope"),
+                "{name} slope"
+            );
+            assert_eq!(
+                desc.step_height.to_bits(),
+                position_hex(name, case, "a_step_height"),
+                "{name} step height"
+            );
+            assert_eq!(
+                desc.push_strength.to_bits(),
+                position_hex(name, case, "a_push_strength"),
+                "{name} push strength"
+            );
+            assert_eq!(
+                desc.jump_speed.to_bits(),
+                position_hex(name, case, "a_jump_speed"),
+                "{name} jump speed"
+            );
+            assert_eq!(
+                desc.wants_contact_events,
+                position_flag(name, case, "a_wants_contact_events"),
+                "{name} contact events"
+            );
+            assert_eq!(desc.user_data, request.user_data, "{name} user data");
+            // The actor is created at the same centre the backend cases use.
+            assert_eq!(
+                position_vec3(name, case, "a_desc_position"),
+                position_vec3("position", &fields, "desc_position"),
+                "{name} creation centre"
+            );
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            assert_eq!(
+                physics
+                    .sync_scene_prims(Vec::new(), vec![new_ground()])
+                    .expect("sync"),
+                1,
+                "{name} scene"
+            );
+            let handle = physics.add_scene_character(desc).expect("character");
+            (physics, handle)
+        };
+
+        // `actor-set-finite`: the actor's guard passes and its store is the
+        // write; the backend call carries the velocity, so the write state's
+        // velocity lanes are the fall step's and the placed flag is set. The
+        // pin's counter does not move: an accepted write is not a refusal.
+        {
+            let (physics, handle) = start_actor_case(9);
+            let (name, case) = &cases[9];
+            assert_eq!(
+                position_vec3(name, case, "a0_pos"),
+                position_vec3(name, case, "a_desc_position"),
+                "{name}: the actor has not moved"
+            );
+            assert_eq!(
+                position_vec3(name, case, "d0_desired"),
+                [0; 3],
+                "{name}: the constructor sent no intent"
+            );
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = position_vec4(name, case, "write_rot").map(f32::from_bits);
+            assert_eq!(
+                crate::store_position(write),
+                Some(write),
+                "{name}: the finite set stores"
+            );
+            for lane in 0..3 {
+                assert_eq!(
+                    position_vec3(name, case, "a1_pos")[lane],
+                    position_vec3(name, case, "write_pos")[lane],
+                    "{name}: a1_pos lane {lane}"
+                );
+            }
+            assert_eq!(
+                position_vec3(name, case, "a1_vel"),
+                [0; 3],
+                "{name}: the setter does not touch the actor's velocity"
+            );
+            assert_eq!(
+                position_count(name, case, "a1_terse"),
+                position_count(name, case, "a0_terse"),
+                "{name}: the setter requests no terse update"
+            );
+            physics
+                .set_scene_character_transform(handle, write, rot)
+                .expect("the set is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The carry, on the pin's numbers: the write state's velocity is
+            // the fall's — not the zero the reground leaves — and the report
+            // stands. The `w` lines above compare bit for bit; these name the
+            // property the case exists for.
+            assert_ne!(
+                position_vec3(name, case, "w_vel"),
+                [0; 3],
+                "{name}: the set carries the fall's velocity"
+            );
+            assert_ne!(
+                position_vec3(name, case, "w_moved"),
+                [0; 3],
+                "{name}: the set carries the report"
+            );
+            assert!(
+                position_flag(name, case, "w_placed"),
+                "{name}: the set places"
+            );
+        }
+
+        // `actor-set-nan`: the actor's own guard. The port's law refuses the
+        // NaN, the actor stores nothing (its position stays), the thread API
+        // answers `Bounds`, and the scene keeps the falling state. The
+        // backend's counter does not move: `NonFiniteGuard.Rejected` only
+        // logs, so the actor-guarded refusal never reaches it.
+        {
+            let (physics, handle) = start_actor_case(10);
+            let (name, case) = &cases[10];
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let rot = position_vec4(name, case, "write_rot").map(f32::from_bits);
+            assert_eq!(
+                crate::store_position(write),
+                None,
+                "{name}: the actor's guard refuses the NaN"
+            );
+            assert_eq!(
+                position_vec3(name, case, "a1_pos"),
+                position_vec3(name, case, "a0_pos"),
+                "{name}: the actor stores nothing"
+            );
+            let refused = physics
+                .set_scene_character_transform(handle, write, rot)
+                .expect_err("the port refuses the NaN set");
+            assert!(
+                matches!(refused, crate::NativeError::Bounds),
+                "{name}: the refusal is the bounds error"
+            );
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            assert_eq!(
+                position_count(name, case, "rejected_after"),
+                position_count(name, case, "rejected_before"),
+                "{name}: the actor's guard does not count"
+            );
+        }
+
+        // `actor-reground`: the walk request and the intent it pushes — the
+        // port's law over the recorded target is the recorded desired, bit
+        // for bit — then the un-bury: both of the actor's velocity fields
+        // clear, the position stores as given, and the backend's three lanes
+        // clear while the asked velocity stands.
+        {
+            let (physics, handle) = start_actor_case(11);
+            let (name, case) = &cases[11];
+            let target = position_vec3(name, case, "a0_target").map(f32::from_bits);
+            let desired = crate::desired_velocity(crate::Intent {
+                target,
+                flying: false,
+                always_run: false,
+                factors,
+            });
+            let want = position_vec3(name, case, "d0_desired");
+            for lane in 0..3 {
+                assert_eq!(
+                    desired[lane].to_bits(),
+                    want[lane],
+                    "{name}: the walk intent lane {lane}"
+                );
+            }
+            physics
+                .set_scene_character_movement(handle, desired, false, false)
+                .expect("movement");
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let law = crate::reground(write, true);
+            // The whole-struct restatement is the port's contract in one
+            // line; the lanes below are what grounds it — the pinned actor's
+            // own fields after ReGround, read back bit for bit, so the
+            // clearing is the recording's and not the test's.
+            assert_eq!(
+                law,
+                crate::Reground {
+                    position: write,
+                    velocity: [0.0; 3],
+                    target_velocity: [0.0; 3],
+                    forwards: true,
+                },
+                "{name}: the un-bury law"
+            );
+            for lane in 0..3 {
+                assert_eq!(
+                    position_vec3(name, case, "a1_pos")[lane],
+                    position_vec3(name, case, "write_pos")[lane],
+                    "{name}: a1_pos lane {lane}"
+                );
+                assert_eq!(
+                    law.velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_vel")[lane],
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+                assert_eq!(
+                    law.target_velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_target")[lane],
+                    "{name}: the law's cleared request lane {lane} is the recording's"
+                );
+            }
+            assert_eq!(
+                position_count(name, case, "a1_terse"),
+                position_count(name, case, "a0_terse"),
+                "{name}: the un-bury requests no terse update"
+            );
+            physics
+                .reground_scene_character(handle, write)
+                .expect("the reground is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The walk's asked velocity stands — the reground does not touch
+            // it (3829-3835) — and its x lane is the intent's.
+            assert_eq!(
+                position_vec3(name, case, "w_asked")[0],
+                position_vec3(name, case, "d0_desired")[0],
+                "{name}: the walk step's asked x is the intent"
+            );
+        }
+
+        // `actor-reground-nan`: the case that tells the two guards apart.
+        // The actor has no guard: the law stores the NaN as given and clears
+        // its own velocities. The backend refuses it and counts it: the
+        // thread API answers `Bounds` and the character keeps the falling
+        // state.
+        {
+            let (physics, handle) = start_actor_case(12);
+            let (name, case) = &cases[12];
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
+            let law = crate::reground(write, true);
+            let a1 = position_vec3(name, case, "a1_pos");
+            for lane in 0..3 {
+                assert_eq!(
+                    law.position[lane].to_bits(),
+                    a1[lane],
+                    "{name}: a1_pos lane {lane}"
+                );
+                // The clears on the recording's own bits: the pinned actor
+                // has no guard, and its fields clear before the backend
+                // refuses, so both lanes are the recording's even here.
+                assert_eq!(
+                    law.velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_vel")[lane],
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+                assert_eq!(
+                    law.target_velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_target")[lane],
+                    "{name}: the law's cleared request lane {lane} is the recording's"
+                );
+            }
+            assert!(law.forwards, "{name}: the call forwards");
+            let refused = physics
+                .reground_scene_character(handle, write)
+                .expect_err("the port refuses the NaN reground");
+            assert!(
+                matches!(refused, crate::NativeError::Bounds),
+                "{name}: the refusal is the bounds error"
+            );
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The backend counted the refusal — the pin's counter, read off
+            // the recording: one more than before. This is the one actor
+            // case that counts, and the one the actor's own guard never can.
+            assert_eq!(
+                position_count(name, case, "rejected_after"),
+                position_count(name, case, "rejected_before") + 1,
+                "{name}: the backend counted the refusal"
+            );
+        }
+
+        // `actor-placeback`: the carry-back. No step — the drain's synthetic
+        // state feeds the law: the place is `objectNow + (positionBeforeStep -
+        // objectBefore)` in that exact association, the velocity clears, the
+        // walking request stays, the backend's reground runs, and the terse
+        // update fires once more than the drain's (the pin's count; the port
+        // has no counterpart to it).
+        {
+            let (physics, handle) = start_actor_case(13);
+            let (name, case) = &cases[13];
+            let target = position_vec3(name, case, "a0_target").map(f32::from_bits);
+            let desired = crate::desired_velocity(crate::Intent {
+                target,
+                flying: false,
+                always_run: false,
+                factors,
+            });
+            let want = position_vec3(name, case, "d0_desired");
+            for lane in 0..3 {
+                assert_eq!(
+                    desired[lane].to_bits(),
+                    want[lane],
+                    "{name}: the walk intent lane {lane}"
+                );
+            }
+            let before = position_vec3(name, case, "write_before").map(f32::from_bits);
+            let now = position_vec3(name, case, "write_now").map(f32::from_bits);
+            let before_step = position_vec3(name, case, "a0_before_step").map(f32::from_bits);
+            // The drain's before-step is the place it wrote, and its own
+            // lines are the drain's synthetic state.
+            assert_eq!(
+                position_vec3(name, case, "a0_before_step"),
+                position_vec3(name, case, "a_desc_position"),
+                "{name}: the drain's before-step"
+            );
+            assert_eq!(
+                position_count(name, case, "a0_terse"),
+                1,
+                "{name}: the drain requested the terse update once"
+            );
+            let a1 = position_vec3(name, case, "a1_pos");
+            let law = crate::place_back_on_ground(before, now, before_step, true);
+            for lane in 0..3 {
+                assert_eq!(
+                    law.position[lane].to_bits(),
+                    a1[lane],
+                    "{name}: a1_pos lane {lane}"
+                );
+            }
+            // The whole-lane restatement is the port's contract in one line;
+            // the lanes below are what grounds it — the pinned actor's own
+            // `_velocity` after `PlaceBackOnGround`, read back bit for bit, so
+            // the clearing is the recording's and not the test's, exactly as
+            // it is in the two un-bury blocks.
+            assert_eq!(law.velocity, [0.0; 3], "{name}: the carry-back clears");
+            for (lane, (got, want)) in law
+                .velocity
+                .iter()
+                .zip(position_vec3(name, case, "a1_vel"))
+                .enumerate()
+            {
+                assert_eq!(
+                    got.to_bits(),
+                    want,
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+            }
+            assert!(law.forwards, "{name}: the call forwards");
+            assert_eq!(
+                position_vec3(name, case, "a1_target"),
+                position_vec3(name, case, "a0_target"),
+                "{name}: the walking request stays"
+            );
+            assert_eq!(
+                position_count(name, case, "a1_terse"),
+                position_count(name, case, "a0_terse") + 1,
+                "{name}: the carry-back requests the terse update once"
+            );
+            physics
+                .reground_scene_character(handle, law.position)
+                .expect("the reground is accepted");
+            let (state, pose) = read_character(&physics, handle);
+            compare_position_write(name, case, &state, pose);
+            // The place the carry-back computed is what the controller holds,
+            // and the velocity lanes are zero: the character never stepped.
+            assert_eq!(
+                position_vec3(name, case, "w_vel"),
+                [0; 3],
+                "{name}: the reground zeroes the velocity"
+            );
+            assert_eq!(
+                position_vec3(name, case, "w_asked"),
+                [0; 3],
+                "{name}: the never-stepped character asks nothing"
+            );
+        }
+
+        // The carry and the clear, side by side in the recording: the
+        // position set's next step falls on with the carried speed and moves
+        // further than the reground's, which falls from rest — the two stands
+        // of the velocity, in metres.
+        {
+            let carry = &cases[0].1;
+            let clear = &cases[1].1;
+            assert_eq!(
+                position_vec3("transform-carry", carry, "w_vel")[2],
+                position_vec3("transform-carry", carry, "s0_vel")[2],
+                "the position set carries the velocity bit for bit"
+            );
+            assert_eq!(
+                position_vec3("transform-carry", carry, "w_moved")[2],
+                position_vec3("transform-carry", carry, "s0_moved")[2],
+                "the position set carries the report bit for bit"
+            );
+            let carry_disp = f32::from_bits(position_vec3("transform-carry", carry, "t1_disp")[2]);
+            let clear_disp = f32::from_bits(position_vec3("reground-clear", clear, "t1_disp")[2]);
+            assert!(
+                carry_disp.abs() > clear_disp.abs() * 1.5,
+                "the carried fall moved {} m against the cleared fall's {}",
+                carry_disp.abs(),
+                clear_disp.abs()
+            );
+        }
+
+        // The pin's counter, read off the recording: the five backend
+        // refusals and the actor reground-NaN each count one; the actor's own
+        // guard and the accepted writes count nothing.
+        for index in [4usize, 5, 6, 7, 8, 12] {
+            let (name, case) = &cases[index];
+            assert_eq!(
+                position_count(name, case, "rejected_after"),
+                position_count(name, case, "rejected_before") + 1,
+                "{name} counted the refusal"
+            );
+        }
+        for index in [9usize, 10, 11, 13] {
+            let (name, case) = &cases[index];
+            assert_eq!(
+                position_count(name, case, "rejected_after"),
+                position_count(name, case, "rejected_before"),
+                "{name} counted nothing"
+            );
+        }
+    }
+
     /// The refusals and the lifecycle the thread API answers: a non-finite
     /// position, an unusable orientation, a non-finite capsule or tuning
     /// field (the pin's gap, TB276) and a non-finite desired velocity leave

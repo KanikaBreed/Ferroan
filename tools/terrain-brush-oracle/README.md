@@ -49,6 +49,36 @@ the run instead of vanishing into the log. The wiring case's public trigger
 then completes synchronously; the walk body it reaches is the same one the
 synchronous cases invoke.
 
+## The bake (Q739, P5.18h)
+
+Eight cases add the terrain bake: `client_OnBakeTerrain`
+(`TerrainModule.cs` 1546-1554) behind the (260) `terrain`/`bake` case
+(`LLClientView.cs` 11235-11262), which fires `OnBakeTerrain` at 11243-11245
+once the packet's gate (11236, `CanIssueEstateCommand(agentId, false)` — the
+manager fold) has passed, and the handler then asks the same chain with the
+owner flag (1551) before it writes. The oracle captures the delegate the
+module subscribed on `EventManager_OnNewClient` (`TerrainModule.cs` 1003)
+through the client proxy's `add_OnBakeTerrain`, fires it the way the packet
+case does, and records both gates' verdicts on **every** case — `gates.manager`
+and `gates.owner` — so the replay reads the split the row closes on: a manager
+who is neither the owner nor an administrator passes the packet's gate and the
+bake writes nothing (`bake-manager-not-owner-not-admin`). A case that does not
+bake must record no `StoreBakedTerrain` call: a recording
+`ISimulationDataService` proxy stands in for the grid connector and throws on
+any method but `StoreBakedTerrain`, so an unwarranted write fails the run.
+
+The seven pure rows set `Brushes: []` — without it the case's brush loop fires
+the default raise brush (`c.Brushes ?? [new Brush()]`) and paints the map the
+row bakes. `bake-then-revert` keeps its brushes on purpose: the estate owner
+raises, the bake copies the raised map into `m_baked` and rebuilds the revert
+effects over it (755-756), a second raise lifts the box above the new
+baseline, and the full-strength revert comes back down to it — the centre cell
+records the first raise's own 22.0 (`41b00000`), where a baseline left at the
+flat 20 would record 20.0 (`41a00000`) there. Its admission is the pin's
+estate override (`CanTerraformLand`'s `GenericEstatePermission` arm,
+`PermissionsModule.cs` 2034-2036 through `IsEstateManager` 674-679), the same
+override that passes both bake gates for the estate owner.
+
 ## What the fixture records
 
 - The case's inputs: the named map generator (`flat`, `slope`, `bump`) with
@@ -88,6 +118,12 @@ synchronous cases invoke.
   (`DeferredLogger.cs` 24-50).
 - The cooldown verdicts: a multi-block packet paints its first block alone, a
   brush inside the 20 ms window changes nothing, and one 30 ms later paints.
+- The bake block (the eight bake cases): the `Scene.Bakedmap` digest before and
+  after the delegate fires, every `StoreBakedTerrain` call the proxy captured
+  with the region id and the stored map's digest, the live map's changed cells
+  and digest through the bake, and each after-bake brush's changed cells and
+  post-step digest, each 30 ms after the last — the bake stamps no cooldown of
+  its own, but the brush before it did.
 
 ## What it does not cover
 
