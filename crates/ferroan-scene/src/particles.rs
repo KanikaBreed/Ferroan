@@ -667,7 +667,7 @@ fn float_to_integer(value: f64) -> i32 {
 /// only) does not take — the script dies. docs/found/Q506.md records the
 /// divergence; this port slices the "0x" the match names and answers its
 /// value.
-fn cast_to_int(text: &str) -> i32 {
+pub(crate) fn cast_to_int(text: &str) -> i32 {
     let text = text.strip_prefix('+').unwrap_or(text);
     let bytes = text.as_bytes();
     let mut index = 0;

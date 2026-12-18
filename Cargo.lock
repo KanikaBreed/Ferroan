@@ -3267,6 +3267,7 @@ dependencies = [
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
+ "pnj2k",
  "reqwest",
  "serde",
  "serde_json",

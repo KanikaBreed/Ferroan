@@ -133,6 +133,11 @@
 // its motor and angular motor held for the hold and released, the angular
 // motor's integrated ramp and decay, and the pin's own summary figures
 // (CarTurnOracle.cs).
+// It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
+// the flat 20 m map and the vertical ray the recording's default case casts -
+// answered by the pin's own five-argument RaycastWorld, the three terrain-hit
+// bit groups the script-oracle stand-in scripts taken from the pin's capture
+// (CastRayTerrainOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -356,6 +361,7 @@ static partial class RecordOracle
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
         // integrated channel, shared with P3.22a (Q165).
         manifest.Append("carturn").Append('\n');
+        manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -613,6 +619,9 @@ static partial class RecordOracle
         string carturn = CarTurnText();
         RejectMachinePaths(carturn, reference);
         File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        string castRayTerrain = CastRayTerrainText();
+        RejectMachinePaths(castRayTerrain, reference);
+        File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
     }
 
 

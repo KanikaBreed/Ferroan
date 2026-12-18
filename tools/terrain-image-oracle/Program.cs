@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The terrain JPEG and TIFF loaders at Pin10 (Q730, P5.18n).
+// The terrain image loaders at Pin10: JPEG and TIFF (Q730, P5.18n) and BMP,
+// PNG and GIF (Q729, P5.18m).
 //
 // What is recorded is what the pinned code answers, not what Ferroan produces:
 //
@@ -15,17 +16,30 @@
 //   * `JPEG.SaveStream` (`FileLoaders/JPEG.cs` 73-82) at quality 90, and the
 //     `defaultstripe.png` its `CreateBitmapFromMap` (187-216) decodes from the
 //     process working directory;
+//   * `BMP.SaveStream` (`FileLoaders/BMP.cs` 70-79), which encodes the
+//     grayscale bitmap as BMP, and `GIF.SaveStream` (`FileLoaders/GIF.cs`
+//     63-72) and `PNG.SaveStream` (`FileLoaders/PNG.cs` 63-72), which both
+//     encode it as PNG because SkiaSharp carries no GIF encoder;
+//   * the three loaders' `LoadBitmap` reading (112-130) over the bytes their
+//     own savers wrote and over a real GIF body, and the channel
+//     `TerrainModule.LoadFromStream` leaves the scene with for each of the
+//     three extensions the table registers at 741-743;
 //   * `TerrainModule.SaveToStream` (562-580) and its `SupportedHeight >
-//     MaxHeight()` gate, and the two loaders' `FileExtension`,
+//     MaxHeight()` gate, and the loaders' `FileExtension`,
 //     `SupportedHeight`, `ToString` and tile-save flags as the loader table
-//     (`TerrainModule.cs` 739-740 and 744-745) registers them.
+//     (`TerrainModule.cs` 739-745) registers them.
 //
-// `TIFF` is `internal`, so it is reached by name through the assembly the pin's
-// own `JPEG` lives in; nothing here reimplements a loader.
+// `TIFF`, `BMP`, `GIF` and `PNG` are `internal`, so they are reached by name
+// through the assembly the pin's own `JPEG` lives in; nothing here
+// reimplements a loader.
 //
-// `fixtures/terrain-image/tiff-body.bin` is an **input**, committed and read in
-// both modes, so a fixture cannot be regenerated against bytes this run
-// invented. Every other file is a recording.
+// `fixtures/terrain-image/tiff-body.bin`, `translucent-body.png`,
+// `alpha-body.png`, `defaultstripe.png`, `gif-body.gif` and
+// `bmp-ferroan-save.bmp` are **inputs**, committed and read in both modes, so
+// a fixture cannot be regenerated against bytes this run invented.
+// `bmp-ferroan-save.bmp` is the one input that is a writer's output rather
+// than a body — the paragraph at its read says what it is and where its bytes
+// come from — and every other file besides the six is a recording of the run.
 
 using System.Globalization;
 using System.Reflection;
@@ -125,6 +139,44 @@ if (!File.Exists(alphaGridPath))
     return 1;
 }
 byte[] alphaGrid = File.ReadAllBytes(alphaGridPath);
+// `gif-body.gif` is the GIF the BMP, GIF and PNG row (Q729, P5.18m) loads a
+// real GIF through: a 16x16 GIF89a body, eight opaque palette colors, no
+// interlace and no transparency, and an LZW stream carrying only literal
+// codes — CLEAR, 200 palette indices, CLEAR, 56 palette indices, EOI — so the
+// dictionary never reaches the GIF's 511-entry early-change point and every
+// code stays at nine bits. The pixel index is (3x + 5y) % 8, asymmetric in x
+// and in y, so a transposed or a flipped reading moves the channel digest
+// instead of passing. It is an input, committed and read in both modes, and
+// `the_gif_body_is_the_layout_it_claims_to_be` in
+// `crates/ferroan-scene/src/terrain_image.rs` parses it and holds it to the
+// description `fixtures/terrain-image/README.md` carries.
+string gifPath = Path.Combine(directory, "gif-body.gif");
+if (!File.Exists(gifPath))
+{
+    Console.Error.WriteLine($"gif-body.gif is missing from {directory}");
+    return 1;
+}
+byte[] gifBody = File.ReadAllBytes(gifPath);
+// `bmp-ferroan-save.bmp` is the body the row's BMP load and read-back are
+// measured on, and it is Ferroan's, not the pin's: the pin's own
+// `BMP.SaveStream` throws `NullReferenceException` (the `save BMP ladder` line
+// below measures it), so no pin-written BMP body exists to load. These bytes
+// are the standalone generator `cargo xtask terrain-image write-bmp`
+// (`xtask/src/terrain_image_bmp.rs`) writes over the ladder map — not
+// `save_terrain_bmp`, the function under test, so the byte-for-byte comparison
+// in `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
+// in `crates/ferroan-scene/src/terrain_image.rs`, which holds that function to
+// them byte for byte, has an independent reference (the first-pass review's
+// finding: the body used to be that function's own output). The pin's BMP
+// loader reads them here, which is what makes the file a BMP the pin's decoder
+// consumes, and the channel both sides make from it the row's heightmap match.
+string bmpFerroanPath = Path.Combine(directory, "bmp-ferroan-save.bmp");
+if (!File.Exists(bmpFerroanPath))
+{
+    Console.Error.WriteLine($"bmp-ferroan-save.bmp is missing from {directory}");
+    return 1;
+}
+byte[] bmpFerroan = File.ReadAllBytes(bmpFerroanPath);
 
 var lines = new StringBuilder();
 lines.Append("pin ").Append(revision).Append('\n');
@@ -132,6 +184,8 @@ lines.Append("tiff-body ").Append(tiffBody.Length).Append(' ').Append(Oracle.Sha
 lines.Append("translucent-body ").Append(alphaBody.Length).Append(' ').Append(Oracle.Sha(alphaBody)).Append('\n');
 lines.Append("stripe ").Append(stripeBody.Length).Append(' ').Append(Oracle.Sha(stripeBody)).Append('\n');
 lines.Append("alpha-body ").Append(alphaGrid.Length).Append(' ').Append(Oracle.Sha(alphaGrid)).Append('\n');
+lines.Append("gif-body ").Append(gifBody.Length).Append(' ').Append(Oracle.Sha(gifBody)).Append('\n');
+lines.Append("bmp-ferroan-save ").Append(bmpFerroan.Length).Append(' ').Append(Oracle.Sha(bmpFerroan)).Append('\n');
 
 // ---------------------------------------------------------------------------
 // The two maps. `ladder` tiles the eighteen values the fixture names over the
@@ -167,16 +221,26 @@ lines.Append("ladder-values ").Append(string.Join(":", Oracle.Invariant(Oracle.L
 lines.Append("ladder-cells ").Append(Oracle.SampleCells(ladderMap)).Append('\n');
 
 // ---------------------------------------------------------------------------
-// The two loaders the row names, and the identity facts the loader table
-// (TerrainModule.cs 739-740, 744-745) registers them under.
+// The loaders the two terrain format rows name, and the identity facts the
+// loader table (TerrainModule.cs 739-745) registers them under: JPEG and TIFF
+// for Q730 (P5.18n), BMP, PNG and GIF for Q729 (P5.18m), at the table's
+// 741-743.
 // ---------------------------------------------------------------------------
 Assembly pin = typeof(JPEG).Assembly;
-Type tiffType = pin.GetType("OpenSim.Region.CoreModules.World.Terrain.FileLoaders.TIFF")
-    ?? throw new InvalidOperationException("the pin carries no TIFF loader type");
-ITerrainLoader tiff = (ITerrainLoader)Activator.CreateInstance(tiffType)!;
+ITerrainLoader LoaderByName(string typeName)
+{
+    Type type = pin.GetType($"OpenSim.Region.CoreModules.World.Terrain.FileLoaders.{typeName}")
+        ?? throw new InvalidOperationException($"the pin carries no {typeName} loader type");
+    return (ITerrainLoader)Activator.CreateInstance(type)!;
+}
+ITerrainLoader tiff = LoaderByName("TIFF");
+ITerrainLoader bmp = LoaderByName("BMP");
+ITerrainLoader gif = LoaderByName("GIF");
+ITerrainLoader png = LoaderByName("PNG");
 ITerrainLoader jpeg = new JPEG();
 
-foreach ((string name, ITerrainLoader loader) in new (string, ITerrainLoader)[] { ("JPEG", jpeg), ("TIFF", tiff) })
+foreach ((string name, ITerrainLoader loader) in new (string, ITerrainLoader)[]
+         { ("JPEG", jpeg), ("TIFF", tiff), ("BMP", bmp), ("PNG", png), ("GIF", gif) })
 {
     lines.Append("loader ").Append(name)
         .Append(" type ").Append(loader.GetType().Name)
@@ -186,6 +250,21 @@ foreach ((string name, ITerrainLoader loader) in new (string, ITerrainLoader)[] 
         .Append(" extended-tile-save ").Append(loader.SupportsExtendedTileSave() ? "true" : "false")
         .Append(" tostring ").Append(loader.ToString()).Append('\n');
 }
+
+// ---------------------------------------------------------------------------
+// The bitmap every grayscale save encodes, and which formats the pin's Skia
+// can encode at all. `CreateGrayscaleBitmapFromMap` is `protected static` on
+// `GenericSystemDrawing`, so it is reached by name through the assembly; its
+// pixels are the pin's answer for the TIFF, GIF, PNG and BMP savers alike, and
+// they are what `crates/ferroan-scene/src/terrain_image.rs`'s
+// `grayscale_rgba` must equal cell for cell. The encode probe is the
+// encode-side twin of the D187 decode measurement: every
+// `SKEncodedImageFormat` tried at quality 100 over that same bitmap, answered
+// as `null`, `wrote N bytes <sha>` or `threw <Type>`, which is what tells the
+// BMP save's missing encoder from a broken call.
+// ---------------------------------------------------------------------------
+lines.Append("grayscale bitmap ").Append(Oracle.GrayscaleFacts(ladderMap)).Append('\n');
+lines.Append("encode probe ").Append(Oracle.EncodeProbe(ladderMap)).Append('\n');
 
 // ---------------------------------------------------------------------------
 // The saves, straight at the loaders so the `SaveToStream` gate is not in the
@@ -213,6 +292,49 @@ if (tiffSave.Bytes is null)
 }
 lines.Append("save TIFF ladder head ").Append(Oracle.Hex(tiffSave.Bytes, 16)).Append('\n');
 lines.Append("save TIFF ladder decoded ").Append(Oracle.DecodeFacts(tiffSave.Bytes)).Append('\n');
+
+// The three savers of the Q729 row (P5.18m), straight at the loaders over the
+// same ladder map. `BMP.SaveStream` (70-79) encodes the grayscale bitmap as
+// `SKEncodedImageFormat.Bmp`; `GIF.SaveStream` (63-72) and `PNG.SaveStream`
+// (63-72) both encode it as `SKEncodedImageFormat.Png` at quality 100, the GIF
+// saver because SkiaSharp carries no GIF encoder (GIF.cs 36 and 59 say so).
+// The GIF and PNG saves are the same operation as the TIFF save above, so the
+// recorded shas say whether the pin's three savers wrote one body or three.
+//
+// The BMP save is recorded whatever it answers: the first run measured it
+// throwing `NullReferenceException`, which is `bitmap.Encode(SKEncodedImageFormat.Bmp,
+// 100)` answering null and `data.SaveTo` dereferencing it — the Skia the pin
+// builds against carries no BMP encoder, the encode-side twin of the missing
+// TIFF decoder at D187. The throw is the measurement, so the guard the TIFF
+// save carries above is not carried here; `encode probe` below is what tells
+// the missing encoder from a broken call.
+Oracle.Outcome bmpSave = Oracle.Save(bmp, ladderMap);
+lines.Append("save BMP ladder ").Append(bmpSave.Described()).Append('\n');
+if (bmpSave.Bytes is not null)
+{
+    lines.Append("save BMP ladder head ").Append(Oracle.Hex(bmpSave.Bytes, 16)).Append('\n');
+    lines.Append("save BMP ladder decoded ").Append(Oracle.DecodeFacts(bmpSave.Bytes)).Append('\n');
+}
+
+Oracle.Outcome gifSave = Oracle.Save(gif, ladderMap);
+lines.Append("save GIF ladder ").Append(gifSave.Described()).Append('\n');
+if (gifSave.Bytes is null)
+{
+    Console.Error.WriteLine($"GIF.SaveStream wrote no bytes: {gifSave.Described()}");
+    return 1;
+}
+lines.Append("save GIF ladder head ").Append(Oracle.Hex(gifSave.Bytes, 16)).Append('\n');
+lines.Append("save GIF ladder decoded ").Append(Oracle.DecodeFacts(gifSave.Bytes)).Append('\n');
+
+Oracle.Outcome pngSave = Oracle.Save(png, ladderMap);
+lines.Append("save PNG ladder ").Append(pngSave.Described()).Append('\n');
+if (pngSave.Bytes is null)
+{
+    Console.Error.WriteLine($"PNG.SaveStream wrote no bytes: {pngSave.Described()}");
+    return 1;
+}
+lines.Append("save PNG ladder head ").Append(Oracle.Hex(pngSave.Bytes, 16)).Append('\n');
+lines.Append("save PNG ladder decoded ").Append(Oracle.DecodeFacts(pngSave.Bytes)).Append('\n');
 
 Oracle.Outcome jpegSave = Oracle.Save(jpeg, ladderMap);
 lines.Append("save JPEG ladder ").Append(jpegSave.Described()).Append('\n');
@@ -283,6 +405,18 @@ lines.Append("load TIFF translucent ").Append(Oracle.Load(tiff, alphaBody)).Appe
 lines.Append("decode alpha-body ").Append(Oracle.DecodeSummary(alphaGrid)).Append('\n');
 lines.Append("load TIFF alpha-body ").Append(Oracle.Load(tiff, alphaGrid)).Append('\n');
 
+// The Q729 row's loads: the PNG loader over the bytes the pin's own PNG saver
+// wrote above (the same file the save and the load are compared on), the GIF
+// loader over the real GIF body, and the BMP loader over the BMP Ferroan's
+// encoder committed, the pin's own BMP saver being dead. All three answer
+// through `GenericSystemDrawing.LoadStream` 102-110 and `LoadBitmap` 112-130,
+// the loaders the row cites at 741-743 inheriting them unchanged.
+lines.Append("decode BMP ferroan-save ").Append(Oracle.DecodeSummary(bmpFerroan)).Append('\n');
+lines.Append("load BMP ferroan-save ").Append(Oracle.Load(bmp, bmpFerroan)).Append('\n');
+lines.Append("decode GIF gif-body ").Append(Oracle.DecodeSummary(gifBody)).Append('\n');
+lines.Append("load GIF gif-body ").Append(Oracle.Load(gif, gifBody)).Append('\n');
+lines.Append("load PNG pin-save ").Append(Oracle.Load(png, pngSave.Bytes)).Append('\n');
+
 // ---------------------------------------------------------------------------
 // The module paths: `LoadFromStream` 440-478 and `SaveToStream` 562-580.
 // ---------------------------------------------------------------------------
@@ -306,6 +440,14 @@ Oracle.Outcome moduleTiffSave = Oracle.ModuleSave(refusalsTerrain, "terrain.tif"
 lines.Append("module save .tif ").Append(moduleTiffSave.Described()).Append('\n');
 Oracle.Outcome moduleJpegSave = Oracle.ModuleSave(refusalsTerrain, "terrain.jpg");
 lines.Append("module save .jpg ").Append(moduleJpegSave.Described()).Append('\n');
+// The three extensions the Q729 row's table entries (TerrainModule.cs 741-743)
+// register, through `SaveToStream`'s own dispatch over the flat scene.
+Oracle.Outcome moduleBmpSave = Oracle.ModuleSave(refusalsTerrain, "terrain.bmp");
+lines.Append("module save .bmp ").Append(moduleBmpSave.Described()).Append('\n');
+Oracle.Outcome moduleGifSave = Oracle.ModuleSave(refusalsTerrain, "terrain.gif");
+lines.Append("module save .gif ").Append(moduleGifSave.Described()).Append('\n');
+Oracle.Outcome modulePngSave = Oracle.ModuleSave(refusalsTerrain, "terrain.png");
+lines.Append("module save .png ").Append(modulePngSave.Described()).Append('\n');
 lines.Append("module save .tif gate ").Append(Oracle.ModuleSaveGate(refusals, "terrain.tif", 1000f)).Append('\n');
 lines.Append("module save .jpg gate ").Append(Oracle.ModuleSaveGate(refusals, "terrain.jpg", 1000f)).Append('\n');
 
@@ -319,6 +461,22 @@ ITerrainModule loadsTerrain = loads.RequestModuleInterface<ITerrainModule>()
 lines.Append("module load .tif pin-save ").Append(Oracle.ModuleLoad(loadsTerrain, "terrain.tif", tiffSave.Bytes)).Append('\n');
 lines.Append("module channel after .tif load ").Append(Oracle.ChannelDigest(loads.Heightmap)).Append('\n');
 lines.Append("module cells after .tif load ").Append(Oracle.SampleCells(loads.Heightmap)).Append('\n');
+// The Q729 row's module loads, each read off the channel at once: the merge at
+// zero displacement over a same-sized channel overwrites every cell
+// (`TerrainChannel.Merge` 227-243), so the channel after a load is the channel
+// the load made, and what the viewer receives from it. The GIF loads the real
+// body, the PNG loads back the bytes the pin's own PNG saver wrote and the BMP
+// the bytes Ferroan's encoder committed, the row's "the same file" across its
+// load and its save as far as each format's pin side allows.
+lines.Append("module load .bmp ").Append(Oracle.ModuleLoad(loadsTerrain, "terrain.bmp", bmpFerroan)).Append('\n');
+lines.Append("module channel after .bmp load ").Append(Oracle.ChannelDigest(loads.Heightmap)).Append('\n');
+lines.Append("module cells after .bmp load ").Append(Oracle.SampleCells(loads.Heightmap)).Append('\n');
+lines.Append("module load .gif ").Append(Oracle.ModuleLoad(loadsTerrain, "terrain.gif", gifBody)).Append('\n');
+lines.Append("module channel after .gif load ").Append(Oracle.ChannelDigest(loads.Heightmap)).Append('\n');
+lines.Append("module cells after .gif load ").Append(Oracle.SampleCells(loads.Heightmap)).Append('\n');
+lines.Append("module load .png ").Append(Oracle.ModuleLoad(loadsTerrain, "terrain.png", pngSave.Bytes)).Append('\n');
+lines.Append("module channel after .png load ").Append(Oracle.ChannelDigest(loads.Heightmap)).Append('\n');
+lines.Append("module cells after .png load ").Append(Oracle.SampleCells(loads.Heightmap)).Append('\n');
 
 // ---------------------------------------------------------------------------
 // Assemble.
@@ -333,6 +491,9 @@ string digestPath = Path.Combine(directory, "digest.txt");
 string savePath = Path.Combine(directory, "tiff-save.png");
 string pixelsPath = Path.Combine(directory, "alpha-pixels.txt");
 
+// The pin's BMP save is dead (the `save BMP ladder` line), so the only BMP body
+// in the directory is the input `bmp-ferroan-save.bmp` the run reads and never
+// writes, and no second recording file is assembled for it.
 if (action == "verify")
 {
     foreach (string missing in new[] { casesPath, digestPath, savePath, pixelsPath })
@@ -591,6 +752,89 @@ static class Oracle
                 $"({xs[i]},{ys[i]})={pixel.Red},{pixel.Green},{pixel.Blue},{pixel.Alpha}"));
         }
         return text.ToString();
+    }
+
+    /// What `GenericSystemDrawing.CreateGrayscaleBitmapFromMap` (269-304)
+    /// returns for a channel, as a digest of its RGBA pixels in top-to-bottom
+    /// row major order and eight cells read off it. The method is
+    /// `protected static`, so it is reached by name through the assembly, as
+    /// `TIFF` and `CreateBitmapFromMap` are. Every grayscale save — the TIFF,
+    /// GIF, PNG and the dead BMP alike — encodes this bitmap, and it is the
+    /// pin's half of the comparison `grayscale_rgba` in
+    /// `crates/ferroan-scene/src/terrain_image.rs` is held to.
+    public static string GrayscaleFacts(ITerrainChannel channel)
+    {
+        using SKBitmap bitmap = GrayscaleBitmap(channel);
+        var rgba = new byte[bitmap.Width * bitmap.Height * 4];
+        int n = 0;
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                SKColor pixel = bitmap.GetPixel(x, y);
+                rgba[n++] = pixel.Red;
+                rgba[n++] = pixel.Green;
+                rgba[n++] = pixel.Blue;
+                rgba[n++] = pixel.Alpha;
+            }
+        }
+        int[] xs = { 0, 1, 5, 8, 15, 0, 7, 15 };
+        int[] ys = { 0, 3, 8, 15, 15, 12, 4, 1 };
+        var text = new StringBuilder();
+        text.Append(FormattableString.Invariant(
+            $"{bitmap.Width}x{bitmap.Height} colortype {(int)bitmap.ColorType} alphatype {(int)bitmap.AlphaType} row-bytes {bitmap.RowBytes} sha {Sha(rgba)} cells"));
+        for (int i = 0; i < xs.Length; i++)
+        {
+            SKColor pixel = bitmap.GetPixel(xs[i], ys[i]);
+            text.Append(' ').Append(FormattableString.Invariant(
+                $"({xs[i]},{ys[i]})={pixel.Red},{pixel.Green},{pixel.Blue},{pixel.Alpha}"));
+        }
+        return text.ToString();
+    }
+
+    /// Which `SKEncodedImageFormat` values the pin's Skia can encode at all,
+    /// every enum member tried at quality 100 — the quality the pin's savers
+    /// pass — over the grayscale bitmap of `channel`. Each answers `null`,
+    /// `wrote N bytes <sha>` or `threw <Type>`. This is the encode-side twin of
+    /// the D187 decode measurement, and it is what makes `save BMP ladder`'s
+    /// `NullReferenceException` readable as the missing BMP encoder's: the
+    /// probe answers `Bmp null` where `Png` writes a body.
+    public static string EncodeProbe(ITerrainChannel channel)
+    {
+        using SKBitmap bitmap = GrayscaleBitmap(channel);
+        var parts = new List<string>();
+        foreach (SKEncodedImageFormat format in Enum.GetValues<SKEncodedImageFormat>())
+        {
+            string name = format.ToString();
+            try
+            {
+                using SKData data = bitmap.Encode(format, 100);
+                if (data is null)
+                {
+                    parts.Add($"{name} null");
+                    continue;
+                }
+                using MemoryStream copy = new();
+                data.AsStream().CopyTo(copy);
+                byte[] bytes = copy.ToArray();
+                parts.Add(FormattableString.Invariant($"{name} wrote {bytes.Length} bytes {Sha(bytes)}"));
+            }
+            catch (Exception error)
+            {
+                parts.Add(FormattableString.Invariant($"{name} threw {Describe(error)}"));
+            }
+        }
+        return string.Join(" ", parts);
+    }
+
+    /// The grayscale bitmap, by name, because the builder is `protected static`.
+    static SKBitmap GrayscaleBitmap(ITerrainChannel channel)
+    {
+        MethodInfo create = typeof(GenericSystemDrawing)
+            .GetMethod("CreateGrayscaleBitmapFromMap", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("the pin carries no CreateGrayscaleBitmapFromMap");
+        return (SKBitmap)create.Invoke(null, new object[] { channel })
+            ?? throw new InvalidOperationException("CreateGrayscaleBitmapFromMap answered null");
     }
 
     /// `loader.SaveStream` over a channel: the bytes it wrote, or what it threw.

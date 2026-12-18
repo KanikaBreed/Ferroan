@@ -1,0 +1,6 @@
+default_nearest_other	Dump(llCastRay(<128,128,52>, <128,128,20>, []))
+root_key_linknum	Dump(llCastRay(<128,128,52>, <128,128,20>, [2, 6]))
+count_two_asks_four	Dump(llCastRay(<128,128,52>, <128,128,20>, [3, 2]))
+child_root_key_linknum	Dump(llCastRay(<128,128,52>, <128,128,20>, [2, 6, 3, 4]))
+reject_land_child	Dump(llCastRay(<128,128,52>, <128,128,20>, [0, 8, 3, 4]))
+self_only_ray	Dump(llCastRay(<128,128,49>, <128,128,46.2>, []))

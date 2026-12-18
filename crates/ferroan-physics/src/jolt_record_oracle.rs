@@ -1813,6 +1813,49 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(script.contains("handle=16777217"));
     assert!(script.contains("handle=33554433"));
     assert!(script.contains("handle=50331649"));
+
+    // Q471's cast-ray terrain capture (CastRayTerrainOracle.cs): the pin's own
+    // JoltScene answers the recording's default ray over the flat 20 m map, and
+    // the three terrain-hit bit groups the script-oracle stand-in scripts come
+    // from this file. The structure the replay
+    // (tests/cast_terrain_bits.rs) reads: the pin-side source line, the layer
+    // mask the pin's ToQueryFilter answers for the default flags, the asked
+    // count, and the case, cast and hit lines.
+    assert!(manifest.lines().any(|line| line == "cast-ray-terrain"));
+    let cast_terrain = std::fs::read_to_string(root.join("cast-ray-terrain.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!cast_terrain.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&cast_terrain, "format "), "1");
+    assert_eq!(value(&cast_terrain, "scenario "), "cast-ray-terrain");
+    assert_eq!(value(&cast_terrain, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(
+        value(&cast_terrain, "source "),
+        "LSLSystemAPI.cs 17584-17585 17598-17623 17631-17651 JoltScene.cs \
+         2283-2284 2359 2415-2453 2461-2481 2485-2494"
+    );
+    assert_eq!(
+        value(&cast_terrain, "backend "),
+        "JoltPhysicsBackend.RayCasts.cs 222-341"
+    );
+    // Terrain | Static | Dynamic | Avatar (1 | 2 | 4 | 8): the default-options
+    // walk's layers. BackFaceCull maps to no layer, and the water has no body.
+    assert_eq!(value(&cast_terrain, "filter_bits "), "15");
+    assert_eq!(value(&cast_terrain, "hit_count "), "2");
+    assert_eq!(value(&cast_terrain, "terrain "), "41A00000");
+    // The harness's sampled actor: the scene's one body, static, 96 m off the
+    // ray's column and never cast at (Harness.Read reads r.Actor).
+    assert!(cast_terrain.contains(
+        "shape 7490 size 3F800000 3F800000 3F800000 pos 42000000 42000000 41A80000 physical 0\n"
+    ));
+    // The recording's main ray: (128, 128, 52) down to (128, 128, 20).
+    assert!(
+        cast_terrain.contains(
+            "case main start 43000000 43000000 42500000 end 43000000 43000000 41A00000\n"
+        )
+    );
+    assert!(cast_terrain.contains("cast main origin 43000000 43000000 42500000 dir 00000000 00000000 BF800000 len 42000000 count 2\n"));
+    assert!(cast_terrain.contains("hit main id 0 pos "));
 }
 
 fn read(dir: &Path, name: &str) -> String {

@@ -1,0 +1,22 @@
+format 2
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+packages CoreJ2K.Skia 2.4.2.112 SkiaSharp 4.157.0
+packages_source tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj 11-12, the pin's physics meshing module
+criterion P3.10b: the decoded samples must match, and a difference blocks the row
+tolerance none: a separate item must land one with a committed approval artifact
+pattern 64x64 rgb sha256 18F9360F8FC389D2A4C99B7443057B38F83287AA7686B4CD2ED1206FCC9E0B1E
+pattern_both_sides_agree true
+streams 54
+preset lossless 64x64 12288 samples, 0 differ, maximum 0, exact, plane_equals_raw true, diff_from_source 0
+preset balanced 64x64 12288 samples, 1223 differ, maximum 1, divergent, plane_equals_raw true, diff_from_source 11663
+preset highquality 64x64 12288 samples, 1582 differ, maximum 1, divergent, plane_equals_raw true, diff_from_source 11359
+stock_files 51
+stock_lossless 3 files, 73728 samples, 0 differ
+stock_lossy 48 files, 30 of them differ, 905 of their own 25021440 RGB samples differ, maximum 1
+stock_rgb_samples 25095168 over all 51 stock files
+totals over the 3 presets and 51 stock files, 3710 of 25132032 RGB samples differ, maximum 1, 1444 below CoreJ2K and 2266 above CoreJ2K
+strict_parse_errors 1
+decode_warnings_not_none 1
+reach_incomplete 0
+divergent_streams 32 of 54
+verdict blocked

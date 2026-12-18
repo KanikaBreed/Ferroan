@@ -25,6 +25,10 @@ serde_json = { version = "1", features = ["preserve_order"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
 sha1 = "0.10.6"
 sha2 = "0.10.9"
+# The sculpt JPEG 2000 compare decodes with the codec D159 chose, at the version
+# the workspace is locked to, so the compare reads the same decoder production
+# does (src/sculpt_j2k.rs).
+pnj2k = "0.3"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 # The conformance task only lists archive entries to bound them before
 # unpacking; the xattr feature is for unpacking, so it stays off.

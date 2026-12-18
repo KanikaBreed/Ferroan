@@ -92,3 +92,4 @@ avatar-position
 boat
 script-force
 carturn
+cast-ray-terrain

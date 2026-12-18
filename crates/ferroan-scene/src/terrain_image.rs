@@ -30,20 +30,27 @@
 //     (the class 38-91, SaveStream 59-68)
 //   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/JPEG.cs
 //     (LoadStream 52-55, SaveStream 73-82, CreateBitmapFromMap 187-216)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/BMP.cs
+//     (the class 39-99, SaveStream 70-79)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/GIF.cs
+//     (the class 38-88, SaveStream 63-72)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/PNG.cs
+//     (the class 37-88, SaveStream 63-72)
 //   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
-//     (the loader table 739-740 and 744-745, LoadFromStream 450-478)
+//     (the loader table 739-745, LoadFromStream 450-478)
 //   Source/OpenSim.Framework/TerrainData.cs (the constructor 482-497, the indexer 99-112)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The terrain JPEG and TIFF loaders (Q730, P5.18n).
+//! The terrain image loaders: JPEG and TIFF (Q730, P5.18n), BMP, PNG and GIF
+//! (Q729, P5.18m).
 //!
-//! The pin registers four extensions here and none of them is a format of its
+//! The pin registers seven extensions here and none of them is a format of its
 //! own. `TerrainModule.InstallDefaultEffects` (735–745) puts one `JPEG`
-//! instance at `.jpg` and the same instance at `.jpeg`, and one `TIFF` at
-//! `.tif` and the same at `.tiff`, and both loaders derive from
-//! `GenericSystemDrawing`.
+//! instance at `.jpg` and the same instance at `.jpeg`, one `TIFF` at `.tif`
+//! and the same at `.tiff`, one `BMP` at `.bmp`, one `PNG` at `.png` and one
+//! `GIF` at `.gif`, and all five loaders derive from `GenericSystemDrawing`.
 //!
 //! What each one does, and what this module ports:
 //!
@@ -98,7 +105,29 @@
 //!   465 and turns into the `TerrainException` at 468, after logging 467.
 //!   [`load_terrain_jpeg`] is that refusal, and the loader table's row that
 //!   waits on it is P5.18i (Q733).
-//!
+//! * **The three loaders at 741–743 are the save side of this module's second
+//!   row** (Q729, P5.18m), and all three inherit the load path above unchanged:
+//!   [`is_bmp_name`], [`is_png_name`] and [`is_gif_name`] are the table's three
+//!   extensions, [`load_terrain_image`] answers their loads, and the savers are
+//!   [`save_terrain_bmp`], [`save_terrain_png`] and [`save_terrain_gif`].
+//!   [`save_terrain_gif`] is a PNG save at the pin, not a GIF: SkiaSharp
+//!   carries no GIF encoder, `GIF.cs` 36 says so and 67 encodes
+//!   `SKEncodedImageFormat.Png`, and the recording's GIF, PNG and TIFF saves
+//!   carry one sha between them. [`save_terrain_bmp`] is the one the pin cannot
+//!   perform at all: its Skia carries no BMP encoder either — the oracle's
+//!   `encode probe` measures `Bmp null` beside `Png`, `Jpeg` and `Webp` writing bodies —
+//!   so `BMP.SaveStream` throws `NullReferenceException` for every map
+//!   ([TB393](../../../docs/TRANQUILLITY_BUGS.md)) and Ferroan writes the BMP
+//!   instead, the bytes committed once as `fixtures/terrain-image/bmp-ferroan-save.bmp`
+//!   — written by the standalone generator `cargo xtask terrain-image
+//!   write-bmp` (`xtask/src/terrain_image_bmp.rs`), not by the encoder under
+//!   test, so the byte comparison has an independent reference — and read back
+//!   by the pin's own BMP decoder to the channel the pin's loaders
+//!   make from its PNG save ([D267](../../../docs/DECISIONS.md)). The GIF and
+//!   PNG bytes are not the pin's for the reason D263 gives; the BMP body has no
+//!   pin bytes to differ from, and what is compared is the bitmap
+//!   ([`grayscale_rgba`] against the pin's own `CreateGrayscaleBitmapFromMap`)
+//!   and the read-back.
 //! * **The load answers a channel, and a translucent one goes through a round
 //!   trip first.** `LoadBitmap` (112–130) flips the row, weighs
 //!   `0.299 R + 0.587 G + 0.114 B` over 255 and scales by 128. Skia stores a
@@ -119,7 +148,7 @@ use std::io::Cursor;
 use ferroan_diag::{Kind, TERRAIN_IMAGE_BYTES, TERRAIN_IMAGE_EDGE, refuse};
 use image::{
     DynamicImage, ExtendedColorType, ImageBuffer, ImageEncoder, ImageFormat, ImageReader, Limits,
-    Rgba, codecs::jpeg::JpegEncoder,
+    Rgba, codecs::bmp::BmpEncoder, codecs::jpeg::JpegEncoder,
 };
 
 use crate::error::TerrainError;
@@ -186,6 +215,24 @@ pub fn is_jpeg_name(filename: &str) -> bool {
 /// [`is_jpeg_name`] is.
 pub fn is_tiff_name(filename: &str) -> bool {
     filename.ends_with(".tif") || filename.ends_with(".tiff")
+}
+
+/// The loader table's BMP entry: `m_loaders[".bmp"]` is one `BMP` instance
+/// (`TerrainModule.cs` 741). Ordinal, as [`is_jpeg_name`] is.
+pub fn is_bmp_name(filename: &str) -> bool {
+    filename.ends_with(".bmp")
+}
+
+/// The loader table's PNG entry: `m_loaders[".png"]` is one `PNG` instance
+/// (`TerrainModule.cs` 742). Ordinal, as [`is_jpeg_name`] is.
+pub fn is_png_name(filename: &str) -> bool {
+    filename.ends_with(".png")
+}
+
+/// The loader table's GIF entry: `m_loaders[".gif"]` is one `GIF` instance
+/// (`TerrainModule.cs` 743). Ordinal, as [`is_jpeg_name`] is.
+pub fn is_gif_name(filename: &str) -> bool {
+    filename.ends_with(".gif")
 }
 
 /// `GenericSystemDrawing.LoadStream` (102–110) over `LoadBitmap` (112–130).
@@ -287,6 +334,100 @@ pub fn load_terrain_jpeg(_bytes: &[u8]) -> Result<Heightmap, TerrainError> {
 /// those pixels; the encoder is this repository's, not Skia's, so the bytes are
 /// not the pin's (D263).
 pub fn save_terrain_image(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    let (width, height, rgba) = grayscale_rgba(map)?;
+    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)
+        .ok_or(TerrainError::Image)?;
+    encode(
+        DynamicImage::ImageRgba8(image),
+        ImageFormat::Png,
+        PNG_QUALITY,
+    )
+}
+
+/// `GIF.SaveStream` (`FileLoaders/GIF.cs` 63–72) over
+/// `CreateGrayscaleBitmapFromMap`: the grayscale bitmap, encoded as **PNG**.
+///
+/// SkiaSharp carries no GIF encoder, so the pin's own save is a PNG save under
+/// a `.gif` name: `GIF.cs` 36 says so ("SkiaSharp does not support GIF
+/// encoding, so PNG is used as the fallback format") and 67 encodes
+/// `SKEncodedImageFormat.Png` at quality 100, the same call `PNG.SaveStream`
+/// (63–72) and `TIFF.SaveStream` (59–68) make. The recording's `save GIF
+/// ladder` line is what measures that the pin's three savers write one body.
+///
+/// The bytes are therefore not GIF and not the pin's: this repository encodes
+/// the same bitmap with its own `image` crate, and what is compared with the
+/// pin is the bitmap the two build and the pixels the file decodes to (D263).
+pub fn save_terrain_gif(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    save_terrain_image(map)
+}
+
+/// `PNG.SaveStream` (`FileLoaders/PNG.cs` 63–72) over
+/// `CreateGrayscaleBitmapFromMap`: the grayscale bitmap, encoded as PNG at
+/// quality 100 — the same operation `GIF.SaveStream` falls back to and
+/// `TIFF.SaveStream` performs, so [`save_terrain_image`] is the body of all
+/// three and the recording's `save PNG ladder` line ties this save to the pin.
+///
+/// The bytes are not the pin's (D263): the encoder is this repository's and
+/// not Skia's, and what is compared is the bitmap and the pixels.
+pub fn save_terrain_png(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    save_terrain_image(map)
+}
+
+/// `BMP.SaveStream` (`FileLoaders/BMP.cs` 70–79) over
+/// `CreateGrayscaleBitmapFromMap`: the grayscale bitmap, encoded as BMP.
+///
+/// Unlike the GIF and PNG savers this one writes its own format —
+/// `SKEncodedImageFormat.Bmp` at quality 100 (BMP.cs 74) — and a BMP body is
+/// raw pixels behind a header, so the bytes are what gets committed and what
+/// gets held. The pin cannot write them: its Skia carries no BMP encoder,
+/// `Encode` answers null and `data.SaveTo` throws `NullReferenceException`
+/// for every map (TB393), so no pin-written body exists and there are no pin
+/// bytes for a byte comparison to differ from. Ferroan writes the BMP instead
+/// (D267):
+/// `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
+/// holds this function's output byte for byte against the body committed once
+/// as `fixtures/terrain-image/bmp-ferroan-save.bmp`, and the comparison with
+/// the pin is that the pin's own BMP decoder — which exists although its
+/// encoder does not — reads those bytes back to the recorded channel and the
+/// pixel digest the pin's loaders make from its PNG save. The committed body
+/// is not this function's output: the first-pass review of the row found that
+/// presentation circular — the expected bytes coming from the code under test —
+/// and the body is written by the standalone generator
+/// `cargo xtask terrain-image write-bmp` (`xtask/src/terrain_image_bmp.rs`),
+/// which shares no code with this function or the `image` crate's encoder, so
+/// the byte-for-byte comparison is the encoder against an independent writer
+/// of the same format rather than a snapshot of itself.
+pub fn save_terrain_bmp(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    let (width, height, rgba) = grayscale_rgba(map)?;
+    // The bitmap every cell of which is opaque (`CreateGrayscaleBitmapFromMap`
+    // writes `grays[colorindex]`, and the palette at 277–283 is built with an
+    // alpha of 255), so the body carries the three colour channels and the
+    // alpha channel has nothing to say. The pin's body decoded to nothing,
+    // its save writing no body at all (TB393); the `decode BMP ferroan-save`
+    // line is what shows what the pin's decoder reads from these bytes.
+    let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
+    // A decoded or built RGBA buffer is always a whole number of pixels, so
+    // `as_chunks` leaves no remainder.
+    for pixel in rgba.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    let mut out = Vec::new();
+    BmpEncoder::new(&mut out)
+        .encode(&rgb, width, height, ExtendedColorType::Rgb8)
+        .map_err(|error| TerrainError::ImageEncode(error.to_string()))?;
+    Ok(out)
+}
+
+/// The bitmap `CreateGrayscaleBitmapFromMap` (`GenericSystemDrawing.cs`
+/// 269–304) builds for `map`: its width, its height and its RGBA pixels in
+/// top-to-bottom row major order, which is the order the pin's `SetPixel(x,
+/// map.Height - y - 1, ...)` at 300 writes and the order the savers encode.
+///
+/// Every cell's colour is `(i, i, i, 255)` for `i` the cell's height doubled
+/// and truncated ([`grayscale_index`]), clamped to 0..=255. Split from the
+/// savers so the encoders stay out of the comparison: the pixels are the pin's
+/// to answer and, for the PNG-encoding savers, the bytes are not (D263).
+fn grayscale_rgba(map: &Heightmap) -> Result<(u32, u32, Vec<u8>), TerrainError> {
     let width = map.width();
     let height = map.height();
     if width <= 0 || height <= 0 {
@@ -308,13 +449,7 @@ pub fn save_terrain_image(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
             rgba[pixel + 3] = 255;
         }
     }
-    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width_us as u32, height_us as u32, rgba)
-        .ok_or(TerrainError::Image)?;
-    encode(
-        DynamicImage::ImageRgba8(image),
-        ImageFormat::Png,
-        PNG_QUALITY,
-    )
+    Ok((width_us as u32, height_us as u32, rgba))
 }
 
 /// The stripe `JPEG.CreateBitmapFromMap` (193) decodes from the process working
@@ -910,9 +1045,17 @@ mod tests {
     // The recording. `fixtures/terrain-image/cases.txt` is what the pinned
     // loaders answered at Pin10 `7dbaf74dd6`, written by
     // `cargo xtask terrain-image generate`, and `tiff-save.png`, `tiff-body.bin`,
-    // `translucent-body.png` and `defaultstripe.png` are its inputs. Every
-    // assertion below compares Ferroan with that recording; none compares
-    // Ferroan with Ferroan.
+    // `translucent-body.png`, `defaultstripe.png`, `gif-body.gif` and
+    // `bmp-ferroan-save.bmp` are its inputs. Every assertion below compares
+    // Ferroan with that recording, with one comparison held against an
+    // independent body and one a Ferroan change detector, each anchored by the
+    // pin's recorded answer in the same test: the BMP save's bytes against the
+    // committed body, which the standalone generator
+    // `cargo xtask terrain-image write-bmp` writes without this module's code
+    // — the first-pass review's finding, the body having been the encoder's
+    // own output, a change detector of itself — and the pin's BMP decoder
+    // reads back to the recorded channel; and the GIF saver's equality with
+    // the PNG saver's, mirroring the pin's three savers writing one body.
     // -----------------------------------------------------------------------
 
     fn fixture(name: &str) -> std::path::PathBuf {
@@ -1722,5 +1865,533 @@ mod tests {
             line[at..].join(""),
             "the round trip over the committed 4x1 body is what the pin read"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Q729 (P5.18m): the BMP, PNG and GIF loaders at `TerrainModule.cs`
+    // 741-743. The pin's BMP save is dead — its Skia carries no BMP encoder,
+    // so `BMP.SaveStream` throws — and these tests hold Ferroan to what the
+    // pin *does* answer: the grayscale bitmap every save encodes, the PNG
+    // bytes the GIF and PNG savers write, the channels the three loaders make,
+    // and the throw itself (TB393).
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn the_three_names_are_the_ones_the_table_registers() {
+        // `m_loaders[".bmp"]`, `[".png"]` and `[".gif"]` (`TerrainModule.cs`
+        // 741-743), one instance each, matched with `filename.EndsWith` as
+        // [`is_jpeg_name`] records: case sensitive and ordinal.
+        assert!(is_bmp_name("terrain.bmp"));
+        assert!(!is_bmp_name("/a/b/terrain.BMP"));
+        assert!(!is_bmp_name("terrain.bmp\u{200b}"));
+        assert!(!is_bmp_name("terrain.png"));
+        assert!(is_png_name("terrain.png"));
+        assert!(!is_png_name("/a/b/terrain.PNG"));
+        assert!(!is_png_name("terrain.png\u{200b}"));
+        assert!(!is_png_name("terrain.bmp"));
+        assert!(is_gif_name("terrain.gif"));
+        assert!(!is_gif_name("/a/b/terrain.GIF"));
+        assert!(!is_gif_name("terrain.gif\u{200b}"));
+        assert!(!is_gif_name("terrain.png"));
+    }
+
+    #[test]
+    fn the_grayscale_bitmap_is_the_bitmap_the_pins_builder_wrote() {
+        // `CreateGrayscaleBitmapFromMap` (269-304), reached by the oracle
+        // through the assembly because it is `protected static`: the bitmap
+        // every grayscale save — the TIFF, GIF, PNG and the dead BMP alike —
+        // encodes, and the one [`grayscale_rgba`] must equal cell for cell.
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let (width, height, rgba) = grayscale_rgba(&map).unwrap_or_else(|error| {
+            panic!("the grayscale bitmap: {error}");
+        });
+        assert_eq!((width, height), (16, 16));
+        let head = recorded(&cases, "grayscale bitmap ");
+        assert_eq!(head[2], "16x16");
+        assert_eq!(after_sha(&head), sha256_hex(&rgba), "the bitmap's pixels");
+        let cells = cells_after(&head);
+        assert_eq!(cells.len(), 8, "the recording names eight cells");
+        for entry in &cells {
+            let (point, colour) = entry
+                .split_once('=')
+                .unwrap_or_else(|| panic!("cell {entry} has no '='"));
+            let (x, y) = point
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split_once(',')
+                .unwrap_or_else(|| panic!("point {point} has no ','"));
+            let x: usize = x.parse().unwrap();
+            let y: usize = y.parse().unwrap();
+            let channels: Vec<u8> = colour
+                .split(',')
+                .map(|value| {
+                    value
+                        .parse::<u8>()
+                        .unwrap_or_else(|e| panic!("channel {value}: {e}"))
+                })
+                .collect();
+            assert_eq!(channels.len(), 4, "a cell is RGBA");
+            let at = (y * 16 + x) * 4;
+            assert_eq!(
+                &rgba[at..at + 4],
+                channels.as_slice(),
+                "cell ({x},{y}) is not the colour the pin's builder wrote"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pins_skia_carries_no_bmp_or_gif_encoder() {
+        // The encode-side twin of D187: every `SKEncodedImageFormat` tried at
+        // quality 100 over the pin's own grayscale bitmap. `Bmp null` is what
+        // makes `save BMP ladder`'s `NullReferenceException` the missing
+        // encoder's — `bitmap.Encode(SKEncodedImageFormat.Bmp, 100)` answers
+        // null and `data.SaveTo` dereferences it (TB393) — and `Gif null` is
+        // the fact `GIF.cs` 36 states in a comment, measured. Eleven of the
+        // fourteen members answer null; the three that write are `Jpeg`, `Png`
+        // and `Webp`, so the name claims what the recording shows and the two
+        // asserts below are the row's: the pin encodes PNG (the GIF and PNG
+        // savers' fallback) and JPEG, and encodes neither BMP nor GIF.
+        let cases = cases();
+        let probe = recorded(&cases, "encode probe ");
+        let field = |name: &str| {
+            let at = probe
+                .iter()
+                .position(|field| field == name)
+                .unwrap_or_else(|| panic!("the encode probe has no {name}"))
+                + 1;
+            probe
+                .get(at)
+                .unwrap_or_else(|| panic!("{name} has no answer"))
+                .clone()
+        };
+        assert_eq!(
+            field("Bmp"),
+            "null",
+            "the pin's Skia carries no BMP encoder"
+        );
+        assert_eq!(
+            field("Gif"),
+            "null",
+            "the pin's Skia carries no GIF encoder"
+        );
+        assert_eq!(field("Png"), "wrote", "the PNG encoder is present");
+        assert_eq!(field("Jpeg"), "wrote", "the JPEG encoder is present");
+        // The probe's PNG is the body the pin's TIFF, GIF and PNG savers all
+        // wrote, so its length and sha are the ones the save lines carry.
+        let tiff = recorded(&cases, "save TIFF ladder wrote ");
+        let png_at = probe
+            .iter()
+            .position(|field| field == "Png")
+            .unwrap_or_else(|| panic!("the encode probe has no Png"));
+        assert_eq!(probe[png_at + 2], tiff[4], "the probe's PNG byte count");
+        assert_eq!(probe[png_at + 4], tiff[6], "the probe's PNG sha");
+    }
+
+    #[test]
+    fn the_pins_bmp_save_throws_because_its_skia_carries_no_bmp_encoder() {
+        // `BMP.SaveStream` (70-79) encodes `SKEncodedImageFormat.Bmp`; the
+        // encode answers null and `data.SaveTo(stream)` throws
+        // `NullReferenceException`. The throw is the measurement (TB393), so
+        // it is asserted at the loader and at the module: `SaveToStream`'s
+        // handler catches only `NotImplementedException` (575), so the null
+        // reference reaches the caller there too.
+        let cases = cases();
+        for prefix in ["save BMP ladder ", "module save .bmp "] {
+            let line = recorded(&cases, prefix).join(" ");
+            assert!(
+                line.contains(" threw NullReferenceException:"),
+                "the line under `{prefix}` is not the null reference TB393 files: {line}"
+            );
+        }
+        // Ferroan does not refuse the save the way the pin fails: it writes
+        // the BMP the pin's own decoder reads back, which
+        // `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
+        // holds to the bytes (D267). The throw above is why the fixture body
+        // is Ferroan's and not the pin's.
+        let map = ladder_map(&cases);
+        assert!(
+            save_terrain_bmp(&map).is_ok(),
+            "Ferroan writes the BMP the pin's save cannot"
+        );
+    }
+
+    #[test]
+    fn a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let bytes = save_terrain_bmp(&map).unwrap_or_else(|error| panic!("the save: {error}"));
+        // The committed body is the standalone generator's, not this
+        // function's: `cargo xtask terrain-image write-bmp`
+        // (`xtask/src/terrain_image_bmp.rs`) writes it from the recording's
+        // ladder values and the pin's grayscale rule, sharing no code with the
+        // encoder under test, so the byte-for-byte comparison below is the
+        // encoder against an independent writer of the same format — a change
+        // to the encoder's header, row order or padding reddens this, and the
+        // fixture README names the recipe for adjudicating one on purpose.
+        let committed = input("bmp-ferroan-save.bmp");
+        assert_eq!(bytes, committed, "the save is the committed body");
+        let head = recorded(&cases, "bmp-ferroan-save ");
+        assert_eq!(head[1].parse::<usize>().unwrap(), committed.len());
+        assert_eq!(
+            head[2],
+            sha256_hex(&committed),
+            "the body the recording read"
+        );
+        // The pin's BMP loader reads the body Ferroan's encoder wrote, and
+        // makes the channel the pin's own loaders make from its PNG save: one
+        // body, two implementations, the row's heightmap match.
+        let loaded = recorded(&cases, "load BMP ferroan-save ");
+        assert_eq!(&loaded[3..5], ["channel", "16x16"]);
+        let mine = load_terrain_image(&bytes).unwrap_or_else(|error| panic!("the load: {error}"));
+        assert_eq!((mine.width(), mine.height()), (16, 16));
+        assert_eq!(loaded[5], channel_digest(&mine), "the channel the pin made");
+        assert_recorded_cells(&mine, &cells_after(&loaded));
+        // The same pixels the pin's PNG save decodes to, so the BMP body is
+        // the grayscale bitmap and not a rearrangement of it.
+        let pin_decoded = recorded(&cases, "save GIF ladder decoded ");
+        let pin_pixels = after_sha(&pin_decoded);
+        let bmp_decoded_line = recorded(&cases, "decode BMP ferroan-save ");
+        let bmp_decoded = after_sha(&bmp_decoded_line);
+        assert_eq!(
+            bmp_decoded, pin_pixels,
+            "the pin's decoder reads the same pixels from the BMP as its PNG save decodes to"
+        );
+        // And the module path: the table at 741 dispatches `.bmp` to the BMP
+        // loader, which loads, and the zero-displacement merge over a
+        // same-sized channel leaves the loaded channel as the scene's.
+        let module = recorded(&cases, "module load .bmp ");
+        assert_eq!(
+            module[3], "loaded",
+            "the module loaded the body: {module:?}"
+        );
+        let channel = recorded(&cases, "module channel after .bmp load ");
+        assert_eq!(
+            channel[5],
+            channel_digest(&mine),
+            "the channel after the module load"
+        );
+    }
+
+    #[test]
+    fn a_gif_save_writes_the_pixels_the_pins_saver_wrote() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let bytes = save_terrain_gif(&map).unwrap_or_else(|error| panic!("the save: {error}"));
+        // `GIF.SaveStream` (63-72) encodes PNG because SkiaSharp carries no
+        // GIF encoder, and the pin's GIF, PNG and TIFF savers are that one
+        // operation: the recording's three `wrote` lines carry one sha, and
+        // it is the committed `tiff-save.png`'s. Ferroan's GIF save is the
+        // same operation, so it is the same bytes as its own PNG save and the
+        // pixels below are the comparison the bytes cannot be (D263).
+        let gif = recorded(&cases, "save GIF ladder wrote ");
+        let png = recorded(&cases, "save PNG ladder wrote ");
+        let tiff = recorded(&cases, "save TIFF ladder wrote ");
+        assert_eq!(
+            gif[6], png[6],
+            "the pin's GIF and PNG savers wrote one body"
+        );
+        assert_eq!(gif[6], tiff[6], "the pin's GIF saver wrote the TIFF body");
+        let stored = input("tiff-save.png");
+        assert_eq!(
+            gif[6],
+            sha256_hex(&stored),
+            "and the committed save is that body"
+        );
+        assert_eq!(gif[4], "192", "the fallback body's length, as recorded");
+        // The head line is the fallback's proof in the pin's own bytes: a GIF
+        // body starts `GIF87a`/`GIF89a`, and this one starts with the PNG
+        // signature.
+        let head = recorded(&cases, "save GIF ladder head ");
+        assert!(
+            head[4].starts_with("89504e47"),
+            "the pin's GIF save head: {head:?}"
+        );
+        // Ferroan's save decodes to every pixel the pin's save decoded to.
+        let mine = decode_rgba(&bytes, 16, 16);
+        let decoded = recorded(&cases, "save GIF ladder decoded ");
+        assert_eq!(decoded[4], "16x16");
+        assert_eq!(
+            after_sha(&decoded),
+            sha256_hex(ascii_pixels(&mine).as_bytes())
+        );
+        let at = decoded
+            .iter()
+            .position(|field| field == "pixels")
+            .unwrap_or_else(|| panic!("the recording line has no `pixels`"))
+            + 1;
+        assert_eq!(
+            decoded[at],
+            ascii_pixels(&mine),
+            "every pixel the pin's GIF save decoded to"
+        );
+        // The GIF save is the PNG save: the pin's two savers wrote one body,
+        // and Ferroan's two functions answer the one encoder.
+        assert_eq!(
+            save_terrain_png(&map).unwrap_or_else(|error| panic!("the PNG save: {error}")),
+            bytes,
+            "the GIF and PNG savers are one operation at the pin, so they are here"
+        );
+    }
+
+    #[test]
+    fn a_png_save_writes_the_pixels_the_pins_saver_wrote() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let bytes = save_terrain_png(&map).unwrap_or_else(|error| panic!("the save: {error}"));
+        let head = recorded(&cases, "save PNG ladder head ");
+        assert!(
+            head[4].starts_with("89504e47"),
+            "the pin's PNG save head: {head:?}"
+        );
+        let mine = decode_rgba(&bytes, 16, 16);
+        let decoded = recorded(&cases, "save PNG ladder decoded ");
+        assert_eq!(decoded[4], "16x16");
+        assert_eq!(
+            after_sha(&decoded),
+            sha256_hex(ascii_pixels(&mine).as_bytes())
+        );
+        let at = decoded
+            .iter()
+            .position(|field| field == "pixels")
+            .unwrap_or_else(|| panic!("the recording line has no `pixels`"))
+            + 1;
+        assert_eq!(
+            decoded[at],
+            ascii_pixels(&mine),
+            "every pixel the pin's PNG save decoded to"
+        );
+        // The module path reaches the same loader: `SaveToStream` over the
+        // flat scene wrote the same 102 bytes for `.png`, `.gif` and `.tif`,
+        // one operation behind all three extensions.
+        let png = recorded(&cases, "module save .png ");
+        let gif = recorded(&cases, "module save .gif ");
+        let tif = recorded(&cases, "module save .tif ");
+        assert_eq!(
+            png[6], gif[6],
+            "the module's GIF and PNG saves wrote one body"
+        );
+        assert_eq!(png[6], tif[6], "and the TIFF save wrote the same");
+    }
+
+    #[test]
+    fn a_gif_load_reads_the_channel_the_pins_loader_read() {
+        let cases = cases();
+        let body = input("gif-body.gif");
+        let head = recorded(&cases, "gif-body ");
+        assert_eq!(body.len(), head[1].parse::<usize>().unwrap());
+        assert_eq!(head[2], sha256_hex(&body), "the body the recording read");
+        let map = load_terrain_image(&body).unwrap_or_else(|error| panic!("the load: {error}"));
+        assert_eq!((map.width(), map.height()), (16, 16));
+        let loaded = recorded(&cases, "load GIF gif-body ");
+        assert_eq!(&loaded[3..5], ["channel", "16x16"]);
+        assert_eq!(loaded[5], channel_digest(&map), "the channel the pin made");
+        assert_recorded_cells(&map, &cells_after(&loaded));
+        // The eight cells the pin's `GetPixel` answered, so the palette and
+        // the row flip are read off the recording and not inferred: red at
+        // (0,0), gray at (15,0), cyan at (5,8) and black at (0,12) are the
+        // body's own `(3x + 5y) % 8` pattern read from the top left.
+        let decoded = recorded(&cases, "decode GIF gif-body ");
+        assert_eq!(decoded[3], "16x16");
+        let cells = cells_after(&decoded);
+        assert_eq!(cells.len(), 8);
+        for entry in &cells {
+            let (point, colour) = entry
+                .split_once('=')
+                .unwrap_or_else(|| panic!("cell {entry} has no '='"));
+            let (x, y) = point
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split_once(',')
+                .unwrap_or_else(|| panic!("point {point} has no ','"));
+            let x: usize = x.parse().unwrap();
+            let y: usize = y.parse().unwrap();
+            let palette: [(u8, u8, u8); 8] = [
+                (255, 0, 0),
+                (0, 255, 0),
+                (0, 0, 255),
+                (255, 255, 255),
+                (0, 0, 0),
+                (128, 128, 128),
+                (255, 255, 0),
+                (0, 255, 255),
+            ];
+            let want = palette[(3 * x + 5 * y) % 8];
+            let got: Vec<u8> = colour
+                .split(',')
+                .map(|value| {
+                    value
+                        .parse::<u8>()
+                        .unwrap_or_else(|e| panic!("channel {value}: {e}"))
+                })
+                .collect();
+            assert_eq!(
+                got,
+                vec![want.0, want.1, want.2, 255],
+                "pixel ({x},{y}) is not the body's own palette entry"
+            );
+        }
+        // The module path: the table at 743 dispatches `.gif` to the GIF
+        // loader, which loads, and the merge leaves the loaded channel.
+        let module = recorded(&cases, "module load .gif ");
+        assert_eq!(
+            module[3], "loaded",
+            "the module loaded the body: {module:?}"
+        );
+        let channel = recorded(&cases, "module channel after .gif load ");
+        assert_eq!(
+            channel[5],
+            channel_digest(&map),
+            "the channel after the module load"
+        );
+    }
+
+    #[test]
+    fn a_png_load_reads_the_channel_the_pins_loader_read() {
+        let cases = cases();
+        // The PNG loader over the bytes the pin's own PNG saver wrote: the
+        // same file the save and the load are compared on, as the row asks.
+        let bytes = input("tiff-save.png");
+        let map = load_terrain_image(&bytes).unwrap_or_else(|error| panic!("the load: {error}"));
+        assert_eq!((map.width(), map.height()), (16, 16));
+        let loaded = recorded(&cases, "load PNG pin-save ");
+        assert_eq!(&loaded[3..5], ["channel", "16x16"]);
+        assert_eq!(loaded[5], channel_digest(&map), "the channel the pin made");
+        assert_recorded_cells(&map, &cells_after(&loaded));
+        let module = recorded(&cases, "module load .png ");
+        assert_eq!(
+            module[3], "loaded",
+            "the module loaded the body: {module:?}"
+        );
+        let channel = recorded(&cases, "module channel after .png load ");
+        assert_eq!(
+            channel[5],
+            channel_digest(&map),
+            "the channel after the module load"
+        );
+    }
+
+    #[test]
+    fn the_gif_body_is_the_layout_it_claims_to_be() {
+        // The committed GIF parsed and held to the layout
+        // `fixtures/terrain-image/README.md` describes, so a body that drifted
+        // from its description fails a test and not only the oracle: a
+        // 344-byte GIF89a, a 16x16 screen with a global table of the eight
+        // opaque colours below, one non-interlaced image, and an LZW stream
+        // carrying only literal codes — CLEAR, 200 palette indices, CLEAR, 56
+        // palette indices, EOI — of `(3x + 5y) % 8` at the fixed 9-bit width.
+        //
+        // The second CLEAR is the body's one non-obvious piece: a conformant
+        // decoder widens the code to 10 bits once its dictionary reaches the
+        // GIF's 511-entry early-change point, and the dictionary starts at 258
+        // entries and grows by one per transition, so a straight run of all
+        // 256 literals crosses that point at literal 254 and the last literal
+        // is read as the KwKwK code instead of itself — measured on the first
+        // cut of this body, where both the pin's decoder and this repository's
+        // read the last pixel as the pixel before it. A CLEAR resets the
+        // dictionary, so 200 literals per run keep it under the point and
+        // every code at nine bits.
+        let cases = cases();
+        let body = input("gif-body.gif");
+        assert_eq!(body.len(), 344, "the length the recording names");
+        let head = recorded(&cases, "gif-body ");
+        assert_eq!(head[1].parse::<usize>().unwrap(), body.len());
+        assert_eq!(head[2], sha256_hex(&body), "the body the recording read");
+        assert_eq!(&body[..6], b"GIF89a", "the version the writer names");
+        assert_eq!(u16::from_le_bytes([body[6], body[7]]), 16, "screen width");
+        assert_eq!(u16::from_le_bytes([body[8], body[9]]), 16, "screen height");
+        assert_eq!(
+            body[10], 0xF2,
+            "global table, colour resolution 7, eight entries"
+        );
+        assert_eq!(body[11], 0, "the background colour index");
+        assert_eq!(body[12], 0, "the pixel aspect ratio");
+        let palette = [
+            (255u8, 0u8, 0u8),
+            (0, 255, 0),
+            (0, 0, 255),
+            (255, 255, 255),
+            (0, 0, 0),
+            (128, 128, 128),
+            (255, 255, 0),
+            (0, 255, 255),
+        ];
+        for (index, want) in palette.iter().enumerate() {
+            let at = 13 + index * 3;
+            assert_eq!(
+                (body[at], body[at + 1], body[at + 2]),
+                *want,
+                "the palette entry at {index}"
+            );
+        }
+        assert_eq!(body[37], 0x2C, "the image separator");
+        assert_eq!(
+            u16::from_le_bytes([body[38], body[39]]),
+            0,
+            "the image left"
+        );
+        assert_eq!(u16::from_le_bytes([body[40], body[41]]), 0, "the image top");
+        assert_eq!(
+            u16::from_le_bytes([body[42], body[43]]),
+            16,
+            "the image width"
+        );
+        assert_eq!(
+            u16::from_le_bytes([body[44], body[45]]),
+            16,
+            "the image height"
+        );
+        assert_eq!(body[46], 0x00, "no local table and no interlace");
+        assert_eq!(body[47], 8, "the LZW minimum code size");
+        // The sub-blocks: 255 data bytes at 49, the second block's length at
+        // 304, its 37 data bytes at 305, then the terminator and the trailer.
+        // 255 + 37 is the 292 bytes 259 nine-bit codes pack into.
+        assert_eq!(body[48], 255, "the first block's length");
+        assert_eq!(body[304], 37, "the second block's length");
+        assert_eq!(body[342], 0, "the block terminator");
+        assert_eq!(body[343], 0x3B, "the trailer");
+        let mut data = Vec::with_capacity(292);
+        data.extend_from_slice(&body[49..304]);
+        data.extend_from_slice(&body[305..342]);
+        assert_eq!(data.len(), 292, "the stream's whole length");
+        // Every code is nine bits, LSB first: CLEAR, 200 literals, CLEAR, 56
+        // literals, EOI, and zero padding to the byte.
+        let mut codes = Vec::new();
+        for n in 0..259 {
+            let at = n * 9;
+            let mut code = 0u16;
+            for i in 0..9 {
+                if (data[(at + i) / 8] >> ((at + i) % 8)) & 1 == 1 {
+                    code |= 1 << i;
+                }
+            }
+            codes.push(code);
+        }
+        assert_eq!(codes[0], 256, "the first CLEAR");
+        assert_eq!(codes[201], 256, "the second CLEAR, after 200 literals");
+        assert_eq!(codes[258], 257, "the EOI");
+        let literals: Vec<usize> = codes[1..201]
+            .iter()
+            .chain(codes[202..258].iter())
+            .map(|&code| code as usize)
+            .collect();
+        assert_eq!(literals.len(), 256, "the body's 256 pixels");
+        for (index, &literal) in literals.iter().enumerate() {
+            let y = index / 16;
+            let x = index % 16;
+            assert_eq!(
+                literal,
+                (3 * x + 5 * y) % 8,
+                "the literal at row {y}, column {x}"
+            );
+        }
+        for bit in 259 * 9..data.len() * 8 {
+            assert_eq!(
+                (data[bit / 8] >> (bit % 8)) & 1,
+                0,
+                "the padding bit at {bit}"
+            );
+        }
     }
 }

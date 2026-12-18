@@ -1,0 +1,2 @@
+default_thrown	Dump(llCastRay(<128,128,52>, <128,128,20>, []))
+flags_thrown	Dump(llCastRay(<128,128,52>, <128,128,20>, [2, 7, 3, 2]))

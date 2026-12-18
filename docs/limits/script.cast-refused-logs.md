@@ -1,0 +1,5 @@
+# `script.cast-refused-logs`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.cast-refused-logs` | 256 entries | `crates/ferroan-scene/src/frame.rs` | hard | no | C# caps nothing here and needs no cap: the pin's `CountRefusedCastRay` counters (`LSLSystemAPI.cs` 17749-17751) live on the per-script API object, which dies with the script, so the pin's throttle state never outlives a session. Ferroan's frame has no per-script object to ride — the llCastRay handler's throttle state is a map on the scene keyed by the calling session — so the map bounds itself: 256 entries, twice the sum of the script thread's two session bounds (`script.region-held` and `script.rezzed`, 64 each), so the entries of live sessions always fit and the state clears past the bound rather than grow with retired ones. A clear lets each already-refusing script write at most one further line — the pin's own first-refusal line — every clear is reported here, and no cast answer changes: the throttle bounds the log, never the answer. |

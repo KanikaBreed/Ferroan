@@ -90,6 +90,7 @@ mod bits;
 pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
+mod cast_ray;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.SculptJ2kOracle</RootNamespace>
+    <AssemblyName>SculptJ2kOracle</AssemblyName>
+    <Description>The pinned CoreJ2K cold decode of the sculpt JPEG 2000 streams Q140 (P3.10b) compares against pnj2k.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The pin's own decoder and encoder, at the versions
+         OpenSim.Region.PhysicsModules.Meshing.csproj 11-12 names: CoreJ2K.Skia
+         and SkiaSharp. Meshmerizer.cs is byte-identical at Pin9 41f18f983b and
+         Pin10 7dbaf74dd6, so the decode path this program reproduces is the same
+         file at both pins; only the package pair differs between them, and
+         README.md carries the measurement that both pairs write byte-identical
+         codestreams and decode them to byte-identical planes. This program names
+         the Pin10 pair, which is the row's pin (docs/REFERENCES.md names Pin10
+         for everything but the Jolt oracles, and this is not a Jolt oracle).
+         Naming the two packages is the pin's decoder: the program calls
+         J2kImage.FromBytes and CompleteEncoderConfigurationBuilder directly and
+         no Meshing project code runs, so it does not ProjectReference
+         OpenSim.Region.PhysicsModules.Meshing the way tools/vector-render-oracle
+         does. -->
+    <PackageReference Include="CoreJ2K.Skia" Version="2.4.2.112" />
+    <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <!-- The managed SkiaSharp copies no libSkiaSharp.so beside the build, so
+         SKBitmap's native calls would throw DllNotFoundException; the pin's own
+         projects add the same Linux asset for the same reason
+         (OpenSim.Server.RegionServer.csproj 93), at the version the managed
+         package resolves to. The oracle runs on Linux only. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.157.0" />
+  </ItemGroup>
+</Project>

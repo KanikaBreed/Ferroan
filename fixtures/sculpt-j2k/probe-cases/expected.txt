@@ -1,0 +1,5 @@
+huge-bare.j2k	refused	InvalidDataException: huge-bare.j2k: the codestream declares 8192x8192 (67108864 samples), over the 16777216 a plane may declare (sculpt-j2k.canvas-samples)
+huge-jp2.jp2	refused	InvalidDataException: huge-jp2.jp2: the codestream declares 8192x8192 (67108864 samples), over the 16777216 a plane may declare (sculpt-j2k.canvas-samples)
+max-bare.j2k	refused	InvalidDataException: max-bare.j2k: the codestream declares 4294967295x4294967295, a zero canvas or one side over the 16777216 samples a plane may declare (sculpt-j2k.canvas-samples)
+under-ceiling.j2k	passed	64x64
+zero-width.j2k	refused	InvalidDataException: zero-width.j2k: the codestream declares 0x64, a zero canvas or one side over the 16777216 samples a plane may declare (sculpt-j2k.canvas-samples)

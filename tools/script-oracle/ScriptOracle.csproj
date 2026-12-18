@@ -65,6 +65,16 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
+    <!-- Q471's cast-ray stand-in rides the pin's own test seam: the
+         BasicPhysics module's BasicScene, which the pin's cast-ray filtering
+         test (Tests/InWorldz.Phlox.Tests/CastRayHitsTests.cs) subclasses.
+         JoltScene is sealed, so the stand-in cannot derive from the Jolt
+         module's class; BasicScene answers the parts and the presence the
+         sections place inertly, and the stand-in overrides the two raycast
+         members the llCastRay body reads. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.BasicPhysics/OpenSim.Region.PhysicsModules.BasicPhysics.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
     <Reference Include="C5">
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/C5.dll</HintPath>
       <Private>true</Private>
