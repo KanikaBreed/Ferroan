@@ -1281,7 +1281,8 @@ mod tests {
             naming.display()
         );
         assert_eq!(
-            entries, sets,
+            entries,
+            sets,
             "{}'s entries and the sets the task writes disagree; every set needs a \
              `NNN-<set>.md` entry here and every entry a `fixtures/script-oracle/<set>.sha256`",
             naming.display()
