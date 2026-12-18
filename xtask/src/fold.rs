@@ -1377,5 +1377,38 @@ mod tests {
             "architecture, testing, script-oracle",
             "the usage line and the error message both read this"
         );
+        // The name list is only half the claim: the refusals themselves are
+        // what a hand run meets, and nothing drove them until now, so all
+        // three paths through `run` that exit 2 are asserted here the way
+        // `cargo xtask fold-entries` reaches them. A known name is not driven
+        // with `--check` absent, because `run` without `--check` writes the
+        // documents in place, and the table's own names are pinned by the
+        // usage-line test below and by `the_real_tree_is_folded_and_every_entry_is_verbatim`.
+        assert_eq!(run(&["--doc", "no-such-document"]), ExitCode::from(2));
+        assert_eq!(run(&["--doc"]), ExitCode::from(2));
+        assert_eq!(run(&["--nonsense"]), ExitCode::from(2));
+        assert_eq!(
+            run(&["--check", "--doc", "no-such-document"]),
+            ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn the_usage_line_lists_the_documents_the_fold_takes() {
+        // The help text hardcodes the three names while `names()` reads them
+        // from the table, so a document added to `DOCS` and not to `usage()`
+        // would leave the help lying with no gate to say so. The test rebuilds
+        // the list from the table and requires the line to carry it.
+        let expected: Vec<&str> = DOCS.iter().map(|doc| doc.name).collect();
+        let usage = crate::usage();
+        let line = usage
+            .lines()
+            .find(|line| line.contains("fold-entries"))
+            .expect("the usage carries a fold-entries line");
+        let listed = format!("--doc {}", expected.join("|"));
+        assert!(
+            line.contains(&listed),
+            "the usage line does not carry `{listed}`, which the document table reads"
+        );
     }
 }
