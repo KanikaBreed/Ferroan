@@ -905,7 +905,10 @@ mod tests {
         // returns an error (first-pass self-review of dabac32e6, check 4). A
         // merge resolution that moved one of docs/TESTING.md's five regions
         // past another is the shape that reaches it. Refuse, naming the
-        // document and the region whose markers fell behind the cursor.
+        // document and the region whose markers fell behind the cursor. The
+        // guard is `e4dcfd284`'s, this item's first fold commit, and this
+        // test is its witness: deleting the guard reddens this test alone,
+        // which then panics on the reversed slice.
         let sample = Sample::new();
         sample.write(
             "SAMPLE.md",
