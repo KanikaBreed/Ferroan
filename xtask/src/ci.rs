@@ -40,6 +40,7 @@
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
 /// Markdown a program reads. A search of `xtask/src` and the crates' test code
@@ -106,9 +107,30 @@ fn is_full_sha(text: &str) -> bool {
 pub(crate) fn scope() -> ExitCode {
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let base = env::var("BASE_SHA").unwrap_or_default();
-    let scoped = matches!(event.as_str(), "pull_request" | "merge_group") && is_full_sha(&base);
+    let github_output = env::var_os("GITHUB_OUTPUT");
+    let output = github_output.as_deref().map(Path::new);
+    match scope_run(&event, &base, output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ci scope: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The scope task's body with its three inputs passed in, the way `gate()`
+/// delegates to `evaluate_for_event()`: the event name, the base the event
+/// carries, and the file `GITHUB_OUTPUT` names, `None` printing to stdout.
+/// The two output names, their spellings and the order they are written in
+/// live in the pair list below and nowhere else, so a test drives this
+/// function and pins all three. Nothing between `scope()` and the file used
+/// to pin them, and an empty `folded` would skip the workflow's staleness
+/// step while leaving `FERROAN_FOLD_REAL_TREE` empty, which skips the
+/// real-tree fold test with it — the whole gate off and CI green.
+fn scope_run(event: &str, base: &str, output: Option<&Path>) -> Result<(), String> {
+    let scoped = matches!(event, "pull_request" | "merge_group") && is_full_sha(base);
     let changed = if scoped {
-        match changed_paths(&base) {
+        match changed_paths(base) {
             Ok(paths) => Some(paths),
             Err(error) => {
                 eprintln!("ci scope: {error}");
@@ -118,13 +140,9 @@ pub(crate) fn scope() -> ExitCode {
     } else {
         None
     };
-    let docs_only = documentation_only(&event, &base, changed.as_deref().ok_or(()));
+    let docs_only = documentation_only(event, base, changed.as_deref().ok_or(()));
     let folded = !scoped || needs_fold_check(changed.as_deref());
-    if let Err(error) = write_outputs(&[("docs_only", docs_only), ("folded", folded)]) {
-        eprintln!("ci scope: {error}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
+    write_outputs(&[("docs_only", docs_only), ("folded", folded)], output)
 }
 
 /// The fold task's own source: the producer of every generated section.
@@ -188,7 +206,10 @@ fn changed_paths(base: &str) -> Result<String, String> {
     String::from_utf8(diff.stdout).map_err(|_| "git diff output is not UTF-8".to_string())
 }
 
-fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
+/// One `name=value` line per output, appended to `output` when the workflow
+/// names a file and printed to stdout when it does not. The file is opened in
+/// append mode because GitHub gives every step the same `GITHUB_OUTPUT`.
+fn write_outputs(values: &[(&str, bool)], output: Option<&Path>) -> Result<(), String> {
     let mut lines = String::new();
     for (name, value) in values {
         lines.push_str(&format!(
@@ -196,12 +217,12 @@ fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
             if *value { "true" } else { "false" }
         ));
     }
-    match env::var_os("GITHUB_OUTPUT") {
+    match output {
         Some(path) => {
             let mut file = OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&path)
+                .open(path)
                 .map_err(|error| format!("could not append GITHUB_OUTPUT: {error}"))?;
             file.write_all(lines.as_bytes())
                 .map_err(|error| format!("could not write GITHUB_OUTPUT: {error}"))?;
@@ -446,7 +467,7 @@ mod tests {
     use super::{
         LIVE_JOBS, PROGRAM_READ_FOLDERS, SqliteInstall, db_client_install, documentation_only,
         evaluate, evaluate_for_event, evaluate_pull_request, needs_fold_check, paths_are_docs_only,
-        paths_touch_a_folded_document, paths_touch_the_fold_producer, sqlite_install,
+        paths_touch_a_folded_document, paths_touch_the_fold_producer, scope_run, sqlite_install,
     };
 
     #[test]
@@ -547,6 +568,34 @@ mod tests {
         assert!(!documentation_only("pull_request", "", Ok(paths)));
         assert!(!documentation_only("pull_request", &sha, Err(())));
         assert!(documentation_only("pull_request", &sha, Ok(paths)));
+    }
+
+    #[test]
+    fn the_scope_task_writes_both_outputs_in_the_order_the_workflow_reads() {
+        // The workflow decides the staleness step from
+        // `steps.scope.outputs.folded` and sets `FERROAN_FOLD_REAL_TREE` from
+        // it, so a pair dropped, renamed or mis-spelled between `scope()` and
+        // the file turns the whole fold gate off while CI stays green: an
+        // empty `folded` skips the step, and the real-tree fold test skips
+        // with it. Nothing between the two used to pin the pair list, so the
+        // test drives the function `scope()` delegates to and asserts the
+        // file's whole content — both names, both spellings and their order.
+        let dir = ferroan_testkit::TempDir::new("ferroan-ci-scope");
+        let path = dir.path().join("github_output");
+        // A missing event name is a push, a schedule, a manual run or a hand
+        // run: neither output is documentation-only and the check runs.
+        assert!(scope_run("", "", Some(&path)).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read the output file"),
+            "docs_only=false\nfolded=true\n"
+        );
+        // A `pull_request` whose base is not a full sha is unscoped the same
+        // way, and the writer appends to the file GitHub gives every step.
+        assert!(scope_run("pull_request", "", Some(&path)).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read the output file"),
+            "docs_only=false\nfolded=true\ndocs_only=false\nfolded=true\n"
+        );
     }
 
     #[test]
