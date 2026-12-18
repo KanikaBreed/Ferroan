@@ -955,7 +955,11 @@ fn id_list(reply: &FieldMap) -> Result<Vec<Uuid>, ExperienceClientError> {
 /// permission. `ferroan_scene::omv_uuid` answers nil for a failure, and nil
 /// is a reply value here, so the connector needs the difference (the same
 /// choice `ferroan_services`'s `groups/model.rs` makes for its strict parse).
-fn omv_try_parse_id(text: &str) -> Option<Uuid> {
+///
+/// `pub(crate)` because the caps module Q643 ports reads ids through the same
+/// rule: `ExperienceQueryGetHandler` 899 and the two `IsExperience*` handlers
+/// 1161 and 1197 call `UUID.TryParse` on a query value.
+pub(crate) fn omv_try_parse_id(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36) {
         Uuid::parse_str(trimmed).ok()
@@ -990,7 +994,11 @@ fn omv_try_parse_id(text: &str) -> Option<Uuid> {
 /// compact body and still answers the id, and `agent interior space`,
 /// `agent interior space compact`, `agent interior tab`, `agent space for a
 /// digit` and `group interior space` each throw.
-fn omv_parse_id(text: &str) -> Option<Uuid> {
+///
+/// `pub(crate)` because the caps module Q643 ports reads ids through the same
+/// rule: `GetExperienceInfoGetHandler` 1316 calls the static `UUID.Parse` on
+/// each `public_id` query value, and `None` here is the throw.
+pub(crate) fn omv_parse_id(text: &str) -> Option<Uuid> {
     // Only U+0020 is skipped: a leading tab, newline or any other space
     // throws in the pin, so this is not `trim_start` and not
     // `char::is_whitespace`.

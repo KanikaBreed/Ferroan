@@ -721,6 +721,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Arc::clone(&estate_access_context),
     ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    // ExperienceModule's ten read caps (Q643). They read the experience
+    // connector and the groups client, neither of which is the scene, and their
+    // names are disjoint from every name above, so the compose order between
+    // them does not matter; they sit before the media capability so the scene
+    // reader stays last.
+    let experience_caps = Arc::new(ferroan_region::experience_caps::ExperienceCaps::new(
+        config.experience.clone(),
+        config.groups.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -732,14 +741,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
-                            parcel_props_caps.service(),
-                            parcel_caps.service(),
+                            ferroan_region::viewer_bakes::compose(
+                                parcel_props_caps.service(),
+                                parcel_caps.service(),
+                            ),
+                            region_info_caps.service(),
                         ),
-                        region_info_caps.service(),
+                        estate_access_caps.service(),
                     ),
-                    estate_access_caps.service(),
+                    inventory_caps,
                 ),
-                inventory_caps,
+                experience_caps.service(),
             ),
             media.service(),
         )),
