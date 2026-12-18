@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // The pinned UserProfiles wire forms: one JSON-RPC sequence against a real
-// BaseHttpServer, one IProfilesData call against a database Tranquillity
-// already migrated, the OSD member forms of the six model classes, or the OSD
-// scalar forms the wire layer writes and reads. stdout is one JSON object; the
-// connection string stays in the environment.
+// BaseHttpServer, the caller-state observations of that same server (its empty
+// handler table and the two keys a body must not answer with), one IProfilesData
+// call against a database Tranquillity already migrated, the OSD member forms of
+// the six model classes, or the OSD scalar forms the wire layer writes and reads.
+// stdout is one JSON object; the connection string stays in the environment.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,6 +18,19 @@ if (args.Length == 5 && args[0] is ("service" or "service-mysql" or "service-pos
     try
     {
         return ServiceCases.Run(args[1], args[2], port, args[4], args[0]);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 5 && args[0] == "trust" && ushort.TryParse(args[3], out var trustPort) && trustPort != 0)
+{
+    try
+    {
+        return TrustCases.Run(args[1], args[2], trustPort, args[4]);
     }
     catch (Exception error)
     {
@@ -129,7 +143,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars, or service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

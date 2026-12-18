@@ -280,15 +280,16 @@ const ENVELOPE_STEPS: &[&str] = &[
     "json type refused",
 ];
 
-#[test]
-fn the_envelope_cases_match_the_capture() {
+#[tokio::test]
+async fn the_envelope_cases_match_the_capture() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../fixtures/profiles/service.json"
     ))
     .expect("service.json parses");
     let steps = fixture["steps"].as_array().expect("steps is an array");
-    // The registry is empty until P1.11e registers the eighteen names, so every
-    // method the capture reaches a handler with is out of scope here; the steps
+    // The registry here is empty, as the wire layer's own is: the eighteen names
+    // are registered by P1.11e's connector, and `profiles_service.rs` replays
+    // every method the capture reaches one with. Out of scope here; the steps
     // below are the ones the envelope alone answers.
     let registry = JsonRpcRegistry::new();
     let mut checked = 0;
@@ -301,7 +302,7 @@ fn the_envelope_cases_match_the_capture() {
         let body = step["body"].as_str().expect("body").as_bytes();
         let request_type = step["requestType"].as_str().expect("requestType");
         let shard = step["shard"].as_bool().expect("shard");
-        let reply = handle_post_root(request_type, body, local(), shard, &registry);
+        let reply = handle_post_root(request_type, body, local(), shard, &registry).await;
         let context = format!("{label}: ");
         assert_eq!(
             reply.status,
@@ -555,8 +556,8 @@ fn the_uuid_texts_match_what_deserialize_members_answers() {
 /// `service.json`'s "number past long" step carries, and the reason that step's
 /// own literal is in the array: it is the cell that says the mapping is the
 /// capture's and not a reading of it.
-#[test]
-fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
+#[tokio::test]
+async fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
     let fixture = scalars();
     let reals = fixture["reals"].as_array().expect("reals is an array");
     let rows = fixture["json_id"].as_array().expect("json_id is an array");
@@ -574,7 +575,8 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
             local(),
             false,
             &registry,
-        );
+        )
+        .await;
         if !row["ok"].as_bool().expect("ok") {
             let json = row["json_exception"].as_bool().expect("json_exception");
             let error = row["error"].as_str().expect("error");
@@ -1041,8 +1043,8 @@ fn documented_value(id: &str) -> usize {
     }
 }
 
-#[test]
-fn the_request_bounds_refuse_instead_of_reading() {
+#[tokio::test]
+async fn the_request_bounds_refuse_instead_of_reading() {
     assert_eq!(
         MAX_RPC_BODY_BYTES,
         documented_value("profiles.rpc-bytes"),
@@ -1057,7 +1059,7 @@ fn the_request_bounds_refuse_instead_of_reading() {
     let registry = JsonRpcRegistry::new();
     let before_bytes = refuse_count(PROFILES_RPC_BYTES);
     let big = vec![b'x'; MAX_RPC_BODY_BYTES + 1];
-    let reply = handle_post_root("application/json-rpc", &big, local(), false, &registry);
+    let reply = handle_post_root("application/json-rpc", &big, local(), false, &registry).await;
     assert_eq!(reply.status, 500, "a body past the cap is refused");
     assert!(reply.body.is_empty());
     assert_eq!(
@@ -1078,7 +1080,8 @@ fn the_request_bounds_refuse_instead_of_reading() {
         local(),
         false,
         &registry,
-    );
+    )
+    .await;
     assert_eq!(reply.status, 500, "nesting past the cap is refused");
     assert!(reply.body.is_empty());
     assert_eq!(
@@ -1090,8 +1093,8 @@ fn the_request_bounds_refuse_instead_of_reading() {
 
 /// The capture's eighty-deep params are under the cap, so the bound refuses only
 /// what the pin would recurse on, not a body the pin answers.
-#[test]
-fn nesting_under_the_cap_is_parsed() {
+#[tokio::test]
+async fn nesting_under_the_cap_is_parsed() {
     let deep = format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"x\",\"params\":{}1{}}}",
         "[".repeat(80),
@@ -1104,7 +1107,8 @@ fn nesting_under_the_cap_is_parsed() {
         local(),
         false,
         &registry,
-    );
+    )
+    .await;
     // The method is unregistered, so the envelope answers, not the depth bound.
     assert_eq!(reply.status, 200);
     assert!(
@@ -1118,8 +1122,8 @@ fn nesting_under_the_cap_is_parsed() {
 /// flag on the request map, as `BaseHttpServer.cs` 1459-1460 place them, and the
 /// handler's result is the reply's. The eighteen real handlers are P1.11e; this
 /// pins the dispatch the wire layer makes around one of them.
-#[test]
-fn a_registered_method_is_dispatched_with_the_caller_keys() {
+#[tokio::test]
+async fn a_registered_method_is_dispatched_with_the_caller_keys() {
     let mut registry = JsonRpcRegistry::new();
     registry.insert(
         "echo",
@@ -1127,7 +1131,7 @@ fn a_registered_method_is_dispatched_with_the_caller_keys() {
             let address = req.get("__opensim_remote_address").as_string();
             let shard = *req.get("__opensim_llhttprequest") == Osd::Boolean(true);
             resp.result = Some(Osd::Array(vec![Osd::String(address), Osd::Boolean(shard)]));
-            true
+            Box::pin(std::future::ready(true))
         }),
     );
     let body = r#"{"jsonrpc":"2.0","id":"1","method":"echo"}"#;
@@ -1137,7 +1141,8 @@ fn a_registered_method_is_dispatched_with_the_caller_keys() {
         local(),
         true,
         &registry,
-    );
+    )
+    .await;
     assert_eq!(reply.status, 200);
     assert_eq!(
         String::from_utf8_lossy(&reply.body),
@@ -1148,12 +1153,12 @@ fn a_registered_method_is_dispatched_with_the_caller_keys() {
 
 /// A handler that answers false without setting a code is the `-32604` the
 /// pin's unspecified-error path answers (`BaseHttpServer.cs` 1462-1468).
-#[test]
-fn a_handler_that_answers_false_without_a_code_is_internal_error() {
+#[tokio::test]
+async fn a_handler_that_answers_false_without_a_code_is_internal_error() {
     let mut registry = JsonRpcRegistry::new();
     registry.insert(
         "fail",
-        Arc::new(|_req: &Osd, _resp: &mut JsonRpcResponse| false),
+        Arc::new(|_req: &Osd, _resp: &mut JsonRpcResponse| Box::pin(std::future::ready(false))),
     );
     let body = r#"{"jsonrpc":"2.0","id":"1","method":"fail"}"#;
     let reply = handle_post_root(
@@ -1162,7 +1167,8 @@ fn a_handler_that_answers_false_without_a_code_is_internal_error() {
         local(),
         false,
         &registry,
-    );
+    )
+    .await;
     assert_eq!(reply.status, 200);
     assert_eq!(
         String::from_utf8_lossy(&reply.body),
@@ -1175,8 +1181,8 @@ fn a_handler_that_answers_false_without_a_code_is_internal_error() {
 /// `(OSDMap)` cast on it throws where the wire layer does not catch: 500 with no
 /// body, the status the sibling port in `ferroan-client` pins. The capture has
 /// no such step, so this is the row's own bound on the malformed request.
-#[test]
-fn an_empty_body_is_a_500_not_an_envelope() {
+#[tokio::test]
+async fn an_empty_body_is_a_500_not_an_envelope() {
     let registry = JsonRpcRegistry::new();
     for body in ["", "   ", "// only a comment", "/* mid */"] {
         let reply = handle_post_root(
@@ -1185,7 +1191,8 @@ fn an_empty_body_is_a_500_not_an_envelope() {
             local(),
             false,
             &registry,
-        );
+        )
+        .await;
         assert_eq!(reply.status, 500, "{body:?} reads as no value");
         assert!(reply.body.is_empty(), "{body:?} has no body");
     }

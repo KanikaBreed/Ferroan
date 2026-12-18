@@ -157,6 +157,7 @@ jobs:
           cargo xtask region-write verify
           cargo xtask estate-access verify
           cargo xtask map-refresh verify
+          cargo xtask estate-delta verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify

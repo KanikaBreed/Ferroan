@@ -1350,6 +1350,288 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
     }
 }
 
+/// `cargo xtask profiles service-verify`: the 61-step capture re-recorded
+/// from the pin as it runs today, replayed through the Rust service, and
+/// compared with the committed fixture with the wall-clock stamps normalised.
+///
+/// The pin stamps `DateTime.Now` into the classifieds writes, so the oracle's
+/// own `verify` mode — a whole-file string compare — can never pass against
+/// `fixtures/profiles/service.json` a second later. This task records a fresh
+/// capture under `.scratch/`, replays it through the Rust service
+/// (`FERROAN_PROFILES_SERVICE_CAPTURE`; the replay test fails on a capture
+/// that is named and missing, so a zero exit here is the replay having run),
+/// and then compares the fresh capture with the committed one step by step:
+/// every field exact, the two stamp numbers masked with each side's own
+/// recorded `clock`, and the expiration arithmetic compared.
+pub fn profiles_service_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("profiles: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The fresh capture this run owns; the committed fixture is the durable
+    // record and this task only reads it.
+    let fresh = root.join(".scratch/profiles-oracle/service-fresh.json");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["service", "generate", &pin, &port.to_string()])
+        .arg(&fresh)
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("profiles: service capture failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    // The replay: every test in the target, with the capture variable
+    // pointing at this run's fresh recording.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_PROFILES_SERVICE_CAPTURE", &fresh)
+        .args([
+            "test",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "profiles_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-services --test profiles_service");
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("profiles: profiles_service replay exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("profiles: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match compare_captures(&pin, &fresh, &root.join("fixtures/profiles/service.json")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("profiles: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `cargo xtask profiles trust-verify`: the seventeen observations
+/// re-recorded from the pin as it runs today, replayed through the Rust service
+/// and compared with `fixtures/profiles/trust.json`.
+///
+/// None of them is a reply the 61-step capture carries: what the pin's `POST /`
+/// answers while its JSON-RPC handler table is empty (before any connector
+/// touches the server, and after the connector a section that is not enabled
+/// builds), what the trust gate sees when the request body carries the two
+/// caller keys the dispatch places itself, the whole `-32604` envelope the
+/// server's catch answers the five strict-constructor sites' refusals, and the
+/// whole envelope it answers each of the six non-map `params` bodies'
+/// `InvalidCastException`. No step of this fixture carries a wall-clock stamp,
+/// so the comparison is a whole-reply byte compare.
+pub fn profiles_trust_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("profiles: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The fresh recording this run owns; the committed fixture is the durable
+    // record and this task only reads it.
+    let fresh = root.join(".scratch/profiles-oracle/trust-fresh.json");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["trust", "generate", &pin, &port.to_string()])
+        .arg(&fresh)
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("profiles: trust capture failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    // The replay: every test in the target, with the recording variable
+    // pointing at this run's fresh capture.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_PROFILES_TRUST_CAPTURE", &fresh)
+        .args([
+            "test",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "profiles_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-services --test profiles_service");
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("profiles: profiles_service replay exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("profiles: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match compare_captures(&pin, &fresh, &root.join("fixtures/profiles/trust.json")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("profiles: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The fresh capture against the committed one, step by step. Both must be
+/// recorded at the pin this build checked, and the step counts must agree;
+/// then every field of every step is exact, the stamped steps have their two
+/// epoch numbers masked with each side's own recorded `clock` and the
+/// expiration arithmetic compared, and the unstamped steps have their reply
+/// compared as recorded.
+fn compare_captures(pin: &str, fresh_path: &Path, committed_path: &Path) -> Result<(), String> {
+    let fresh = read_capture(fresh_path)?;
+    let committed = read_capture(committed_path)?;
+    for (side, capture) in [("fresh", &fresh), ("committed", &committed)] {
+        if capture["pin"].as_str() != Some(pin) {
+            return Err(format!(
+                "{side} capture was recorded at {}, not at {pin}",
+                capture["pin"]
+            ));
+        }
+    }
+    let fresh_steps = fresh["steps"]
+        .as_array()
+        .ok_or("the fresh capture carries no steps")?;
+    let committed_steps = committed["steps"]
+        .as_array()
+        .ok_or("the committed fixture carries no steps")?;
+    if fresh_steps.len() != committed_steps.len() {
+        return Err(format!(
+            "the fresh capture carries {} steps and the committed fixture {}",
+            fresh_steps.len(),
+            committed_steps.len()
+        ));
+    }
+    for (index, (fresh, committed)) in fresh_steps.iter().zip(committed_steps.iter()).enumerate() {
+        let label = committed["label"].as_str().unwrap_or("?");
+        for field in [
+            "label",
+            "body",
+            "shard",
+            "requestType",
+            "status",
+            "contentType",
+        ] {
+            if fresh[field] != committed[field] {
+                return Err(format!("step {index} ({label}): {field} differs"));
+            }
+        }
+        match (fresh["clock"].as_i64(), committed["clock"].as_i64()) {
+            (Some(fresh_clock), Some(committed_clock)) => {
+                let fresh_expiration = fresh["expiration"].as_i64().ok_or_else(|| {
+                    format!("step {index} ({label}): the fresh stamp has no expiration")
+                })?;
+                let committed_expiration = committed["expiration"].as_i64().ok_or_else(|| {
+                    format!("step {index} ({label}): the committed stamp has no expiration")
+                })?;
+                if fresh_expiration - fresh_clock != committed_expiration - committed_clock {
+                    return Err(format!(
+                        "step {index} ({label}): the expiration arithmetic differs ({} seconds fresh, {} seconds committed)",
+                        fresh_expiration - fresh_clock,
+                        committed_expiration - committed_clock
+                    ));
+                }
+                let fresh_reply = decode_reply(&fresh["reply"], index, label)?;
+                let committed_reply = decode_reply(&committed["reply"], index, label)?;
+                if mask_stamps(&fresh_reply) != mask_stamps(&committed_reply) {
+                    return Err(format!(
+                        "step {index} ({label}): the reply differs beyond the stamps"
+                    ));
+                }
+            }
+            (None, None) => {
+                if fresh["reply"] != committed["reply"] {
+                    return Err(format!("step {index} ({label}): the reply bytes differ"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "step {index} ({label}): one capture records a stamp and the other does not"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_capture(path: &Path) -> Result<serde_json::Value, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("{} unreadable: {error}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|error| format!("{} does not parse: {error}", path.display()))
+}
+
+/// The recorded reply hex, back to its text.
+fn decode_reply(reply: &serde_json::Value, index: usize, label: &str) -> Result<String, String> {
+    let text = reply
+        .as_str()
+        .ok_or_else(|| format!("step {index} ({label}): the reply is not text"))?;
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return Err(format!(
+            "step {index} ({label}): the reply hex has a half pair"
+        ));
+    }
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let hex = std::str::from_utf8(pair)
+            .map_err(|_| format!("step {index} ({label}): the reply hex is not utf-8"))?;
+        decoded.push(
+            u8::from_str_radix(hex, 16)
+                .map_err(|_| format!("step {index} ({label}): the reply hex is not hex"))?,
+        );
+    }
+    String::from_utf8(decoded).map_err(|_| format!("step {index} ({label}): the reply is not text"))
+}
+
+/// The two stamp numbers as `0`, so the comparison sees every byte but the
+/// wall clock the pin stamped. The oracle records the numbers it replaced in
+/// the step's `clock` and `expiration`, and the arithmetic between them is
+/// compared above, so the mask hides only the seconds that separate the two
+/// runs.
+fn mask_stamps(text: &str) -> String {
+    let mut masked = text.to_string();
+    for key in ["\"CreationDate\":", "\"ExpirationDate\":"] {
+        let mut from = 0;
+        while let Some(relative) = masked[from..].find(key) {
+            let digits = from + relative + key.len();
+            let end = digits
+                + masked[digits..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(masked.len() - digits);
+            masked.replace_range(digits..end, "0");
+            from = end;
+        }
+    }
+    masked
+}
+
 /// Run each mode against `fixtures/<target.label>/<file>`.
 fn service_http(
     target: &PluginCross,

@@ -38,9 +38,11 @@
 //! envelope, the LLSD-JSON reader and writer, and the member forms of the six
 //! model classes.
 //!
-//! This is the machinery P1.11e's eighteen handlers run on; the handlers, the
-//! `ControlPlaneAccess` authorization and the full 61-step service replay are
-//! that row. What is here is proved against the capture in
+//! This is the machinery P1.11e's eighteen handlers run on; the handlers
+//! ([`crate::profiles::handlers`]), the `ControlPlaneAccess` authorization
+//! eleven of them run first, and the full 61-step service replay
+//! (`crates/ferroan-services/tests/profiles_service.rs`) are that row. What is
+//! here is proved against the capture in
 //! [`fixtures/profiles/service.json`](../../../../../fixtures/profiles/service.json)
 //! for the envelope, and against
 //! [`fixtures/profiles/members.json`](../../../../../fixtures/profiles/members.json)
@@ -56,8 +58,9 @@ mod value;
 pub use members::{OsdMembers, deserialize_members};
 pub use parse::{JsonError, deserialize_json};
 pub use rpc::{
+    ERROR_INTERNAL, ERROR_INVALID_REQUEST, ERROR_METHOD_NOT_FOUND, ERROR_PARSE_ERROR,
     JsonRpcHandler, JsonRpcRegistry, JsonRpcResponse, MAX_RPC_BODY_BYTES, MAX_RPC_DEPTH, WireReply,
-    handle_post_root,
+    handle_post_root, handler_error, refuse_oversize_body,
 };
 pub use value::{Osd, serialize_json_string};
 

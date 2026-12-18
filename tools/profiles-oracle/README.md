@@ -78,7 +78,7 @@ measured only where it differs cannot show an agreement.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
 ```
 
-`scalars` writes one JSON object with seven arrays and needs no database, no
+`scalars` writes one JSON object with eight arrays and needs no database, no
 server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
 deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
 is its stdout byte for byte.
@@ -151,6 +151,20 @@ so every "with BOM" row went out unmarked, the pin read them as UTF-8 full of
 NUL bytes and refused all six, and the record appeared to say the pin ignores
 UTF-16 and UTF-32. Each row now carries `body_hex` and the test asserts a mark
 is present, which is what makes a row a decoder row.
+
+`cast_errors` gives the eight arms of the `(OSDMap)json["params"]` cast the ten
+`ContainsKey` handlers make: six bodies a request can carry — each read through
+the pin's own `OSDParser.DeserializeJson`, exactly as a handler sees it — plus
+the `OSDUUID` form built in code (`OSD.FromUUID`), which no body can carry, and
+the empty map the cast accepts. Each row carries `params_literal`, the member's
+JSON text itself, so an end-to-end test puts the same value in a whole request
+envelope, and the `{ok, error, message}` of the throw — `InvalidCastException`
+and the pinned package's own text — which `cast_params` in
+`crates/ferroan-services/src/profiles/handlers.rs` answers verbatim and
+`handler_error` wraps in the server's `[BASE HTTP SERVER]:` form
+(BaseHttpServer.cs 1471-1477). The arm loop in `handlers.rs` compares every
+arm's text with its row, and the test in `profiles_service.rs` drives the six
+bodies through `classified_delete` and compares each whole reply.
 
 `json_id`'s `id_json` is the reply's opening for that `id`, serialized by the
 pin's own writer from `OSD.FromString(AsString)`. It is recorded separately
@@ -291,10 +305,68 @@ dotnet .../ProfilesOracle.dll service verify   <pin> <port> fixtures/profiles/se
 `BaseHttpServer` on loopback, builds a `UserProfilesConnector` from an INI
 section, and POSTs each case to `/` with `Content-Type: application/json-rpc`
 sent the way `WebUtil.MakeGridRequest` sends it. `generate` writes the fixture;
-`verify` fails when a fresh capture differs from the committed file. The
+`verify` fails when a fresh capture differs from the committed file — which is
+expected against the committed `service.json`, because the classifieds writes
+stamp `DateTime.Now` into six steps' replies and the wall clock of a later run
+differs. `cargo xtask profiles service-verify` (Q34e) is the task that compares
+against that file: it records a fresh capture, replays it through the Rust
+service, and compares the two with the stamp numbers masked and the expiration
+arithmetic compared. The
 MySQL and PostgreSQL modes need the containers `cargo xtask schema servers`
 resets and the `FERROAN_PROFILES_ADO_MYSQL` / `FERROAN_PROFILES_ADO_POSTGRES`
 connection strings; they clear the six tables first.
+
+```sh
+# The observations the HTTP sequence carries none of: one server, five phases.
+dotnet .../ProfilesOracle.dll trust generate <pin> <port> fixtures/profiles/trust.json
+dotnet .../ProfilesOracle.dll trust verify   <pin> <port> fixtures/profiles/trust.json
+```
+
+`trust` takes the same `generate|verify <pin> <port> <fixture>` and answers the
+two questions Q34e's first-pass review raised, the strict-constructor question
+its review round raised, and the cast-envelope question the first-pass review at
+`eed336ec2c` raised, on one loopback `BaseHttpServer` in five phases. Phase one
+posts before any connector touches the server, so its JSON-RPC handler table is
+empty. Phase two constructs the connector a section that is not enabled builds —
+whose constructor returns at `UserProfilesConnector.cs` 71-75, before the plugin
+loads and before 88-105 registers the eighteen names — and posts the same body
+again. Phase three constructs the enabled connector and posts three bodies
+carrying `__opensim_remote_address` or `__opensim_llhttprequest`, the two keys
+`BaseHttpServer.cs` 1459-1460 places, in the body itself; one of the three is
+sent with the `X-SecondLife-Shard` header. Phase four posts the five
+strict-constructor sites — each reads its key with
+`new UUID(request["<key>"].AsString())`, `UserProfilesHandlers.cs` 88, 145,
+199, 277 and 499 — with the key absent, and `avatarclassifiedsrequest` once
+more with a key present whose text is not a UUID. Phase five posts the six
+non-map `params` bodies `fixtures/profiles/scalars.json`'s `cast_errors` array
+carries (`ScalarCases.CastBodies`, the same literals) to `classified_delete`,
+whose hard `(OSDMap)` cast (`UserProfilesHandlers.cs` 144, after the
+`ContainsKey` check at 137) throws the `InvalidCastException` for each. Every
+body of phases four and five is refused before the store is reached, and the
+recorded reply is the whole `-32604` envelope the server's catch
+(`BaseHttpServer.cs` 1471-1477) formats, so the Rust replay compares the pin's
+own answer byte for byte instead of a text built from the fixture's pieces —
+and, for the cast six, instead of a string the test formats from its own reading
+of the catch.
+
+The first two steps are byte-identical, which settles what a disabled section
+leaves the server answering: 200 with `-32600` "No handler defined for", and not
+a 404 — `HandleRequest` takes every request whose path is `/` before any handler
+table is consulted (`BaseHttpServer.cs` 639-667), and the 404 belongs to the
+other arms of that switch, which `service.json`'s two typed steps record. The
+forged three are the replacement measurement: on each, the forged value and the
+dispatch's own value have opposite answers, so the recorded reply says which one
+`AuthorizeJsonRpc` read. No step carries a wall-clock stamp, so `verify` is a
+whole-file compare and `cargo xtask profiles trust-verify` compares the replies
+as recorded.
+
+Every call comes from the loopback, which the trust list answers without a
+settings entry (`ControlPlaneAccess.cs` 139), and a recording that reached a
+non-loopback peer would change with the machine it ran on, so the untrusted half
+of the question is not measured here: `crates/ferroan-services/tests/profiles_service.rs`
+posts the same three bodies from `10.1.2.3`, and the answers it asserts rest on
+these three steps plus the two lines that produce the value — 1459-1460 read the
+socket's remote endpoint and the shard header, never the body.
 
 ## What the capture decides
 
@@ -351,11 +423,23 @@ reads run in. Both tests hold the profiles module's bounds mutex the SQLite
 bounds tests share, because the `ferroan-diag` refuse counters are
 process-global. `docs/found/Q34b.md` records what the phases compare.
 
-`cargo xtask profiles cross postgres` is refused by name: that store is P1.11c.
+`cargo xtask profiles cross postgres` does the same two-direction comparison
+against the pinned `PGSQLUserProfilesData` on the PostgreSQL 16 schema-server
+container; [docs/found/Q34c.md](../../docs/found/Q34c.md) records what the
+phases compare.
 
 ## Pending
 
-The `cargo xtask profiles service` command that builds this and compares the
-Rust service with a fresh capture is not written yet, and the Rust service it
-would compare against is P1.11e. See [docs/found/Q34.md](../../docs/found/Q34.md)
-and [docs/found/Q34a.md](../../docs/found/Q34a.md).
+`cargo xtask profiles service-verify` (Q34e) builds this and compares the Rust
+service with a fresh capture: it records `service generate` under `.scratch/`,
+replays the fresh recording through
+`crates/ferroan-services/tests/profiles_service.rs`, and compares it with the
+committed fixture with the wall-clock stamps normalised — the oracle's own
+`verify` mode cannot pass the committed file, because the classifieds writes
+stamp the day each step was recorded. See
+[docs/found/Q34e.md](../../docs/found/Q34e.md).
+
+The `service-mysql` and `service-postgres` modes still have no xtask caller
+and no fixture beside them: this row's service evidence is the SQLite leg
+(`fixtures/profiles/service.json`), and a capture of the other two backends
+belongs to a later row.

@@ -1054,6 +1054,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
+            | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
@@ -1599,6 +1600,122 @@ async fn the_region_info_packet_carries_the_circuits_own_session() {
     assert!(
         decoded.region_info3.is_empty(),
         "Array.Empty<RegionInfo3Block>"
+    );
+}
+
+/// Q617: the `setaccess` reply leaves with the circuit's own session, the
+/// same stamp the `RegionInfo` packet above carries. `SendEstateList` writes
+/// `AgentData.SessionID = SessionId` (`LLClientView.cs` 6519) and the frame
+/// holds no session, so the circuit's `EstateAccessList` arm puts the seated
+/// one back; delete the arm and every viewer receives a nil session. The
+/// body rides the template's rules as written: 260 is Zerocoded, and the
+/// `OutPacket` on the task category (6562–6563) is reliable.
+#[tokio::test]
+async fn the_estate_access_list_packet_carries_the_circuits_own_session() {
+    use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    let expect = identity(Uuid::from_u128(0x51));
+    let session = expect.session_id;
+    assert_ne!(session, Uuid::nil(), "the fixture's session is not nil");
+    let opened = use_circuit(expect);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&opened).unwrap(),
+            opened.len(),
+        )
+        .await
+        .unwrap();
+    // The login's own replies are not what this test reads.
+    io.sent.lock().unwrap().clear();
+    let recipient = Uuid::from_u128(0x51);
+    let message = EstateOwnerMessage {
+        agent_data: estate_owner_message::AgentData {
+            agent_id: recipient,
+            // What the frame leaves: the scene holds no session.
+            session_id: Uuid::nil(),
+            transaction_id: Uuid::from_u128(9),
+        },
+        method_data: estate_owner_message::MethodData {
+            method: b"setaccess\0".to_vec(),
+            invoice: Uuid::from_u128(77),
+        },
+        param_list: [
+            &b"120\0"[..],
+            &b"8\0"[..],
+            &b"0\0"[..],
+            &b"0\0"[..],
+            &b"0\0"[..],
+            &b"2\0"[..],
+            &Uuid::from_u128(2).as_bytes()[..],
+            &Uuid::from_u128(10).as_bytes()[..],
+        ]
+        .into_iter()
+        .map(|parameter| estate_owner_message::ParamList {
+            parameter: parameter.to_vec(),
+        })
+        .collect(),
+        omitted_trailing_blocks: 0,
+    };
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::EstateAccessList(Box::new(message)));
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let found: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == EstateOwnerMessage::ID)
+        .collect();
+    assert_eq!(found.len(), 1, "one setaccess on the wire");
+    let packet = parse_packet(found[0]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(260));
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::RELIABLE,
+        0,
+        "OutPacket on the task category is reliable"
+    );
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 260 Zerocoded and encode_payload codes from it"
+    );
+    let decoded = EstateOwnerMessage::decode(&packet.body).unwrap();
+    assert_eq!(
+        decoded.agent_data.agent_id, recipient,
+        "the requester's own id"
+    );
+    assert_eq!(
+        decoded.agent_data.session_id, session,
+        "the seated session, not the nil the frame stamped"
+    );
+    assert_eq!(decoded.method_data.method, b"setaccess\0");
+    assert_eq!(decoded.method_data.invoice, Uuid::from_u128(77));
+    assert_eq!(decoded.param_list.len(), 8);
+    assert_eq!(decoded.param_list[0].parameter.as_slice(), b"120\0");
+    assert_eq!(decoded.param_list[5].parameter.as_slice(), b"2\0");
+    assert_eq!(
+        decoded.param_list[6].parameter.as_slice(),
+        Uuid::from_u128(2).as_bytes()
+    );
+    assert_eq!(
+        decoded.param_list[7].parameter.as_slice(),
+        Uuid::from_u128(10).as_bytes()
     );
 }
 
@@ -8908,6 +9025,119 @@ async fn estate_info_request_posts_the_invoice() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 2, "a getinfo with no blocks still posts");
     assert!(matches!(seen[1], SceneCall::EstateInfoRequest { .. }));
+}
+
+/// The 260 `estateaccessdelta` packet posts the three values the case reads
+/// (`LLClientView.cs` 11148–11152): the invoice rides along, parameter 1 is
+/// `Convert.ToInt16` and parameter 2 the `UUID(string)` constructor — the
+/// spellings the fixture's `uuid260` rows carry. A packet whose AgentData
+/// does not name this circuit is dropped before the handler (the pin's
+/// `NeedValidateIDs` check), another method name posts nothing, and fewer
+/// than three blocks post nothing: the case indexes `ParamList[1]` and
+/// `ParamList[2]` and the pin throws on the short list.
+#[tokio::test]
+async fn estate_owner_message_estate_access_delta_posts_converted_values() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    message.method_data.invoice = Uuid::from_u128(7);
+    for parameter in ["ignored", "256", "00000000-0000-0000-0000-00000000002b"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"setregioninfo".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than three blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The third block goes back and the packet posts the converted values.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-00000000002b".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1);
+    let SceneCall::EstateAccessDelta(delta) = &seen[0] else {
+        panic!("not an EstateAccessDelta post");
+    };
+    assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
+    assert_eq!(delta.access_type, 256, "`Convert.ToInt16` of parameter 1");
+    assert_eq!(
+        delta.user,
+        Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
+        "the `UUID(string)` constructor of parameter 2"
+    );
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose

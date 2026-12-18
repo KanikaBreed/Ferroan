@@ -221,8 +221,9 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
-    open_estate_on, open_stored_estate_on,
+    ESTATE_CODE_MANAGERS, EstateAccess, EstateDeltaSend, EstateError, EstateManagersReply,
+    MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags, open_estate, open_estate_on,
+    open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};

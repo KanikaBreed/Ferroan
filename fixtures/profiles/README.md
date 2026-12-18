@@ -27,6 +27,56 @@ equivalents) compute both from `DateTime.Now`, seven days out when `Flags` is
 2 and 365 days otherwise. A comparison pins the Rust clock to `clock` and then
 compares every other byte exactly, so a wrong duration rule still fails.
 
+`trust.json` is the same shape and the same revision, and records the seventeen
+observations `service.json` carries none of
+(`ProfilesOracle.dll trust generate <pin> <port> <path>`, one loopback
+`BaseHttpServer`, five phases): the five caller-state observations, the six
+strict-constructor refusals the handlers' five
+`new UUID(request["<key>"].AsString())` sites answer
+(`UserProfilesHandlers.cs` 88, 145, 199, 277 and 499), and the six cast
+refusals the ten `ContainsKey` handlers' hard `(OSDMap)` cast answers:
+
+| step | what it measures |
+| --- | --- |
+| `empty handler table` | the pin's `POST /` before any connector touches the server, so its JSON-RPC handler table is empty |
+| `disabled section` | the same body after the connector a section that is not enabled builds, whose constructor returns at `UserProfilesConnector.cs` 71-75 |
+| `forged shard marker, no shard header` | a body carrying `__opensim_llhttprequest: true` with no `X-SecondLife-Shard` header |
+| `forged untrusted address` | a body carrying `__opensim_remote_address: "10.1.2.3"` from the loopback the trust list answers |
+| `forged loopback address and false marker` | a body carrying both keys, posted **with** the shard header |
+| `strict uuid avatarclassifiedsrequest creatorId missing` | the whole `-32604` envelope the pin answers `avatarclassifiedsrequest` with an empty `params` map |
+| `strict uuid classified_delete classifiedId missing` | the same for `classified_delete` reading its absent `classifiedId` |
+| `strict uuid avatarpicksrequest creatorId missing` | the same for `avatarpicksrequest` reading its absent `creatorId` |
+| `strict uuid picks_delete pickId missing` | the same for `picks_delete` reading its absent `pickId` |
+| `strict uuid image_assets_request avatarId missing` | the same for `image_assets_request` reading its absent `avatarId` |
+| `strict uuid avatarclassifiedsrequest creatorId not a uuid` | the same refusal for a `creatorId` whose text is not a UUID |
+| `cast params array` | the whole `-32604` envelope the pin answers `classified_delete` with a `params` of `[1,2]`, whose hard cast throws |
+| `cast params string` | the same for a `params` of `"text"` |
+| `cast params integer` | the same for a `params` of `7` |
+| `cast params real` | the same for a `params` of `7.5` |
+| `cast params boolean` | the same for a `params` of `true` |
+| `cast params null` | the same for a `params` of `null` |
+
+The first two are byte-identical, which is the measurement behind
+`a_disabled_section_registers_nothing`: `POST /` is the server's route
+(`BaseHttpServer.cs` 639-667) and not the connector's, so a disabled section
+leaves the server answering 200 with `-32600` "No handler defined for
+picks_update" and not a 404. The forged three are the replacement measurement:
+each body's forged value and the dispatch's own value have opposite answers, so
+the recorded reply says which one the gate read. The strict six carry the whole
+envelope the server's catch (`BaseHttpServer.cs` 1471-1477) formats around the
+constructor's own `Invalid UUID` message, so
+`a_strict_uuid_site_answers_the_recorded_refusal` compares the pin's answer
+byte for byte; every one of those bodies is refused before the store is
+reached. The cast six carry the same whole envelope around the
+`InvalidCastException` each `params` form throws at the cast (`UserProfilesHandlers.cs`
+144), so `a_non_map_params_answers_the_cast_text_the_record_carries` compares
+the wrapper's wording and composition against the pin's bytes and not against a
+string it formats from its own reading of the catch; the bodies are
+`scalars.json`'s `cast_errors` literals and the oracle posts `ScalarCases.CastBodies`,
+the same six, so the two records cannot drift. No step of this file carries a
+wall-clock stamp, so `cargo xtask profiles trust-verify` compares the replies as
+recorded and masks nothing.
+
 `service-mysql.json` and `service-postgres.json` do not exist yet. The
 `service-mysql` and `service-postgres` modes of the oracle write them, and the
 per-backend differences they would record are listed in
@@ -118,8 +168,9 @@ long" step carries, and the capture answers it 500 with no body.
 `scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
 texts a Real goes out as, the answer to a UUID text, what the pin's own JSON
 reader makes of an `id`, what `OSD.AsString` answers for each OSD type a body can
-carry, and what its reader and writer make of the request bodies a body can
-arrive in. Every value is a
+carry, what its reader and writer make of the request bodies a body can
+arrive in, and what the ten `ContainsKey` handlers' `(OSDMap)` cast throws for
+each variant. Every value is a
 literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
 carries no clock, no database and no server. `reals` is
 
@@ -247,6 +298,21 @@ body holds that character as two units and the pin rejoins them. The first run o
 this array measured nothing and said the opposite, because `Encoding.GetBytes`
 does not write the preamble and every "with BOM" row went out unmarked.
 
+`cast_errors` is the `(OSDMap)json["params"]` cast the ten `ContainsKey`
+handlers make, once per arm of `cast_params` in `handlers.rs`:
+
+| field | meaning |
+| --- | --- |
+| `label` | the variant, as it is named in `ScalarCases.cs`: one of the six bodies a request can carry, the `uuid` form the mode builds in code, or the `map` the cast accepts |
+| `params_literal` | the member's own JSON text, on the six body rows, which is what the end-to-end test puts in a whole request envelope |
+| `ok` / `count` | where the cast accepted, the map's member count |
+| `error` / `message` | where it threw: `InvalidCastException` and the pinned package's own text, which the handler's catch wraps in the server's `[BASE HTTP SERVER]:` form |
+
+The seven throws are what no capture step carries: every captured `params` that
+reaches one of the ten is either absent or a map, so the cast texts rest on this
+array alone, and both tests that read it — the arm loop in `handlers.rs` and
+the end-to-end test in `profiles_service.rs` — go red on a reworded arm.
+
 `as_string` and `json` are **not** the same text for the same value. Over the
 thirty-two values the record shows the exponent letter's case (`1e-05` against
 `1E-05`) and what an infinity is (U+221E against `Infinity`) as their only two
@@ -258,12 +324,25 @@ refuses, which is the rule `wire/members.rs` reads a UUID field through.
 
 `service.json`'s nine envelope steps are read by
 `crates/ferroan-services/src/profiles/wire/tests.rs` through `include_str!`; the
-steps that reach a handler and the eighteen handlers themselves are P1.11e.
+other fifty-two steps and the eighteen handlers themselves are replayed by
+`crates/ferroan-services/tests/profiles_service.rs` (P1.11e), and
+`cargo xtask profiles service-verify` re-records this file from the pin and
+compares the two with the wall-clock stamps normalised — the six stamped steps'
+`clock` and `expiration` fields are what make that byte compare possible.
+`trust.json` is read by the four tests at the top of
+`crates/ferroan-services/tests/profiles_service.rs` — the disabled section
+against its recorded reply, the three forged bodies from both peers, the
+six strict-constructor refusals byte for byte, and the six cast refusals byte
+for byte — and `cargo xtask profiles trust-verify` re-records it from the pin.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through
 `include_str!`, so a missing file fails the build rather than skipping the
 check. `scalars.json`'s `uuid_text` array is read by `convert.rs`'s tests as
 well, so both UUID readers are proved against the record and not only against
-the literals beside their assertions; every array in `members.json` and
+the literals beside their assertions; `cast_errors` is read twice — by the arm
+loop in `handlers.rs` through `include_str!` and by the cast test in
+`profiles_service.rs` through the file, which drives each literal's recorded
+body from `trust.json` and compares the whole reply the pin answers, checking
+the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.

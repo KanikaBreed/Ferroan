@@ -2997,6 +2997,58 @@ fn set_region_debug(
     })
 }
 
+/// The (260) `estateaccessdelta` manager delta (Q617): the gates, the owner
+/// drop and the manager list are [`StaffGate::estate_access_delta_posted`]'s,
+/// and the alert and the `setaccess` reply go to the frame, which queues them
+/// on the requesting viewer's feed and carries the changed list to the parcel
+/// map's estate row mirror. The pin's identities are the one live
+/// `EstateSettings` object; Ferroan's are the shared cell inside the gate,
+/// so the committed list is visible to every clone — admission, the caps
+/// gate, this closure — before the frame answers. A stopped frame warns and
+/// drops the delta; the circuit still gets its `Applied`, because the (260)
+/// message has no error reply in the pin and the connection lives.
+///
+/// The **posted** form is what keeps the mirror agreeing with the gate. Each
+/// login is served by its own task and the region spawns one per accepted
+/// agent, so two circuits reach this closure at once; with the commit and the
+/// hand-off as two steps they can be taken in one order and queued in the
+/// other, and the frame would then install the earlier list last — leaving the
+/// mirror holding a list older than the gate's until the next delta, and
+/// refusing at the parcel edits' `IsEstateManagerOrOwner` read a manager the
+/// gate had just admitted. The pin has no such window because every one of its
+/// reads goes through the one live object. `estate_access_delta_posted` calls
+/// the callback with the identities lock still held, so the frame queue's
+/// order is the commit's order.
+fn estate_access_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    delta: ferroan_client::EstateAccessDeltaMessage,
+) -> SceneAnswer {
+    staff.estate_access_delta_posted(
+        agent,
+        delta.invoice,
+        delta.access_type,
+        delta.user,
+        |send| {
+            if send.alert.is_none() && send.managers.is_none() {
+                // The pin's drop: the outer gate, the owner drop, or no manager
+                // bit. No alert, no list, no change.
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            match frame.estate_access_delta(agent, send) {
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate access delta was not queued: {error}"
+                    );
+                }
+            }
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        },
+    )
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -3362,6 +3414,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // touching the frame, as the empty handler does.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
+        SceneCall::EstateAccessDelta(_) => {
+            // The login-scene closure routes this call to the estate delta
+            // handler before it reaches the frame (Q617); the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // the gate and the manager list are not in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
         // object and the parent, so all three are this agent. The packet's own
@@ -3624,6 +3683,9 @@ async fn dispatch_circuits(
                 && !estate_gate.can_issue_estate_command(agent)
             {
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            if let SceneCall::EstateAccessDelta(delta) = call {
+                return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }
             scene_call(&frame, agent, call)
         }));
@@ -4529,6 +4591,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // above there is no session for the circuit to stamp.
                 ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
+                }
+                // The frame already built the `setaccess` packet from the
+                // changed manager list (Q617); only the circuit's own
+                // session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -7613,6 +7681,377 @@ mod tests {
             0,
             "a refused agent gets no reply at all"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// The (260) delta helper: the gate's silent return, and the queue into
+    /// the frame. A refused agent answers its `Applied` and queues nothing;
+    /// the owner's delta queues the `setaccess` reply on the owner's feed,
+    /// with the frame's default estate id (no model installed), and the
+    /// mirror takes the committed list — which the gate's own later read
+    /// also sees, the shared identities' proof. The frame's periodic sends
+    /// share the feed, so the answer is read by variant.
+    #[test]
+    fn the_estate_access_delta_helper_gates_and_queues() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use ferroan_scene::AvatarPacket;
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let added = Uuid::from_u128(44);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(owner, link).unwrap().blocking_wait().unwrap();
+        // The arrival's own packets are not what this test reads.
+        feed.take_avatar_packets(usize::MAX);
+
+        let gate = estate_gate(owner);
+        let delta = EstateAccessDeltaMessage {
+            invoice: Uuid::from_u128(77),
+            access_type: 256,
+            user: added,
+        };
+
+        // The stranger's delta: the outer gate's silent return. The helper
+        // answers Applied — the (260) message has no error reply in the pin —
+        // and queues nothing. The frame answers requests in order, so anything
+        // the stranger's request would queue lands in the same drain as the
+        // owner's reply below, ahead of its packet, and the silence is read
+        // from that drain.
+        let answer = estate_access_delta(&frame, gate.clone(), stranger, delta.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+
+        // The owner's delta: the changed list queues as the setaccess reply
+        // on the owner's feed, and the mirror took the list.
+        let answer = estate_access_delta(&frame, gate.clone(), owner, delta);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+
+        // The helper queues the request and returns, so the reply lands on
+        // the feed when the frame thread runs it.
+        let mut lists = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                match packet {
+                    AvatarPacket::EstateAccessList(packet) => lists.push(*packet),
+                    AvatarPacket::Alert(text) => alerts.push(text),
+                    _ => {}
+                }
+            }
+            if !lists.is_empty() || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lists.len(), 1, "one setaccess packet");
+        assert!(
+            alerts.is_empty(),
+            "the stranger's silence and the owner's add raise no alert"
+        );
+        let reply = &lists[0];
+        assert_eq!(reply.agent_data.agent_id, owner, "the requester's own id");
+        assert_eq!(reply.method_data.method.as_slice(), b"setaccess\0");
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(reply.param_list.len(), 7);
+        assert_eq!(
+            reply.param_list[0].parameter,
+            b"0\0".to_vec(),
+            "the default estate id"
+        );
+        assert_eq!(reply.param_list[1].parameter, b"8\0".to_vec());
+        assert_eq!(reply.param_list[5].parameter, b"1\0".to_vec());
+        assert_eq!(
+            reply.param_list[6].parameter,
+            added.as_bytes().to_vec(),
+            "the raw id block"
+        );
+        assert!(
+            frame.parcels().expect("the map").is_estate_staff(added),
+            "the mirror took the committed list"
+        );
+        assert!(gate.managers().contains(&added), "the gate's own read");
+    }
+
+    /// The dispatch closure commits and hands off as **one ordered step** (Q617),
+    /// which is what keeps the parcel map's mirror agreeing with the gate when two
+    /// circuits reach it at once. Each login is served by its own task and the
+    /// region spawns one per accepted agent (`serve_login` inside the per-agent
+    /// `running.spawn(serve(agent, stopping))`), so this drives the real closure
+    /// from two threads the way two viewers would.
+    ///
+    /// What it proves and what it does not. It proves the lock scope does not
+    /// deadlock: the identities lock is now held across a post to the frame's
+    /// request channel, and a frame thread that ever took the same lock would
+    /// turn every concurrent delta into a hang rather than a failure. It proves
+    /// the mirror ends holding both committed ids, which is the convergence the
+    /// lost update broke. It is **not** a race reproduction — the window between
+    /// a commit and a hand-off is a few instructions wide, so a build taking them
+    /// as two steps would pass this almost every run. The ordering itself is
+    /// proved deterministically by `StaffGate`'s
+    /// `estate_access_delta_posted_holds_the_commit_across_the_post`, which stops
+    /// inside the callback with the lock still held and asserts a second task
+    /// cannot commit until it is released.
+    #[test]
+    fn the_estate_access_delta_helper_orders_two_concurrent_circuits() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use std::sync::mpsc;
+
+        let owner = Uuid::from_u128(42);
+        let first = Uuid::from_u128(44);
+        let second = Uuid::from_u128(45);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let gate = estate_gate(owner);
+        assert!(
+            gate.managers().is_empty(),
+            "the helper's own list starts empty"
+        );
+
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        for (who, user) in [("A", first), ("B", second)] {
+            let frame = Arc::clone(&frame);
+            let gate = gate.clone();
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let delta = EstateAccessDeltaMessage {
+                    invoice: Uuid::from_u128(77),
+                    access_type: 256,
+                    user,
+                };
+                let answer = estate_access_delta(&frame, gate, owner, delta);
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "the (260) message has no error reply in the pin"
+                );
+                done_tx.send(who).expect("the done channel is live");
+            });
+        }
+        drop(done_tx);
+
+        // Two posts to an unbounded channel. A hang past this bound is the
+        // deadlock the lock scope must not have, and it is reported as one
+        // rather than left to stop the suite.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            match done_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(who) => seen.push(who),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "only {seen:?} of the two circuits finished: the commit and \
+                         the hand-off of it are deadlocked on the identities lock"
+                    );
+                }
+                Err(other) => panic!("the done channel failed: {other:?}"),
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["A", "B"], "both circuits answered");
+
+        // The frame thread installs the mirror from the queue, in queue order.
+        let parcels = frame.parcels().expect("the map");
+        let settled = std::time::Instant::now() + Duration::from_secs(10);
+        while !(parcels.is_estate_staff(first) && parcels.is_estate_staff(second)) {
+            assert!(
+                std::time::Instant::now() < settled,
+                "the mirror took {} but not both",
+                if parcels.is_estate_staff(first) {
+                    "the first"
+                } else {
+                    "neither"
+                }
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Both ids and nothing else, and deliberately not in this order: which of
+        // the two threads wins the identities lock first decides the order the
+        // commits land in, so an exact comparison here reports a race the
+        // documentation above says this test is not. The rate is the host's
+        // load, not the test's: two batteries of 200 runs each reddened the
+        // exact-order form 3 times in one and 21 in the other, the second at
+        // loadavg 50-66, and this form 0 of 200 in both.
+        // What the length carries is the lost update this row fixed — two
+        // circuits that both read the empty list leave one id behind, not two —
+        // and the two `contains` carry which ids.
+        let committed = gate.managers();
+        assert_eq!(
+            committed.len(),
+            2,
+            "the gate's own list carries exactly the two commits"
+        );
+        for (who, user) in [("A", first), ("B", second)] {
+            assert!(committed.contains(&user), "the gate carries {who}'s commit");
+        }
+        assert!(
+            parcels.is_estate_staff(first) && parcels.is_estate_staff(second),
+            "the mirror agrees with the gate"
+        );
+    }
+
+    /// The next `setaccess` 260 datagram whose block count is `blocks`,
+    /// reading past the circuit's other packets: a reliable packet this
+    /// socket never acknowledges is retransmitted, so the first 260 on the
+    /// socket is not necessarily the reply the request just earned, and the
+    /// two replies this test reads differ in their block count.
+    async fn setaccess_reply_with_blocks(
+        socket: &tokio::net::UdpSocket,
+        blocks: usize,
+    ) -> ferroan_protocol::msgs::EstateOwnerMessage {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != EstateOwnerMessage::ID {
+                    continue;
+                }
+                let message = packet.decode::<EstateOwnerMessage>().unwrap();
+                if message.method_data.method.as_slice() == b"setaccess\0"
+                    && message.param_list.len() == blocks
+                {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("the setaccess reply arrives")
+    }
+
+    /// The (260) delta's production routing: an `estateaccessdelta` packet on
+    /// an admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, and the `setaccess` reply comes back on
+    /// the viewer's own socket — the wire the pin's viewer reads. The helper
+    /// test above calls `estate_access_delta` directly, and the client's
+    /// `estate_owner_message_estate_access_delta_posts_converted_values` posts
+    /// the converted call into a recording scene, so neither covers the arm
+    /// that joins them: deleting that arm would leave both green while
+    /// production fell through to `scene_call`'s refusal and replied nothing.
+    ///
+    /// The remove's reply also proves the shared identities end to end: the
+    /// gate clone the closure holds sees the manager the add committed, so
+    /// the remove finds it and the list comes back empty. The harness's
+    /// admitted agent is the configuration's estate owner, and the stranger
+    /// on the same closure gets the outer gate's silence.
+    #[tokio::test]
+    async fn a_260_estateaccessdelta_packet_replies_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The owner adds a manager: bit 256, the user the fixture's owner
+        // will remove again below.
+        let added = "00000000-0000-4000-8000-000000000064";
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"estateaccessdelta".to_vec();
+        message.method_data.invoice = Uuid::from_u128(77);
+        for parameter in ["ignored", "256", added] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let reply = setaccess_reply_with_blocks(&socket, 7).await;
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(
+            reply.agent_data.session_id, owner.session_id,
+            "the circuit stamps the reply"
+        );
+        assert_eq!(
+            reply.param_list[0].parameter,
+            b"0\0".to_vec(),
+            "the default estate id"
+        );
+        assert_eq!(reply.param_list[1].parameter, b"8\0".to_vec());
+        assert_eq!(reply.param_list[5].parameter, b"1\0".to_vec());
+        assert_eq!(
+            reply.param_list[6].parameter,
+            Uuid::parse_str(added).unwrap().as_bytes().to_vec()
+        );
+
+        // The remove: the closure's gate clone holds the committed manager,
+        // so the list comes back empty and the packet carries no ids.
+        message.param_list[1].parameter = b"512".to_vec();
+        send(&socket, &message, 4).await;
+        let reply = setaccess_reply_with_blocks(&socket, 6).await;
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(reply.param_list[5].parameter, b"0\0".to_vec());
+
+        // The stranger on the same closure: the outer gate's silence, in the
+        // window the write's test above uses for its refused agent.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        message.param_list[1].parameter = b"256".to_vec();
+        send(&other, &message, 3).await;
+        let quiet = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EstateOwnerMessage::ID {
+                    return packet.decode::<EstateOwnerMessage>().unwrap();
+                }
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "a refused agent gets no setaccess");
         harness.finish().await.unwrap();
     }
 

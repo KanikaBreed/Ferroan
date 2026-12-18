@@ -485,6 +485,9 @@ pub(super) async fn get_user_preferences(
 pub(super) async fn update_classified_record(
     pool: &MySqlPool,
     ad: &mut UserClassifiedAdd,
+    // The wall clock the store's pin (or the local clock) gives, read once per
+    // write as the pin's `DateTime.Now` at 188 is read once.
+    now: chrono::NaiveDateTime,
 ) -> Result<bool, StoreError> {
     if ad.parcel_name.is_empty() {
         ad.parcel_name = "Unknown".to_string();
@@ -500,7 +503,6 @@ pub(super) async fn update_classified_record(
         // total rather than panicking on a broken calendar.
         return Err(StoreError::Backend);
     };
-    let now = chrono::Local::now().naive_local();
     // 188-199: seven days when the flags are exactly 2, otherwise 365.
     let days = if ad.flags == 2 { 7 } else { 365 };
     let expiration = now + chrono::Duration::days(i64::from(days));

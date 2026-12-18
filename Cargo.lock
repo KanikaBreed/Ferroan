@@ -839,6 +839,7 @@ dependencies = [
  "ferroan-types",
  "flate2",
  "futures-util",
+ "http-body-util",
  "iana-time-zone",
  "indexmap",
  "md-5",

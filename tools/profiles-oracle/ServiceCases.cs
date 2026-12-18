@@ -44,18 +44,7 @@ static class ServiceCases
         if (backend != "sqlite")
             Clear(backend, ado);
 
-        var config = new IniConfigSource();
-        var section = config.AddConfig("UserProfilesService");
-        section.Set("Enabled", "true");
-        section.Set("LocalServiceModule", typeof(UserProfilesService).Assembly.Location + ":UserProfilesService");
-        section.Set("StorageProvider", Provider(backend));
-        section.Set("ConnectionString", ado);
-        section.Set("UserAccountService",
-            typeof(OpenSim.Services.UserAccountService.UserAccountService).Assembly.Location + ":UserAccountService");
-        var accountsSection = config.AddConfig("UserAccountService");
-        accountsSection.Set("StorageProvider", typeof(OpenSim.Data.SQLite.SQLiteUserAccountData).Assembly.Location + ":SQLiteUserAccountData");
-        accountsSection.Set("ConnectionString", "Data Source=" + accounts + ";Version=3;Pooling=False;");
-        accountsSection.Set("Realm", "UserAccounts");
+        var config = EnabledConfig(ado, accounts, backend);
 
         var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
         var connector = new UserProfilesConnector(config, server, "UserProfilesService");
@@ -92,6 +81,30 @@ static class ServiceCases
         }
         Console.WriteLine("profiles: " + steps.Count + " steps recorded on " + backend);
         return 0;
+    }
+
+    /// <summary>
+    /// The settings both captures build: the enabled `[UserProfilesService]`
+    /// section over one backend, and the `[UserAccountService]` section whose
+    /// plugin the service loads for the empty-email lookups
+    /// (`UserProfilesService.cs` 46-63). `TrustCases` builds the same settings
+    /// for its enabled phase, so the two runs reach the same server.
+    /// </summary>
+    internal static IniConfigSource EnabledConfig(string ado, string accounts, string backend)
+    {
+        var config = new IniConfigSource();
+        var section = config.AddConfig("UserProfilesService");
+        section.Set("Enabled", "true");
+        section.Set("LocalServiceModule", typeof(UserProfilesService).Assembly.Location + ":UserProfilesService");
+        section.Set("StorageProvider", Provider(backend));
+        section.Set("ConnectionString", ado);
+        section.Set("UserAccountService",
+            typeof(OpenSim.Services.UserAccountService.UserAccountService).Assembly.Location + ":UserAccountService");
+        var accountsSection = config.AddConfig("UserAccountService");
+        accountsSection.Set("StorageProvider", typeof(OpenSim.Data.SQLite.SQLiteUserAccountData).Assembly.Location + ":SQLiteUserAccountData");
+        accountsSection.Set("ConnectionString", "Data Source=" + accounts + ";Version=3;Pooling=False;");
+        accountsSection.Set("Realm", "UserAccounts");
+        return config;
     }
 
     /// <summary>
@@ -190,7 +203,7 @@ static class ServiceCases
     static JsonObject case_typed(string label, string body, string content) =>
         new() { ["label"] = label, ["body"] = body, ["shard"] = false, ["requestType"] = content };
 
-    static JsonObject Post(HttpClient client, uint port, JsonObject step)
+    internal static JsonObject Post(HttpClient client, uint port, JsonObject step)
     {
         string body = step["body"].GetValue<string>();
         bool shard = step["shard"].GetValue<bool>();
@@ -253,15 +266,15 @@ static class ServiceCases
         return int.TryParse(text.AsSpan(at, end - at), out int value) ? value : 0;
     }
 
-    static JsonObject case_body(string label, string body, bool shard = false) =>
+    internal static JsonObject case_body(string label, string body, bool shard = false) =>
         new() { ["label"] = label, ["body"] = body, ["shard"] = shard };
 
-    static string Rpc(string method, string json) =>
+    internal static string Rpc(string method, string json) =>
         "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"" + method + "\",\"params\":" + json + "}";
 
     static string Picks(string creator) => "{\"creatorId\":\"" + creator + "\"}";
 
-    static string Pick(string id, string creator, string name, bool top, bool enabled) =>
+    internal static string Pick(string id, string creator, string name, bool top, bool enabled) =>
         "{\"PickId\":\"" + id + "\",\"CreatorId\":\"" + creator + "\",\"TopPick\":"
         + (top ? "true" : "false") + ",\"Name\":\"" + name + "\",\"OriginalName\":\"orig\","
         + "\"Desc\":\"description\",\"ParcelId\":\"" + ParcelId + "\",\"SnapshotId\":\"" + SnapshotId
@@ -317,7 +330,7 @@ static class ServiceCases
         return builder.ToString();
     }
 
-    static string Connection(string backend, string file)
+    internal static string Connection(string backend, string file)
     {
         switch (backend)
         {
@@ -365,7 +378,7 @@ static class ServiceCases
         }
     }
 
-    static void TryDelete(string file)
+    internal static void TryDelete(string file)
     {
         try { File.Delete(file); } catch (IOException) { }
     }

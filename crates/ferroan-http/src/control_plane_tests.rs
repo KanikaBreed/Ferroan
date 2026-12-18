@@ -271,3 +271,25 @@ async fn aggregate_dns_cache_bound_discards_the_whole_refresh() {
     assert!(policy.cached(ip("192.0.2.2")));
     assert!(!policy.cached(ip("2001:db8::1")));
 }
+
+/// `AuthorizeJsonRpc`'s trust step over the text the request map carries
+/// (ControlPlaneAccess.cs 124-128): `IPAddress.TryParse`, then the same check
+/// `allows` runs. A text that does not parse — including the empty string a
+/// missing member's `AsString` gives — is refused before the list is consulted,
+/// and what parses goes through the trust rule unchanged.
+#[tokio::test(start_paused = true)]
+async fn the_address_text_gate_parses_then_applies_the_same_trust_rule() {
+    let access = policy("[Network]\nControlPlaneTrustedHosts=192.0.2.7\n");
+    // The texts the pin's parse refuses.
+    assert!(!access.allows_address_text("").await);
+    assert!(!access.allows_address_text("not-an-address").await);
+    // The texts it parses, through the rule: loopback without a settings
+    // entry, the trusted literal, and an untrusted one. The literals are the
+    // expected values; an equivalence loop over `allows(parse_address(text))`
+    // was removed here because its expected value was the implementation's
+    // own composition and could not fail on a wrong trust rule.
+    assert!(access.allows_address_text("127.0.0.1").await);
+    assert!(access.allows_address_text("::1").await);
+    assert!(access.allows_address_text("192.0.2.7").await);
+    assert!(!access.allows_address_text("10.0.0.1").await);
+}

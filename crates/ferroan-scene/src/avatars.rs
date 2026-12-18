@@ -210,6 +210,14 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
     /// marks it `Unencoded`, so the circuit carries it reliable and plain.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendEstateList` (Q617): one chunk of the estate access list reply —
+    /// the `setaccess` method of the estate owner message — built by
+    /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
+    /// on the `Task` category (`LLClientView.cs` 6562–6563), so the circuit
+    /// carries it reliable and, as the template marks 260, zero-coded. The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this
+    /// side stamps the circuit's own session, which is what `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends, built by the region's installed
     /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and

@@ -2066,5 +2066,60 @@
       "utf8_hex": "F09F9880",
       "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
     }
+  ],
+  "cast_errors": [
+    {
+      "label": "array",
+      "params_literal": "[1,2]",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDArray\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "string",
+      "params_literal": "\u0022text\u0022",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDString\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "integer",
+      "params_literal": "7",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDInteger\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "real",
+      "params_literal": "7.5",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDReal\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "boolean",
+      "params_literal": "true",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDBoolean\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "null",
+      "params_literal": "null",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSD\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "uuid",
+      "ok": false,
+      "error": "InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSDUUID\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027."
+    },
+    {
+      "label": "map",
+      "ok": true,
+      "count": 0
+    }
   ]
 }

@@ -167,6 +167,18 @@ pub enum StoreError {
 /// its dialect.
 pub struct ProfilesStore {
     pool: Pool,
+    /// The wall clock the classifieds write stamps — `DateTime.Now` at
+    /// `SQLiteUserProfilesData.cs` 165 and its two twins. Production reads the
+    /// local clock; the service replay pins it to the stamp the capture
+    /// recorded (`fixtures/profiles/service.json`'s `clock` field, which the
+    /// oracle records "lets the Rust side pin its own clock to it and compare
+    /// the rest of the bytes exactly"), so a pinned clock makes the reply
+    /// bytes compare exactly instead of differing by the seconds the two runs
+    /// took. A pinned value is epoch seconds read as if UTC — what
+    /// [`epoch_seconds`] gives the `NaiveDateTime` `DateTime::from_timestamp`
+    /// reconstructs from it — so the pin round-trips through the store's own
+    /// conversion.
+    clock: std::sync::Mutex<Option<i64>>,
 }
 
 impl ProfilesStore {
@@ -177,7 +189,32 @@ impl ProfilesStore {
     /// which follow `SQLiteUserProfilesData.cs`.
     pub fn new(pool: Pool) -> Result<Self, StoreError> {
         match pool.backend() {
-            Backend::Sqlite | Backend::Mysql | Backend::Postgres => Ok(Self { pool }),
+            Backend::Sqlite | Backend::Mysql | Backend::Postgres => Ok(Self {
+                pool,
+                clock: std::sync::Mutex::new(None),
+            }),
+        }
+    }
+
+    /// Pin the classifieds write's clock to `epoch_seconds`, or release the pin
+    /// with `None` and read the local clock again. The service replay sets it
+    /// to each step's recorded stamp before the step runs; no production path
+    /// calls it. The lock is held only for the assignment and the read, never
+    /// across an await, and holds no user code, so a poisoned lock still carries
+    /// the value the last pin left.
+    pub fn pin_clock(&self, epoch_seconds: Option<i64>) {
+        *self.clock.lock().unwrap_or_else(|error| error.into_inner()) = epoch_seconds;
+    }
+
+    /// The `NaiveDateTime` the classifieds write stamps: the pin, or the local
+    /// clock as [`chrono::Local::now`] reads it.
+    fn now(&self) -> Result<chrono::NaiveDateTime, StoreError> {
+        let pinned = *self.clock.lock().unwrap_or_else(|error| error.into_inner());
+        match pinned {
+            Some(epoch) => chrono::DateTime::from_timestamp(epoch, 0)
+                .map(|moment| moment.naive_utc())
+                .ok_or(StoreError::Backend),
+            None => Ok(chrono::Local::now().naive_local()),
         }
     }
 
@@ -189,6 +226,13 @@ impl ProfilesStore {
     /// Close the pool. The store holds no other resource.
     pub async fn close(self) {
         self.pool.close().await;
+    }
+
+    /// A handle that closes this pool later, after the pool has moved into a
+    /// service that does not hand it back, so a test that removes the folder
+    /// can close it first (docs/TESTING.md).
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
@@ -670,10 +714,12 @@ impl ProfilesStore {
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
-            return super::store_mysql::update_classified_record(self.mysql()?, ad).await;
+            return super::store_mysql::update_classified_record(self.mysql()?, ad, self.now()?)
+                .await;
         }
         if self.backend() == Backend::Postgres {
-            return super::store_pgsql::update_classified_record(self.pgsql()?, ad).await;
+            return super::store_pgsql::update_classified_record(self.pgsql()?, ad, self.now()?)
+                .await;
         }
         if ad.parcel_name.is_empty() {
             ad.parcel_name = "Unknown".to_string();
@@ -689,7 +735,7 @@ impl ProfilesStore {
             // total rather than panicking on a broken calendar.
             return Err(StoreError::Backend);
         };
-        let now = chrono::Local::now().naive_local();
+        let now = self.now()?;
         // 171-182: seven days when the flags are exactly 2, otherwise 365.
         let days = if ad.flags == 2 { 7 } else { 365 };
         let expiration = now + chrono::Duration::days(i64::from(days));

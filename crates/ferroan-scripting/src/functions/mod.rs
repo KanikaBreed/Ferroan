@@ -211,10 +211,18 @@ pub use strings::string_to_bytes_no_term;
 // own `strict_utf8_text` is the same rule on the say's side of the boundary.
 pub use strings::strict_utf8_text;
 
-pub(crate) use regex::{
-    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
-    os_regex_is_match, os_replace_string,
-};
+// The pin's `iwMatchString` (P4.F1.13, Q347) is public for the region frame's
+// scene handler, the reason Q546's two long-date renderings and Q537's notecard
+// parser are: Q558's three `iwSearch*` calls match every name the selection
+// holds against the script's pattern *inside* the frame, because the names are
+// the frame's (D39: the frame owns the scene state, D181: the frame answers
+// scene calls). A second copy of the culture comparison, the anchored-regex
+// wrap and the work bound would be a second behaviour to keep in step with
+// this one, and the two would answer a script differently. The three `os*`
+// bodies beside it stay crate-private: no scene handler reads them.
+pub use regex::{RegexCall, RegexListEntry, RegexOutcome, Shout, iw_match_string};
+
+pub(crate) use regex::{ROUTE, os_match_string, os_regex_is_match, os_replace_string};
 
 // The three local-time bodies of P4.G27.11 (Q567), re-exported for the
 // generated dispatch as every binding row's body is. The two long-date and

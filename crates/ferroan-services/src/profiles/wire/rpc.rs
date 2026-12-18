@@ -45,10 +45,14 @@
 //! the pin's uncaught exceptions do and answer 500 with no body.
 //!
 //! The reply is `JsonRpcResponse.Serialize`: `id` before `jsonrpc`, then
-//! `result` and `error`, and `error` only when the code is not 0. The eighteen
-//! method handlers are P1.11e; this layer carries the envelope and an empty
-//! registry, so an unregistered method answers `-32600` `No handler defined for`
-//! exactly as the capture's unknown, blank and missing-method steps record.
+//! `result` and `error`, and `error` only when the code is not 0. The dispatch
+//! is asynchronous because the `ControlPlaneAccess` trust check a registered
+//! method makes resolves host names (P1.11e); a handler that answers `false`
+//! without setting a code of its own is answered `-32604`, and the throw a
+//! handler's C# counterpart lets escape becomes [`handler_error`]'s `-32604`
+//! with the server's own text (BaseHttpServer.cs 1471-1477). An unregistered method
+//! answers `-32600` `No handler defined for` exactly as the capture's unknown,
+//! blank and missing-method steps record.
 //!
 //! Ferroan bounds the request body and its nesting, which the pin does not: a
 //! body past [`MAX_RPC_BODY_BYTES`] or nesting past [`MAX_RPC_DEPTH`] is refused
@@ -56,7 +60,9 @@
 //! recurse until the stack overflows.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use ferroan_diag::{self, Kind, PROFILES_RPC_BYTES, PROFILES_RPC_DEPTH};
@@ -72,10 +78,17 @@ const REPLY_CONTENT_TYPE: &str = "text/html; charset=UTF-8";
 
 /// `ErrorCode.InternalError`. Tranquillity numbers it `-32604`, not the
 /// `-32603` the JSON-RPC spec reserves, and the capture records `-32604`.
-const ERROR_INTERNAL: i32 = -32604;
+pub const ERROR_INTERNAL: i32 = -32604;
 
 /// `ErrorCode.InvalidRequest`.
-const ERROR_INVALID_REQUEST: i32 = -32600;
+pub const ERROR_INVALID_REQUEST: i32 = -32600;
+
+/// `ErrorCode.ParseError` (`JsonRpcResponse.cs` 35).
+pub const ERROR_PARSE_ERROR: i32 = -32700;
+
+/// `ErrorCode.MethodNotFound` (`JsonRpcResponse.cs` 37), which
+/// `ControlPlaneAccess.MethodNotFound` answers a refused JSON-RPC caller.
+pub const ERROR_METHOD_NOT_FOUND: i32 = -32601;
 
 /// The bytes one request body may carry. Ferroan bound; the pin reads the stream
 /// with no cap. `deserialize_json` refuses a body past this cap itself, before
@@ -104,7 +117,12 @@ impl WireReply {
         }
     }
 
-    fn empty(status: u16) -> Self {
+    /// The layer's failure answer: the status with no body. `pub(crate)` for
+    /// the connector route, which answers the 500 for a body it could not
+    /// read at all — a transport error or an aborted client — without the
+    /// limit report [`refuse_oversize_body`] makes, because that bound was
+    /// never crossed.
+    pub(crate) fn empty(status: u16) -> Self {
         Self {
             status,
             content_type: REPLY_CONTENT_TYPE,
@@ -157,9 +175,39 @@ impl JsonRpcResponse {
 
 /// A registered method. It answers `false` for an unspecified error, which the
 /// wire layer turns into `-32604` when the handler set no code of its own.
-pub type JsonRpcHandler = Arc<dyn Fn(&Osd, &mut JsonRpcResponse) -> bool + Send + Sync>;
+///
+/// The answer is a boxed future because P1.11e's handlers make the
+/// `ControlPlaneAccess` trust check, which resolves trusted host names and so
+/// must await (`ferroan_http::control_plane`'s `allows`); the future borrows the
+/// request and the reply for the call. A handler with nothing to await answers
+/// `Box::pin(std::future::ready(...))`, as the dispatch tests do.
+pub type JsonRpcHandler = Arc<
+    dyn for<'a> Fn(
+            &'a Osd,
+            &'a mut JsonRpcResponse,
+        ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>
+        + Send
+        + Sync,
+>;
 
-/// The method names the connector registers. Empty until P1.11e fills it.
+/// `BaseHttpServer.cs` 1471-1477's catch around the handler call: a throw the
+/// handler's C# counterpart lets escape is answered `-32604` with the server's
+/// own text naming the method and the exception's message. The eighteen handlers
+/// call this where the pin's code throws — a `(OSDMap)` cast of a `params` that
+/// is not a map, or `new UUID(string)` of a text that is not one — and where a
+/// store failure carries the message Ferroan can report instead of the driver's
+/// own text.
+pub fn handler_error(response: &mut JsonRpcResponse, method: &str, message: &str) -> bool {
+    response.error_code = ERROR_INTERNAL;
+    response.error_message = Some(format!(
+        "[BASE HTTP SERVER]: Json-Rpc Handler Error method {method} - {message}"
+    ));
+    false
+}
+
+/// The method names the connector registers: P1.11e's
+/// `JsonRpcProfileHandlers::into_registry` fills it with the eighteen names, and
+/// a section that is not enabled leaves it empty.
 #[derive(Default)]
 pub struct JsonRpcRegistry {
     handlers: HashMap<String, JsonRpcHandler>,
@@ -179,12 +227,29 @@ impl JsonRpcRegistry {
     }
 }
 
+/// The refusal a body gets for passing [`MAX_RPC_BODY_BYTES`]: the 500 with the
+/// pin's default content type and an empty body, reported through
+/// `profiles.rpc-bytes`. The dispatch calls it with the body's own length; the
+/// HTTP route calls it with the first size past the cap when its read stops at
+/// the cap and the length is unknown, as the friends route reports its query
+/// cap (`crates/ferroan-services/src/friends/http.rs`).
+pub fn refuse_oversize_body(observed: u64) -> WireReply {
+    ferroan_diag::refuse(
+        PROFILES_RPC_BYTES,
+        Kind::Hard,
+        MAX_RPC_BODY_BYTES as u64,
+        observed,
+        "profiles",
+    );
+    WireReply::empty(500)
+}
+
 /// `BaseHttpServer`'s `POST /` for one request: the content-type switch and, for
 /// the JSON-RPC type, `HandleJsonRpcRequests`.
 ///
 /// `remote` is the caller's address and `shard` whether `X-SecondLife-Shard` was
 /// sent; both are placed on the request map for the handler, as 1459-1460 do.
-pub fn handle_post_root(
+pub async fn handle_post_root(
     content_type: &str,
     body: &[u8],
     remote: IpAddr,
@@ -196,25 +261,18 @@ pub fn handle_post_root(
     if content_type != JSON_RPC_CONTENT_TYPE {
         return WireReply::empty(404);
     }
-    handle_json_rpc(body, remote, shard, registry)
+    handle_json_rpc(body, remote, shard, registry).await
 }
 
 /// `HandleJsonRpcRequests`, over a body already known to be the JSON-RPC type.
-fn handle_json_rpc(
+async fn handle_json_rpc(
     body: &[u8],
     remote: IpAddr,
     shard: bool,
     registry: &JsonRpcRegistry,
 ) -> WireReply {
     if body.len() > MAX_RPC_BODY_BYTES {
-        ferroan_diag::refuse(
-            PROFILES_RPC_BYTES,
-            Kind::Hard,
-            MAX_RPC_BODY_BYTES as u64,
-            body.len() as u64,
-            "profiles",
-        );
-        return WireReply::empty(500);
+        return refuse_oversize_body(body.len() as u64);
     }
 
     let mut response = JsonRpcResponse::new();
@@ -262,7 +320,7 @@ fn handle_json_rpc(
             Some(handler) => {
                 request.insert("__opensim_remote_address", Osd::String(remote.to_string()));
                 request.insert("__opensim_llhttprequest", Osd::Boolean(shard));
-                if !handler(&request, &mut response) && response.error_code == 0 {
+                if !handler(&request, &mut response).await && response.error_code == 0 {
                     response.error_code = ERROR_INTERNAL;
                 }
             }

@@ -36,6 +36,12 @@ const MAX_ADDRESSES: usize = 4096;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
+/// `ControlPlaneAccess.cs` 15-16, the two keys `HandleJsonRpcRequests`
+/// (BaseHttpServer.cs 1459-1460) places on the request map and
+/// `AuthorizeJsonRpc` (119-131) reads back.
+pub const JSON_RPC_REMOTE_ADDRESS_KEY: &str = "__opensim_remote_address";
+pub const JSON_RPC_LL_HTTP_REQUEST_KEY: &str = "__opensim_llhttprequest";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ControlPlaneError {
     #[error("control-plane trust configuration exceeds its host or address limit")]
@@ -100,6 +106,22 @@ impl ControlPlaneAccess {
     }
     pub async fn allows(&self, address: IpAddr) -> bool {
         self.allows_with(address, lookup).await
+    }
+    /// `AuthorizeJsonRpc`'s trust step (ControlPlaneAccess.cs 124-128) over the
+    /// text the JSON-RPC request map carries: `IPAddress.TryParse` of the
+    /// `__opensim_remote_address` member, and `IsTrustedAddress` of what it
+    /// parses to. A text that is not an address — including the empty string a
+    /// missing member's `AsString` gives — is not trusted, which is the same
+    /// answer `AuthorizeJsonRpc` gives a caller whose address fails to parse.
+    /// The two caller keys themselves are read by the caller: this crate cannot
+    /// see the OSD type the JSON-RPC services carry, and `AuthorizeJsonRpc`'s
+    /// shard-marker check (121-122) is a read of the request map, not of the
+    /// trust policy.
+    pub async fn allows_address_text(&self, text: &str) -> bool {
+        match parse_address(text) {
+            Some(address) => self.allows(address).await,
+            None => false,
+        }
     }
     async fn allows_with<F, Fut>(&self, address: IpAddr, lookup: F) -> bool
     where

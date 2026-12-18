@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The OSD scalar forms the profiles wire layer writes and reads, in the seven
+// The OSD scalar forms the profiles wire layer writes and reads, in the eight
 // arrays `Run` assembles: what `OSDParser.SerializeJsonString` and `OSD.AsString`
 // make of a Real (`reals`), what `OSD.DeserializeMembers` puts in a `UUID` field
 // when a request carries it as text (`uuid_text`), what the pin's reader boxes
@@ -9,8 +9,10 @@
 // `OSD.AsString` answers for each OSD type a body can carry (`osd_as_string`),
 // what the reader and the writer make of the escape forms a string can carry
 // (`string_bodies`), what the pin throws for each malformed body
-// (`malformed_bodies`), and what its decoder makes of each of the four byte
-// orders a request can arrive in (`decoder_bodies`). OpenMetaverse is a NuGet
+// (`malformed_bodies`), what its decoder makes of each of the four byte orders a
+// request can arrive in (`decoder_bodies`), and what the ten `ContainsKey`
+// handlers' `(OSDMap)json["params"]` cast throws for each variant a request can
+// carry plus the two no body carries (`cast_errors`). OpenMetaverse is a NuGet
 // assembly with no source in the pin, so this is the only way to read that
 // behaviour other than by running it, the way `members` reads the member forms.
 // stdout is one JSON object.
@@ -339,6 +341,26 @@ static class ScalarCases
         ("two documents", @"{""a"":1}{""b"":2}"),
     };
 
+    /// The `(OSDMap)json["params"]` cast the ten `ContainsKey` handlers make,
+    /// as the bodies a request can carry: a `params` that is present but not a
+    /// map throws the `InvalidCastException` the handler's C# counterpart lets
+    /// reach `BaseHttpServer`'s catch, and the message is the pinned
+    /// OpenMetaverse 1.2.9's own for each variant. Each row carries
+    /// `params_literal`, the JSON text of the member, so an end-to-end test can
+    /// put the same value in a whole request envelope. The UUID form and the
+    /// map the cast accepts are not bodies and are added by `CastErrorRows`.
+    /// `TrustCases` posts these same six bodies to the pin's own server, so
+    /// the two records cannot drift: the literals live here and only here.
+    internal static readonly (string Label, string Body)[] CastBodies =
+    {
+        ("array", @"{""params"":[1,2]}"),
+        ("string", @"{""params"":""text""}"),
+        ("integer", @"{""params"":7}"),
+        ("real", @"{""params"":7.5}"),
+        ("boolean", @"{""params"":true}"),
+        ("null", @"{""params"":null}"),
+    };
+
     public static int Run()
     {
         var json = new JsonObject
@@ -350,6 +372,7 @@ static class ScalarCases
             ["string_bodies"] = StringBodyRows(),
             ["malformed_bodies"] = MalformedRows(),
             ["decoder_bodies"] = DecoderRows(),
+            ["cast_errors"] = CastErrorRows(),
         };
         Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return 0;
@@ -415,6 +438,58 @@ static class ScalarCases
             rows.Add(row);
         }
         return rows;
+    }
+
+    /// What `(OSDMap)json["params"]` does for each variant: the six bodies
+    /// above, each read through the pin's own reader exactly as a handler sees
+    /// it, then the UUID form built in code because no JSON body carries one,
+    /// and the map the cast accepts. `cast_params` in
+    /// `crates/ferroan-services/src/profiles/handlers.rs` answers each row's
+    /// text verbatim, and the handler wraps the throw in the server's
+    /// `[BASE HTTP SERVER]:` form (BaseHttpServer.cs 1471-1477).
+    static JsonArray CastErrorRows()
+    {
+        var rows = new JsonArray();
+        foreach ((string label, string body) in CastBodies)
+        {
+            // The member's own JSON text, what a request envelope carries: the
+            // body minus its wrapper on both ends.
+            string literal = body["{\"params\":".Length..^1];
+            rows.Add(CastRow(label, literal, () =>
+            {
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                OSDMap map = (OSDMap)OSDParser.DeserializeJson(stream);
+                return (OSDMap)map["params"];
+            }));
+        }
+        rows.Add(CastRow("uuid", null, () => (OSDMap)OSD.FromUUID(UUID.Zero)));
+        rows.Add(CastRow("map", null, () => (OSDMap)new OSDMap()));
+        return rows;
+    }
+
+    /// One cast, in the `{ok, value}` / `{ok, error, message}` shape the rest
+    /// of this file records throws in. The success row carries the map's member
+    /// count, which is what tells the accepted cast apart from a read that
+    /// produced nothing.
+    static JsonObject CastRow(string label, string literal, Func<OSDMap> cast)
+    {
+        var row = new JsonObject { ["label"] = label };
+        if (literal is not null)
+        {
+            row["params_literal"] = literal;
+        }
+        try
+        {
+            row["ok"] = true;
+            row["count"] = cast().Count;
+        }
+        catch (Exception error)
+        {
+            row["ok"] = false;
+            row["error"] = error.GetType().Name;
+            row["message"] = error.Message;
+        }
+        return row;
     }
 
     /// What the pin's reader makes of each BOM-encoded body, recorded the same

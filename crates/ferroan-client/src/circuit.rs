@@ -697,6 +697,13 @@ pub enum SceneCall {
     /// changes no setting and resends no handshake, and the region's arm is
     /// that empty handler.
     CommitEstateTerrainTexture,
+    /// `EstateOwnerMessage` with the method `estateaccessdelta`, the invoice,
+    /// access type and target user converted at the circuit (LLClientView.cs
+    /// 11148–11152, Q617). One post, no answer. The region runs the gates,
+    /// the owner drop and the manager list, and answers the requesting client
+    /// with the alert or the `setaccess` reply the pin sends; a refused post
+    /// waits on nothing.
+    EstateAccessDelta(crate::estate_owner_message::EstateAccessDeltaMessage),
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
     /// terrain tool asks for the bake. The case carries no field beyond the
@@ -1660,6 +1667,19 @@ impl State {
                 // the packet class sets. The packet carries no `AgentData`, so
                 // there is no session to stamp.
                 AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendEstateList` (Q617) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6562–6563), which is the task outbox and
+                // reliable, and the template marks 260 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6519), the circuit's
+                // own session, which the frame does not hold; the frame built
+                // the packet for the viewer whose circuit is open.
+                AvatarPacket::EstateAccessList(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
                 // `SendRegionHandshake` (Q621) writes the same packet the
                 // login send does, from `RegionHandshakeHeader`
                 // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
@@ -3580,17 +3600,20 @@ impl State {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
             // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
-            // (11290–11316, Q740) reads nothing beyond the name. The decoding
-            // runs here, as the pin runs it inside the client stack; the gates
-            // run on the region side, where the staff state lives, and a gate
-            // failure is silent — no alert, no write — exactly as a post the
-            // region refuses. The packet's ids already matched this circuit:
-            // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
-            // check (LLUDPServer.cs 1327–1331) runs it before the handler. A
-            // method the pin does not act on, fewer than nine parameter
-            // blocks, or a conversion that throws posts nothing: the pin's
-            // job queue logs the exception and continues (JobEngine.cs
+            // into the `SetEstateFlagsRequest` arguments; for
+            // `estateaccessdelta` (11148–11152, Q617) it gates on the same
+            // call and converts the access type and the target user, and for
+            // `refreshmapvisibility` (11290–11316, Q740) it reads nothing
+            // beyond the name. The decoding runs here, as the pin runs it
+            // inside the client stack; the gates run on the region side,
+            // where the staff state lives, and a gate failure is silent — no
+            // alert, no write — exactly as a post the region refuses. The
+            // packet's ids already matched this circuit: `valid_packet_ids`
+            // ran first, as the pin's `NeedValidateIDs` check
+            // (LLUDPServer.cs 1327–1331) runs it before the handler. A
+            // method the pin does not act on, fewer parameter blocks than
+            // the case reads, or a conversion that throws posts nothing: the
+            // pin's job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
             // Ferroan reproduces the answer and not the log: the crate
@@ -3600,8 +3623,9 @@ impl State {
             // viewer either way.
             // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
             // blocks; `texturecommit` (11092–11094, Q623) posts
-            // the parameterless commit call below, and the access cases are
-            // later rows. `setregiondebug` (11202–11214, Q741) is the same
+            // the parameterless commit call below, and the access cases and the
+            // estate delta's other bits (allow, groups, bans) are later rows.
+            // `setregiondebug` (11202–11214, Q741) is the same
             // shape with three parameter blocks and the same gate, and posts
             // nothing on fewer than three.
             //
@@ -3648,6 +3672,9 @@ impl State {
                 // mirrors: no setting changes and no handshake is resent.
                 if crate::estate_owner_message::commit_estate_terrain_texture(&message) {
                     self.post_scene(expect.agent_id, SceneCall::CommitEstateTerrainTexture);
+                }
+                if let Some(delta) = crate::estate_owner_message::estate_access_delta(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
                 }
                 // Q739: `terrain`/`bake` (11235-11262) reads the method name
                 // and the first parameter block only, and the gate at 11236
@@ -7003,6 +7030,7 @@ mod tests {
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
+                | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),

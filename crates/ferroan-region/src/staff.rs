@@ -84,7 +84,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::config::{RegionConfig, StaffPermissions};
-use ferroan_scene::MAX_ESTATE_MANAGERS;
+use ferroan_scene::{EstateDeltaSend, EstateManagersReply, MAX_ESTATE_MANAGERS};
 use tokio::time::{Duration, Instant};
 
 /// `PermissionsModule.IsGridAdministrator` compares with this level.
@@ -92,6 +92,33 @@ pub const GOD_USER_LEVEL: i32 = 200;
 
 /// One estate owner plus [`MAX_ESTATE_MANAGERS`]. Grid gods share the pool.
 pub const ROOT_BYPASS_LIMIT: usize = MAX_ESTATE_MANAGERS + 1;
+
+/// The owner-only gate's alert (`EstateManagementModule.cs` 1208, the loop
+/// recheck's at 931): the estate manager who is not the owner or an
+/// administrator is told the method failed.
+const PERMISSIONS_ALERT: &str = "Method EstateAccess Failed, you don't have permissions";
+
+/// The full-list alert (`EstateManagementModule.cs` 1219): sent at most once
+/// per request, which for one manager add is the only add there is.
+const MANAGERS_FULL_ALERT: &str = "Estate Managers list is full";
+
+/// The manager bits of the estate access type: add (1212) and remove
+/// (1242). The allow, group and ban bits belong to their own rows.
+const MANAGER_ADD: i32 = 256;
+const MANAGER_REMOVE: i32 = 512;
+
+/// The estate identities every gate and the admission bypass read: the
+/// estate owner (`EstateSettings.m_EstateOwner`, `EstateSettings.cs` 228)
+/// and the manager list (`l_EstateManagers`, 251). Shared across every
+/// [`StaffGate`] clone, as the level cache is, so an estate manager delta
+/// (Q617) is visible to the clones admission, the caps gate and the dispatch
+/// closure hold; the pin needs no sharing because every read goes through
+/// the one live `EstateSettings` object.
+#[derive(Clone, Debug, Default)]
+struct EstateIdentities {
+    owner: Uuid,
+    managers: Vec<Uuid>,
+}
 
 pub(crate) struct AccountLevel {
     pub level: i32,
@@ -127,8 +154,7 @@ impl LevelCache {
 /// Estate staff and grid-god flags used by admission.
 #[derive(Clone)]
 pub struct StaffGate {
-    owner: Uuid,
-    managers: Vec<Uuid>,
+    identities: Arc<Mutex<EstateIdentities>>,
     permissions: StaffPermissions,
     allow_grid_gods: bool,
     region_owner_is_god: bool,
@@ -153,9 +179,11 @@ pub fn fold_god_flags(allow: bool, owner: bool, manager: bool, force: bool) -> (
 impl StaffGate {
     pub fn from_config(config: &RegionConfig) -> Self {
         Self {
-            owner: config.estate_owner,
+            identities: Arc::new(Mutex::new(EstateIdentities {
+                owner: config.estate_owner,
+                managers: Vec::new(),
+            })),
             permissions: config.staff_permissions,
-            managers: Vec::new(),
             allow_grid_gods: config.allow_grid_gods,
             region_owner_is_god: config.region_owner_is_god,
             region_manager_is_god: config.region_manager_is_god,
@@ -168,18 +196,44 @@ impl StaffGate {
     }
 
     pub fn apply_store(&mut self, access: ferroan_scene::EstateAccess) {
+        let mut identities = self.lock_identities();
         if let Some(owner) = access.owner {
-            self.owner = owner;
+            identities.owner = owner;
         }
-        self.managers = access.managers;
+        identities.managers = access.managers;
     }
 
     pub fn set_managers(&mut self, managers: Vec<Uuid>) {
-        self.managers = managers
+        let mut identities = self.lock_identities();
+        identities.managers = managers
             .into_iter()
             .filter(|id| !id.is_nil())
             .take(MAX_ESTATE_MANAGERS)
             .collect();
+    }
+
+    fn lock_identities(&self) -> std::sync::MutexGuard<'_, EstateIdentities> {
+        self.identities
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The estate owner (`EstateSettings.EstateOwner`), the value the owner
+    /// drop (816–817) and the owner-only gate (1206–1210) compare with.
+    pub fn estate_owner(&self) -> Uuid {
+        self.lock_identities().owner
+    }
+
+    /// The manager list (`EstateSettings.EstateManagers`), a snapshot.
+    pub fn managers(&self) -> Vec<Uuid> {
+        self.lock_identities().managers.clone()
+    }
+
+    /// The owner and the manager list in one snapshot, for the reads that
+    /// need both without two locks.
+    fn staff_snapshot(&self) -> (Uuid, Vec<Uuid>) {
+        let identities = self.lock_identities();
+        (identities.owner, identities.managers.clone())
     }
 
     pub fn set_allow_grid_gods(&mut self, allow: bool) {
@@ -286,6 +340,177 @@ impl StaffGate {
         }
     }
 
+    /// One `estateaccessdelta` manager delta (Q617), in the pin's order:
+    /// the outer gate, the owner drop, the owner-only gate, the add and the
+    /// remove. The answer is what the frame side sends — the alert and the
+    /// `setaccess` reply — and the committed list, which the caller carries
+    /// to the frame's mirror and which every later read of this gate sees:
+    /// the identities are shared across the clones (Q617's reason for the
+    /// `Arc<Mutex>`).
+    ///
+    /// The pin's loop recheck (927–933) asks the same question of the same
+    /// module handlers as the outer gate (`LLClientView.cs` 11149): in
+    /// enforcement it is the gate's own condition, and with no module
+    /// registered the events have no subscriber and answer true for
+    /// everyone, so the recheck cannot fail where either door is reachable.
+    /// Bypass answers the recheck for every actor but nil —
+    /// `IsGridAdministrator` returns the bypass value (641–643) while both
+    /// nil checks (617–619, 674–676) come first — the unreachable-input
+    /// divergence docs/found/Q617.md records, where Ferroan's bypass
+    /// answers true at both of its gates and commits. The outer gate's
+    /// silent drop stands in for both doors, and its alert text is the
+    /// owner-only gate's (1208, the same string the recheck sends at 931).
+    ///
+    /// A request without the manager bits belongs to the allow, group and
+    /// ban rows; the pin processes those bits and sends no manager reply,
+    /// and Ferroan does nothing — the recorded divergence of
+    /// docs/found/Q617.md until those rows land.
+    pub fn estate_access_delta(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+        access_type: i16,
+        user: Uuid,
+    ) -> EstateDeltaSend {
+        // The one path the region's dispatch closure runs, with an identity
+        // callback: the gates, the commit and the callback all happen inside a
+        // single acquisition of the identities lock. There is no second
+        // implementation for a caller to pick by accident.
+        self.estate_access_delta_posted(agent, invoice, access_type, user, |send| send)
+    }
+
+    /// [`Self::estate_access_delta`] as **one ordered step**: `post` is called
+    /// with the snapshot while the identities lock is still held, so the commit
+    /// and the caller's hand-off of it cannot be separated by another circuit.
+    ///
+    /// The parcel map's estate row mirror is installed by the frame thread from
+    /// the snapshot this hands over, and the pin needs no mirror because every
+    /// read goes through its one live `EstateSettings`. Each login is served by
+    /// its own task and the region spawns one per accepted agent, so two circuits
+    /// reach this method at once; with the commit and the hand-off as two steps
+    /// they can commit in one order and reach the frame queue in the other,
+    /// leaving the mirror holding a list older than this gate's permanently until
+    /// the next delta, and so refusing at `IsEstateManagerOrOwner` a manager the
+    /// gate has just admitted. Holding the lock across the post makes the queue
+    /// order the commit order.
+    ///
+    /// The post cannot lengthen the acquisition for long and cannot deadlock: the
+    /// frame's request channel is unbounded (`std::sync::mpsc::channel`, so
+    /// `Sender::send` never blocks and only fails once the frame is gone, which
+    /// is the stopped-frame arm the caller warns on), and the frame thread lives
+    /// in another crate and never takes this lock.
+    pub fn estate_access_delta_posted<F, R>(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+        access_type: i16,
+        user: Uuid,
+        post: F,
+    ) -> R
+    where
+        F: FnOnce(EstateDeltaSend) -> R,
+    {
+        // The outer gate (11149): a failure is the pin's silent return. Read
+        // before the lock because `can_issue_estate_command` takes the
+        // identities itself, and a `std` mutex is not reentrant.
+        if !self.can_issue_estate_command(agent) {
+            return post(EstateDeltaSend::default());
+        }
+        let bits = i32::from(access_type);
+        if bits & (MANAGER_ADD | MANAGER_REMOVE) == 0 {
+            return post(EstateDeltaSend::default());
+        }
+        let mut identities = self.lock_identities();
+        // The owner drop (816–817): the request never queues, whatever the
+        // bits and the actor are — the estate owner is not a manager, and
+        // the pin refuses to process a delta naming it.
+        if user == identities.owner {
+            return post(EstateDeltaSend::default());
+        }
+        // The owner-only gate (1206–1210): an administrator or the estate
+        // owner; an estate manager who is not the owner is told it failed.
+        if !self.owner_gate(agent, &identities) {
+            return post(EstateDeltaSend {
+                alert: Some(PERMISSIONS_ALERT.to_owned()),
+                managers: None,
+            });
+        }
+        let mut alert = None;
+        let mut changed = None;
+        // Manager add (1212–1242): the full list alerts once and commits
+        // nothing; otherwise `AddEstateManager` (`EstateSettings.cs`
+        // 362–369) runs — which ignores a zero id and a duplicate — and the
+        // reply is queued either way, the list unchanged for the two.
+        if bits & MANAGER_ADD != 0 {
+            if identities.managers.len() >= MAX_ESTATE_MANAGERS {
+                alert = Some(MANAGERS_FULL_ALERT.to_owned());
+            } else {
+                if !user.is_nil() && !identities.managers.contains(&user) {
+                    identities.managers.push(user);
+                }
+                changed = Some(identities.managers.clone());
+            }
+        }
+        // Manager remove (1244–1262): no cap and no already-there alert.
+        // `List.Remove` takes the first occurrence (`EstateSettings.cs`
+        // 371–374), and the add's duplicate rule keeps at most one.
+        if bits & MANAGER_REMOVE != 0 {
+            if let Some(position) = identities.managers.iter().position(|id| *id == user) {
+                identities.managers.remove(position);
+            }
+            changed = Some(identities.managers.clone());
+        }
+        let send = EstateDeltaSend {
+            alert,
+            managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
+        };
+        // Inside the acquisition, with the guard still held.
+        post(send)
+    }
+
+    /// `PermissionsModule.CanIssueEstateCommand` with `ownerCommand` true
+    /// (1548–1560): the administrator, else the estate owner
+    /// (`IsEstateOwner` 381–384, plain equality — no nil rule of its own;
+    /// the administrator arm rejects nil first). An estate manager who is
+    /// not the owner fails it. The caller holds the identities lock; the
+    /// administrator fold runs against the held snapshot, with the level
+    /// cache's own lock behind it (a leaf lock: no path takes levels before
+    /// identities, so the nesting cannot cycle).
+    fn owner_gate(&self, agent: Uuid, identities: &EstateIdentities) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule | StaffPermissions::Bypass => true,
+            StaffPermissions::Enforce => {
+                self.is_administrator_snapshot(agent, identities) || identities.owner == agent
+            }
+        }
+    }
+
+    /// `IsAdministrator` (617–631) against a held identities snapshot: the
+    /// nil rule, then [`Self::is_god`]'s arms with the identities read from
+    /// the snapshot instead of re-locking.
+    fn is_administrator_snapshot(&self, agent: Uuid, identities: &EstateIdentities) -> bool {
+        if agent.is_nil() {
+            return false;
+        }
+        if self.permissions == StaffPermissions::NoModule {
+            // These rules are the module handler's; with no module
+            // registered the handler does not exist.
+            return false;
+        }
+        if self.region_owner_is_god && agent == identities.owner {
+            return true;
+        }
+        if self.region_manager_is_god
+            && (agent == identities.owner || identities.managers.contains(&agent))
+        {
+            return true;
+        }
+        self.allow_grid_gods
+            && self
+                .cached_level(agent)
+                .is_some_and(|value| value >= GOD_USER_LEVEL)
+    }
+
     /// The same chain with `ownerCommand` true — `CanIssueEstateCommand`'s
     /// owner arm (`PermissionsModule.cs` 1556-1557): the bypass value, then
     /// `IsAdministrator` (617-631), then
@@ -308,12 +533,15 @@ impl StaffGate {
         match self.permissions {
             StaffPermissions::NoModule => true,
             StaffPermissions::Bypass => true,
-            StaffPermissions::Enforce => self.is_administrator(agent) || agent == self.owner,
+            StaffPermissions::Enforce => {
+                self.is_administrator(agent) || agent == self.estate_owner()
+            }
         }
     }
 
     fn is_estate_staff(&self, agent: Uuid) -> bool {
-        agent == self.owner || self.managers.contains(&agent)
+        let (owner, managers) = self.staff_snapshot();
+        agent == owner || managers.contains(&agent)
     }
 
     fn is_god(&self, agent: Uuid, level: Option<i32>) -> bool {
@@ -324,10 +552,11 @@ impl StaffGate {
             // (`GodController.cs` 74–112) without these flags.
             return false;
         }
-        if self.region_owner_is_god && agent == self.owner {
+        let (owner, staff) = self.staff_snapshot();
+        if self.region_owner_is_god && agent == owner {
             return true;
         }
-        if self.region_manager_is_god && self.is_estate_staff(agent) {
+        if self.region_manager_is_god && (agent == owner || staff.contains(&agent)) {
             return true;
         }
         let level = level.or_else(|| self.cached_level(agent));
@@ -368,7 +597,8 @@ impl StaffGate {
         if rights >= IMPLICIT_REGION_OWNER {
             return rights;
         }
-        if self.region_owner_is_god && agent == self.owner {
+        let (owner, staff) = self.staff_snapshot();
+        if self.region_owner_is_god && agent == owner {
             rights = IMPLICIT_REGION_OWNER;
         }
         if rights >= IMPLICIT_ESTATE_MANAGER {
@@ -376,9 +606,11 @@ impl StaffGate {
         }
         // No module: `Permissions.IsEstateManager` finds no handler and
         // answers true for every agent; with the module its handler answers
-        // `IsEstateManagerOrOwner`, which `is_estate_staff` models.
-        let manager_answers =
-            self.permissions == StaffPermissions::NoModule || self.is_estate_staff(agent);
+        // `IsEstateManagerOrOwner`, which the snapshot's owner-or-manager
+        // test models.
+        let manager_answers = self.permissions == StaffPermissions::NoModule
+            || agent == owner
+            || staff.contains(&agent);
         if self.region_manager_is_god && manager_answers {
             rights = IMPLICIT_ESTATE_MANAGER;
         }
@@ -430,8 +662,10 @@ mod tests {
         let (allow, owner_god, manager_god) = fold_god_flags(allow, owner_god, manager_god, force);
         let owner = Uuid::from_u128(1);
         let mut gate = StaffGate {
-            owner,
-            managers: vec![Uuid::from_u128(2)],
+            identities: Arc::new(Mutex::new(EstateIdentities {
+                owner,
+                managers: Vec::new(),
+            })),
             permissions: StaffPermissions::Enforce,
             allow_grid_gods: allow,
             region_owner_is_god: owner_god,
@@ -442,7 +676,18 @@ mod tests {
             scope_id: Uuid::nil(),
             levels: Arc::new(Mutex::new(LevelCache::default())),
         };
+        // The fixture seeds through `set_managers` and not by writing the list
+        // itself, so the nil filter that method applies to a store-loaded estate
+        // is exercised by every gate this helper builds — the thirty-eight call
+        // sites below, counted rather than estimated, and thirty-nine gates at
+        // run time because one of them sits in a two-iteration loop — and not
+        // only by the tests that call it directly. The initializer starts empty
+        // rather than carrying the answer, so a
+        // `set_managers` that kept nothing would fail this assert instead of
+        // matching it. The cap is the half a two-id list cannot reach;
+        // `set_managers_drops_nil_ids_and_stops_at_the_cap` drives that.
         gate.set_managers(vec![Uuid::from_u128(2), Uuid::nil()]);
+        assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
         gate
     }
 
@@ -488,6 +733,500 @@ mod tests {
         let gate = sample(false, false, false, false);
         gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
         assert!(!gate.can_issue_estate_command(Uuid::from_u128(3)));
+    }
+
+    /// The `estateaccessdelta` manager ladder (Q617), in the pin's order: the
+    /// outer gate's silent drop (`LLClientView.cs` 11149), the owner drop
+    /// (816–817), the owner-only gate's alert (1206–1210), the add with the
+    /// cap and the two ignores (1212–1242 through `EstateSettings.cs`
+    /// 362–369), and the remove with neither (1244–1262 through
+    /// `EstateSettings.cs` 371–374). The committed list is visible to every
+    /// clone of the gate — the shared identities' whole reason — so the last
+    /// read runs through a clone taken before the delta.
+    #[test]
+    fn estate_access_delta_ladders_the_owner_admin_and_manager() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(3);
+        let added = Uuid::from_u128(10);
+        let invoice = Uuid::from_u128(77);
+
+        // The outer gate: a stranger's delta is the pin's silent return — no
+        // alert, no list, and the list unmoved.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(stranger, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(send, EstateDeltaSend::default());
+        assert_eq!(gate.managers(), vec![manager]);
+
+        // The owner-only gate: an estate manager who is not the owner or an
+        // administrator is told the method failed, and the list is unchanged.
+        let send = gate.estate_access_delta(manager, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(send.alert.as_deref(), Some(PERMISSIONS_ALERT));
+        assert!(send.managers.is_none(), "a refused delta answers no list");
+        assert_eq!(gate.managers(), vec![manager]);
+
+        // The owner adds: no alert, the changed list answers with the
+        // request's invoice, and a clone taken before the delta sees the
+        // commit — the admission, caps and dispatch clones all read through
+        // the same identities.
+        let clone = gate.clone();
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(send.alert, None);
+        let reply = send.managers.expect("the owner's add answers");
+        assert_eq!(reply.invoice, invoice);
+        assert_eq!(reply.managers, vec![manager, added]);
+        assert_eq!(clone.managers(), vec![manager, added]);
+        assert!(clone.is_estate_staff(added), "the later gate reads see it");
+
+        // A grid god the estate does not know is an administrator, so the
+        // owner-only gate passes on the administrator arm (617–631 through
+        // IsGridAdministrator 641–660).
+        let gate = sample(true, false, false, false);
+        let god = Uuid::from_u128(4);
+        gate.note_level(god, GOD_USER_LEVEL);
+        let send = gate.estate_access_delta(god, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(send.alert, None);
+        assert_eq!(
+            send.managers
+                .expect("the administrator's add answers")
+                .managers,
+            vec![manager, added]
+        );
+
+        // `region_manager_is_god` makes the estate manager an administrator,
+        // so the same manager who drew the alert above now passes.
+        let gate = sample(false, false, true, false);
+        let send = gate.estate_access_delta(manager, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(send.alert, None);
+        assert_eq!(
+            send.managers
+                .expect("the manager-as-administrator answers")
+                .managers,
+            vec![manager, added]
+        );
+    }
+
+    /// The commit and the hand-off of it are **one ordered step** (Q617).
+    ///
+    /// Each login is served by its own task and the region spawns one per
+    /// accepted agent, so two circuits reach the dispatch closure at once. With
+    /// the commit and the frame post as two steps — what that closure ran before
+    /// — they can be taken in one order and queued in the other, and the frame
+    /// would then install the earlier list last: the parcel map's estate row
+    /// mirror would hold a list older than the gate's until the next delta, and
+    /// the parcel edits' `IsEstateManagerOrOwner` read would refuse a manager
+    /// the gate had just admitted. The pin has no such window, because every one
+    /// of its reads goes through the one live `EstateSettings`.
+    ///
+    /// Deterministic rather than a race reproduction. The first task stops
+    /// inside its callback with the lock still held, so the second cannot commit
+    /// at all until the test releases it; no scheduling decides the outcome.
+    /// Under two steps the second task's commit would land while the first was
+    /// still inside its callback, and the order assertion below would have
+    /// nothing to hold.
+    #[test]
+    fn estate_access_delta_posted_holds_the_commit_across_the_post() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        use std::time::{Duration, Instant};
+
+        let owner = Uuid::from_u128(1);
+        let already = Uuid::from_u128(2);
+        let first = Uuid::from_u128(10);
+        let second = Uuid::from_u128(11);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        assert_eq!(gate.managers(), vec![already], "the helper's own list");
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (order_tx, order_rx) = mpsc::channel::<&'static str>();
+
+        let a = gate.clone();
+        let first_tx = order_tx.clone();
+        let first_handle = std::thread::spawn(move || {
+            a.estate_access_delta_posted(owner, invoice, MANAGER_ADD as i16, first, |send| {
+                assert_eq!(
+                    send.managers.expect("the owner's add answers").managers,
+                    vec![already, first]
+                );
+                entered_tx
+                    .send(())
+                    .expect("the test is waiting for the post");
+                release_rx.recv().expect("the test releases the first task");
+                first_tx.send("A").expect("the order channel is live");
+                "A"
+            })
+        });
+
+        entered_rx
+            .recv()
+            .expect("the first task reaches its callback");
+
+        // The second task cannot commit while the first still holds the lock.
+        // It announces itself before entering, so the wait below is a wait on a
+        // task that has started and is known to be inside the call rather than
+        // one that has not been scheduled yet; the bound is not what makes this
+        // deterministic, because the first task is inside its callback and will
+        // not leave until the test lets it, so a reply here means the lock was
+        // released before the hand-off.
+        let (started_tx, started_rx) = mpsc::channel();
+        let b = gate.clone();
+        let second_tx = order_tx.clone();
+        let second_handle = std::thread::spawn(move || {
+            started_tx
+                .send(())
+                .expect("the test is watching for the second task");
+            b.estate_access_delta_posted(owner, invoice, MANAGER_ADD as i16, second, |send| {
+                assert_eq!(
+                    send.managers.expect("the owner's add answers").managers,
+                    vec![already, first, second],
+                    "the second commit sees the first: the two are one ordered step"
+                );
+                second_tx.send("B").expect("the order channel is live");
+                "B"
+            })
+        });
+        started_rx.recv().expect("the second task enters");
+
+        match order_rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(who) => panic!(
+                "the {who} delta reached its callback while the first still held the \
+                 identities lock, so the commit and the hand-off are two steps"
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(other) => panic!("the order channel failed: {other:?}"),
+        }
+        // Still inside the call, and so not committed: it is parked on the lock
+        // the first task holds. This is the reading the gate's own list cannot
+        // give from here — `managers()` takes that same lock, and calling it
+        // before the release below would block on the very task being waited
+        // for, which is a hang and not a failure.
+        assert!(
+            !second_handle.is_finished(),
+            "the second task returned while the first still held the identities lock"
+        );
+
+        release_tx
+            .send(())
+            .expect("the test releases the first task");
+        let started = Instant::now();
+        assert_eq!(first_handle.join().expect("the first task's callback"), "A");
+        assert_eq!(
+            second_handle.join().expect("the second task's callback"),
+            "B"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "both tasks finished"
+        );
+
+        // The hand-off order was the commit order, so the list the frame was
+        // handed last is the gate's own.
+        assert_eq!(order_rx.recv().expect("A's hand-off"), "A");
+        assert_eq!(order_rx.recv().expect("B's hand-off"), "B");
+        assert_eq!(gate.managers(), vec![already, first, second]);
+    }
+
+    /// The owner drop (816–817): a delta naming the estate owner is the
+    /// pin's silent return before the request ever queues — whatever the
+    /// actor and the bits — and the owner is not on the manager list to
+    /// begin with, so nothing changes.
+    #[test]
+    fn estate_access_delta_drops_the_owner_as_target() {
+        let owner = Uuid::from_u128(1);
+        let gate = sample(false, false, false, false);
+        let invoice = Uuid::from_u128(77);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, owner);
+        assert_eq!(send, EstateDeltaSend::default());
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, owner);
+        assert_eq!(send, EstateDeltaSend::default());
+        // A stranger naming the owner is dropped by the outer gate first, and
+        // answers the same silence; the drop's own proof is the owner's add
+        // below changing nothing.
+        let send = gate.estate_access_delta(Uuid::from_u128(3), invoice, MANAGER_ADD as i16, owner);
+        assert_eq!(send, EstateDeltaSend::default());
+        assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+    }
+
+    /// The full list (`Constants.MaxEstateManagers`, `Constants.cs` 38 and
+    /// 104): the add alerts "Estate Managers list is full" (1214–1221),
+    /// commits nothing and answers no list — the pin queues no
+    /// `sendManagers` entry, so the idle flush (886–889) has nothing to send
+    /// this client — and the list stays at the cap. The remove has no cap
+    /// (1244–1262) and still answers the list it leaves.
+    #[test]
+    fn estate_access_delta_alerts_when_the_list_is_full() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let full: Vec<Uuid> = (100..100 + MAX_ESTATE_MANAGERS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let mut gate = sample(false, false, false, false);
+        gate.set_managers(full.clone());
+        let send =
+            gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, Uuid::from_u128(999));
+        assert_eq!(send.alert.as_deref(), Some(MANAGERS_FULL_ALERT));
+        assert!(send.managers.is_none(), "the full add answers no list");
+        assert_eq!(gate.managers(), full, "the list stays at the cap");
+
+        // Both bits in one request: the full add alerts, the remove runs
+        // (1244–1262 has no cap check) and the one answer carries the alert
+        // and the list the remove left, as the pin's single `sendManagers`
+        // entry would. A fresh gate, the case above committed nothing.
+        let mut gate = sample(false, false, false, false);
+        gate.set_managers(full.clone());
+        let send = gate.estate_access_delta(
+            owner,
+            invoice,
+            MANAGER_ADD as i16 | MANAGER_REMOVE as i16,
+            full[0],
+        );
+        assert_eq!(send.alert.as_deref(), Some(MANAGERS_FULL_ALERT));
+        let reply = send.managers.expect("the remove answers");
+        assert_eq!(reply.managers, full[1..]);
+
+        // The remove alone answers the list it leaves with no alert, cap or
+        // absence check anywhere.
+        let mut gate = sample(false, false, false, false);
+        gate.set_managers(full.clone());
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, full[5]);
+        assert_eq!(send.alert, None);
+        let mut expected = full.clone();
+        expected.remove(5);
+        assert_eq!(
+            send.managers.expect("the remove answers").managers,
+            expected
+        );
+    }
+
+    /// The two bounds [`StaffGate::set_managers`] applies to a list the store
+    /// handed it, which no list the delta tests above is handed can reach: the
+    /// nil id a settings row can carry is dropped, and the list stops at
+    /// `Constants.MaxEstateManagers` (`Constants.cs` 38,
+    /// [`MAX_ESTATE_MANAGERS`]) however long what arrived is. [`sample`] seeds
+    /// through the nil half with a two-id list, so this drives the cap: 22 ids
+    /// in with one nil among them, 20 out in the order they arrived. The expected
+    /// list is written out rather than recomputed with the same filter and `take`
+    /// the implementation uses, so the test cannot agree with a broken filter by
+    /// construction.
+    #[test]
+    fn set_managers_drops_nil_ids_and_stops_at_the_cap() {
+        let mut gate = sample(false, false, false, false);
+        let ids: Vec<Uuid> = (101..=121).map(Uuid::from_u128).collect();
+        let mut seeded = vec![ids[0], Uuid::nil()];
+        seeded.extend_from_slice(&ids[1..]);
+        assert_eq!(
+            seeded.len(),
+            MAX_ESTATE_MANAGERS + 2,
+            "the list handed in is two past the cap"
+        );
+        gate.set_managers(seeded);
+        let want: Vec<Uuid> = (101u128..=100 + MAX_ESTATE_MANAGERS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        assert_eq!(
+            gate.managers(),
+            want,
+            "the nil is dropped and the list stops at the cap, in arrival order"
+        );
+        // The filter runs before the cap, so a nil is dropped and never occupies a
+        // slot. This leg shows only that nils are never kept: every id it hands in
+        // is nil, so a take-then-filter order would end empty here too. The leg
+        // above is what pins the order: of 22 ids carrying one nil, this order
+        // keeps 20 ending at 120 and the other keeps 19 ending at 119, measured by
+        // swapping the two combinators.
+        gate.set_managers(vec![Uuid::nil(); MAX_ESTATE_MANAGERS + 5]);
+        assert!(gate.managers().is_empty(), "every id handed in was nil");
+    }
+
+    /// The add's two ignores (`EstateSettings.AddEstateManager` 362–369):
+    /// the zero id and an id already on the list commit nothing, but the
+    /// pin's add branch still queues the reply (1236–1238 run whatever
+    /// `AddEstateManager` did), so the viewer gets the unchanged list.
+    #[test]
+    fn estate_access_delta_add_answers_the_unchanged_list_for_zero_and_duplicate() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, Uuid::nil());
+        assert_eq!(send.alert, None);
+        assert_eq!(
+            send.managers.expect("the zero add answers").managers,
+            vec![manager]
+        );
+        assert_eq!(
+            gate.managers(),
+            vec![manager],
+            "the zero id commits nothing"
+        );
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, manager);
+        assert_eq!(send.alert, None);
+        assert_eq!(
+            send.managers.expect("the duplicate add answers").managers,
+            vec![manager]
+        );
+        assert_eq!(
+            gate.managers(),
+            vec![manager],
+            "the duplicate commits nothing"
+        );
+    }
+
+    /// The remove (`EstateSettings.RemoveEstateManager` 371–374): `List.Remove`
+    /// takes the first occurrence and does nothing when the id is absent, and
+    /// the pin answers the list either way (1258–1260). The first-occurrence
+    /// rule is only observable on a store-loaded list carrying a duplicate —
+    /// the add's duplicate rule keeps at most one — so the test installs one
+    /// through `set_managers`, which filters nil and the cap but not a
+    /// duplicate id.
+    #[test]
+    fn estate_access_delta_remove_takes_the_first_and_noops_when_absent() {
+        let owner = Uuid::from_u128(1);
+        let absent = Uuid::from_u128(55);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, absent);
+        assert_eq!(send.alert, None, "an absent id is not an error");
+        assert_eq!(
+            send.managers.expect("the absent remove answers").managers,
+            vec![Uuid::from_u128(2)],
+            "the list comes back unchanged"
+        );
+        let send =
+            gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, Uuid::from_u128(2));
+        assert!(
+            send.managers
+                .expect("the remove answers")
+                .managers
+                .is_empty()
+        );
+        assert!(gate.managers().is_empty());
+
+        // The duplicate list: the first occurrence goes.
+        let twice = Uuid::from_u128(66);
+        let mut gate = sample(false, false, false, false);
+        gate.set_managers(vec![twice, twice, Uuid::from_u128(2)]);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, twice);
+        assert_eq!(
+            send.managers.expect("the remove answers").managers,
+            vec![twice, Uuid::from_u128(2)],
+            "List.Remove takes the first occurrence"
+        );
+    }
+
+    /// Both manager bits in one request (768): the pin adds then removes, and
+    /// the client's one `sendManagers` entry answers once with the final list
+    /// (1212–1262, flush 886–889). Ferroan answers each delta as it runs, and
+    /// one request carrying both bits is one delta: one answer, the list
+    /// after both.
+    #[test]
+    fn estate_access_delta_both_bits_answer_once_with_the_final_list() {
+        let owner = Uuid::from_u128(1);
+        let added = Uuid::from_u128(10);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        // Add then remove the same id: the list is what it was, one answer.
+        let send = gate.estate_access_delta(
+            owner,
+            invoice,
+            MANAGER_ADD as i16 | MANAGER_REMOVE as i16,
+            added,
+        );
+        assert_eq!(send.alert, None);
+        assert_eq!(
+            send.managers.expect("both bits answer once").managers,
+            vec![Uuid::from_u128(2)]
+        );
+        assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+        // Both branches run on the one user id, as the pin's two `if`s do:
+        // the add finds the manager already on the list (the duplicate rule)
+        // and the remove then takes it off.
+        let send = gate.estate_access_delta(
+            owner,
+            invoice,
+            MANAGER_ADD as i16 | MANAGER_REMOVE as i16,
+            Uuid::from_u128(2),
+        );
+        assert_eq!(send.alert, None);
+        assert!(
+            send.managers
+                .expect("both bits answer once")
+                .managers
+                .is_empty()
+        );
+        assert!(gate.managers().is_empty());
+        // The add alone, then the remove alone, on a fresh gate.
+        let gate = sample(false, false, false, false);
+        let send = gate.estate_access_delta(owner, invoice, MANAGER_ADD as i16, added);
+        assert_eq!(
+            send.managers.expect("the add answers").managers,
+            vec![Uuid::from_u128(2), added]
+        );
+        let send =
+            gate.estate_access_delta(owner, invoice, MANAGER_REMOVE as i16, Uuid::from_u128(2));
+        assert_eq!(
+            send.managers.expect("the remove answers").managers,
+            vec![added]
+        );
+    }
+
+    /// The bits this row does not carry: the pin processes the allow, group
+    /// and ban bits (and the 1024 no-reply bit) on paths Ferroan has not
+    /// ported, and does nothing on a request without a manager bit — the
+    /// recorded divergence of docs/found/Q617.md. No owner-only refusal is
+    /// owed for those bits either: the pin guards that gate with
+    /// `(estateAccessType & (256 | 512)) != 0` at 1206, so a request carrying
+    /// neither manager bit never reaches it, which is the pin's own words at
+    /// 1203–1204 ("A request without them was handled above and gets no
+    /// owner-only refusal"). The silent drop is therefore the answer for
+    /// every actor, and a fixture row asserting an alert here would assert a
+    /// refusal the pin does not send.
+    #[test]
+    fn estate_access_delta_other_bits_do_nothing() {
+        let owner = Uuid::from_u128(1);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        // A negative type is not in the list: the pin's bit tests
+        // (`estateAccessType & (256 | 512)`) run the same arms as 768 for
+        // -1, and its `doOtherEstates` test runs the fan-out this row does
+        // not port, so the value has no behaviour of its own to pin.
+        for bits in [0i16, 1, 2, 3, 4, 8, 16, 32, 64, 128, 1024, 1027] {
+            let send = gate.estate_access_delta(owner, invoice, bits, Uuid::from_u128(10));
+            assert_eq!(send, EstateDeltaSend::default(), "bits {bits}");
+        }
+        assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
+    }
+
+    /// The two handler-less modes: with no permissions module registered, or
+    /// a bypassed one, the outer gate and the owner-only gate answer true for
+    /// everyone (`Scene.Permissions.cs` 867–880, 926–938;
+    /// `PermissionsModule.cs` 1550), so a stranger adds and removes. The
+    /// owner drop is not a gate — it runs in the handler before the request
+    /// queues (816–817) — and still applies.
+    #[test]
+    fn estate_access_delta_handler_less_modes_admit_anyone() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(3);
+        let added = Uuid::from_u128(10);
+        let invoice = Uuid::from_u128(77);
+        for mode in [StaffPermissions::NoModule, StaffPermissions::Bypass] {
+            let mut gate = sample(false, false, false, false);
+            gate.permissions = mode;
+            let send = gate.estate_access_delta(stranger, invoice, MANAGER_ADD as i16, added);
+            assert_eq!(send.alert, None, "{mode:?} admits the stranger");
+            assert_eq!(
+                send.managers.expect("the stranger's add answers").managers,
+                vec![manager, added]
+            );
+            let send = gate.estate_access_delta(stranger, invoice, MANAGER_ADD as i16, owner);
+            assert_eq!(
+                send,
+                EstateDeltaSend::default(),
+                "{mode:?} still drops the owner"
+            );
+        }
     }
 
     /// `CanIssueEstateCommand` with `ownerCommand` true
@@ -851,16 +1590,18 @@ mod tests {
                 settings["force_grid_gods_only"].as_bool().unwrap(),
             );
             let gate = StaffGate {
-                owner: if input["estateOwner"].as_bool().unwrap() {
-                    agent
-                } else {
-                    land_owner
-                },
-                managers: if input["manager"].as_bool().unwrap() {
-                    vec![agent]
-                } else {
-                    Vec::new()
-                },
+                identities: Arc::new(Mutex::new(EstateIdentities {
+                    owner: if input["estateOwner"].as_bool().unwrap() {
+                        agent
+                    } else {
+                        land_owner
+                    },
+                    managers: if input["manager"].as_bool().unwrap() {
+                        vec![agent]
+                    } else {
+                        Vec::new()
+                    },
+                })),
                 permissions: if settings["serverside_object_permissions"].as_bool().unwrap() {
                     StaffPermissions::Enforce
                 } else {
@@ -888,5 +1629,231 @@ mod tests {
                 "{name}: viewer UI god"
             );
         }
+    }
+
+    /// The pin's own delta and gate rows replay through the staff gate.
+    /// [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)
+    /// records the manager delta rows — three permission worlds against
+    /// fifteen actor and bit sets, each run through the pinned
+    /// `EstateManagementModule`'s handler, worker and idle flush — and the
+    /// gate rows from the pinned `Scene.Permissions` calls at the delta's
+    /// two doors (Q617). Every row compares here, so a gate that skips a
+    /// door, a list that moves differently, an alert the pin does not send
+    /// or a store the flush would not write fails the recording. One row
+    /// does not compare — `delta bypass nil-adds`, where the pin's worker
+    /// recheck refuses nil and Ferroan's bypass commits; the test asserts
+    /// the divergence [docs/found/Q617.md](../../../docs/found/Q617.md)
+    /// records instead of the match.
+    #[test]
+    fn the_recorded_delta_rows_replay_through_the_staff_gate() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+
+        fn id(text: &str) -> Uuid {
+            Uuid::parse_str(text).unwrap()
+        }
+        fn fixture_gate(
+            permissions: StaffPermissions,
+            owner: Uuid,
+            managers: Vec<Uuid>,
+        ) -> StaffGate {
+            StaffGate {
+                identities: Arc::new(Mutex::new(EstateIdentities { owner, managers })),
+                permissions,
+                allow_grid_gods: false,
+                region_owner_is_god: false,
+                region_manager_is_god: false,
+                automatic_gods: false,
+                implicit_gods: false,
+                account_uri: String::new(),
+                scope_id: Uuid::nil(),
+                levels: Arc::new(Mutex::new(LevelCache::default())),
+            }
+        }
+        let owner = id("00000000-0000-0000-0000-00000000002a");
+        let manager = id("00000000-0000-0000-0000-00000000002b");
+        let stranger = id("00000000-0000-0000-0000-00000000002c");
+        let added = id("00000000-0000-0000-0000-00000000002d");
+        let invoice = id("00000000-0000-0000-0000-000000000077");
+        let seeded = |index: usize| id(&format!("00000000-0000-0000-0000-{:012x}", 0x100 + index));
+        let actor = |name: &str| match name {
+            "owner" => owner,
+            "manager" => manager,
+            "stranger" => stranger,
+            "nil" => Uuid::nil(),
+            other => panic!("the row names no actor {other}"),
+        };
+        let target = |name: &str| match name {
+            "added" => added,
+            "manager" => manager,
+            "zero" => Uuid::nil(),
+            "owner" => owner,
+            other => panic!("the row names no target {other}"),
+        };
+        let mode = |world: &str| match world {
+            "enforce" => StaffPermissions::Enforce,
+            "bypass" => StaffPermissions::Bypass,
+            "nomodule" => StaffPermissions::NoModule,
+            other => panic!("the row names no world {other}"),
+        };
+        // A bracketed field of a recorded result — `alerts=[…]`,
+        // `lists=[…]`, `stored=[…]` — split on the pin's `|` separator;
+        // empty brackets record the empty list.
+        let bracketed = |result: &str, key: &str| -> Vec<String> {
+            let marker = format!("{key}=[");
+            let start = result
+                .find(&marker)
+                .unwrap_or_else(|| panic!("the result carries no {key}: {result}"))
+                + marker.len();
+            let end = start + result[start..].find(']').unwrap();
+            let body = &result[start..end];
+            if body.is_empty() {
+                Vec::new()
+            } else {
+                body.split('|').map(str::to_owned).collect()
+            }
+        };
+        let ids = |joined: &str| -> Vec<Uuid> {
+            if joined.is_empty() {
+                Vec::new()
+            } else {
+                joined.split(',').map(id).collect()
+            }
+        };
+        let joined = |list: &[Uuid]| -> String {
+            list.iter()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
+        let mut delta_rows = 0;
+        let mut gate_rows = 0;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("gate ") {
+                let fields: Vec<&str> = rest.split(' ').collect();
+                assert_eq!(fields.len(), 5, "{line}");
+                assert_eq!(fields[3], "->", "{line}");
+                let gate = fixture_gate(mode(fields[0]), owner, vec![manager]);
+                let agent = actor(fields[1]);
+                let answered = if fields[2] == "outer" {
+                    gate.can_issue_estate_command(agent)
+                } else {
+                    assert_eq!(fields[2], "owner-only", "{line}");
+                    let identities = gate.lock_identities();
+                    gate.owner_gate(agent, &identities)
+                };
+                assert_eq!(answered, fields[4] == "True", "{line}");
+                gate_rows += 1;
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("delta ") {
+                delta_rows += 1;
+                let (head, result) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no result"));
+                let fields: Vec<&str> = head.split(' ').collect();
+                assert_eq!(fields.len(), 6, "{line}");
+                let world = mode(fields[0]);
+                let case = fields[1];
+                let named = |prefix: &str| -> &str {
+                    fields
+                        .iter()
+                        .copied()
+                        .find_map(|field| field.strip_prefix(prefix))
+                        .unwrap_or_else(|| panic!("{line} names no {prefix}"))
+                };
+                let bits: i16 = named("bits=").parse().unwrap();
+                let seed: usize = named("seed=").parse().unwrap();
+                let seed_list: Vec<Uuid> = std::iter::once(manager)
+                    .chain((0..seed).map(seeded))
+                    .collect();
+                let gate = fixture_gate(world, owner, seed_list.clone());
+                let send = gate.estate_access_delta(
+                    actor(named("actor=")),
+                    invoice,
+                    bits,
+                    target(named("user=")),
+                );
+                if result == "gate=false" {
+                    // The outer gate refused: the handler never ran, the
+                    // list never moved.
+                    assert_eq!(send, EstateDeltaSend::default(), "{line}");
+                    assert_eq!(gate.managers(), seed_list, "{line}");
+                    continue;
+                }
+                if world == StaffPermissions::Bypass && case == "nil-adds" {
+                    // The recorded divergence: the pin's worker recheck
+                    // refuses nil — IsAdministrator and IsEstateManager
+                    // each reject the zero id before any bypass answer
+                    // (617–619, 674–676) — while Ferroan's bypass answers
+                    // true at both doors and commits the add. The row must
+                    // still be the pin's refusal; a recording that moved
+                    // makes this branch wrong, not the gate.
+                    assert_eq!(
+                        bracketed(result, "alerts"),
+                        vec![PERMISSIONS_ALERT.to_owned()],
+                        "{line}"
+                    );
+                    assert!(bracketed(result, "lists").is_empty(), "{line}");
+                    assert!(send.alert.is_none(), "{line}");
+                    let reply = send.managers.expect("the bypass commits the add");
+                    assert_eq!(reply.invoice, invoice, "{line}");
+                    assert_eq!(reply.managers, vec![manager, added], "{line}");
+                    assert_eq!(gate.managers(), vec![manager, added], "{line}");
+                    continue;
+                }
+                // The alert: the pin's sends are exactly the send's alert.
+                let send_alerts: Vec<String> = send.alert.into_iter().collect();
+                assert_eq!(bracketed(result, "alerts"), send_alerts, "{line}");
+                // The list reply: one entry, the echoed invoice, code 8 and
+                // the committed ids — or no entry at all.
+                match &send.managers {
+                    None => assert!(bracketed(result, "lists").is_empty(), "{line}"),
+                    Some(reply) => {
+                        let pin_lists = bracketed(result, "lists");
+                        assert_eq!(pin_lists.len(), 1, "{line}");
+                        let entry = &pin_lists[0];
+                        let (invoice_part, rest) = entry
+                            .split_once(" code=")
+                            .unwrap_or_else(|| panic!("{line}"));
+                        assert_eq!(invoice_part, format!("invoice={invoice}"), "{line}");
+                        let (code, rest) =
+                            rest.split_once(" ids=").unwrap_or_else(|| panic!("{line}"));
+                        assert_eq!(code, "8", "{line}");
+                        let ids_part = rest
+                            .rsplit_once(" estate=")
+                            .unwrap_or_else(|| panic!("{line}"))
+                            .0;
+                        assert_eq!(ids(ids_part), reply.managers, "{line}");
+                    }
+                }
+                // The stored settings: the flush writes the committed list
+                // when the delta changed one and nothing when it did not —
+                // the recording is what the P2.0e4.w4 store swap arrives
+                // against.
+                match &send.managers {
+                    Some(reply) => assert_eq!(
+                        bracketed(result, "stored"),
+                        vec![format!("managers={}", joined(&reply.managers))],
+                        "{line}"
+                    ),
+                    None => assert!(bracketed(result, "stored").is_empty(), "{line}"),
+                }
+                // The live list after the call.
+                assert_eq!(
+                    gate.managers(),
+                    ids(result.rsplit_once("managers=").unwrap().1),
+                    "{line}"
+                );
+            }
+        }
+        // Three worlds against the eleven owner cases and the four actor
+        // cases, and three worlds against the four actors at the two doors.
+        assert_eq!(delta_rows, 45, "the fixture's delta rows");
+        assert_eq!(gate_rows, 24, "the fixture's gate rows");
     }
 }

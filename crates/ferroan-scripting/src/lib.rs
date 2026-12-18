@@ -210,11 +210,12 @@ pub use events::{
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
-    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
-    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
-    strict_utf8_text, string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
+    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, dotnet_long_date,
+    dotnet_long_time, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, os_format_string,
+    pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text, string_to_bytes_no_term,
+    try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
