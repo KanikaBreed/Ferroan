@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// draw.txt: Q432d's worked example for need 2 — the draw commands' grammar
-// kinds, recorded on the pin's Phlox engine (LSLSystemAPI.cs 13874-13910 at
-// Pin10 7dbaf74dd6), two sections:
+// draw.txt: P4.G16.1's (Q522) draw recording, the first two sections Q432d's
+// need 2 worked example and the third this row's, recorded on the pin's
+// Phlox engine (LSLSystemAPI.cs 13874-13934 at Pin10 7dbaf74dd6), three
+// sections:
 //
 // - line: both `osDrawLine` forms — the five-argument form the widened pure
 //   integer cap carries (four integer slots behind the draw list, where the
@@ -20,6 +21,13 @@
 //   huge value's full expansion and the widening's seven-significant-digit
 //   trap — the key and text element branches the walk carries across as
 //   text, and the vector and rotation elements' fixed-six wrappers.
+// - shapes: the row's other seven commands — `osMovePen`, `osDrawText`,
+//   `osDrawEllipse`, `osDrawFilledEllipse`, `osDrawRectangle`,
+//   `osDrawFilledRectangle` and `osDrawImage` — each with the row's integer,
+//   negative and large arguments, the carried draw list, and the two chains
+//   that feed a host answer into the next call's string slot: `osMovePen`'s
+//   answer is the one draw body's without a trailing space, which the
+//   plain and chained cases both pin.
 //
 // The draw calls are pure string builders: every fact is the function's own
 // return value, which each case says beside its name, so the recording holds
@@ -45,6 +53,8 @@ internal static partial class Program
                 ("draw-line-cases.txt", CasesText(DrawLineCases)),
                 ("draw-polygon.lsl", DrawPolygonScript),
                 ("draw-polygon-cases.txt", CasesText(DrawPolygonCases)),
+                ("draw-shapes.lsl", DrawShapesScript),
+                ("draw-shapes-cases.txt", CasesText(DrawShapeCases)),
             };
     }
 
@@ -95,9 +105,45 @@ internal static partial class Program
         ("rot", "osDrawFilledPolygon(\"r \", [<0, 0, 0, 1>, 1, 2], [3, 4, 5])"),
     };
 
+    // The shapes section's cases: the row's other seven commands, each with
+    // the row's integer, negative and large arguments, the carried draw
+    // list on a prefix case, and the two chains that feed a host answer
+    // into the next call's string slot. `osMovePen` is the one draw body
+    // whose answer carries no trailing space, which the plain and chained
+    // cases both pin.
+    private static readonly (string Name, string Expr)[] DrawShapeCases =
+    {
+        ("pen", "osMovePen(\"\", 0, 0)"),
+        ("pen-negative", "osMovePen(\"\", -12, -34)"),
+        ("pen-large", "osMovePen(\"\", 2147483647, -2147483647)"),
+        ("pen-carried", "osMovePen(\"base \", 5, 6)"),
+        ("pen-chain", "osDrawLine(osMovePen(\"\", 1, 2), 3, 4)"),
+        ("text", "osDrawText(\"\", \"hello\")"),
+        ("text-carried", "osDrawText(\"base \", \"pen at 5,6\")"),
+        ("text-chain", "osDrawText(osMovePen(\"\", 1, 2), \"after move\")"),
+        ("ellipse", "osDrawEllipse(\"\", 10, 20)"),
+        ("ellipse-negative", "osDrawEllipse(\"\", -10, -20)"),
+        ("ellipse-large", "osDrawEllipse(\"\", 2147483647, 1000000)"),
+        ("filled-ellipse", "osDrawFilledEllipse(\"\", 10, 20)"),
+        ("filled-ellipse-negative", "osDrawFilledEllipse(\"\", -10, -20)"),
+        ("filled-ellipse-large", "osDrawFilledEllipse(\"\", 2147483647, 1000000)"),
+        ("rectangle", "osDrawRectangle(\"\", 10, 20)"),
+        ("rectangle-negative", "osDrawRectangle(\"\", -10, -20)"),
+        ("rectangle-large", "osDrawRectangle(\"\", 2147483647, 1000000)"),
+        ("filled-rectangle", "osDrawFilledRectangle(\"\", 10, 20)"),
+        ("filled-rectangle-negative", "osDrawFilledRectangle(\"\", -10, -20)"),
+        ("filled-rectangle-large", "osDrawFilledRectangle(\"\", 2147483647, 1000000)"),
+        ("image", "osDrawImage(\"\", 10, 20, \"http://example.test/a.png\")"),
+        ("image-negative", "osDrawImage(\"\", -10, -20, \"b.png\")"),
+        ("image-large", "osDrawImage(\"\", 2147483647, 1000000, \"c.png\")"),
+        ("image-carried", "osDrawImage(\"base \", 1, 2, \"d.png\")"),
+    };
+
     private static string DrawLineScript => DrawBuild(DrawLineCases);
 
     private static string DrawPolygonScript => DrawBuild(DrawPolygonCases);
+
+    private static string DrawShapesScript => DrawBuild(DrawShapeCases);
 
     private static string DrawBuild((string Name, string Expr)[] cases)
     {
@@ -114,8 +160,9 @@ internal static partial class Program
     // ── The run ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The two sections, one solo-prim harness each: the line forms with
-    /// their integer range, and the polygon kind with its refusals.
+    /// The three sections, one solo-prim harness each: the line forms with
+    /// their integer range, the polygon kind with its refusals, and the
+    /// row's other seven commands with the row's argument range.
     /// </summary>
     private static string RunDraw(string revision, bool yengine)
     {
@@ -123,6 +170,7 @@ internal static partial class Program
         Line(sb, "pin " + revision);
         RunDrawSection(sb, "line", yengine, DrawLineScript, DrawLineCases);
         RunDrawSection(sb, "polygon", yengine, DrawPolygonScript, DrawPolygonCases);
+        RunDrawSection(sb, "shapes", yengine, DrawShapesScript, DrawShapeCases);
         return sb.ToString();
     }
 

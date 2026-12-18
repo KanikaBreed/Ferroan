@@ -1206,14 +1206,14 @@ fn normalise(length: i32, start: &mut i32, end: &mut i32) {
 
 /// The ordinal (or case-folded) index of `pattern` in `units` at or after
 /// `from`, or -1. An empty pattern is found at `from`.
-fn found(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> i32 {
+pub(crate) fn found(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> i32 {
     match find_from(units, pattern, from, fold) {
         Some(at) => at as i32,
         None => -1,
     }
 }
 
-fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<usize> {
+pub(crate) fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<usize> {
     if pattern.len() > units.len().saturating_sub(from) {
         return None;
     }
@@ -1254,7 +1254,7 @@ fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<
 /// everywhere else the units compare as [`same_unit`] does, so a lone
 /// surrogate matches the units it is — the lone halves of a pair match at
 /// the unit each is, as .NET's search found them.
-fn fold_hit(units: &[u16], pattern: &[u16], at: usize) -> bool {
+pub(crate) fn fold_hit(units: &[u16], pattern: &[u16], at: usize) -> bool {
     let mut s = at;
     let mut p = 0usize;
     while p < pattern.len() {
@@ -1357,15 +1357,15 @@ fn fold_unmapped(value: i32) -> bool {
     (0x16EA0..=0x16EB8).contains(&v) || (0x16EBB..=0x16ED3).contains(&v)
 }
 
-fn is_high(unit: u16) -> bool {
+pub(crate) fn is_high(unit: u16) -> bool {
     (0xD800..0xDC00).contains(&unit)
 }
 
-fn is_low(unit: u16) -> bool {
+pub(crate) fn is_low(unit: u16) -> bool {
     (0xDC00..0xE000).contains(&unit)
 }
 
-fn pair_value(high: u16, low: u16) -> i32 {
+pub(crate) fn pair_value(high: u16, low: u16) -> i32 {
     0x10000 + (((high as u32 - 0xD800) << 10) + (low as u32 - 0xDC00)) as i32
 }
 

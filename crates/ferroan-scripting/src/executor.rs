@@ -11890,6 +11890,71 @@ seen = 1
         );
     }
 
+    /// The `script.replace-chars` bound on `osStringReplace` through the real
+    /// path, the way the test above pins `llReplaceSubString`: the refusal is
+    /// Ferroan's own (the pin builds the result with no cap,
+    /// `LSLSystemAPI.cs` 12541-12546), and the run dies with the refusal text
+    /// carrying this function's own name and the limit id. No recording carries
+    /// this refusal, so the function name in the fault is what goes red if the
+    /// wording or the limit id drifts.
+    #[test]
+    fn an_os_string_replace_past_the_output_cap_is_refused() {
+        // Two 2,000-unit strings (4,000 bytes, well under the VM's
+        // 131,072-byte memory limit) drive 2,000 hits of a 2,000-unit
+        // replacement, 4,000,000 units, past the 1,048,576 cap. The body
+        // computes that length before it grows anything, so the refused call
+        // says nothing and the fault carries the wording and the limit id.
+        // The refusal counter is process-global and the entry test in
+        // `functions` asserts a delta on it, so this refusal holds the one
+        // lock the test above does; no metric is asserted here, because the
+        // line is shared with that test's and presence would be vacuous.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
+        let source = b"local s = string.rep(\"a\", 2000)\n\
+                       local r = string.rep(\"y\", 2000)\n\
+                       ll.Say(7, ossl.osStringReplace(s, \"a\", r))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("osStringReplace: the result would be"),
+            "the fault is not osStringReplace's refusal: {fault}"
+        );
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
+        );
+    }
+
+    /// The `script.replace-chars` bound on `iwReplaceString` through the real
+    /// path, as above. Its own guard answers the original when the pattern or
+    /// the replacement runs past 1024 units (`LSLSystemAPI.cs` 15678), so the
+    /// drive under the cap uses a 1,024-unit replacement, allowed because the
+    /// guard is strict, and 2,000 hits of it, 2,048,000 units, past the
+    /// 1,048,576 cap. The fault carries this function's wording.
+    #[test]
+    fn an_iw_replace_string_past_the_output_cap_is_refused() {
+        // string.rep("a", 2000) is 2,000 bytes and the 1,024-unit replacement
+        // 1,024, both well under the VM's 131,072-byte memory limit; 2,000 hits
+        // of it are 2,048,000 units, past the cap, and the body computes that
+        // before it grows anything. The lock and the no-metric-assertion rule
+        // are the test above's.
+        let _refusal_lock = crate::hold_replace_refusal_lock();
+        let source = b"local s = string.rep(\"a\", 2000)\n\
+                       local r = string.rep(\"y\", 1024)\n\
+                       ll.Say(7, iw.ReplaceString(s, \"a\", r))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("iwReplaceString: the result would be"),
+            "the fault is not iwReplaceString's refusal: {fault}"
+        );
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
+        );
+    }
+
     /// A push the VM refuses must release its block (the review's leak).
     /// The result is 200 hits of an 800-unit replacement: 160,000 units,
     /// under the port's own cap and over the VM's 131,072-byte limit, so

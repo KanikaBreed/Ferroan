@@ -1,33 +1,38 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q432d's worked example for need 2 — the draw recording against the pin:
-//! `fixtures/script-oracle/draw.txt`, written by `tools/script-oracle` from a
-//! real Phlox engine on the Tranquillity pin, replayed here on the patched
-//! engine through the region start — the production path for a loaded prim's
-//! scripts, and the one that carries the bindings the region-start
-//! environment installs.
+//! P4.G16.1's (Q522) draw recording against the pin:
+//! `fixtures/script-oracle/draw.txt`, written by `tools/script-oracle` from
+//! a real Phlox engine on the Tranquillity pin, replayed here on the
+//! patched engine through the region start — the production path for a
+//! loaded prim's scripts, and the one that carries the bindings the
+//! region-start environment installs.
 //!
-//! The recording holds two sections, one per grammar kind the row needs:
+//! The recording holds three sections, one per group the row needs:
 //! `line`, both `osDrawLine` forms — the five-argument form on the widened
 //! pure integer cap, the three-argument form told apart by arity, negative
 //! and large integers, and one chain of the two so the returned list text
-//! feeds the next call — and `polygon`, the two list-taking draw calls with
+//! feeds the next call — `polygon`, the two list-taking draw calls with
 //! the pin's refusals and the float-element cases that carry the fixed-six
 //! rule's own edges — both rounding directions of a tie, the negative zero
 //! the Halcyon rule keeps signless, the underflow to all zeros, the huge
 //! value's full expansion and the widening's seven-significant-digit trap —
-//! from the pin's engine. Every fact is the
+//! and `shapes`, the row's other seven commands, each with the row's
+//! integer, negative and large arguments, the carried draw list and the two
+//! chains that pin `osMovePen`'s missing trailing space in a composed
+//! answer. Every fact is the
 //! function's own return value: each case says its result beside its name on
 //! channel 0, so the said bytes are the whole compare, and the recording's
 //! `script` line ties each section to its own source's hash.
 //!
-//! The three gate probes beside the replay carry what the recording cannot:
+//! The seven gate probes beside the replay carry what the recording cannot:
 //! the pin's bodies open with the bare `OsslCheck()` (the master switch
 //! alone), so each gate call site — the five-argument form, the
-//! three-argument form and the polygon walk both polygon bodies share —
-//! answers the pin's stop with `AllowOSFunctions = false`, the text the
-//! pin's own throws carry (the upstream `funtions` spelling and all).
+//! three-argument form, the polygon walk both polygon bodies share,
+//! `osMovePen`, `osDrawText`, the sized-shape build the four share and
+//! `osDrawImage` — answers the pin's stop with `AllowOSFunctions = false`,
+//! the text the pin's own throws carry (the upstream `funtions` spelling
+//! and all).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -50,17 +55,26 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The window that proves nothing more arrived.
 const SETTLE: Duration = Duration::from_millis(500);
 
-/// The rezzed script's item id per run — the two section replays and the
-/// three gate probes each carry their own — and the probes' assets, all
+/// The rezzed script's item id per run — the three section replays and the
+/// seven gate probes each carry their own — and the probes' assets, all
 /// distinct from every other test's.
 const ITEM_LINE: u128 = 0x432d_0041;
 const ITEM_POLYGON: u128 = 0x432d_0042;
 const ITEM_FIVE_GATED: u128 = 0x432d_0043;
 const ITEM_THREE_GATED: u128 = 0x432d_0044;
 const ITEM_POLYGON_GATED: u128 = 0x432d_0045;
+const ITEM_SHAPES: u128 = 0x522d_0001;
+const ITEM_MOVE_PEN_GATED: u128 = 0x522d_0002;
+const ITEM_TEXT_GATED: u128 = 0x522d_0003;
+const ITEM_SHAPE_GATED: u128 = 0x522d_0004;
+const ITEM_IMAGE_GATED: u128 = 0x522d_0005;
 const ASSET_LINE_FIVE: u128 = 0x432d_0051;
 const ASSET_LINE_THREE: u128 = 0x432d_0052;
 const ASSET_POLYGON: u128 = 0x432d_0053;
+const ASSET_MOVE_PEN: u128 = 0x522d_0011;
+const ASSET_TEXT: u128 = 0x522d_0012;
+const ASSET_SHAPE: u128 = 0x522d_0013;
+const ASSET_IMAGE: u128 = 0x522d_0014;
 
 /// The pin's master-switch text, verbatim (`OsslGate.cs` 115-119).
 const DENIAL: &str = "OSSL Permission Error: All unsafe OSSL funtions disabled";
@@ -123,9 +137,14 @@ fn draw_recording() -> DrawRecording {
             "polygon",
             include_str!("../../../fixtures/script-oracle/draw-polygon.lsl"),
         ),
+        (
+            "shapes",
+            include_str!("../../../fixtures/script-oracle/draw-shapes.lsl"),
+        ),
     ] {
         let cases_text = match name {
             "line" => include_str!("../../../fixtures/script-oracle/draw-line-cases.txt"),
+            "shapes" => include_str!("../../../fixtures/script-oracle/draw-shapes-cases.txt"),
             _ => include_str!("../../../fixtures/script-oracle/draw-polygon-cases.txt"),
         };
         let cases: Vec<(String, String)> = cases_text
@@ -209,8 +228,8 @@ fn draw_recording() -> DrawRecording {
     let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["line", "polygon"],
-        "the recording's sections are not the two grammar kinds"
+        ["line", "polygon", "shapes"],
+        "the recording's sections are not the row's three groups"
     );
     for section in &sections {
         assert_eq!(
@@ -408,6 +427,16 @@ fn the_polygon_section_matches_the_phlox_recording() {
     replay_section("polygon", ITEM_POLYGON);
 }
 
+/// The shapes section: the row's other seven commands — `osMovePen`,
+/// `osDrawText`, the four sized shapes and `osDrawImage` — each with the
+/// row's integer, negative and large arguments, the carried draw list and
+/// the two chains, `osMovePen`'s missing trailing space pinned byte for byte
+/// on its own and composed into the next call's answer.
+#[test]
+fn the_shapes_section_matches_the_phlox_recording() {
+    replay_section("shapes", ITEM_SHAPES);
+}
+
 /// The five-argument form under the gate's master switch off: the pin's bare
 /// `OsslCheck()` throws and `TerminateWithError` stops the script, so the
 /// start answers the gate's text and the kill shout carries it beside the
@@ -480,6 +509,110 @@ fn the_gate_stops_the_polygon_walk() {
             "Script error: Script {asset} encountered a problem and was stopped: {DENIAL}"
         ))],
         "the polygon walk's kill shout is not the pin's: {notes:?}"
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// `osMovePen`'s own gate line (LSLSystemAPI.cs 13884): a separate body, a
+/// separate probe, so the seven new commands' gate checks cannot hide a
+/// missing test in another's shadow.
+#[test]
+fn the_gate_stops_the_move_pen() {
+    let source = b"default\n{\n    state_entry()\n    {\n        string t = osMovePen(\"\", 1, 2);\n        llSay(0, \"after \" + t);\n    }\n}\n";
+    let asset = Uuid::from_u128(ASSET_MOVE_PEN);
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, ITEM_MOVE_PEN_GATED, asset, source);
+    assert_eq!(result, Err(ScheduleError::Engine(DENIAL.to_owned())));
+    assert_eq!(
+        says(&notes),
+        [debug_say(&format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {DENIAL}"
+        ))],
+        "the move pen's kill shout is not the pin's: {notes:?}"
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// `osDrawText`'s own gate line (LSLSystemAPI.cs 13890).
+#[test]
+fn the_gate_stops_the_draw_text() {
+    let source = b"default\n{\n    state_entry()\n    {\n        string t = osDrawText(\"\", \"x\");\n        llSay(0, \"after \" + t);\n    }\n}\n";
+    let asset = Uuid::from_u128(ASSET_TEXT);
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, ITEM_TEXT_GATED, asset, source);
+    assert_eq!(result, Err(ScheduleError::Engine(DENIAL.to_owned())));
+    assert_eq!(
+        says(&notes),
+        [debug_say(&format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {DENIAL}"
+        ))],
+        "the draw text's kill shout is not the pin's: {notes:?}"
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The sized-shape build's gate line, which all four shape bodies share:
+/// the other three keywords run the same line, so this probe covers the
+/// four, as the polygon walk's probe covers its pair.
+#[test]
+fn the_gate_stops_the_shape_build() {
+    let source = b"default\n{\n    state_entry()\n    {\n        string t = osDrawEllipse(\"\", 1, 2);\n        llSay(0, \"after \" + t);\n    }\n}\n";
+    let asset = Uuid::from_u128(ASSET_SHAPE);
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, ITEM_SHAPE_GATED, asset, source);
+    assert_eq!(result, Err(ScheduleError::Engine(DENIAL.to_owned())));
+    assert_eq!(
+        says(&notes),
+        [debug_say(&format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {DENIAL}"
+        ))],
+        "the shape build's kill shout is not the pin's: {notes:?}"
+    );
+    assert!(
+        matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
+        "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// `osDrawImage`'s own gate line (LSLSystemAPI.cs 13934).
+#[test]
+fn the_gate_stops_the_draw_image() {
+    let source = b"default\n{\n    state_entry()\n    {\n        string t = osDrawImage(\"\", 1, 2, \"u.png\");\n        llSay(0, \"after \" + t);\n    }\n}\n";
+    let asset = Uuid::from_u128(ASSET_IMAGE);
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(gate("[OSSL]\nAllowOSFunctions = false\n"))
+        .unwrap();
+    let (result, notes) = start(&worker, ITEM_IMAGE_GATED, asset, source);
+    assert_eq!(result, Err(ScheduleError::Engine(DENIAL.to_owned())));
+    assert_eq!(
+        says(&notes),
+        [debug_say(&format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {DENIAL}"
+        ))],
+        "the draw image's kill shout is not the pin's: {notes:?}"
     );
     assert!(
         matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
