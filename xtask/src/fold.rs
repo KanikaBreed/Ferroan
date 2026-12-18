@@ -1217,6 +1217,78 @@ mod tests {
     }
 
     #[test]
+    fn every_recording_set_has_a_naming_entry_and_every_entry_has_a_set() {
+        // The script-oracle document's roster and its spelled count come from
+        // the naming folder alone, so a set the tool records without its
+        // entry leaves the README naming ninety-two sets while the task
+        // writes ninety-three, and `fold-entries --check` still reports the
+        // section up to date because the document equals what its entries
+        // fold to. The fixtures are the other end of the same tie: the task
+        // writes one `<set>.sha256` per set and
+        // `crates/ferroan-scripting/tests/script_oracle_digests.rs` verifies
+        // every pair without an edit, so the two folders' stems have to agree
+        // in both directions. Ungated, like the walk above, because a pull
+        // request that adds a set and forgets its entry must redden that pull
+        // request rather than leave the document stating a wrong count.
+        let root = crate::repo_root();
+        let naming = root.join("tools/script-oracle/naming");
+        let fixtures = root.join("fixtures/script-oracle");
+        let names = |dir: &Path| -> Vec<String> {
+            let rows = match fs::read_dir(dir) {
+                Ok(rows) => rows,
+                Err(error) => panic!("could not read {}: {error}", dir.display()),
+            };
+            let mut out: Vec<String> = Vec::new();
+            for row in rows {
+                out.push(
+                    row.expect("a directory row")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            out.sort();
+            out
+        };
+        let mut entries: Vec<String> = Vec::new();
+        for name in names(&naming) {
+            assert!(
+                entry_name_is_ordered(&name),
+                "{} holds `{}`, which is not named `NNN-slug.md`",
+                naming.display(),
+                name
+            );
+            let stem = name.strip_suffix(".md").expect("a Markdown entry");
+            entries.push(stem[4..].to_string());
+        }
+        let mut sets: Vec<String> = Vec::new();
+        for name in names(&fixtures) {
+            if let Some(set) = name.strip_suffix(".sha256") {
+                sets.push(set.to_string());
+            }
+        }
+        // The folder reads in its `NNN-` prefix order and the fixtures in
+        // their file-name order, which is not their stem order (`hash.sha256`
+        // sorts after `hash-lone-surrogate.sha256`, the hyphen being below
+        // the dot), so both lists are sorted by name before the comparison;
+        // the prefix order the document reads in is the fold's own and the
+        // gated real-tree test above is what pins it.
+        entries.sort();
+        sets.sort();
+        assert!(
+            !entries.is_empty(),
+            "{} holds no recording set, so the document's roster is empty",
+            naming.display()
+        );
+        assert_eq!(
+            entries, sets,
+            "{}'s entries and the sets the task writes disagree; every set needs a \
+             `NNN-<set>.md` entry here and every entry a `fixtures/script-oracle/<set>.sha256`",
+            naming.display()
+        );
+    }
+
+    #[test]
     fn rebasing_a_link_is_reversible_and_leaves_the_other_targets_alone() {
         // `deep` stands for an entry folder and `docs` for the folder of
         // the document that folds it, the two ends a Q797 entry moves
