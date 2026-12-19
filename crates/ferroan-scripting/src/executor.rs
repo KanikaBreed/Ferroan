@@ -351,6 +351,12 @@ pub enum RanEvent {
     /// A posted `link_message` event ran to completion (Q243): one of the
     /// targeted prim's scripts took the message the region posted to it.
     LinkMessage,
+    /// A posted `object_rez` event ran to completion (Q450c): a script of the
+    /// prim a rez named took the rezzed root's key the region posted to it
+    /// (`PostObjectRez`, `LSLSystemAPI.cs` 6418-6423 at Pin10). A dropped post
+    /// — the state has no `object_rez` handler — leaves no ran entry, as the
+    /// pin's trace never runs a dropped event.
+    ObjectRez,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -387,12 +393,13 @@ impl RanEvent {
             | Self::Control
             | Self::Email
             | Self::OnRez
-            | Self::LinkMessage => return None,
+            | Self::LinkMessage
+            | Self::ObjectRez => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty). The
+    /// (the drive's own completion list only carries these twenty-one). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -416,6 +423,7 @@ impl RanEvent {
             18 => Some(Self::OnRez),
             19 => Some(Self::LinkMessage),
             20 => Some(Self::Control),
+            21 => Some(Self::ObjectRez),
             _ => None,
         }
     }
@@ -457,6 +465,7 @@ impl fmt::Display for RanEvent {
             Self::Email => "EMAIL",
             Self::OnRez => "ON_REZ",
             Self::LinkMessage => "LINK_MESSAGE",
+            Self::ObjectRez => "OBJECT_REZ",
         })
     }
 }
@@ -2780,6 +2789,45 @@ fn region_continue_inner(
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
         }
+        // An object_rez head (Q450c) carries the tuple's defaults and nothing
+        // else of them: its one value, the rezzed root's key, is the 16 bytes
+        // the queue's payload holds and crosses as the binding below borrows,
+        // the way the email head's packed mail does. The boundary refuses a
+        // null key for this kind and ignores it for every other.
+        Some(crate::events::PostRef::ObjectRez(_)) => {
+            head_kind = 10;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -2815,6 +2863,18 @@ fn region_continue_inner(
             head_ctrl_change = 0;
         }
     }
+    // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
+    // borrowed out of the queue's payload for the call's duration, the way the
+    // control head's agent is and for the same reason — the engine interns
+    // them as a key and reads them whole while it sets up the handler's
+    // argument. Every other kind passes null, and the boundary refuses a null
+    // for this kind alone (`FERROAN_HEAD_OBJECT_REZ` in
+    // `ferroan_executor.h`), so the null below is the kind's own statement and
+    // not a default a later kind could inherit by accident.
+    let head_oz_key: *const u8 = match head {
+        Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
     // The `email` head's packed mail (Q273a). The four texts are not one
     // contiguous run in the queue's payload, so this is the one head whose
     // payload is packed rather than borrowed: four
@@ -2874,7 +2934,15 @@ fn region_continue_inner(
     // post's vector argument and hold finite values the post checked. A
     // control head's agent is the queue's fixed 16 bytes
     // (`ControlPost::agent`), non-null by shape, and a changed head's mask
-    // is one integer; neither crosses as a length the shim must bound.
+    // is one integer; neither crosses as a length the shim must bound. An
+    // `object_rez` head's `head_oz_key` (Q450c) is the queue's fixed 16 bytes
+    // too — `SessionPost::ObjectRez`'s payload, borrowed by `root.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, so it is
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own. Like the control agent it crosses as
+    // neither a length nor an owned buffer: the payload is owned by the
+    // session and outlives the call, and the shim reads it only while the
+    // engine sets up the handler's argument, inside this call.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -2921,6 +2989,7 @@ fn region_continue_inner(
             head_lm_text,
             head_lm_text_len,
             head_lm_key,
+            head_oz_key,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -5419,6 +5488,7 @@ unsafe extern "C" {
         head_lm_text: *const u8,
         head_lm_text_len: usize,
         head_lm_key: *const u8,
+        head_oz_key: *const u8,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

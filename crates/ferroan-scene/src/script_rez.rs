@@ -77,16 +77,19 @@
 //! reports; the region's script-rez worker owns the one read the frame thread
 //! cannot make, the object asset (D39).
 //!
-//! Two seams are left open on purpose, and each is named in docs/found/Q450d.md
-//! and in the row's READY block:
+//! One seam is left open on purpose and is named in docs/found/Q450d.md and in
+//! that row's READY block: **the scripts of a rezzed object do not start.** The
+//! pin's `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)`
+//! (3472) is Q450b's. [`RezScriptItem`] is what it would start and
+//! [`ScriptRezAnswer::start_parameter`] the parameter it would hand them.
 //!
-//! * **The scripts of a rezzed object do not start.** The pin's
-//!   `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)` (3472)
-//!   is Q450b's. [`RezScriptItem`] is what it would start and
-//!   [`ScriptRezAnswer::start_parameter`] the parameter it would hand them.
-//! * **`object_rez` is not posted.** `PostObjectRez` (6418–6424) is Q450c's
-//!   channel. [`ScriptRezAnswer::roots`] is what it would carry, one entry per
-//!   rezzed group in the pin's order.
+//! The second seam this module used to name is closed: the `object_rez` post
+//! Q450c owns is made. `TerrainFrame::script_rez` offers one to every script of
+//! the calling prim per rezzed group, in the order the call rezzed them, each
+//! carrying that group's root key — the pin's `PostObjectRez` (6418–6423) and
+//! its `OfferToOtherEngines` call inside it (3101–3127), the second of which
+//! has no counterpart here because Ferroan starts no YEngine script (D125).
+//! [`ScriptRezAnswer::roots`] carries the keys those posts hold.
 //!
 //! The LSL functions are not bound here: Q450 binds `llRezObject`,
 //! `llRezAtRoot`, `llRezObjectWithParams` and `llGodLikeRezObject` onto this

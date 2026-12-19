@@ -630,7 +630,8 @@ pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 /// (Q272), a `dataserver` event with the query key and the answer's text
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
-/// (Q243), or an `email` event with the mail's five (Q273a).
+/// (Q243), an `email` event with the mail's five (Q273a), or an `object_rez`
+/// event with the rezzed root's key (Q450c).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -677,18 +678,30 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// An `object_rez` event, with the rezzed object's root key its
+    /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
+    /// posts one per rezzed group to the calling prim
+    /// (`LSLSystemAPI.cs` 6418-6423 at Pin10 `7dbaf74dd6`, the post at 6420),
+    /// and the engine's lane walks that prim's task inventory so every script
+    /// of it takes the same event (`PhloxEngine.DrainPrimLane`, 2036-2044). The
+    /// key is the 16 bytes the engine interns as a key, in the order
+    /// [`ControlPost`] states for the agent's key and a frame-side producer
+    /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
+    /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
+    ObjectRez([u8; 16]),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message` and an `email` event ordinary ones — the pin keeps past
-    /// the depth limit only `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
-    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1996-1997) — and a
-    /// `dataserver` copy marked as another script's answer the other-answer
-    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs` 1787,
-    /// 1822).
+    /// a `link_message`, an `email` and an `object_rez` event ordinary ones —
+    /// the pin keeps past the depth limit only `ON_REZ`, `STATE_ENTRY`,
+    /// `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
+    /// `PhloxExecutionScheduler.cs` 1995-1997, whose four names carry no
+    /// `OBJECT_REZ`) — and a `dataserver` copy marked as another script's
+    /// answer the other-answer kind the half-depth pre-check drops
+    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -698,7 +711,8 @@ impl SessionPost {
             | Self::Changed(_)
             | Self::Control(_)
             | Self::LinkMessage(_)
-            | Self::Email(_) => Posted::Ordinary,
+            | Self::Email(_)
+            | Self::ObjectRez(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -730,6 +744,8 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// An `object_rez` event's rezzed root key (Q450c).
+    ObjectRez([u8; 16]),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -754,6 +770,8 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// An `object_rez` event, with the rezzed root's key (Q450c).
+    ObjectRez(&'a [u8; 16]),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -765,8 +783,9 @@ pub enum PostRef<'a> {
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
 /// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
-/// kind's its mask, a `Control` kind's its key and flags (Q432d) and an
-/// `Email` kind's the mail's five (Q273a).
+/// kind's its mask, a `Control` kind's its key and flags (Q432d), an
+/// `Email` kind's the mail's five (Q273a) and an `ObjectRez` kind's the
+/// rezzed root's key (Q450c).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -813,6 +832,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             None => None,
         }
     }
@@ -849,6 +869,7 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
         };
         self.payloads.push_back(payload);
         true
@@ -868,6 +889,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
         }
     }
 
@@ -912,8 +934,10 @@ impl PostedQueue {
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
     /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
-    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for
-    /// an email event (Q273a), as the harness's `QueueText` spells the event
+    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
+    /// an email event (Q273a) and `OBJECT_REZ` for an `object_rez` event
+    /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
+    /// at 47, whose value is 24), as the harness's `QueueText` spells the event
     /// types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
@@ -926,6 +950,7 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
         })
     }
 }
@@ -2590,6 +2615,91 @@ mod tests {
         );
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
+    }
+
+    /// The `object_rez` event (Q450c) joins the posted queue with its payload:
+    /// the rezzed root's 16 bytes ride the payload deque in lockstep with the
+    /// kind, the recorded phrase names the waiting kinds in order, and the
+    /// front ref names the bytes the drive's pusher reads. Two posts of
+    /// different keys are the point — a payload deque that lost lockstep with
+    /// its kinds would hand the second post's front the first post's key, and
+    /// the handler would print a key the region never posted.
+    #[test]
+    fn the_posted_queue_keeps_object_rez_events() {
+        let first = [0x45; 16];
+        let second = [0x46; 16];
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(SessionPost::ObjectRez(first)));
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::ObjectRez(second)));
+        assert_eq!(queue.len(), 4);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "OBJECT_REZ", "CHANGED", "OBJECT_REZ"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&first)),
+            "the front does not name the rezzed root's key the drive reads"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(first)),
+            "the first post lost its key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(8)),
+            "the queue lost the event between the two posts"
+        );
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&second)),
+            "the second post's front is not its own key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(second)),
+            "the second post lost its key or took the first's"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The event is ordinary on admission: the pin's four overflow names carry
+    /// no `OBJECT_REZ` (`OverflowsQueueLimit`,
+    /// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10 `7dbaf74dd6`), so a
+    /// post past the depth is refused where a timer's passes, and the refusal
+    /// takes nothing out of the queue behind it.
+    #[test]
+    fn an_object_rez_past_the_depth_is_refused_as_an_ordinary_event_is() {
+        let mut queue = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(listen(at as u8)), "listen {at} was refused");
+        }
+        assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
+        assert!(
+            !queue.push(SessionPost::ObjectRez([0x47; 16])),
+            "an object_rez past the depth was admitted"
+        );
+        assert_eq!(
+            queue.len(),
+            EVENT_QUEUE_DEPTH,
+            "the refused post took a slot"
+        );
+        assert!(
+            queue
+                .kind_names()
+                .eq((0..EVENT_QUEUE_DEPTH).map(|_| "LISTEN")),
+            "the refusal disturbed the queue behind it"
+        );
+        assert!(
+            queue.push(SessionPost::Timer),
+            "a timer past the depth was dropped, so the refusal was not the depth's"
+        );
     }
 
     /// `has_control` spots a queued control and nothing else — the read the

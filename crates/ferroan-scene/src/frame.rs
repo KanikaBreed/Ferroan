@@ -2351,6 +2351,20 @@ pub(crate) enum Request {
         post: LinkMessagePost,
         reply: oneshot::Sender<usize>,
     },
+    /// Post one `object_rez` to every LSL item of the prim `part` (Q450c):
+    /// the same walk `DrainPrimLane` makes over the prim the pin's
+    /// `PostObjectEvent` named (`PhloxEngine.cs` 2036-2044), each item offered
+    /// the rezzed root's key on the script thread. The reply is the number of
+    /// posts the walk made, and `0` when the scene holds no such part, which is
+    /// the pin's `PostObjectEvent` answering false for a part the world does not
+    /// have (`PhloxEngine.cs` 1970-1971), and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (1779).
+    PostObjectRez {
+        part: Uuid,
+        root: Uuid,
+        reply: oneshot::Sender<usize>,
+    },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
     QueueBody {
@@ -6435,6 +6449,31 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Post one `object_rez` to every script of the prim `part` (Q450c): the
+    /// region's half of the pin's `PostObjectRez`, which posts the rezzed
+    /// object's root key to the calling prim and lets the engine's lane offer
+    /// it to every LSL item of that prim
+    /// (`LSLSystemAPI.cs` 6418-6423 and `PhloxEngine.cs` 1968-2059 at Pin10).
+    /// The walk is `Scene::offer_object_rez`'s, and its second half —
+    /// `OfferToOtherEngines` — has no counterpart here, a Ferroan region
+    /// starting no script of another engine (D125).
+    ///
+    /// The reply is the number of posts the walk made, and `0` when the scene
+    /// holds no such part, which is the pin's `PostObjectEvent` answering false
+    /// for a part the world does not have, and when the region has no script
+    /// thread open, which is the pin's `PostScriptEvent` answering false for a
+    /// gone engine (`PhloxEngine.cs` 1779).
+    ///
+    /// The production caller is the script-rez flow's own placement
+    /// (`Scene::script_rez_place`), which runs on this thread and calls the
+    /// walk directly; this door is the same walk behind a request, for a caller
+    /// outside the frame thread and for the row's replay.
+    pub fn post_object_rez(&self, part: Uuid, root: Uuid) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PostObjectRez { part, root, reply })?;
+        Ok(answer)
+    }
+
     /// Block the frame thread. The next heartbeat measures the gap this leaves.
     #[cfg(test)]
     pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
@@ -8024,6 +8063,26 @@ fn answer(
                     }
                 }
             }
+            let _ = reply.send(offered);
+        }
+        Request::PostObjectRez { part, root, reply } => {
+            // `PostObjectRez` posts the rezzed root's key to the calling prim's
+            // local id (`LSLSystemAPI.cs` 6420 at Pin10), and the engine's lane
+            // walks that prim's task inventory to offer it to every LSL item
+            // (`PhloxEngine.cs` 2036-2044). The walk is
+            // `Scene::offer_object_rez`, the one the rez's own call
+            // runs; this door names the prim by uuid and resolves it through
+            // the live layers, the way a scene call's owner does, so a prim
+            // rezzed in this session answers as an admitted one does
+            // (`local_of_uuid`: the stored map first, the runtime layer
+            // second). A part the scene does not hold answers the pin's
+            // `PostObjectEvent` false, which is the walk's zero, and so does a
+            // region with no script thread open, which is the pin's
+            // `PostScriptEvent` false for a gone engine (1779).
+            let offered = match scene.objects.local_of_uuid(part) {
+                Some(local_id) => scene.offer_object_rez(local_id, root),
+                None => 0,
+            };
             let _ = reply.send(offered);
         }
         Request::QueueBody { placed, reply } => {
@@ -16144,11 +16203,29 @@ impl Scene {
         if roots.is_empty() {
             return refused(script_rez::Refusal::RezFailed);
         }
-        // Two of the three seams this row leaves are logged here and named in
-        // docs/found/Q450d.md. The third is Q450c's `object_rez`: the answer's
-        // `roots` carries the rezzed root keys the pin posts to the calling
-        // prim (`LSLSystemAPI.cs` 6413-6420), and no frame log marks it because
-        // the row that owns it has not merged.
+        // `PostObjectRez` (LSLSystemAPI.cs 6418-6423 at Pin10 `7dbaf74dd6`),
+        // Q450c's: one post per rezzed group, in the order the call rezzed them
+        // and after every placement, each carrying that group's root key to the
+        // **calling** prim — `m_host.LocalId`, the prim the calling script
+        // lives in, and not the rezzed object's (`RezObjectInternal` 6439-6445
+        // posts inside the loop over the rezzed groups, after `RezChecked` has
+        // placed all of them). The prim is `local_id`, which the guard above
+        // read this same inventory through.
+        //
+        // The call's second half is `OfferToOtherEngines` (6422, the body at
+        // 3101-3127): it offers the prim's script items to the region's *other*
+        // script engines and returns without listing anything when there are
+        // none (3107, over its doc at 3099 — "With no other engine (a Phlox-only
+        // region) nothing is listed or posted"). A Ferroan region starts no
+        // script of another engine (`RegionScriptOutcome::YEngineOnly`, D125),
+        // so there is no second engine to offer to and the walk in
+        // [`Self::offer_object_rez`] is the whole of the post.
+        for root in &roots {
+            self.offer_object_rez(local_id, *root);
+        }
+        // The two seams this row leaves are logged here and named in
+        // docs/found/Q450d.md; the third it named, the `object_rez` post, is
+        // Q450c's and is made above.
         if !placed.scripts.is_empty() {
             log::debug!(
                 "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
@@ -17505,6 +17582,79 @@ impl Scene {
                 );
             }
         }
+    }
+
+    /// Offers one rezzed root's key to every LSL script of the prim
+    /// `local_id` names (Q450c): the region's half of the pin's
+    /// `PostObjectRez` (`LSLSystemAPI.cs` 6418-6423 at Pin10 `7dbaf74dd6`),
+    /// whose first half posts the key to `m_host.LocalId` and whose second
+    /// half, `OfferToOtherEngines` (3101-3127), offers the prim's script items
+    /// to the region's **other** script engines and returns without listing
+    /// anything when there are none (3107, over its doc at 3099: "With no other engine
+    /// (a Phlox-only region) nothing is listed or posted"). A Ferroan region is
+    /// that region: it starts no YEngine script (`RegionScriptOutcome::
+    /// YEngineOnly`, D125), so the offer has no engine to offer to and this is
+    /// the whole of the post.
+    ///
+    /// The walk is the pin's own: `PostObjectEvent` defers the post to the
+    /// named prim's lane and `DrainPrimLane` clones that prim's task inventory
+    /// and hands the one `EventParams` to every item whose `Type` is
+    /// `AssetType.LSLText` or `10`, in the clone's order and not sorted by name
+    /// (`PhloxEngine.cs` 1968-2059, the walk at 2036-2044, the check at 2042) —
+    /// the same column the link message's walk reads, because it is the same
+    /// door. A part the scene does not hold posts nothing, as `PostObjectEvent`
+    /// answers false for a part the world has not (1970-1971), and an item the
+    /// script thread does not hold loses the post with no readout, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    ///
+    /// The answer is the number of posts the walk made, and `0` when the region
+    /// has no script thread open: the pin posts nothing at all when its engine
+    /// cannot take the event — `PostScriptEvent` answers false for a gone
+    /// scheduler (`PhloxEngine.cs` 1779) and `DrainPrimLane` ignores the answer
+    /// (2043) — so a reply that counted the prim's items there would report
+    /// posts the region never made. A script whose state has no `object_rez()`
+    /// handler does count: it drops the event at delivery, as the pin's
+    /// `FindEventHandler` null does (`PhloxExecutionScheduler.cs` 1811-1813), so
+    /// the count is the posts made and not the number that ran.
+    fn offer_object_rez(&self, local_id: u32, root: Uuid) -> usize {
+        let Some(part) = self.objects.script_part(local_id) else {
+            // The part is gone or hidden between the caller's read and this
+            // one; the pin's post would have found no part either.
+            return 0;
+        };
+        let items: Vec<Uuid> = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .map(|item| item.item_id)
+            .collect();
+        let mut offered = 0;
+        match self.script_clock.thread.as_ref() {
+            Some(thread) => {
+                let key = *root.as_bytes();
+                for item in &items {
+                    match thread.post_object_rez(*item, key) {
+                        Ok(()) => offered += 1,
+                        Err(error) => {
+                            log::warn!(
+                                "ferroan-scene: the object_rez event did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                if !items.is_empty() {
+                    log::warn!(
+                        "ferroan-scene: the region's script thread is not open, so the object_rez \
+                         event reached none of the {} scripts of {}",
+                        items.len(),
+                        part.uuid
+                    );
+                }
+            }
+        }
+        offered
     }
 
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
@@ -26340,6 +26490,7 @@ mod tests {
     mod notecard_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;

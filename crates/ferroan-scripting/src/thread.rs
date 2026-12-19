@@ -908,6 +908,19 @@ enum Command {
         item: Uuid,
         post: ControlPost,
     },
+    /// Post one `object_rez` event to the held region-start session `item`
+    /// (Q450c's channel): the rezzed root's key, for the scripts of the prim a
+    /// rez named. The never-wait shape of `PostChanged`, and one post per item
+    /// the caller's own walk makes — the pin's `DrainPrimLane` hands the one
+    /// `EventParams` to every `LSLText` item of the prim it walked
+    /// (`PhloxEngine.cs` 2036-2044), so the frame walks the prim's items and
+    /// sends this command once per script, as `PostLinkMessage` does. An item
+    /// the thread does not hold is dropped, as the pin's `PostScriptEvent`
+    /// answers false and its lane ignores the answer.
+    PostObjectRez {
+        item: Uuid,
+        root: [u8; 16],
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -2251,6 +2264,15 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // 410-423), so a message still queued at a reset leaves with the
             // clear and reports `FERROAN_RAN_LINK_MESSAGE` (19).
             SessionPost::LinkMessage(_) => RanEvent::LinkMessage,
+            // The object_rez kind is Q450c's and arrived after this match was
+            // written: the pin posts the rezzed root's key to the calling prim
+            // through the same `PostObjectEvent` lane as every other kind
+            // (`LSLSystemAPI.cs` 6418-6423 into `PhloxEngine.cs` 1968-2059),
+            // and `Reset` signals each queued `PostedEvent` and clears it
+            // whatever its kind (RuntimeState.cs 410-423), so a post still
+            // queued at a reset leaves with the clear and reports
+            // `FERROAN_RAN_OBJECT_REZ` (21).
+            SessionPost::ObjectRez(_) => RanEvent::ObjectRez,
         };
         dropped.push((event, false));
     }
@@ -5293,6 +5315,31 @@ impl ScriptThread {
         self.submit(Command::PostControl { item, post })
     }
 
+    /// Post one `object_rez` event to the held region-start session `item`
+    /// (Q450c's channel): the rezzed object's root key, the one value the
+    /// pin's `PostObjectRez` posts (`LSLSystemAPI.cs` 6418-6423 at Pin10
+    /// `7dbaf74dd6`, the key at 6420 as `new object[] { rootKey }`). The
+    /// caller's own walk makes one call per script: the pin's lane hands the
+    /// one `EventParams` to every `LSLText` item of the prim it named
+    /// (`PhloxEngine.DrainPrimLane`, 2036-2044), so [`crate::events::SessionPost::ObjectRez`]
+    /// joins the queue the same way [`Self::post_link_message`]'s does.
+    ///
+    /// The never-wait shape of [`Self::post_remote_data`], for the reason it
+    /// states: the post happens while the script thread may sit inside a scene
+    /// call whose answer the frame owes, and a wait for admission would
+    /// deadlock that call. An item the thread does not hold is dropped on the
+    /// command loop, as the pin's `PostScriptEvent` answers false and its lane
+    /// ignores the answer. A script whose state has no `object_rez()` handler
+    /// drops the event at delivery, as the pin's `FindEventHandler` does, and
+    /// that is the engine's drop and not this method's.
+    ///
+    /// The key is fixed at 16 bytes — the engine's compact key, the order
+    /// [`ControlPost`]'s agent field states — so there is no length to bound and no
+    /// cap to refuse at, as with the link message's text and the two integers.
+    pub fn post_object_rez(&self, item: Uuid, root: [u8; 16]) -> Result<(), ScheduleError> {
+        self.submit(Command::PostObjectRez { item, root })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -7230,6 +7277,24 @@ fn script_main(
                         if queued {
                             let _ = region_host.enqueue(held.held_id);
                         }
+                    }
+                }
+            }
+            Command::PostObjectRez { item, root } => {
+                // The same drop-not-held shape and the same runnable mark as
+                // the link message's post, for the same reason: the pin's
+                // `PostScriptEvent` answers false when the scheduler is gone or
+                // the item is not registered, and `DrainPrimLane` ignores the
+                // answer (`PhloxEngine.cs` 2022-2059), so a script the region
+                // let go between the frame's walk and this post loses the event
+                // with no readout. A state with no `object_rez` handler drops
+                // the post at the delivery point, as the pin's
+                // `FindEventHandler` null does (`PhloxExecutionScheduler.cs`
+                // 1811-1813), and that drop is the engine's, not this loop's.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::ObjectRez(root));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
                     }
                 }
             }
