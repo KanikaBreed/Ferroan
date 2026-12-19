@@ -1,0 +1,6 @@
+child_prim_last_owner	"[" + (string)iwGetLastOwner() + "]"
+this_number	"[" + (string)iwGetLinkInventoryNumber(LINK_THIS, -1) + "]"
+set_number	"[" + (string)iwGetLinkInventoryNumber(LINK_SET, -1) + "]"
+others_type	"[" + (string)iwGetLinkInventoryType(LINK_ALL_OTHERS, "Q557RootOnly") + "]"
+this_type	"[" + (string)iwGetLinkInventoryType(LINK_THIS, "Q557RootOnly") + "]"
+child_name	"[" + iwGetLinkInventoryName(LINK_THIS, -1, 0) + "]"

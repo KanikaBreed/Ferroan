@@ -43,6 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
+use std::time::Instant;
 
 use ferroan_config::Config;
 use ferroan_scripting::{
@@ -465,6 +466,18 @@ fn the_numeric_values_match_the_phlox_recording() {
 ///
 /// Eleven lines, not 179: one drive of a held start hands out at most
 /// [`START_SAYS`] says, and the values run above carries the rest.
+///
+/// The verdict is collected from the sink across every drive, not read off
+/// the first drive's flags: a drive is bounded — eight windows of 2.5 ms of
+/// script time, `script.region-start-slices` — so on a slow or loaded host
+/// the first drive stops with `state_entry` still in flight and the script
+/// thread's scheduler drives the rest without a further call. The
+/// accommodation is the colour replay helper's, from Q354's CI-fix round.
+/// The script's start is its `state_entry` alone, so the drive that
+/// completes the handler is the drive that finishes, and every drive hands
+/// its says before its ran list, which leaves the run whole by the time
+/// the completion arrives: the first drive's says are the head of the run,
+/// and the recording's eleven lines are the whole of it.
 #[test]
 fn a_region_start_sees_the_phlox_numeric_values() {
     let recording = recording();
@@ -514,21 +527,50 @@ fn a_region_start_sees_the_phlox_numeric_values() {
             None,
         )
         .unwrap();
-    assert!(opened.finished, "the region start did not finish");
-    assert!(opened.ran_state_entry, "state_entry did not run");
-    assert!(!opened.says_truncated, "the start's says were cut short");
-    assert_eq!(opened.says, expected, "the says the start recorded");
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Says(delivered)) => {
-            assert_eq!(delivered, expected, "the says the sink was handed")
-        }
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    }
-    // The window may carry the drive's ran-event trace and nothing else: no
-    // second trace, no fault, no kill. The events are the state entry alone,
-    // the generated script carrying no other handler for the start to run.
+    // Collected across every drive until the `state_entry` completion
+    // arrives, because the first drive's flags are a host-speed contract
+    // (the doc above): the run ends with the completion, and every drive
+    // hands its says before its ran list.
+    let mut run: Vec<HostSay> = Vec::new();
     let mut traces: Vec<Vec<(RanEvent, bool)>> = Vec::new();
+    let mut completed = false;
+    let deadline = Instant::now() + WAIT;
+    while !completed {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Says(says)) => run.extend(says),
+            Ok(RegionNote::Ran(events)) => {
+                completed = events
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok);
+                traces.push(events);
+            }
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(error) => panic!(
+                "the region start did not finish within {WAIT:?}: {error}, \
+                 after {} said lines",
+                run.len()
+            ),
+        }
+    }
+    // The timing-independent readout stays on the first drive's record:
+    // eleven says cannot reach the [`START_SAYS`] outbox cap on any drive,
+    // split or whole.
+    assert!(!opened.says_truncated, "the start's says were cut short");
+    // The answer is the first drive's says and the run is every drive's:
+    // the same lines on a fast host, the answer the head of the run on a
+    // loaded one.
+    assert!(
+        run.starts_with(&opened.says),
+        "the first drive's {} says are not the head of the run's {}: the \
+         answer is not a prefix once the drives split",
+        opened.says.len(),
+        run.len()
+    );
+    assert_eq!(run, expected, "the says every drive recorded");
+    // The settle window proves nothing more arrived: no second trace, no
+    // fault, no kill. The events are the state entry alone, the generated
+    // script carrying no other handler for the start to run.
     while let Ok(note) = rx.recv_timeout(SETTLE) {
         match note {
             RegionNote::Ran(events) => traces.push(events),

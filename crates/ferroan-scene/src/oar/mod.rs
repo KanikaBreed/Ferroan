@@ -86,8 +86,8 @@ pub use save::{
     save_oar, save_oar_to_file,
 };
 pub use save_assets::{
-    AssetData, AssetReport, AssetWrite, SavedAsset, UuidGatherer, asset_member_id,
-    asset_member_path, asset_naming, request_assets,
+    AssetData, AssetReport, AssetWrite, ParcelAssets, RegionAssets, SavedAsset, UuidGatherer,
+    asset_member_id, asset_member_path, asset_naming, gather_region_assets, request_assets,
 };
 pub use save_bodies::{
     ArchiveCandidate, ArchivePermissions, PermissionClass, archivable, can_archive_object,

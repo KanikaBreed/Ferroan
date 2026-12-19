@@ -13,7 +13,14 @@
     "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
     "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
     "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
-    "Source/OpenSim.Framework/DAMap.cs"
+    "Source/OpenSim.Framework/DAMap.cs",
+    "Source/OpenSim.Framework/ViewerEnvironment.cs",
+    "Source/OpenSim.Framework/ViewerDaycycle.cs",
+    "Source/OpenSim.Framework/ViewerSky.cs",
+    "Source/OpenSim.Framework/ViewerWater.cs",
+    "Source/OpenSim.Framework/RegionSettings.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Source/OpenSim.Framework/LandData.cs"
   ],
   "scene": {
     "id": "11111111-2222-3333-4444-555555555555",
@@ -2314,5 +2321,427 @@
         ]
       }
     ]
+  },
+  "region_assets": {
+    "settings_before": {
+      "terrain_textures": [
+        "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+        "abb783e6-3e93-26c0-248a-247666855da3",
+        "179cdabd-398a-9b6b-1391-4dc333ba321f",
+        "beb169c7-11ea-fff2-efe5-0f24dc881df2"
+      ],
+      "terrain_pbr": [
+        "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+        "abb783e6-3e93-26c0-248a-247666855da3",
+        "179cdabd-398a-9b6b-1391-4dc333ba321f",
+        "beb169c7-11ea-fff2-efe5-0f24dc881df2"
+      ]
+    },
+    "defaults": {
+      "name": "region-defaults",
+      "args": [
+        "save",
+        "oar"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/SkipPart1_000-000-000__00000000-0000-0000-0000-00000000001a.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a1_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 13,
+          "digest": "e2067783d4e223d74c1b267330674358cfd24cecdd2ce142cdd5c68fec6d13f3"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a2_sound.ogg",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 11,
+          "digest": "fab50c0c4e0e7dea82fd961288b06435b18628ccc0ebbe072a5ceeacb6a42fc6"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a4_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "298c4542677b84d839dac49bbaab7bd1e204a6749847113326ce7e302ba8c12f"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a5_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "2c2710f5325582775c6e98f16d91500a202751f4c98e32652b01173d0b1cb831"
+        }
+      ],
+      "asked": [
+        "aaaaaaaa-0000-4000-8000-0000000000a1",
+        "aaaaaaaa-0000-4000-8000-0000000000a3",
+        "aaaaaaaa-0000-4000-8000-0000000000a2",
+        "aaaaaaaa-0000-4000-8000-0000000000a4",
+        "aaaaaaaa-0000-4000-8000-0000000000a5"
+      ]
+    },
+    "settings": {
+      "terrain_textures": [
+        "68000001-0000-4000-8000-000000000001",
+        "abb783e6-3e93-26c0-248a-247666855da3",
+        "68000003-0000-4000-8000-000000000003",
+        "beb169c7-11ea-fff2-efe5-0f24dc881df2"
+      ],
+      "terrain_pbr": [
+        "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+        "68000002-0000-4000-8000-000000000002",
+        "179cdabd-398a-9b6b-1391-4dc333ba321f",
+        "beb169c7-11ea-fff2-efe5-0f24dc881df2"
+      ]
+    },
+    "region_environment": {
+      "document": "\u003C? llsd/notation ?\u003E{\u0027day_cycle\u0027:{\u0027frames\u0027:{\u0027zsky\u0027:{\u0027type\u0027:\u0027sky\u0027,\u0027cloud_id\u0027:u68000012-0000-4000-8000-000000000012,\u0027halo_id\u0027:u68000013-0000-4000-8000-000000000013,\u0027moon_id\u0027:u68000014-0000-4000-8000-000000000014,\u0027rainbow_id\u0027:u68000015-0000-4000-8000-000000000015,\u0027sun_id\u0027:u68000016-0000-4000-8000-000000000016},\u0027awater\u0027:{\u0027type\u0027:\u0027water\u0027,\u0027normal_map\u0027:u68000010-0000-4000-8000-000000000010,\u0027transparent_texture\u0027:u68000011-0000-4000-8000-000000000011},\u0027bsky\u0027:{\u0027type\u0027:\u0027sky\u0027,\u0027cloud_id\u0027:u68000017-0000-4000-8000-000000000017,\u0027halo_id\u0027:u68000018-0000-4000-8000-000000000018,\u0027moon_id\u0027:u68000019-0000-4000-8000-000000000019,\u0027rainbow_id\u0027:u6800001a-0000-4000-8000-00000000001a,\u0027sun_id\u0027:u6800001b-0000-4000-8000-00000000001b}},\u0027name\u0027:\u0027DayCycle\u0027}}",
+      "gathered": [
+        {
+          "id": "68000010-0000-4000-8000-000000000010",
+          "type": 0
+        },
+        {
+          "id": "68000011-0000-4000-8000-000000000011",
+          "type": 0
+        },
+        {
+          "id": "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef",
+          "type": 0
+        },
+        {
+          "id": "68000012-0000-4000-8000-000000000012",
+          "type": 0
+        },
+        {
+          "id": "68000013-0000-4000-8000-000000000013",
+          "type": 0
+        },
+        {
+          "id": "68000014-0000-4000-8000-000000000014",
+          "type": 0
+        },
+        {
+          "id": "68000015-0000-4000-8000-000000000015",
+          "type": 0
+        },
+        {
+          "id": "68000016-0000-4000-8000-000000000016",
+          "type": 0
+        },
+        {
+          "id": "68000017-0000-4000-8000-000000000017",
+          "type": 0
+        },
+        {
+          "id": "68000018-0000-4000-8000-000000000018",
+          "type": 0
+        },
+        {
+          "id": "68000019-0000-4000-8000-000000000019",
+          "type": 0
+        },
+        {
+          "id": "6800001a-0000-4000-8000-00000000001a",
+          "type": 0
+        },
+        {
+          "id": "6800001b-0000-4000-8000-00000000001b",
+          "type": 0
+        }
+      ],
+      "error": null
+    },
+    "parcel_environment": {
+      "document": "\u003C? llsd/notation ?\u003E{\u0027day_cycle\u0027:{\u0027frames\u0027:{\u0027pwater\u0027:{\u0027type\u0027:\u0027water\u0027,\u0027normal_map\u0027:u68000020-0000-4000-8000-000000000020,\u0027transparent_texture\u0027:u00000000-0000-0000-0000-000000000000}},\u0027name\u0027:\u0027DayCycle\u0027}}",
+      "gathered": [
+        {
+          "id": "68000020-0000-4000-8000-000000000020",
+          "type": 0
+        }
+      ],
+      "error": null,
+      "global_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "media_id": "68000021-0000-4000-8000-000000000021"
+    },
+    "parcels_after": [
+      {
+        "global_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "environment_set": true,
+        "media_id": "68000021-0000-4000-8000-000000000021"
+      },
+      {
+        "global_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "environment_set": false,
+        "media_id": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "change_error": null,
+    "seeded": [
+      {
+        "id": "aaaaaaaa-0000-4000-8000-0000000000a1",
+        "type": 0
+      },
+      {
+        "id": "aaaaaaaa-0000-4000-8000-0000000000a2",
+        "type": 1
+      },
+      {
+        "id": "aaaaaaaa-0000-4000-8000-0000000000a4",
+        "type": 0
+      },
+      {
+        "id": "aaaaaaaa-0000-4000-8000-0000000000a5",
+        "type": 0
+      },
+      {
+        "id": "68000001-0000-4000-8000-000000000001",
+        "type": 0
+      },
+      {
+        "id": "68000002-0000-4000-8000-000000000002",
+        "type": -2
+      },
+      {
+        "id": "68000010-0000-4000-8000-000000000010",
+        "type": 0
+      },
+      {
+        "id": "68000012-0000-4000-8000-000000000012",
+        "type": 0
+      },
+      {
+        "id": "68000016-0000-4000-8000-000000000016",
+        "type": 0
+      },
+      {
+        "id": "68000017-0000-4000-8000-000000000017",
+        "type": 0
+      },
+      {
+        "id": "68000020-0000-4000-8000-000000000020",
+        "type": 0
+      },
+      {
+        "id": "68000021-0000-4000-8000-000000000021",
+        "type": 0
+      }
+    ],
+    "differ": {
+      "name": "region-differ",
+      "args": [
+        "save",
+        "oar"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/SkipPart1_000-000-000__00000000-0000-0000-0000-00000000001a.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a1_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 13,
+          "digest": "e2067783d4e223d74c1b267330674358cfd24cecdd2ce142cdd5c68fec6d13f3"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a2_sound.ogg",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 11,
+          "digest": "fab50c0c4e0e7dea82fd961288b06435b18628ccc0ebbe072a5ceeacb6a42fc6"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a4_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "298c4542677b84d839dac49bbaab7bd1e204a6749847113326ce7e302ba8c12f"
+        },
+        {
+          "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a5_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "2c2710f5325582775c6e98f16d91500a202751f4c98e32652b01173d0b1cb831"
+        },
+        {
+          "path": "assets/68000001-0000-4000-8000-000000000001_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 19,
+          "digest": "e501549bea5c864f365e97da6f0317f7c6f719071f2b9d2b294ef2bf7429c70f"
+        },
+        {
+          "path": "assets/68000002-0000-4000-8000-000000000002_material.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 15,
+          "digest": "90d93e2716965da2746b9e680fd3d7c2771d60f1206aed0ccffd3584d19fccac"
+        },
+        {
+          "path": "assets/68000010-0000-4000-8000-000000000010_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 16,
+          "digest": "eca27e149558f9311405d23a4d6a951d558c72360c683a4d04f6ebf079fcaa3d"
+        },
+        {
+          "path": "assets/68000012-0000-4000-8000-000000000012_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "5da56fd7e214bac916dc3d0ca3a97114986b21d5eb439f5fb24eeda9d5dc7767"
+        },
+        {
+          "path": "assets/68000016-0000-4000-8000-000000000016_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 12,
+          "digest": "bcf010f49ccb14a0d76f23fb404d9839117bc8735ce3878701a99136f4faf991"
+        },
+        {
+          "path": "assets/68000017-0000-4000-8000-000000000017_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 14,
+          "digest": "09413e203392f4bfb549eac9c581e5c0dffb9218c4ac29072a2913ab3a1ed9f1"
+        },
+        {
+          "path": "assets/68000020-0000-4000-8000-000000000020_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 17,
+          "digest": "ae9565c8dfba2e2e0ba624cf77c78f2ae0476629fda2629d12db2682458feb3d"
+        },
+        {
+          "path": "assets/68000021-0000-4000-8000-000000000021_texture.jp2",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 12,
+          "digest": "754924e0858d8fd00345bbe2b40c0aacec272289c65f693be99080b1788816cc"
+        }
+      ],
+      "asked": [
+        "68000002-0000-4000-8000-000000000002",
+        "aaaaaaaa-0000-4000-8000-0000000000a1",
+        "aaaaaaaa-0000-4000-8000-0000000000a3",
+        "aaaaaaaa-0000-4000-8000-0000000000a2",
+        "aaaaaaaa-0000-4000-8000-0000000000a4",
+        "aaaaaaaa-0000-4000-8000-0000000000a5",
+        "68000001-0000-4000-8000-000000000001",
+        "68000003-0000-4000-8000-000000000003",
+        "68000002-0000-4000-8000-000000000002",
+        "68000010-0000-4000-8000-000000000010",
+        "68000011-0000-4000-8000-000000000011",
+        "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef",
+        "68000012-0000-4000-8000-000000000012",
+        "68000013-0000-4000-8000-000000000013",
+        "68000014-0000-4000-8000-000000000014",
+        "68000015-0000-4000-8000-000000000015",
+        "68000016-0000-4000-8000-000000000016",
+        "68000017-0000-4000-8000-000000000017",
+        "68000018-0000-4000-8000-000000000018",
+        "68000019-0000-4000-8000-000000000019",
+        "6800001a-0000-4000-8000-00000000001a",
+        "6800001b-0000-4000-8000-00000000001b",
+        "68000020-0000-4000-8000-000000000020",
+        "68000021-0000-4000-8000-000000000021"
+      ]
+    },
+    "differ_noassets": {
+      "name": "region-differ-noassets",
+      "args": [
+        "save",
+        "oar",
+        "--noassets"
+      ],
+      "thrown": null,
+      "console": "",
+      "written": "region.oar",
+      "exists": true,
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+        },
+        {
+          "path": "settings/SaveOar.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "terrains/SaveOar.r32",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        },
+        {
+          "path": "objects/SkipPart1_000-000-000__00000000-0000-0000-0000-00000000001a.xml",
+          "kind": "TYPE_NORMAL_FILE"
+        }
+      ],
+      "asked": [
+        "68000002-0000-4000-8000-000000000002"
+      ]
+    }
   }
 }

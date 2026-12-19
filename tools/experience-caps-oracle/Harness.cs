@@ -56,6 +56,24 @@ sealed class StubService : IExperienceService
     public ExperienceInfo[] Found = [];
     public readonly List<string> Calls = [];
 
+    /// <summary>
+    /// What `UpdateExperiencePermissions` answers, which is what
+    /// `SetExperiencePermissions` 370 branches on: a refused write leaves the
+    /// cache alone, an accepted one writes. Q643's rows never set it — the
+    /// stub's own `false` default is what they recorded — so the Q644 flag
+    /// moves no Q643 byte.
+    /// </summary>
+    public bool UpdateResult = false;
+
+    /// <summary>
+    /// Whether `FetchExperiencePermissions` throws, which is what a service
+    /// the region cannot reach looks like from the module: `OnNewClient` 113-116
+    /// throws inside it, and `EventManager.TriggerOnNewClient` 1322-1331
+    /// catches the delegate's throw and continues, so the failed fill leaves
+    /// the cache exactly as it was.
+    /// </summary>
+    public bool FetchThrows = false;
+
     private void Log(string call)
     {
         lock (Calls)
@@ -67,13 +85,17 @@ sealed class StubService : IExperienceService
     public Dictionary<UUID, bool> FetchExperiencePermissions(UUID agent_id)
     {
         Log($"getpermissions {agent_id}");
+        if (FetchThrows)
+        {
+            throw new InvalidOperationException("the stub service is set to throw on the fetch");
+        }
         return Permissions;
     }
 
     public bool UpdateExperiencePermissions(UUID agent_id, UUID experience, ExperiencePermission perm)
     {
         Log($"updatepermission {agent_id} {experience} {perm}");
-        return false;
+        return UpdateResult;
     }
 
     public ExperienceInfo[] GetExperienceInfos(UUID[] experiences)
@@ -378,8 +400,25 @@ sealed class Served : BaseStreamHandler
             IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
     {
         string body = new StreamReader(requestData).ReadToEnd();
-        byte[] reply = m_inner.Handle(path, new MemoryStream(Encoding.UTF8.GetBytes(body)),
-                httpRequest, httpResponse);
+        byte[] reply;
+        try
+        {
+            reply = m_inner.Handle(path, new MemoryStream(Encoding.UTF8.GetBytes(body)),
+                    httpRequest, httpResponse);
+        }
+        catch
+        {
+            // A service throw behind the post handler reaches the wire as a
+            // failed post, and the layer's catch answers it the 500. The form
+            // is still the pinned connector's own output, so it is recorded
+            // with a null reply; no Q643 row throws behind its post, so no
+            // Q643 byte moves.
+            lock (m_posts)
+            {
+                m_posts.Add((body, null));
+            }
+            throw;
+        }
         lock (m_posts)
         {
             m_posts.Add((body, reply));
@@ -514,5 +553,19 @@ static class Harness
         server.Start(false, false);
         var connector = new ExperienceServicesConnector($"http://127.0.0.1:{port}");
         return (server, served, connector);
+    }
+}
+
+/// <summary>A listener that never binds. It exposes its handlers by path.</summary>
+sealed class OracleServer : BaseHttpServer
+{
+    public OracleServer()
+        : base(9000) { }
+
+    public ISimpleStreamHandler Find(string path)
+    {
+        return m_simpleStreamHandlers.TryGetValue(path, out ISimpleStreamHandler handler)
+            ? handler
+            : null;
     }
 }

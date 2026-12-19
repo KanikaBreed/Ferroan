@@ -276,12 +276,13 @@ pub use oar::{
     ArchiveCandidate, ArchivePermissions, ArchivedRegion, AssetData, AssetReport, AssetWrite,
     LoadOarOptions, LoadOarParse, LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport,
     OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
-    PermissionClass, SaveError, SaveMember, SaveOarOptions, SaveOarParse, SaveObject, SaveRegion,
-    SaveReport, SavedAsset, ScenesGroup, SimulatorRegion, UuidGatherer, archivable,
-    asset_member_id, asset_member_path, asset_naming, can_archive_object, create_control_file,
-    land_data_path, load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
-    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
-    parse_save_oar, request_assets, save_oar, save_oar_to_file, save_object, terrain_body,
+    ParcelAssets, PermissionClass, RegionAssets, SaveError, SaveMember, SaveOarOptions,
+    SaveOarParse, SaveObject, SaveRegion, SaveReport, SavedAsset, ScenesGroup, SimulatorRegion,
+    UuidGatherer, archivable, asset_member_id, asset_member_path, asset_naming, can_archive_object,
+    create_control_file, gather_region_assets, land_data_path, load_oar, load_oar_settings,
+    load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan, object_body,
+    object_filename, object_path, parse_load_oar, parse_save_oar, request_assets, save_oar,
+    save_oar_to_file, save_object, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -311,7 +312,7 @@ pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
 };
-pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
+pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, GatheredAssets, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_baked_terrain, store_loaded_baked_terrain, store_terrain,

@@ -48,14 +48,12 @@
 //! and `llsd.notation-depth`. A frame holds the pin's own fixed 14 fields, so
 //! this part adds no count bound and `docs/LIMITS.md` is unchanged.
 
-use std::collections::BTreeMap;
-
 use ferroan_llsd::Llsd;
 use uuid::Uuid;
 
 use crate::sky::{
-    FrameError, add_to_gathered, indexed_f32, osd_uuid, vec2_from_osd, vec2_to_osd, vec3_from_osd,
-    vec3_to_osd, vec4_of, wl_vec4,
+    ASSET_TYPE_TEXTURE, FrameError, GatheredAssets, indexed_f32, osd_uuid, vec2_from_osd,
+    vec2_to_osd, vec3_from_osd, vec3_to_osd, vec4_of, wl_vec4,
 };
 
 /// `WaterData`, `ViewerWater.cs` 33-150.
@@ -238,12 +236,13 @@ impl WaterData {
         Ok(())
     }
 
-    /// `GatherAssets`, 145-149, through `Util.AddToGatheredIds`
-    /// (`Util.cs` 3704-3709): a zero id is skipped and every other id is
-    /// written with its type.
-    pub fn gather_assets(&self, gathered: &mut BTreeMap<Uuid, i8>) {
-        add_to_gathered(gathered, self.normal_map);
-        add_to_gathered(gathered, self.transp_texture);
+    /// `GatherAssets`, 145-149, through [`GatheredAssets::add_to_gathered`],
+    /// which is `Util.AddToGatheredIds` (`Util.cs` 3704-3709): a zero id is
+    /// skipped and every other id is written with its type. The two ids go in
+    /// the pin's field order — normal map, then transparency.
+    pub fn gather_assets<S: GatheredAssets + ?Sized>(&self, gathered: &mut S) {
+        gathered.add_to_gathered(self.normal_map, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.transp_texture, ASSET_TYPE_TEXTURE);
     }
 }
 

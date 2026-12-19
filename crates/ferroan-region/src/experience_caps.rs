@@ -43,7 +43,10 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs
 //     (`Initialise` 45–64, the `[Experience] Enabled` gate at 47–61,
 //      `AddRegion`/`RemoveRegion`/`RegionLoaded` 68–111, `OnNewClient`
-//      113–116, `RegisterCaps` 131–165, `GetAllowedExperiences` 406–421,
+//      113–116, `RegisterCaps` 131–165, `HandleExperiencePreferences`
+//      169–188 and `HandleGetExperiencePreferences` 213–238 for Q644,
+//      `GetExperiencePermission` 355–365 and `SetExperiencePermissions`
+//      367–387 for Q644, `GetAllowedExperiences` 406–421,
 //      `GetBlockedExperiences` 423–438, `GetAgentExperiences` 440–443,
 //      `GetExperienceInfo` 445–459, `FindExperiencesByName` 504–507,
 //      `GetGroupExperiences` 509–512, `GetAdminExperiences` 524–550,
@@ -59,12 +62,19 @@
 //      `GetAdminExperiencesGetHandler` 1398–1443 and
 //      `GetExperiencesGetHandler` 1448–1510)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The write half of `RegisterCaps` is not this row: `AgentExperiences` POST,
+// The write half of `RegisterCaps` is not this file: `AgentExperiences` POST,
 // `UpdateExperience`, `GetMetadata` and `ExperiencePreferences` PUT/DELETE
-// are P5.51c (Q669), and `ExperiencePreferences` GET with the permission
-// cache is P5.52 (Q644). The key-value calls are P5.53 (Q642). The estate
-// lists `RegionExperiences` reads are stored by P5.16d (Q720) and read back
-// by P5.54 (Q722); until then this answers the empty estate.
+// are P5.51c (Q669). `ExperiencePreferences` GET with the permission cache is
+// P5.52 (Q644), which this file carries: the cache itself rides
+// [`ExperienceClient`](crate::experience::ExperienceClient), whose
+// `fill_permissions`, `permission`, `allowed_experiences`,
+// `blocked_experiences` and `set_permissions` port `OnNewClient` 113–116,
+// `GetExperiencePermission` 355–365, the two list reads 406–438 and
+// `SetExperiencePermissions`' service-and-cache half 367–387 — the `!allow`
+// script branch at 377–384 is P5.52a (Q721). The key-value calls are
+// P5.53 (Q642). The estate lists `RegionExperiences` reads are stored by
+// P5.16d (Q720) and read back by P5.54 (Q722); until then this answers the
+// empty estate.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -72,7 +82,10 @@
 //! `ExperienceModule.RegisterCaps` 131–165 registers when the module is on,
 //! each answered from the region's experience connector
 //! ([`ExperienceClient`](crate::experience::ExperienceClient), Q641) and the
-//! groups client, shaped to the LLSD the pinned handlers write.
+//! groups client, shaped to the LLSD the pinned handlers write — and, since
+//! Q644, the `ExperiencePreferences` cap's GET
+//! (`HandleGetExperiencePreferences` 213–238), answered from the connect-time
+//! permission cache the module methods read.
 //!
 //! The gate is `ExperienceModule.Initialise` 47–61: the `[Experience]`
 //! section must exist and its `Enabled` key read as the string `true`
@@ -91,11 +104,16 @@
 //! [docs/found/Q643.md](../../../docs/found/Q643.md) records the seed's extra
 //! names in that misconfiguration.
 //!
-//! Two reads the pin takes from the scene are not available to this row and
-//! are answered with the empty value the pin answers for them: the agent's
-//! permission cache (`OnNewClient` 113–116 fills it at connect; P5.52, Q644,
-//! owns the cache, so `GetExperiences` reads the service per request and
-//! records the staleness difference), and the estate's experience lists
+//! The agent's permission cache is this module's (P5.52, Q644): the pin fills
+//! it at connect (`OnNewClient` 113–116) and reads it from `GetExperiences`
+//! and `ExperiencePreferences` GET. Ferroan carries it on
+//! [`ExperienceClient`](crate::experience::ExperienceClient) — the handle the
+//! caps chain and the login path share — filled by the region's login path
+//! where the pin's `TriggerOnNewClient` runs, and read here through
+//! [`ExperienceCaps::allowed_experiences`] and
+//! [`ExperienceCaps::blocked_experiences`]; Q643's staleness difference
+//! (deviation 2 in [docs/found/Q643.md](../../../docs/found/Q643.md)) is
+//! closed. The estate's experience lists are not available to this crate yet
 //! (`RegionInfo.EstateSettings`; P5.16d, Q720, stores them and P5.54, Q722,
 //! reads them, so `RegionExperiences` answers the empty estate). The group
 //! powers `GetAdminExperiences`, `GetCreatorExperiences` and the two
@@ -114,14 +132,24 @@
 //! `every_recorded_cap_answers_the_pinned_bytes`, at the foot of this file,
 //! replays all 55 handler rows through the real path and compares the status,
 //! the content type, the whole body and its digest with the forms the client
-//! posted. Five rows sit on that test's `NOT_REPRODUCED` table and each names
-//! the deviation it stands for in `docs/found/Q643.md`; the deterministic core —
-//! the gate, the grant, the query parsing, the union, the escaping, the map's
-//! format and the bounds — has its own tests beside it. A rule the pin's own
+//! posted. Four rows sit on that test's `NOT_REPRODUCED` table and each names
+//! the deviation it stands for in `docs/found/Q643.md` — the fifth, `permissions
+//! agent never seen`, came off the table with Q644's cache, which answers it the
+//! pin's own bytes; the deterministic core — the gate, the grant, the query
+//! parsing, the union, the escaping, the map's format and the bounds — has its
+//! own tests beside it. A rule the pin's own
 //! runtime carries is not transcribed here where the repository already has one:
 //! `FindExperienceByName`'s `int.TryParse` is `ferroan_services::parse_i32`'s
 //! strip — U+0009–U+000D and U+0020, and a trailing NUL — and not `str::trim()`,
 //! which takes the whole Unicode whitespace set and refuses that NUL.
+//!
+//! Q644's capture is the second document of the same oracle:
+//! `cargo xtask experience preferences-generate|preferences-verify` writes and
+//! requires [`fixtures/experience/preferences.json`](../../../fixtures/experience/README.md)
+//! — the permission cache's fill, the three answers `GetExperiencePermission`
+//! gives, `SetExperiencePermissions`' writes and the `ExperiencePreferences`
+//! GET's bytes, both halves the pin's — replayed by
+//! `every_recorded_preference_step_answers_the_pinned_values`.
 
 use std::sync::Arc;
 
@@ -129,7 +157,7 @@ use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
 use ferroan_config::Config;
 use ferroan_diag::{self, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind};
-use ferroan_services::experience::ExperienceInfo;
+use ferroan_services::experience::{ExperienceInfo, ExperiencePermission};
 use ferroan_services::parse_i32;
 use uuid::Uuid;
 
@@ -156,6 +184,12 @@ pub const REGION_EXPERIENCES: &str = "RegionExperiences";
 pub const GROUP_EXPERIENCES: &str = "GroupExperiences";
 pub const FIND_EXPERIENCE_BY_NAME: &str = "FindExperienceByName";
 pub const EXPERIENCE_QUERY: &str = "ExperienceQuery";
+/// `ExperiencePreferences`, registered last by `RegisterCaps` 161–165 through
+/// `RegisterSimpleHandler`: one URL for GET, PUT and DELETE, dispatched inside
+/// the handler (169–188). Q644 ports the GET and the permission cache behind
+/// it; the PUT and DELETE — storing allow and forgetting — are P5.51c (Q669)
+/// and answer the miss until that row lands.
+pub const EXPERIENCE_PREFERENCES: &str = "ExperiencePreferences";
 
 /// The read names, in registration order.
 const READ_CAPS: &[&str] = &[
@@ -220,10 +254,12 @@ pub fn enabled(config: &Config) -> bool {
 }
 
 /// Grant the ten read names `RegisterCaps` 131–165 registers when the module is
-/// on. Each becomes a random path per agent, as `RegisterHandler` builds
-/// `"/caps/{UUID.Random()}"` does. `Initialise` reads `Enabled` with `GetString`
-/// and a string compare, which throws nothing, so this returns no error the
-/// way the media grant's Nini `GetBoolean` throw does.
+/// on, and — since Q644 — `ExperiencePreferences`, which `RegisterCaps`
+/// 161–165 registers last through `RegisterSimpleHandler`. Each becomes a
+/// random path per agent, as `RegisterHandler` builds
+/// `"/caps/{UUID.Random()}"` does. `Initialise` reads `Enabled` with
+/// `GetString` and a string compare, which throws nothing, so this returns no
+/// error the way the media grant's Nini `GetBoolean` throw does.
 pub fn grant(grants: &mut CapGrantSet, config: &Config) {
     if !enabled(config) {
         return;
@@ -231,6 +267,7 @@ pub fn grant(grants: &mut CapGrantSet, config: &Config) {
     for name in READ_CAPS {
         grants.grant(*name, CapTarget::Local);
     }
+    grants.grant(EXPERIENCE_PREFERENCES, CapTarget::Local);
 }
 
 /// The read capabilities for one region. The connector and the groups client
@@ -258,12 +295,19 @@ impl ExperienceCaps {
     /// One read cap's answer. The ten names are GET handlers at the pin
     /// (`base("GET", path)`), so another method reaches no handler and takes
     /// the 404; an unknown name is not granted and misses the same way.
+    /// `ExperiencePreferences` is the one name that is not: `RegisterCaps`
+    /// 161–165 registers it through `RegisterSimpleHandler`, whose dispatch
+    /// (169–188) reads the method itself, so it is dispatched before the
+    /// GET-only rule below.
     async fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if exchange.name == EXPERIENCE_PREFERENCES {
+            return self.experience_preferences(&exchange);
+        }
         if exchange.method != "GET" {
             return CapAnswer::miss();
         }
         match exchange.name.as_str() {
-            GET_EXPERIENCES => self.get_experiences(&exchange).await,
+            GET_EXPERIENCES => self.get_experiences(&exchange),
             GET_ADMIN_EXPERIENCES => self.admin_experiences(&exchange).await,
             GET_CREATOR_EXPERIENCES => self.creator_experiences(&exchange).await,
             GET_EXPERIENCE_INFO => self.experience_info(&exchange).await,
@@ -277,39 +321,132 @@ impl ExperienceCaps {
         }
     }
 
-    /// `GetExperiencesGetHandler` 1467–1509: the agent's blocked and allowed
-    /// experiences. The pin reads its connect-time permission cache
-    /// (`GetAllowedExperiences` 406–421 and `GetBlockedExperiences` 423–438
-    /// over `m_ExperiencePermissions`, filled by `OnNewClient` 113–116 from
-    /// `FetchExperiencePermissions`); the cache is P5.52's, so this reads the
-    /// service per request and keeps the pin's split — the `true` rows in reply
-    /// order under `experiences`, the `false` rows in reply order under
-    /// `blocked`, each an array or `<undef />`.
-    async fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
-        let permissions = match self
-            .experience
-            .fetch_experience_permissions(exchange.agent_id)
-            .await
-        {
-            Ok(permissions) => permissions,
-            Err(error) => return service_error(&error),
-        };
-        let allowed: Vec<Uuid> = permissions
-            .iter()
-            .filter(|(_, allow)| *allow)
-            .map(|(id, _)| *id)
-            .collect();
-        let blocked: Vec<Uuid> = permissions
-            .iter()
-            .filter(|(_, allow)| !*allow)
-            .map(|(id, _)| *id)
-            .collect();
+    /// `GetExperiencesGetHandler` 1467–1509 over `GetAllowedExperiences`
+    /// 406–421 and `GetBlockedExperiences` 423–438: the agent's blocked and
+    /// allowed experiences, read from the connect-time permission cache
+    /// (Q644) — the `true` rows in entry order under `experiences`, the
+    /// `false` rows in entry order under `blocked`, each an array or
+    /// `<undef />`. An agent the cache never saw answers the two empty lists
+    /// the pin answers for one (420, 437), whatever the service holds; a
+    /// connector the region never opened answers the miss a request to an
+    /// unregistered cap path takes, as deviation 1 in
+    /// [docs/found/Q643.md](../../../docs/found/Q643.md) records.
+    fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        let allowed = self.allowed_experiences(exchange.agent_id);
+        let blocked = self.blocked_experiences(exchange.agent_id);
         let mut body = String::from("<llsd><map><key>blocked</key>");
         body.push_str(&uuid_array_or_undef(&blocked));
         body.push_str("<key>experiences</key>");
         body.push_str(&uuid_array_or_undef(&allowed));
         body.push_str("</map></llsd>");
         llsd_reply(GET_EXPERIENCES, body)
+    }
+
+    /// `GetExperiencePermission` 355–365: `Allowed` or `Blocked` for the
+    /// experience the agent's cache entry holds, `None` for an experience the
+    /// entry does not hold and for an agent the cache never saw. The compiled
+    /// call side (P4.S5) and the `ExperiencePreferences` GET read this same
+    /// answer, which is what the row's "the same agent and experience" asks
+    /// for.
+    pub fn get_experience_permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        self.experience.permission(agent, experience)
+    }
+
+    /// `SetExperiencePermissions` 367–387, the service-and-cache half: the
+    /// write goes to the service first and the cache takes the new value only
+    /// when the service answered `updated`, creating the agent's entry when it
+    /// has none. The `!allow` script branch at 377–384 is P5.52a (Q721). The
+    /// cap that calls this is the `ExperiencePreferences` PUT, Q669's.
+    pub async fn set_experience_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        allow: bool,
+    ) -> Result<bool, ExperienceClientError> {
+        self.experience
+            .set_permissions(agent, experience, allow)
+            .await
+    }
+
+    /// `GetAllowedExperiences` 406–421: the `true` rows of the agent's cache
+    /// entry, in entry order; the empty list for an agent the cache never saw.
+    pub fn allowed_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.experience.allowed_experiences(agent)
+    }
+
+    /// `GetBlockedExperiences` 423–438: the `false` rows, in entry order; the
+    /// empty list for an agent the cache never saw.
+    pub fn blocked_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.experience.blocked_experiences(agent)
+    }
+
+    /// `HandleExperiencePreferences` 169–188: the method dispatch the
+    /// `RegisterSimpleHandler` delegate runs. GET answers the agent's
+    /// permission for the experience the query names; the PUT and DELETE —
+    /// Q669's, storing allow and forgetting — answer the miss a request to an
+    /// unregistered cap path takes until that row lands; every other method
+    /// takes the 405 the dispatch default sets (182–186), with no body.
+    fn experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        match exchange.method.as_str() {
+            "GET" => self.get_experience_preferences(exchange),
+            "PUT" | "DELETE" => CapAnswer::miss(),
+            _ => method_not_allowed(),
+        }
+    }
+
+    /// `HandleGetExperiencePreferences` 213–238. The handler reads the
+    /// experience id out of the URL itself: it splits `request.Url.ToString()`
+    /// on `request.UriPath` and takes what follows as the id text (217–223),
+    /// so the id is the whole raw query string, not a `key=value` term. The
+    /// split answers two parts exactly when the path occurs once in the URL;
+    /// a query that carries the path again makes it three and the handler
+    /// writes nothing, answering the empty 200 at 234–237. The id then goes
+    /// through the static `UUID.Parse` (223) — the looser rule
+    /// [`omv_parse_id`] carries — which throws on a malformed value, and
+    /// `SimpleStreamHandler.Handle`'s own catch turns the throw into the 500
+    /// with no body the wire carries. The answer is the cache's
+    /// ([`get_experience_permission`](Self::get_experience_permission)): an
+    /// `<array>` holding the parsed id's `<uuid>` under `blocked` or
+    /// `experiences` for `Blocked` or `Allowed`, and `<undef />` inside the
+    /// array for `None` (227–231). The id written is the parsed one, so a
+    /// compact spelling comes back dashed.
+    ///
+    /// A connector the region never opened answers the miss the pin's
+    /// unregistered path takes, as [`get_experiences`] does (deviation 1);
+    /// the cache behind this handler is only ever filled through one.
+    fn get_experience_preferences(&self, exchange: &CapExchange) -> CapAnswer {
+        if !self.experience.enabled() {
+            return CapAnswer::miss();
+        }
+        if exchange.query.contains(&exchange.path) {
+            // The pin's `Split` answers three parts, the `if` at 219 is
+            // false and the handler writes nothing: the empty 200.
+            return llsd_reply(EXPERIENCE_PREFERENCES, String::new());
+        }
+        let Some(experience_id) = omv_parse_id(&exchange.query) else {
+            // `UUID.Parse` throws on the text; the registered handler's
+            // catch answers the 500 with no body.
+            return server_error();
+        };
+        let permission = self.get_experience_permission(exchange.agent_id, experience_id);
+        let blocked = if permission == ExperiencePermission::Blocked {
+            format!("<uuid>{experience_id}</uuid>")
+        } else {
+            "<undef />".to_owned()
+        };
+        let allowed = if permission == ExperiencePermission::Allowed {
+            format!("<uuid>{experience_id}</uuid>")
+        } else {
+            "<undef />".to_owned()
+        };
+        let body = format!(
+            "<llsd><map><key>blocked</key><array>{blocked}</array>\
+             <key>experiences</key><array>{allowed}</array></map></llsd>"
+        );
+        llsd_reply(EXPERIENCE_PREFERENCES, body)
     }
 
     /// `GetAdminExperiencesGetHandler` 1417–1442 over
@@ -880,6 +1017,19 @@ fn server_error() -> CapAnswer {
     }
 }
 
+/// The 405 `HandleExperiencePreferences`' dispatch default sets (182–186):
+/// the status and nothing else, so the body is empty and the wire carries the
+/// layer's default content type, as every other answer here does.
+fn method_not_allowed() -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status: StatusCode::METHOD_NOT_ALLOWED,
+        content_type: CONTENT_TYPE.to_owned(),
+        body: Vec::new(),
+        content_range: None,
+    }
+}
+
 /// A request the reply bound or the query bound refuses. The pin caps neither,
 /// so this is Ferroan's refusal; the body is empty and the status 400, as the
 /// media and inventory bounds answer their own refusals.
@@ -1016,10 +1166,12 @@ mod tests {
         }
     }
 
-    /// `RegisterCaps` 131–165: the ten read names, and only those, when the
-    /// module is on. The four write names are Q669's and Q644's.
+    /// `RegisterCaps` 131–165: the ten read names and — since Q644, which
+    /// ports the cap's GET — `ExperiencePreferences` (161–165), and only
+    /// those, when the module is on. The three remaining write names are
+    /// Q669's.
     #[test]
-    fn the_grant_registers_the_ten_read_names_and_no_write_names() {
+    fn the_grant_registers_the_ten_read_names_and_the_preferences_name() {
         let mut off = CapGrantSet::default();
         grant(&mut off, &Config::parse("[Startup]\n").unwrap());
         assert!(
@@ -1036,13 +1188,24 @@ mod tests {
         for name in READ_CAPS {
             assert!(on.contains(name), "on did not grant {name}");
         }
-        assert_eq!(on.iter().count(), READ_CAPS.len());
-        for name in [
-            "AgentExperiences",
-            "UpdateExperience",
-            "GetMetadata",
-            "ExperiencePreferences",
-        ] {
+        assert!(
+            on.contains(EXPERIENCE_PREFERENCES),
+            "on did not grant {EXPERIENCE_PREFERENCES}"
+        );
+        // `RegisterCaps` registers the preferences name last (161–165), and
+        // the grant keeps that order.
+        let granted: Vec<&str> = on.iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            granted.len(),
+            READ_CAPS.len() + 1,
+            "the grant is not the ten read names and the preferences name"
+        );
+        assert_eq!(
+            granted.last().copied(),
+            Some(EXPERIENCE_PREFERENCES),
+            "the preferences name is not granted last"
+        );
+        for name in ["AgentExperiences", "UpdateExperience", "GetMetadata"] {
             assert!(!on.contains(name), "granted the write cap {name}");
         }
     }
@@ -1056,11 +1219,12 @@ mod tests {
     /// The two grants are then set beside each other. The pin registers the
     /// fourteen names only where the scene also holds an `IExperienceService`,
     /// because `RegionLoaded` 98–105 returns before it subscribes
-    /// `OnRegisterCaps` without one, and this side grants the ten read names on
-    /// `Enabled` alone. So the two part on exactly the rows the gate turned on —
-    /// the pin's count being fourteen with a service and none without, which is
-    /// deviation 1 in `docs/found/Q643.md` — and on no row the gate left off.
-    /// The four write names are Q669's and Q644's and are not this row's.
+    /// `OnRegisterCaps` without one, and this side grants the ten read names
+    /// and `ExperiencePreferences` (Q644) on `Enabled` alone. So the two part
+    /// on exactly the rows the gate turned on — the pin's count being fourteen
+    /// with a service and none without, which is deviation 1 in
+    /// `docs/found/Q643.md` — and on no row the gate left off. The three
+    /// remaining write names are Q669's and are not this file's.
     #[test]
     fn the_capture_gate_rows_agree_with_the_grant_except_where_deviation_one_says() {
         let fixture = caps_fixture();
@@ -1090,9 +1254,11 @@ mod tests {
             grant(&mut granted, &config);
             let names: Vec<&str> = granted.iter().map(|(name, _)| name).collect();
             if on {
+                let mut want: Vec<&str> = READ_CAPS.to_vec();
+                want.push(EXPERIENCE_PREFERENCES);
                 assert_eq!(
-                    names, READ_CAPS,
-                    "{label}: the grant is not the ten read names"
+                    names, want,
+                    "{label}: the grant is not the ten read names and the preferences name"
                 );
             } else {
                 assert!(
@@ -1122,15 +1288,15 @@ mod tests {
                     pin.len()
                 );
                 if service {
-                    for name in READ_CAPS {
+                    for name in READ_CAPS.iter().copied().chain([EXPERIENCE_PREFERENCES]) {
                         assert!(
-                            pin.contains(name),
+                            pin.contains(&name),
                             "{label}: the pin did not register {name}"
                         );
                     }
                 } else {
                     // Deviation 1's row: the pin registered nothing because the
-                    // scene holds no service, and this side grants the ten.
+                    // scene holds no service, and this side grants the eleven.
                     measured += 1;
                 }
             } else {
@@ -1701,10 +1867,14 @@ mod tests {
     /// each with the deviation that says why and what it answers instead. None
     /// is dropped. The first is a defect in the pin, and [AGENTS.md]
     /// (../../../AGENTS.md) §1 keeps a bug's observable behaviour only where
-    /// something depends on it. The other four are deviations 2, 3 and 8 in
-    /// `docs/found/Q643.md`: pieces of the pin — a connect-time permission
-    /// cache, the estate lists, the presence the group powers belong to — that
-    /// this crate does not carry yet, each naming the item that will.
+    /// something depends on it. The other three are deviations 3 and 8 in
+    /// `docs/found/Q643.md`: pieces of the pin — the estate lists, the
+    /// presence the group powers belong to — that this crate does not carry
+    /// yet, each naming the item that will. Deviation 2's row, `permissions
+    /// agent never seen`, came off this table with Q644: the connect-time
+    /// permission cache the pin answers it from is this module's now, and the
+    /// replay fills it the way the login does, so the row is answered with the
+    /// pin's own bytes.
     const NOT_REPRODUCED: &[(&str, &str, StandsIn)] = &[
         (
             "info no key",
@@ -1721,20 +1891,6 @@ mod tests {
              (Q722) reads into the cap; until then this answers the empty estate, \
              the shape the pin writes for an estate that stores none",
             StandsIn::Captured("region estate empty"),
-        ),
-        (
-            "permissions agent never seen",
-            "deviation 2 in docs/found/Q643.md: the pin answers `GetExperiences` \
-             from the connect-time cache `OnNewClient` 113–116 fills, so an agent \
-             it never saw answers the two empty arrays whatever the service holds; \
-             the cache is P5.52's (Q644) and this reads the service per request, \
-             so it answers the split of what the service holds for that agent",
-            StandsIn::Written {
-                body: "<llsd><map><key>blocked</key><undef /><key>experiences</key>\
-                       <array><uuid>66666666-6666-4666-8666-666666666666</uuid></array>\
-                       </map></llsd>",
-                forms: &["METHOD=getpermissions&agent_id=11111111-1111-4111-8111-111111111111"],
-            },
         ),
         (
             "admin powers without presence",
@@ -1938,7 +2094,21 @@ mod tests {
                 &want,
                 "{label}: the groups reader did not answer the recorded powers"
             );
+            // Q644: the `GetExperiences` rows are answered from the
+            // connect-time permission cache, so where the pin's `OnNewClient`
+            // filled it (`cache_seen`), the fill the login runs happens here
+            // before the request, and the row's own recorded wire — the pin's
+            // connector's form and the pin's served handler's reply — serves
+            // it. The rows whose cap reads no permission need no fill: the pin
+            // filled their caches too, but nothing in their answers reads one,
+            // and the wire records no fill form for them to serve.
+            let fill_client = client.clone();
             let caps = Arc::new(ExperienceCaps::new(client, groups));
+            if case["cap"].as_str() == Some("GetExperiences")
+                && case["cache_seen"].as_bool().unwrap_or(false)
+            {
+                fill_client.fill_permissions(client_agent(case)).await;
+            }
             let answer = (caps.service())(CapExchange {
                 name: case["cap"].as_str().expect("a cap").to_owned(),
                 path: case["path"].as_str().expect("a path").to_owned(),
@@ -2008,6 +2178,17 @@ mod tests {
                 Some(StandsIn::Written { forms, .. }) => {
                     forms.iter().map(|form| (*form).to_owned()).collect()
                 }
+                // `permissions agent never seen` (Q644): the pin's module
+                // posts nothing on this row — its handler reads the cache
+                // `OnNewClient` never filled (`cache_call` is null) — and
+                // neither does this side now. The wire records the form
+                // because Q643's per-request read posted it; the row answers
+                // the pin's own bytes with no form posted.
+                _ if case["cap"].as_str() == Some("GetExperiences")
+                    && !case["cache_seen"].as_bool().unwrap_or(false) =>
+                {
+                    Vec::new()
+                }
                 _ => recorded_forms,
             };
 
@@ -2053,5 +2234,640 @@ mod tests {
     fn client_agent(case: &Value) -> Uuid {
         Uuid::parse_str(case["agent"].as_str().expect("an agent"))
             .unwrap_or_else(|_| panic!("a recorded agent that is not a uuid"))
+    }
+
+    // ---- ExperiencePreferences (Q644) ----
+
+    const PREFS_AGENT: &str = "11111111-1111-4111-8111-111111111111";
+    const PREFS_PATH: &str = "/caps/00000000-0000-4000-8000-000000000643";
+    const PREFS_ALLOWED: &str = "66666666-6666-4666-8666-666666666666";
+    const PREFS_BLOCKED: &str = "77777777-7777-4777-8777-777777777777";
+
+    /// The config the replay rows run over, as a helper: the connector open
+    /// over a stub, the groups section the caps constructor reads.
+    fn prefs_config(port: u16) -> Config {
+        Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n\
+             [Groups]\nEnabled = true\nModule = Groups Module V2\n\
+             ServicesConnectorModule = Groups Remote Service Connector\n\
+             GroupsServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .unwrap()
+    }
+
+    async fn prefs_caps(
+        replies: HashMap<String, Vec<u8>>,
+    ) -> (
+        Arc<ExperienceCaps>,
+        ExperienceClient,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (_stub, port, task) =
+            CapsStub::spawn(replies, groups_document(&serde_json::Map::new())).await;
+        let config = prefs_config(port);
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(client.enabled(), "the connector did not open");
+        let groups = GroupsClient::from_config(&config).unwrap();
+        (
+            Arc::new(ExperienceCaps::new(client.clone(), groups)),
+            client,
+            task,
+        )
+    }
+
+    fn prefs_exchange(method: &str, query: &str, agent: &str) -> CapExchange {
+        CapExchange {
+            name: EXPERIENCE_PREFERENCES.to_owned(),
+            path: PREFS_PATH.to_owned(),
+            method: method.to_owned(),
+            query: query.to_owned(),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::parse_str(agent).unwrap(),
+            peer: None,
+        }
+    }
+
+    /// 169-188's dispatch: GET is the cache's read, PUT and DELETE are Q669's
+    /// and answer the miss until that row lands, and every other method takes
+    /// the default branch's 405 with no body. A dispatch that read the cache
+    /// on PUT, or let POST fall through to the miss, goes red here.
+    #[tokio::test]
+    async fn the_preferences_cap_dispatches_the_methods_the_pin_dispatches() {
+        let (caps, _client, task) = prefs_caps(HashMap::new()).await;
+        for method in ["PUT", "DELETE"] {
+            let answer = (caps.service())(prefs_exchange(method, PREFS_ALLOWED, PREFS_AGENT)).await;
+            assert!(
+                !answer.handled,
+                "{method}: Q669's row has not landed, so the miss answers unhandled"
+            );
+            assert_eq!(
+                answer.status.as_u16(),
+                404,
+                "{method}: the miss answers 404"
+            );
+        }
+        for method in ["POST", "HEAD", "PATCH", "OPTIONS"] {
+            let answer = (caps.service())(prefs_exchange(method, PREFS_ALLOWED, PREFS_AGENT)).await;
+            assert!(answer.handled, "{method}: the default branch answers");
+            assert_eq!(
+                answer.status.as_u16(),
+                405,
+                "{method}: the default branch sets 405"
+            );
+            assert!(answer.body.is_empty(), "{method}: the 405 carries no body");
+            assert_eq!(answer.content_type, CONTENT_TYPE);
+        }
+        task.abort();
+    }
+
+    /// Deviation 1's gate on the name: a region that never opened the
+    /// connector registered no path, and the name misses like any other
+    /// unregistered one — before the dispatch reads a method.
+    #[tokio::test]
+    async fn the_preferences_cap_misses_when_the_connector_is_off() {
+        let config = Config::parse("[Modules]\n").unwrap();
+        let client = ExperienceClient::open(&config).await.unwrap();
+        assert!(!client.enabled());
+        let groups = GroupsClient::from_config(&config).unwrap();
+        let caps = Arc::new(ExperienceCaps::new(client, groups));
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_ALLOWED, PREFS_AGENT)).await;
+        assert!(!answer.handled, "the unregistered name misses");
+        assert_eq!(answer.status.as_u16(), 404);
+    }
+
+    /// 213-238's GET over a filled cache. The id is the whole query and goes
+    /// through the loose static `UUID.Parse`, so the compact spelling and the
+    /// one carrying a tail both answer the parsed dashed id; a malformed value
+    /// and the empty query take the registered handler's own catch's 500 with
+    /// no body; a query that carries the path makes the pin's `Split` answer
+    /// three parts and the handler writes nothing, the empty 200; and an
+    /// experience the entry does not hold answers `<undef />` in both arrays
+    /// with the 200. A handler that read a `key=value` term, trimmed the tail,
+    /// or answered the miss for `None` goes red on one of these.
+    #[tokio::test]
+    async fn the_preferences_get_answers_the_cache_for_the_id_the_query_names() {
+        let form = format!("METHOD=getpermissions&agent_id={PREFS_AGENT}");
+        let mut replies = HashMap::new();
+        replies.insert(
+            form,
+            b"<?xml version=\"1.0\"?>\n<ServerResponse>\n\
+              <uuid_0>66666666-6666-4666-8666-666666666666</uuid_0>\n\
+              <perm_0>True</perm_0>\n\
+              <uuid_1>77777777-7777-4777-8777-777777777777</uuid_1>\n\
+              <perm_1>False</perm_1>\n\
+              </ServerResponse>"
+                .to_vec(),
+        );
+        let (caps, client, task) = prefs_caps(replies).await;
+        // The login's fill has run, so the cache holds the agent's entry.
+        client
+            .fill_permissions(Uuid::parse_str(PREFS_AGENT).unwrap())
+            .await;
+
+        let allowed_body = format!(
+            "<llsd><map><key>blocked</key><array><undef /></array>\
+             <key>experiences</key><array><uuid>{PREFS_ALLOWED}</uuid></array></map></llsd>"
+        );
+        let blocked_body = format!(
+            "<llsd><map><key>blocked</key><array><uuid>{PREFS_BLOCKED}</uuid></array>\
+             <key>experiences</key><array><undef /></array></map></llsd>"
+        );
+        let none_body = "<llsd><map><key>blocked</key><array><undef /></array>\
+             <key>experiences</key><array><undef /></array></map></llsd>"
+            .to_owned();
+
+        // The allowed experience: the id under `experiences`, undef under
+        // `blocked`, the 200 and the layer's content type.
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_ALLOWED, PREFS_AGENT)).await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(answer.content_type, CONTENT_TYPE);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the allowed answer differs"
+        );
+        // The blocked experience: the other way round.
+        let answer = (caps.service())(prefs_exchange("GET", PREFS_BLOCKED, PREFS_AGENT)).await;
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            blocked_body,
+            "the blocked answer differs"
+        );
+        // The compact spelling: the answer carries the parsed dashed id, the
+        // id the pin's `UUID.Parse` wrote.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &PREFS_ALLOWED.replace('-', ""),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the compact spelling did not answer the parsed dashed id"
+        );
+        // The spelling carrying a tail: the parse ignores the tail.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &format!("{PREFS_ALLOWED}tail"),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            allowed_body,
+            "the tail was not ignored"
+        );
+        // An experience the entry does not hold: both arrays undef, the 200.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            "99999999-9999-4999-8999-999999999999",
+            PREFS_AGENT,
+        ))
+        .await;
+        assert_eq!(answer.status.as_u16(), 200);
+        assert_eq!(
+            String::from_utf8_lossy(&answer.body),
+            none_body,
+            "the not-held answer differs"
+        );
+        // The malformed value and the empty query: `UUID.Parse` throws and
+        // the registered handler's catch answers the 500 with no body.
+        for query in ["not-a-uuid", ""] {
+            let answer = (caps.service())(prefs_exchange("GET", query, PREFS_AGENT)).await;
+            assert!(answer.handled, "the throw is the handler's own answer");
+            assert_eq!(
+                answer.status.as_u16(),
+                500,
+                "the malformed query {query:?} did not answer the 500"
+            );
+            assert!(answer.body.is_empty(), "the 500 carries no body");
+        }
+        // The query carrying the path: the pin's `Split` answers three parts
+        // and the handler writes nothing — the empty 200.
+        let answer = (caps.service())(prefs_exchange(
+            "GET",
+            &format!("{PREFS_PATH}?{PREFS_ALLOWED}"),
+            PREFS_AGENT,
+        ))
+        .await;
+        assert!(answer.handled);
+        assert_eq!(answer.status.as_u16(), 200);
+        assert!(
+            answer.body.is_empty(),
+            "the three-part split wrote nothing, got {}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        task.abort();
+    }
+
+    // ---- the preferences replay (Q644) ----
+
+    /// `fixtures/experience/preferences.json` with its pin: the permission
+    /// cache's rows and the `ExperiencePreferences` handler over it, recorded
+    /// by `cargo xtask experience preferences-generate` from the pinned
+    /// module's own cache, its own registered `SimpleStreamHandler` and its
+    /// own connector over its own served post handler.
+    fn preferences_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/preferences.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], serde_json::json!("in-process"));
+        fixture
+    }
+
+    /// The served-post stub the preference replay runs over: a queue of the
+    /// row's own recorded (form, reply) pairs, answered in the order the steps
+    /// post them, so a refill's two fills are served the two replies each. A
+    /// pair whose reply the capture records as null is the failed post — the
+    /// service threw behind it — and the stub answers the 500 the layer's
+    /// catch produced, which is the failure the Rust fill folds. A post whose
+    /// form is not in the queue answers the same 500 and lands in the posted
+    /// log, so a port that read the service where the pin reads its cache
+    /// goes red on the log rather than being served a reply it should not get.
+    struct PrefStub {
+        queue: std::sync::Mutex<Vec<(String, Option<Vec<u8>>)>>,
+        posted: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl PrefStub {
+        async fn spawn(
+            queue: Vec<(String, Option<Vec<u8>>)>,
+        ) -> (Arc<PrefStub>, u16, tokio::task::JoinHandle<()>) {
+            let stub = Arc::new(PrefStub {
+                queue: std::sync::Mutex::new(queue),
+                posted: std::sync::Mutex::new(Vec::new()),
+            });
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let state = Arc::clone(&stub);
+            let app = axum::Router::new().route(
+                "/experience",
+                axum::routing::post(move |body: String| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        state.posted.lock().unwrap().push(body.clone());
+                        let mut queue = state.queue.lock().unwrap();
+                        let Some(index) = queue.iter().position(|(form, _)| *form == body) else {
+                            return (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                Vec::new(),
+                            );
+                        };
+                        match queue.remove(index).1 {
+                            Some(reply) => (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                reply,
+                            ),
+                            None => (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                Vec::new(),
+                            ),
+                        }
+                    }
+                }),
+            );
+            let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            (stub, port, task)
+        }
+
+        fn take_posted(&self) -> Vec<String> {
+            std::mem::take(&mut *self.posted.lock().unwrap())
+        }
+    }
+
+    /// The path the replay's exchanges carry. The capture's registered path
+    /// is `UUID.Random()` per run, so the one row whose query carries the path
+    /// records it as the `{registered_path}` token and the replay substitutes
+    /// this; the handler's split counts on the token's occurrences exactly as
+    /// the pin's does on its own.
+    const PREF_REPLAY_PATH: &str = "/caps/00000000-0000-4000-8000-000000000643";
+
+    fn pref_uuid(text: &Value, field: &str, label: &str) -> Uuid {
+        Uuid::parse_str(
+            text[field]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: a {field}")),
+        )
+        .unwrap_or_else(|_| panic!("{label}: a {field} that is not a uuid"))
+    }
+
+    /// The recorded lists against the cache's own reads, in order: the cap's
+    /// `foreach` enumerates the pin's insertion order, and a port that
+    /// reordered, merged or dropped a row answers a different array.
+    fn check_preference_lists(caps: &ExperienceCaps, agent: Uuid, step: &Value, label: &str) {
+        let want_allowed: Vec<Uuid> = step["allowed"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: no allowed list"))
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                Uuid::parse_str(
+                    id.as_str()
+                        .unwrap_or_else(|| panic!("{label}: an allowed id")),
+                )
+                .unwrap_or_else(|_| panic!("{label}: allowed id {index} is not a uuid"))
+            })
+            .collect();
+        let want_blocked: Vec<Uuid> = step["blocked"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: no blocked list"))
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                Uuid::parse_str(
+                    id.as_str()
+                        .unwrap_or_else(|| panic!("{label}: a blocked id")),
+                )
+                .unwrap_or_else(|_| panic!("{label}: blocked id {index} is not a uuid"))
+            })
+            .collect();
+        assert_eq!(
+            caps.allowed_experiences(agent),
+            want_allowed,
+            "{label}: the allowed list differs"
+        );
+        assert_eq!(
+            caps.blocked_experiences(agent),
+            want_blocked,
+            "{label}: the blocked list differs"
+        );
+    }
+
+    /// Every recorded preference row, replayed through the real path: one
+    /// module's story per row, walked step by step over `ExperienceCaps` and
+    /// the client behind it, served the pin's own wire. The fill posts the
+    /// pin's form and leaves the pin's lists; the set returns the pin's bool,
+    /// posts the pin's form and leaves the pin's lists; the GET and the
+    /// dispatch answer the registered handler's own status, content type, body
+    /// and digest with nothing posted; the permission and list steps read the
+    /// cache's own answers. A port that filled lazily, merged a refill, wrote
+    /// on a refused update, reordered an entry or answered the miss for `None`
+    /// goes red on the row it diverges from.
+    #[tokio::test]
+    async fn every_recorded_preference_step_answers_the_pinned_values() {
+        let fixture = preferences_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert_eq!(cases.len(), 20, "the recorded row count");
+        let mut replayed = 0;
+        for case in cases {
+            let label = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a recorded row without a label"));
+            assert!(
+                !case["presence"].as_bool().expect("a presence flag"),
+                "{label}: the script branch is Q721's; a recorded row with a \
+                 presence answers a script call this row does not record"
+            );
+            assert!(
+                case["path_is_caps_uuid"].as_bool().expect("a path shape"),
+                "{label}: the registered path is not the pin's `/caps/` over \
+                 `UUID.Random()` shape"
+            );
+            // The queue: the row's own recorded wire, in the order its steps
+            // post it. A null reply is the failed post, served the 500. A
+            // null form is the transport failure — the connector's own throw
+            // against a dead endpoint — which queues nothing: the stub's miss
+            // answers the error the failed fill folds, and the form it posted
+            // is compared with the row's successful fill at the step.
+            let mut queue = Vec::new();
+            for step in case["steps"].as_array().expect("the steps") {
+                let kind = step["kind"].as_str().expect("a kind");
+                if let Some(wire) = step.get("wire") {
+                    let Some(form) = wire["form"].as_str() else {
+                        assert!(
+                            wire["threw"].as_bool().expect("a threw flag"),
+                            "{label}: the {kind} step recorded no form and no throw"
+                        );
+                        continue;
+                    };
+                    assert_eq!(
+                        wire["posts"].as_u64().expect("a post count"),
+                        1,
+                        "{label}: the {kind} step's wire recorded {} posts",
+                        wire["posts"].as_u64().expect("a post count")
+                    );
+                    match wire["reply"].as_str() {
+                        Some(reply) => queue.push((form.to_owned(), Some(hex(reply)))),
+                        None => {
+                            assert!(
+                                wire["threw"].as_bool().expect("a threw flag"),
+                                "{label}: the {kind} step recorded no reply and no throw"
+                            );
+                            queue.push((form.to_owned(), None));
+                        }
+                    }
+                }
+            }
+            let (stub, port, task) = PrefStub::spawn(queue).await;
+            let config = Config::parse(&format!(
+                "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+                 [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+            ))
+            .unwrap();
+            let client = ExperienceClient::open(&config).await.unwrap();
+            assert!(client.enabled(), "{label}: the connector did not open");
+            let groups = GroupsClient::from_config(&config).unwrap();
+            let caps = Arc::new(ExperienceCaps::new(client.clone(), groups));
+            let agent = pref_uuid(case, "agent", label);
+            // The form the row's first successful fill recorded, which the
+            // connector builds the same way for every fill of the agent — the
+            // form a failed fill posts, against the dead endpoint's stand-in.
+            let mut row_fill_form: Option<String> = None;
+
+            for step in case["steps"].as_array().expect("the steps") {
+                let kind = step["kind"].as_str().expect("a kind");
+                let step_label = format!("{label} ({kind})");
+                match kind {
+                    "fill" => {
+                        client.fill_permissions(agent).await;
+                        let posted = stub.take_posted();
+                        assert_eq!(
+                            posted.len(),
+                            1,
+                            "{step_label}: the fill posted {} forms",
+                            posted.len()
+                        );
+                        match step["wire"]["form"].as_str() {
+                            None => assert_eq!(
+                                posted[0],
+                                row_fill_form.as_deref().unwrap_or_else(|| panic!(
+                                    "{label}: a failed fill in a row that recorded no \
+                                     successful fill form"
+                                )),
+                                "{step_label}: the failed fill posted a different form \
+                                 than the row's successful fill"
+                            ),
+                            Some(form) => {
+                                assert_eq!(
+                                    posted[0], form,
+                                    "{step_label}: the fill posted a different form"
+                                );
+                                row_fill_form.get_or_insert_with(|| form.to_owned());
+                            }
+                        }
+                        check_preference_lists(&caps, agent, step, &step_label);
+                    }
+                    "set" => {
+                        let experience = pref_uuid(step, "experience", &step_label);
+                        let allow = step["allow"].as_bool().expect("an allow flag");
+                        let returned = caps
+                            .set_experience_permissions(agent, experience, allow)
+                            .await
+                            .unwrap_or_else(|error| {
+                                panic!("{step_label}: the set failed: {error}")
+                            });
+                        assert_eq!(
+                            returned,
+                            step["returned"].as_bool().expect("a recorded return"),
+                            "{step_label}: the set returned differently"
+                        );
+                        assert_eq!(
+                            stub.take_posted(),
+                            vec![
+                                step["wire"]["form"]
+                                    .as_str()
+                                    .expect("a set form")
+                                    .to_owned()
+                            ],
+                            "{step_label}: the set posted a different form"
+                        );
+                        check_preference_lists(&caps, agent, step, &step_label);
+                    }
+                    "get" | "dispatch" => {
+                        let query = step["query"]
+                            .as_str()
+                            .expect("a query")
+                            .replace("{registered_path}", PREF_REPLAY_PATH);
+                        let answer = (caps.service())(CapExchange {
+                            name: EXPERIENCE_PREFERENCES.to_owned(),
+                            path: PREF_REPLAY_PATH.to_owned(),
+                            method: step["method"].as_str().expect("a method").to_owned(),
+                            query,
+                            range: None,
+                            body: Vec::new(),
+                            agent_id: agent,
+                            peer: None,
+                        })
+                        .await;
+                        assert!(answer.handled, "{step_label}: the handler did not answer");
+                        assert_eq!(
+                            answer.status.as_u16(),
+                            step["status"].as_u64().expect("a status") as u16,
+                            "{step_label}: the status differs"
+                        );
+                        assert_eq!(
+                            answer.content_type,
+                            step["content_type"].as_str().expect("a content type"),
+                            "{step_label}: the content type differs"
+                        );
+                        let want = step["body"].as_str().unwrap_or("").to_owned();
+                        let text = String::from_utf8(answer.body.clone()).expect("a UTF-8 body");
+                        assert_eq!(text, want, "{step_label}: the body differs");
+                        assert_eq!(
+                            text.len(),
+                            step["body_length"].as_u64().expect("a length") as usize,
+                            "{step_label}: the body length differs"
+                        );
+                        match step["body_sha256"].as_str() {
+                            Some(sha) => {
+                                let digest: String = sha2::Sha256::digest(&answer.body)
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect();
+                                assert_eq!(digest, sha, "{step_label}: the digest differs");
+                            }
+                            None => assert!(
+                                answer.body.is_empty(),
+                                "{step_label}: the unwritten body answered bytes"
+                            ),
+                        }
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a cache read posted a service call"
+                        );
+                    }
+                    "permission" => {
+                        let experience = pref_uuid(step, "experience", &step_label);
+                        let got = match caps.get_experience_permission(agent, experience) {
+                            ExperiencePermission::Allowed => "Allowed",
+                            ExperiencePermission::Blocked => "Blocked",
+                            ExperiencePermission::None => "None",
+                        };
+                        assert_eq!(
+                            got,
+                            step["answer"].as_str().expect("an answer"),
+                            "{step_label}: the permission differs"
+                        );
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a permission read posted a service call"
+                        );
+                    }
+                    "lists" => {
+                        check_preference_lists(&caps, agent, step, &step_label);
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: a list read posted a service call"
+                        );
+                    }
+                    "get_experiences" => {
+                        let answer = (caps.service())(CapExchange {
+                            name: GET_EXPERIENCES.to_owned(),
+                            path: PREF_REPLAY_PATH.to_owned(),
+                            method: "GET".to_owned(),
+                            query: String::new(),
+                            range: None,
+                            body: Vec::new(),
+                            agent_id: agent,
+                            peer: None,
+                        })
+                        .await;
+                        assert!(answer.handled, "{step_label}: the cap did not answer");
+                        assert_eq!(
+                            answer.status.as_u16(),
+                            step["status"].as_u64().expect("a status") as u16,
+                            "{step_label}: the status differs"
+                        );
+                        let text = String::from_utf8(answer.body.clone()).expect("a UTF-8 body");
+                        assert_eq!(
+                            text,
+                            step["body"].as_str().expect("a body"),
+                            "{step_label}: the body differs"
+                        );
+                        let digest: String = sha2::Sha256::digest(&answer.body)
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect();
+                        assert_eq!(
+                            digest,
+                            step["body_sha256"].as_str().expect("a digest"),
+                            "{step_label}: the digest differs"
+                        );
+                        assert!(
+                            stub.take_posted().is_empty(),
+                            "{step_label}: the cap posted a service call"
+                        );
+                    }
+                    other => panic!("{label}: an unknown step kind {other}"),
+                }
+            }
+            task.abort();
+            replayed += 1;
+        }
+        assert_eq!(replayed, cases.len(), "not every recorded row ran");
     }
 }

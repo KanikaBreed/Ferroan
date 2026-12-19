@@ -3701,6 +3701,19 @@ void register_iw(lua_State *L) {
     scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
     scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
     scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
+    // Q557's seven of P4.G27.1's nine getters — the count, the type, the
+    // permission mask, the name, the prim's last owner, the description and
+    // the item's last owner — on the same convention as Q375's four: the
+    // markers name the `iw` table and carry the full names, so the generated
+    // `register_scene(L, "iw")` installs those and the cut names go in here.
+    // The frame's scene handlers answer all seven (D39).
+    scene_set(L, "GetLinkInventoryNumber", iw_get_link_inventory_number);
+    scene_set(L, "GetLinkInventoryType", iw_get_link_inventory_type);
+    scene_set(L, "GetLinkInventoryPermMask", iw_get_link_inventory_perm_mask);
+    scene_set(L, "GetLinkInventoryName", iw_get_link_inventory_name);
+    scene_set(L, "GetLastOwner", iw_get_last_owner);
+    scene_set(L, "GetLinkInventoryDesc", iw_get_link_inventory_desc);
+    scene_set(L, "GetLinkInventoryLastOwner", iw_get_link_inventory_last_owner);
     // Q558's five P4.G27.2 calls — the two item searches, the two link searches
     // and the link inventory remove — on Q375's convention: each marker names
     // the `iw` table outright and its `lsl` already carries the prefix, so the

@@ -25,6 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.Connectors/Experience/ExperienceServicesConnector.cs (55–315 for Q641, 317–519 for Q642)
+//   Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs (113–116 and 353–438 for Q644's permission cache: `OnNewClient`, `GetExperiencePermission`, `SetExperiencePermissions`' service-and-cache half and `GetAllowedExperiences`/`GetBlockedExperiences`)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/RemoteExperienceServiceConnector.cs (37–40)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Experience/LocalExperienceServiceConnector.cs (38–54)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -33,7 +34,11 @@
 // ports them; the URI is checked without DNS, as the region's other service
 // URIs are. The seven key-value calls at 317–519 are P5.53 (Q642); the
 // served handler they call, and the 128 MiB quota it reports, are
-// `crates/ferroan-services`'s and were not changed here.
+// `crates/ferroan-services`'s and were not changed here. The permission cache
+// at 25, 113–116 and 353–438 is P5.52 (Q644): the pin's module owns it, and
+// Ferroan carries it on the connector handle because that is the one object
+// the caps chain and the login path already share — `docs/found/Q644.md`
+// records the difference.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -62,6 +67,19 @@
 //! handler in front of the pinned experience service over MySQL
 //! (`cargo xtask experience connector-generate|connector-verify`,
 //! `tools/estate-experience-oracle`).
+//!
+//! The client also carries the permission cache Q644 ports:
+//! `m_ExperiencePermissions` (25) as [`PermissionCache`], filled at connect by
+//! [`fill_permissions`] (`OnNewClient` 113–116), read by [`permission`]
+//! (355–365) and the two list reads (406–438), and written by
+//! [`set_permissions`] (367–387, the service-and-cache half). The pin's module
+//! owns the dictionary; the handle carries it because the caps chain and the
+//! login path share it — [docs/found/Q644.md](../../../docs/found/Q644.md)
+//! records the difference and the two bounds the cache carries
+//! ([`region.experience-permission-cache`](../../../docs/limits/region.experience-permission-cache.md),
+//! [`region.experience-permission-rows`](../../../docs/limits/region.experience-permission-rows.md)).
+//! The capture is `fixtures/experience/preferences.json`
+//! (`cargo xtask experience preferences-generate|preferences-verify`).
 //!
 //! The seven key-value calls are the connector's 317–519 (P5.53, Q642), all
 //! one `METHOD=accesskvdatabase` post whose `ACTION` names the operation.
@@ -95,6 +113,7 @@
 //! (the served service refuses it the same way), and neither shipped include
 //! sets an `AuthType`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,6 +139,33 @@ const MAX_EXPERIENCE_REPLY: usize = 1024 * 1024;
 /// token (WebUtil.cs 1282), and the region's other service calls take the
 /// same deadline.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The agent entries [`PermissionCache`] keeps. The pin's
+/// `m_ExperiencePermissions` (25) caps nothing and never removes an agent
+/// entry; this is the bound [`region.experience-permission-cache`](../../../docs/limits/region.experience-permission-cache.md)
+/// records, at the count `presence.cache-entries` and `griduser.cache-entries`
+/// keep, reported on the route of the write that admitted the fresh agent.
+const MAX_CACHED_AGENTS: usize = 4096;
+
+/// The rows one agent entry keeps. The pin's per-agent dictionary caps
+/// nothing: an `OnNewClient` fill (113-116) stores every pair the service
+/// reply carries and `SetExperiencePermissions` (367-387) adds one row per
+/// successful service write. The reply itself is inside the connector's
+/// 1 MiB (`http.response-bytes`), and `experience.list-rows` bounds the
+/// in-process service's store reads — neither covers the shipped remote
+/// connector — so this is the bound
+/// [`region.experience-permission-rows`](../../../docs/limits/region.experience-permission-rows.md)
+/// records, at the count `experience.list-rows` keeps.
+const MAX_CACHED_ROWS_PER_AGENT: usize = 4096;
+
+/// The routes the cache's limit reports carry: the connect-time fill
+/// (`OnNewClient` 113-116) and the service write
+/// (`SetExperiencePermissions` 367-387). Every bound the cache reports —
+/// the agent entries and the rows of one entry — reports on the route of
+/// the write that hit it, so the readout names the caller a drop came
+/// from.
+const ROUTE_FILL: &str = "on-new-client";
+const ROUTE_WRITE: &str = "set-experience-permissions";
 
 /// What a call answers when the pinned connector's call would throw, when
 /// the local service's store fails, or when no connector is registered.
@@ -153,9 +199,18 @@ pub enum ExperienceClientError {
 /// `Off` answers every read with [`ExperienceClientError::Disabled`]; the
 /// first consumer decides what that means for the region, as C#'s module
 /// system leaves the interface unregistered.
+///
+/// The client also carries the permission cache Q644 ports
+/// ([`PermissionCache`], the pin's `m_ExperiencePermissions` 25). The pin's
+/// module owns that dictionary; Ferroan carries it here because the connector
+/// handle is the one object the caps chain and the login path already share —
+/// `main.rs` clones `config.experience` into [`ExperienceCaps`] and
+/// `SimulationState` clones the same field — so a clone of this client is a
+/// view of the same cache, and `docs/found/Q644.md` records the difference.
 #[derive(Clone)]
 pub struct ExperienceClient {
     source: Option<Source>,
+    cache: Arc<PermissionCache>,
 }
 
 #[derive(Clone)]
@@ -201,7 +256,10 @@ impl ExperienceClient {
     /// config starts here; `RegionConfig::resolve_experience` replaces it
     /// with the opened client during startup.
     pub fn off() -> Self {
-        Self { source: None }
+        Self {
+            source: None,
+            cache: Arc::new(PermissionCache::default()),
+        }
     }
 
     /// Region setup: [`select`](Self::select), then the local connector's
@@ -234,7 +292,10 @@ impl ExperienceClient {
                 }
             },
         };
-        Ok(Self { source })
+        Ok(Self {
+            source,
+            cache: Arc::new(PermissionCache::default()),
+        })
     }
 
     /// The gating of the two connectors, synchronous, as C#'s module
@@ -282,6 +343,86 @@ impl ExperienceClient {
             Some(Source::Remote(remote)) => remote.fetch_permissions(agent).await,
             Some(Source::Local(local)) => Ok(local.service.permissions(agent).await?),
         }
+    }
+
+    // ---- the permission cache (Q644) ----
+    //
+    // `OnNewClient` 113-116 and the module methods over `m_ExperiencePermissions`
+    // (25) that read and write it. The pin's module owns the dictionary; these
+    // ride the connector handle because that is the object the caps chain and
+    // the login path share (the struct's doc). `GetExperiencePermission` is
+    // 355-365, `SetExperiencePermissions`' service-and-cache half 367-387 (its
+    // `!allow` script branch, 377-384, is P5.52a, Q721), and the two list reads
+    // are `GetAllowedExperiences` 406-421 and `GetBlockedExperiences` 423-438.
+
+    /// `OnNewClient` 113-116: fill the agent's cache entry from the service.
+    /// The login path calls this once an agent is accepted, as the pin's
+    /// `TriggerOnNewClient` runs inside `CreateAgent`'s own handling
+    /// (LocalSimulationConnector.cs 195 → Scene.cs 3466) and before its answer.
+    /// A failed fill logs and leaves the cache as it was: the pin's
+    /// `EventManager.TriggerOnNewClient` catches the delegate's throw and
+    /// continues (EventManager.cs 1322-1331), so the assignment at 115 never
+    /// ran — an agent filled before keeps its old entry and one never filled
+    /// stays unseen, answering the empty lists and `None` below.
+    pub async fn fill_permissions(&self, agent: Uuid) {
+        match self.fetch_experience_permissions(agent).await {
+            Ok(rows) => self.cache.set_agent(agent, rows),
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: [EXPERIENCE]: the permission fill for {agent} failed and \
+                     the cache keeps what it held: {error}"
+                );
+            }
+        }
+    }
+
+    /// `GetExperiencePermission` 355-365: `Allowed` or `Blocked` for the
+    /// experience the agent's entry holds, and `None` for an experience the
+    /// entry does not hold and for an agent the cache never saw.
+    pub fn permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        self.cache.permission(agent, experience)
+    }
+
+    /// `GetAllowedExperiences` 406-421: the `true` rows of the agent's entry,
+    /// in entry order; the empty list for an agent the cache never saw.
+    pub fn allowed_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.cache.allowed(agent)
+    }
+
+    /// `GetBlockedExperiences` 423-438: the `false` rows, in entry order; the
+    /// empty list for an agent the cache never saw.
+    pub fn blocked_experiences(&self, agent: Uuid) -> Vec<Uuid> {
+        self.cache.blocked(agent)
+    }
+
+    /// `SetExperiencePermissions` 367-387, the service-and-cache half: the
+    /// write goes to the service first, and the cache takes the new value only
+    /// when the service answered `updated` (370), creating the agent's entry
+    /// when it has none (372-373). The remote connector folds every call and
+    /// parse failure into `false` (as [`update_experience_permissions`] does),
+    /// and a local store failure reaches the caller as the error C# lets
+    /// through. The `!allow` branch at 377-384 — the scene-presence lookup and
+    /// `UpdateScriptExperiencePerms`, which clears `PermsGranter` and
+    /// `PermsMask` and posts `experience_permissions_denied` — is P5.52a
+    /// (Q721) and is not this row's.
+    pub async fn set_permissions(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+        allow: bool,
+    ) -> Result<bool, ExperienceClientError> {
+        let permission = if allow {
+            ExperiencePermission::Allowed
+        } else {
+            ExperiencePermission::Blocked
+        };
+        let updated = self
+            .update_experience_permissions(agent, experience, permission)
+            .await?;
+        if updated {
+            self.cache.set(agent, experience, allow);
+        }
+        Ok(updated)
     }
 
     /// `UpdateExperiencePermissions` (99–110): the write's answer. The
@@ -511,6 +652,176 @@ impl ExperienceClient {
             Some(Source::Remote(remote)) => remote.get_size(experience).await,
             Some(Source::Local(local)) => Ok(local.service.size(experience).await?),
         }
+    }
+}
+
+/// `m_ExperiencePermissions` (25): one entry per agent that connected, each a
+/// map of experience id to allow. The pin's value is a
+/// `Dictionary<UUID, bool>`, whose enumeration is insertion order while no
+/// entry is removed — and nothing on the read path removes one — so each
+/// agent's rows are kept here as a `Vec` in insertion order, and
+/// `GetAllowedExperiences` and `GetBlockedExperiences` enumerate it in that
+/// order, as the cap's `foreach` does (406-438, 1476-1504). A replace keeps
+/// the row's place (the pin's indexer set at 375 does) and an append goes
+/// last.
+///
+/// Both dimensions are bounded where the pin's are not: the agent entries by
+/// [`MAX_CACHED_AGENTS`] and the rows of one entry by
+/// [`MAX_CACHED_ROWS_PER_AGENT`], each reporting through its own limit id on
+/// the route of the write that hit it.
+/// `docs/limits/region.experience-permission-cache.md` and
+/// `docs/limits/region.experience-permission-rows.md` record both.
+#[derive(Default)]
+struct PermissionCache {
+    inner: std::sync::Mutex<CacheInner>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    /// Agent id to its rows, in insertion order.
+    agents: HashMap<Uuid, Vec<(Uuid, bool)>>,
+    /// The agent ids in the order they were first filled, for the eviction.
+    /// Held in step with `agents`: every insert pushes one id and every
+    /// eviction pops one, so the two lengths are equal and the front is the
+    /// soonest-connected agent still held.
+    order: std::collections::VecDeque<Uuid>,
+}
+
+impl PermissionCache {
+    /// `OnNewClient` 113-116's assignment: the agent's entry is replaced
+    /// wholesale, in the place the agent first took (a re-fill of an agent
+    /// already held does not move it to the back, as the pin's indexer set on
+    /// an existing key does not). A fill past [`MAX_CACHED_ROWS_PER_AGENT`]
+    /// keeps the reply's first rows — the reply's scan order is the
+    /// insertion order the lists enumerate — and reports the bound with the
+    /// count the fill carried; the pin's dictionary keeps every row the reply
+    /// has, and the truncation is the deviation
+    /// `region.experience-permission-rows` records.
+    fn set_agent(&self, agent: Uuid, mut rows: Vec<(Uuid, bool)>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.admit(&mut inner, agent, ROUTE_FILL);
+        if rows.len() > MAX_CACHED_ROWS_PER_AGENT {
+            let observed = rows.len() as u64;
+            rows.truncate(MAX_CACHED_ROWS_PER_AGENT);
+            ferroan_diag::drop_bound(
+                ferroan_diag::EXPERIENCE_PERMISSION_ROWS,
+                ferroan_diag::Kind::Hard,
+                MAX_CACHED_ROWS_PER_AGENT as u64,
+                observed,
+                ROUTE_FILL,
+            );
+        }
+        inner.agents.insert(agent, rows);
+    }
+
+    /// The 372-373 "make sure the agent has an entry" step, with the cap: a
+    /// fresh agent past [`MAX_CACHED_AGENTS`] evicts the soonest-connected
+    /// entry first, and the eviction reports the limit on the write's route.
+    /// The evicted agent's next read answers as an agent the cache never saw —
+    /// the empty lists and `None` the pin answers for one (406-438, 355-365).
+    /// The write half grows an entry one row per successful service write and
+    /// the pin's indexer caps nothing, so a write that would add a fresh
+    /// distinct row past [`MAX_CACHED_ROWS_PER_AGENT`] is not stored — the
+    /// service write's answer untouched — and reports the bound.
+    fn set(&self, agent: Uuid, experience: Uuid, allow: bool) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.admit(&mut inner, agent, ROUTE_WRITE);
+        let rows = inner.agents.entry(agent).or_default();
+        match rows.iter().position(|(id, _)| *id == experience) {
+            Some(index) => rows[index].1 = allow,
+            None if rows.len() >= MAX_CACHED_ROWS_PER_AGENT => {
+                let observed = (rows.len() + 1) as u64;
+                ferroan_diag::drop_bound(
+                    ferroan_diag::EXPERIENCE_PERMISSION_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_CACHED_ROWS_PER_AGENT as u64,
+                    observed,
+                    ROUTE_WRITE,
+                );
+            }
+            None => rows.push((experience, allow)),
+        }
+    }
+
+    /// Evict until a fresh `agent` fits, then queue it at the back. An agent
+    /// already held keeps its place and its order entry. The eviction is the
+    /// bound being hit, so it reports the limit with the count this admission
+    /// would have made, on the route of the write that admitted the agent —
+    /// the fill and the write share this step, and the readout has to say
+    /// which caller a drop came from.
+    fn admit(&self, inner: &mut CacheInner, agent: Uuid, route: &str) {
+        if inner.agents.contains_key(&agent) {
+            return;
+        }
+        if inner.agents.len() >= MAX_CACHED_AGENTS {
+            let observed = (inner.agents.len() + 1) as u64;
+            while inner.agents.len() >= MAX_CACHED_AGENTS {
+                // `order` and `agents` are kept in step, so the front is
+                // always a held agent and the loop ends with room.
+                let Some(victim) = inner.order.pop_front() else {
+                    break;
+                };
+                inner.agents.remove(&victim);
+            }
+            ferroan_diag::drop_bound(
+                ferroan_diag::EXPERIENCE_PERMISSION_CACHE,
+                ferroan_diag::Kind::Hard,
+                MAX_CACHED_AGENTS as u64,
+                observed,
+                route,
+            );
+        }
+        inner.order.push_back(agent);
+    }
+
+    /// `GetExperiencePermission` 355-365.
+    fn permission(&self, agent: Uuid, experience: Uuid) -> ExperiencePermission {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match inner
+            .agents
+            .get(&agent)
+            .and_then(|rows| rows.iter().find(|(id, _)| *id == experience))
+        {
+            Some((_, true)) => ExperiencePermission::Allowed,
+            Some((_, false)) => ExperiencePermission::Blocked,
+            _ => ExperiencePermission::None,
+        }
+    }
+
+    /// `GetAllowedExperiences` 406-421: the `true` rows in entry order, or the
+    /// empty list for an agent the cache never saw (420).
+    fn allowed(&self, agent: Uuid) -> Vec<Uuid> {
+        self.list(agent, true)
+    }
+
+    /// `GetBlockedExperiences` 423-438: the `false` rows in entry order, or the
+    /// empty list for an agent the cache never saw (437).
+    fn blocked(&self, agent: Uuid) -> Vec<Uuid> {
+        self.list(agent, false)
+    }
+
+    fn list(&self, agent: Uuid, want: bool) -> Vec<Uuid> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .agents
+            .get(&agent)
+            .into_iter()
+            .flatten()
+            .filter(|(_, allow)| *allow == want)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 
@@ -2918,6 +3229,7 @@ mod tests {
             source: Some(Source::Local(Local {
                 service: Arc::new(ExperienceService::new(ExperienceStore::new(pool))),
             })),
+            cache: Arc::new(PermissionCache::default()),
         };
         assert!(
             client.enabled(),
@@ -2971,5 +3283,319 @@ mod tests {
         // a leftover into the failure, with its path.
         closer.close().await;
         dir.assert_removed();
+    }
+
+    // ---- the permission cache (Q644) ----
+
+    fn perm_agent(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// A service reply in the shape `FetchExperiencePermissions`'s scan reads:
+    /// `uuid_<i>` and `perm_<i>` pairs under a `ServerResponse`.
+    fn permission_rows_doc(pairs: &[(Uuid, bool)]) -> String {
+        let mut rows = String::from("<?xml version=\"1.0\"?>\n<ServerResponse>\n");
+        for (index, (id, allow)) in pairs.iter().enumerate() {
+            rows.push_str(&format!(
+                "  <uuid_{index}>{id}</uuid_{index}>\n  <perm_{index}>{allow}</perm_{index}>\n"
+            ));
+        }
+        rows.push_str("</ServerResponse>");
+        rows
+    }
+
+    /// The insertion order the pin's `Dictionary<UUID, bool>` enumeration
+    /// gives while no entry is removed: a fresh row goes last and a replaced
+    /// row keeps its place (the indexer set at 375), so both list reads
+    /// (406-438) enumerate in that order. A cache that popped and re-pushed a
+    /// replaced row would enumerate it last and go red on the blocked list.
+    /// The `set_agent` at the end is `OnNewClient` 113-116's assignment: the
+    /// entry is replaced wholesale, not merged.
+    #[test]
+    fn the_cache_keeps_entry_order_and_replaces_a_row_in_place() {
+        let cache = PermissionCache::default();
+        let agent = perm_agent(9);
+        let (first, second, third) = (perm_agent(1), perm_agent(2), perm_agent(3));
+        cache.set_agent(agent, vec![(first, true), (second, false)]);
+        cache.set(agent, third, true);
+        assert_eq!(cache.allowed(agent), vec![first, third]);
+        assert_eq!(cache.blocked(agent), vec![second]);
+        cache.set(agent, first, false);
+        assert_eq!(cache.allowed(agent), vec![third]);
+        assert_eq!(cache.blocked(agent), vec![first, second]);
+        cache.set_agent(agent, vec![(third, true)]);
+        assert_eq!(cache.allowed(agent), vec![third]);
+        assert_eq!(cache.blocked(agent), Vec::<Uuid>::new());
+    }
+
+    /// 355-365: `Allowed` and `Blocked` from the cache, and `None` for both an
+    /// experience the entry does not hold and an agent the cache never saw.
+    /// The never-seen answer is the one the pin itself gives for an agent
+    /// absent from `m_ExperiencePermissions`, and it is what a cold cache
+    /// answers for every read.
+    #[test]
+    fn permission_answers_allowed_blocked_and_the_two_nones() {
+        let cache = PermissionCache::default();
+        let (agent, seen, unseen, other) =
+            (perm_agent(9), perm_agent(1), perm_agent(2), perm_agent(3));
+        cache.set_agent(agent, vec![(seen, true)]);
+        assert_eq!(cache.permission(agent, seen), ExperiencePermission::Allowed);
+        assert_eq!(cache.permission(agent, unseen), ExperiencePermission::None);
+        assert_eq!(cache.permission(other, seen), ExperiencePermission::None);
+        cache.set(agent, other, false);
+        assert_eq!(
+            cache.permission(agent, other),
+            ExperiencePermission::Blocked
+        );
+    }
+
+    /// `OnNewClient` 113-116 through the connector: a fill replaces the agent's
+    /// entry with the service's reply, and a fill that fails leaves the cache
+    /// exactly as it was — the pin's `EventManager` catches the delegate's
+    /// throw and continues (EventManager.cs 1317-1331). A fill that ran after
+    /// the first login would be the only writer here, so a lazy-fill
+    /// implementation that read the service per call would fail the
+    /// failed-fill case too.
+    #[tokio::test]
+    async fn the_fill_replaces_the_entry_and_a_failure_leaves_the_cache() {
+        let (stub, port, task) = Stub::spawn().await;
+        let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let (agent, first, second, third) =
+            (perm_agent(9), perm_agent(1), perm_agent(2), perm_agent(3));
+        stub.set_reply(permission_rows_doc(&[(first, true), (second, false)]).as_bytes());
+        client.fill_permissions(agent).await;
+        assert_eq!(
+            client.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            client.permission(agent, second),
+            ExperiencePermission::Blocked
+        );
+        // The failed fill: the service answers 500, the connector folds it
+        // into an error, and the cache keeps what it held.
+        stub.set_status(500);
+        stub.set_reply(permission_rows_doc(&[(third, true)]).as_bytes());
+        client.fill_permissions(agent).await;
+        assert_eq!(
+            client.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(client.permission(agent, third), ExperiencePermission::None);
+        // A successful re-fill replaces the entry wholesale: the rows the
+        // first fill left are gone, and the third is in.
+        stub.set_status(200);
+        client.fill_permissions(agent).await;
+        assert_eq!(client.permission(agent, first), ExperiencePermission::None);
+        assert_eq!(
+            client.permission(agent, third),
+            ExperiencePermission::Allowed
+        );
+        let bodies = stub.take_bodies();
+        assert_eq!(bodies.len(), 3, "one posted form per fill");
+        for body in &bodies {
+            assert!(
+                body.contains("METHOD=getpermissions") && body.contains("agent_id"),
+                "the fill posted the connector's getpermissions form, got {body}"
+            );
+        }
+        task.abort();
+    }
+
+    fn limit_hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn permission_cache_drop_hits() -> u64 {
+        limit_hits("region.experience-permission-cache", "drop")
+    }
+
+    fn rows_drop_hits() -> u64 {
+        limit_hits("region.experience-permission-rows", "drop")
+    }
+
+    /// The bound `docs/limits/region.experience-permission-cache.md` records:
+    /// 4096 agent entries, the soonest-connected evicted when the 4097th
+    /// arrives, and the eviction reported through `drop_bound`'s counter on
+    /// the admitting write's route. Both write paths admit through the same
+    /// step, and the cold write (372-373) goes first here, so its line is the
+    /// id's first report and the ring keeps the route the readout carries —
+    /// `set-experience-permissions`, the point of passing the route with the
+    /// admission at all. A fill past the cap evicts the same way; its report
+    /// is the counter's in this test, the minute's second line for the id
+    /// being the log throttle's. The evicted agent reads as an agent the
+    /// cache never saw — the answers the pin itself gives for an agent absent
+    /// from its dictionary (355-365, 406-438) — and a re-fill of an agent
+    /// already held neither evicts nor reports.
+    #[test]
+    fn the_agent_cap_evicts_the_soonest_connected_and_reports() {
+        let cache = PermissionCache::default();
+        let (oldest, second, held, writer) = (
+            perm_agent(0),
+            perm_agent(1),
+            perm_agent(2),
+            perm_agent(5000),
+        );
+        let (row, next, spare, written) = (
+            perm_agent(42),
+            perm_agent(43),
+            perm_agent(44),
+            perm_agent(45),
+        );
+        let before = permission_cache_drop_hits();
+        for agent in 0..MAX_CACHED_AGENTS as u128 {
+            cache.set_agent(perm_agent(agent), vec![]);
+        }
+        cache.set(oldest, row, true);
+        cache.set(second, next, true);
+        cache.set(held, spare, true);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before,
+            "filling the cap is not a hit"
+        );
+        assert_eq!(cache.permission(oldest, row), ExperiencePermission::Allowed);
+        // The cold write's admission: the soonest-connected entry goes, and
+        // the eviction reports on the write's route — the id's first report,
+        // so the ring keeps the line.
+        cache.set(writer, written, true);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 1,
+            "the write's admission reports the bound once"
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "region.experience-permission-cache hard drop configured=4096 observed=4097 route=set-experience-permissions"
+            ),
+            "the write's eviction reports on the write route"
+        );
+        assert_eq!(
+            cache.permission(oldest, row),
+            ExperiencePermission::None,
+            "the write's admission evicts the soonest-connected entry"
+        );
+        assert!(cache.allowed(oldest).is_empty());
+        assert_eq!(
+            cache.permission(held, spare),
+            ExperiencePermission::Allowed,
+            "the eviction leaves a held agent alone"
+        );
+        assert_eq!(
+            cache.permission(writer, written),
+            ExperiencePermission::Allowed
+        );
+        // The fill past the cap: the next soonest-connected entry goes and
+        // the counter reports again — the minute's second line for the id is
+        // the log throttle's, so this eviction's readout is the counter's.
+        cache.set_agent(perm_agent(u128::MAX), vec![]);
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 2,
+            "the fill's eviction reports the bound again"
+        );
+        assert_eq!(
+            cache.permission(second, next),
+            ExperiencePermission::None,
+            "the fill's eviction takes the next soonest-connected entry"
+        );
+        // A re-fill of a held agent keeps its place and does not report.
+        cache.set_agent(held, vec![]);
+        cache.set(held, oldest, true);
+        assert_eq!(
+            cache.permission(held, oldest),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            permission_cache_drop_hits(),
+            before + 2,
+            "a held agent neither evicts nor reports"
+        );
+    }
+
+    /// The bound `docs/limits/region.experience-permission-rows.md` records:
+    /// 4096 rows per agent entry, the pin's per-agent dictionary capping
+    /// nothing. The fill past the bound goes first here, so its truncation
+    /// line is the id's first report and the ring keeps the route the
+    /// readout carries — `on-new-client`. A write past the bound is not
+    /// stored — the service write's answer untouched — and reports on the
+    /// write's route; its report is the counter's in this test, the minute's
+    /// second line for the id being the log throttle's. A dropped row reads
+    /// as one the entry does not hold (355-365, 406-438), and a re-write of a
+    /// held row replaces it in place without reporting.
+    #[test]
+    fn the_row_bound_keeps_a_full_entry_from_growing() {
+        let cache = PermissionCache::default();
+        let agent = perm_agent(9);
+        let rows: Vec<(Uuid, bool)> = (0..MAX_CACHED_ROWS_PER_AGENT as u128)
+            .map(|i| (perm_agent(1000 + i), true))
+            .collect();
+        let first = rows[0].0;
+        let (overflow, extra) = (perm_agent(500_000), perm_agent(500_001));
+        let before = rows_drop_hits();
+        // The fill past the bound: the entry keeps the reply's first rows in
+        // the reply's order and the excess reports on the fill's route — the
+        // id's first report, so the ring keeps the line.
+        let mut over = rows.clone();
+        over.push((extra, true));
+        cache.set_agent(agent, over);
+        assert_eq!(
+            rows_drop_hits(),
+            before + 1,
+            "the truncated fill reports once"
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "region.experience-permission-rows hard drop configured=4096 observed=4097 route=on-new-client"
+            ),
+            "the fill's truncation reports on the fill route"
+        );
+        assert_eq!(cache.permission(agent, extra), ExperiencePermission::None);
+        assert_eq!(cache.allowed(agent).len(), MAX_CACHED_ROWS_PER_AGENT);
+        // A refill at the bound exactly is not a hit.
+        cache.set_agent(agent, rows.clone());
+        assert_eq!(
+            rows_drop_hits(),
+            before + 1,
+            "a refill at the bound reports nothing"
+        );
+        // The write past the bound: not stored, reported on the write's
+        // route — the minute's second line for the id is the log throttle's,
+        // so this readout is the counter's.
+        cache.set(agent, overflow, true);
+        assert_eq!(rows_drop_hits(), before + 2, "the refused row reports");
+        assert_eq!(
+            cache.permission(agent, overflow),
+            ExperiencePermission::None
+        );
+        assert_eq!(cache.allowed(agent).len(), MAX_CACHED_ROWS_PER_AGENT);
+        // A re-write of a held row replaces it in place and does not report.
+        cache.set(agent, first, false);
+        assert_eq!(
+            cache.permission(agent, first),
+            ExperiencePermission::Blocked
+        );
+        assert_eq!(
+            rows_drop_hits(),
+            before + 2,
+            "a held row neither grows nor reports"
+        );
+        // The wholesale replacement undoes the in-place flip.
+        cache.set_agent(agent, rows);
+        assert_eq!(
+            cache.permission(agent, first),
+            ExperiencePermission::Allowed
+        );
+        assert_eq!(
+            rows_drop_hits(),
+            before + 2,
+            "a replacement at the bound reports nothing"
+        );
     }
 }

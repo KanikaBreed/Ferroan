@@ -103,8 +103,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
-    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LAST_OWNER,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_INVENTORY_DESC,
+    SCENE_GET_LINK_INVENTORY_LAST_OWNER, SCENE_GET_LINK_INVENTORY_NAME,
+    SCENE_GET_LINK_INVENTORY_NUMBER, SCENE_GET_LINK_INVENTORY_PERM_MASK,
+    SCENE_GET_LINK_INVENTORY_TYPE, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
     SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
@@ -16542,6 +16545,17 @@ impl Scene {
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
             SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
             SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
+            // Q557's other seven of the row's nine getters, the same
+            // `GetLinkParts` walk and the same stored task inventory the two
+            // above read (P4.G27.2's `iwRemoveLinkInventory` is the write and
+            // is not this row's).
+            SCENE_GET_LINK_INVENTORY_NUMBER => self.scene_get_link_inventory_number(call),
+            SCENE_GET_LINK_INVENTORY_TYPE => self.scene_get_link_inventory_type(call),
+            SCENE_GET_LINK_INVENTORY_PERM_MASK => self.scene_get_link_inventory_perm_mask(call),
+            SCENE_GET_LINK_INVENTORY_NAME => self.scene_get_link_inventory_name(call),
+            SCENE_GET_LAST_OWNER => self.scene_get_last_owner(call),
+            SCENE_GET_LINK_INVENTORY_DESC => self.scene_get_link_inventory_desc(call),
+            SCENE_GET_LINK_INVENTORY_LAST_OWNER => self.scene_get_link_inventory_last_owner(call),
             SCENE_REMOVE_LINK_INVENTORY => self.scene_remove_link_inventory(call),
             SCENE_SEARCH_INVENTORY => self.scene_search_inventory(call),
             SCENE_SEARCH_LINK_INVENTORY => self.scene_search_link_inventory(call),
@@ -18325,6 +18339,292 @@ impl Scene {
             sleep_ms: 0,
             shout: Some(script_error_shout(&body)),
         }
+    }
+
+    /// `iwGetLinkInventoryNumber` (`LSLSystemAPI.cs` 5972-5979 at Pin10):
+    /// the count of the task-inventory items every part
+    /// `GetLinkParts(linknumber)` selects (7050-7080) holds whose asset type
+    /// is the second argument, every item of every selected prim for `-1`
+    /// (`INVENTORY_ALL`, the same value as `INVENTORY_NONE`). The count runs
+    /// over the whole selection and not over its first prim, so a linkset's
+    /// answer is the sum of its prims', and a selection holding no prim
+    /// counts nothing, as a gone host's does (7052-7053). The frame walks the
+    /// selected parts in link order and each part's items in admission order;
+    /// the pin walks its dictionaries' own order — the distinction
+    /// `inventory_animation` documents — and a count does not depend on it.
+    /// The sum cannot leave `i32`: the items of a region's prims are bounded
+    /// by the store's own caps, far below 2^31.
+    fn scene_get_link_inventory_number(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryNumber arrived without its link number".into(),
+            );
+        };
+        let Some(&type_) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryNumber arrived without its type".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut count = 0i32;
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            count += part
+                .items
+                .iter()
+                .filter(|item| type_ == -1 || item.asset_type == type_)
+                .count() as i32;
+        }
+        SceneAnswer::Value(SceneValue::Int(count))
+    }
+
+    /// `iwGetLinkInventoryType` (`LSLSystemAPI.cs` 5981-5988 at Pin10): the
+    /// asset type of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and `-1` when no selected prim
+    /// holds the name and when the selection holds no prim at all, as a gone
+    /// host's does (7052-7053). The field is the item's `Type`, the asset type
+    /// the same walk answers for one prim at 5431-5438 and Q447 already ports;
+    /// the name test is ordinal and case-sensitive, as the pin's `==` is, and
+    /// a part with no match lets the walk carry on to the next selected prim,
+    /// so a child's item answers from the root's script.
+    fn scene_get_link_inventory_type(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(-1));
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryType arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryType arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Int(item.asset_type));
+            }
+        }
+        gone
+    }
+
+    /// `iwGetLinkInventoryPermMask` (`LSLSystemAPI.cs` 5993-6012 at Pin10,
+    /// under its own summary at 5989-5992): the permission word the selected
+    /// prims have in common for the named item. `rc` starts at `-1`, every
+    /// part `GetLinkParts(linknumber)` selects contributes its *first* item
+    /// of that name — the pin's inner walk breaks on the match — and `rc &=`
+    /// the word the mask index names (0 Base, 1 Current, 2 Group, 3 Everyone,
+    /// 4 Next), each crossing the pin's unchecked `(int)` cast, which wraps
+    /// past 2^31 as `as i32` does. A mask outside 0..4 has no arm and
+    /// contributes nothing to any prim, so the answer stays `-1` however many
+    /// prims hold the item, and so does a selection holding none. That is the
+    /// whole difference from `llGetInventoryPermMask` (5495-5516), which
+    /// answers one prim's word: this one ANDs across the selection, and the
+    /// row's recording carries two prims holding one name under different
+    /// masks so the AND is the answer and not either prim's.
+    fn scene_get_link_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its item name".into(),
+            );
+        };
+        let Some(&mask) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryPermMask arrived without its mask".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut rc: i32 = -1;
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            // The pin's switch has no default arm: an index outside 0..4
+            // leaves `rc` as it was for this prim and for every one after it.
+            let word = match mask {
+                0 => Some(item.base_permissions as i32),
+                1 => Some(item.current_permissions as i32),
+                2 => Some(item.group_permissions as i32),
+                3 => Some(item.everyone_permissions as i32),
+                4 => Some(item.next_permissions as i32),
+                _ => None,
+            };
+            if let Some(word) = word {
+                rc &= word;
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(rc))
+    }
+
+    /// `iwGetLinkInventoryName` (`LSLSystemAPI.cs` 6013-6015 at Pin10, its
+    /// summary line and `InventoryNameAt(GetLinkParts(linknumber), type,
+    /// number)`): the `number`th name of `type` (`-1` any) over every part
+    /// `GetLinkParts` selects, in the LSL order, and `""` for an index outside
+    /// `0..count` and for a selection holding nothing. One list comes out of
+    /// the whole selection and not one per prim — `SortedInventoryNames`
+    /// (5412-5424) gathers every selected prim's names and sorts the
+    /// collection — so a name in a child sorts among the root's, which is what
+    /// tells this read from a per-prim one. The order is
+    /// [`lsl_name_order`](crate::inventory_order::lsl_name_order), the port of
+    /// `InvNameComparer` (5385-5409) Q447's `llGetInventoryName` uses, and the
+    /// names are owned as the pin's `List<string>` holds them: the walk reads
+    /// one part at a time.
+    fn scene_get_link_inventory_name(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryName arrived without its link number".into(),
+            );
+        };
+        let Some(&type_) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryName arrived without its type".into());
+        };
+        let Some(&number) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("iwGetLinkInventoryName arrived without its number".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        let mut names: Vec<String> = Vec::new();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            for item in &part.items {
+                if type_ == -1 || item.asset_type == type_ {
+                    names.push(item.name.clone());
+                }
+            }
+        }
+        names.sort_by(|a, b| crate::inventory_order::lsl_name_order(a, b));
+        let answer = if number >= 0 && (number as usize) < names.len() {
+            names[number as usize].as_str()
+        } else {
+            ""
+        };
+        SceneAnswer::Value(SceneValue::Text(answer.as_bytes().to_vec()))
+    }
+
+    /// `iwGetLastOwner` (`LSLSystemAPI.cs` 5125 at Pin10, the whole of it:
+    /// `return m_host.LastOwnerID.ToString();`): the calling prim's own last
+    /// owner, not an item's and not its owner's. `SceneObjectPart.LastOwnerID`
+    /// (SceneObjectPart.cs 1547-1555) is seeded from the owner when the part
+    /// is built (486) and written by a transfer, so a part nobody transferred
+    /// from answers its owner and the two fields stay apart in the recording.
+    /// The pin has no null-host arm — `m_host.` would throw — and a call with
+    /// no host context answers the zero key here the way the row's other two
+    /// link reads answer an empty selection, the divergence
+    /// `docs/found/Q557.md` records.
+    fn scene_get_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(last_owner) = self.objects.part_last_owner(host) else {
+            return Self::nil_key_answer();
+        };
+        SceneAnswer::Value(SceneValue::Key(last_owner.to_string().into_bytes()))
+    }
+
+    /// `iwGetLinkInventoryDesc` (`LSLSystemAPI.cs` 6258-6265 at Pin10): the
+    /// description of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and the empty text for a selection
+    /// holding no match and for one holding no prim. The miss says nothing:
+    /// unlike `llGetInventoryDesc` (5472-5480), whose miss runs `ShoutError`,
+    /// this body answers `string.Empty` and no shout rides it, so the row's
+    /// recording carries the miss's silence beside its answer. This body has no
+    /// null arm of its own, though: it returns `kvp.Value.Description` as it
+    /// stands (6263) where `llGetInventoryDesc` defaults the same field at
+    /// 5477, and `TaskInventoryItem` leaves the field null unless a caller set
+    /// it (112), so an item the add path never gave a description pushes a
+    /// null operand and stops the script. Ferroan's stored row is never null
+    /// and answers the stored text; the divergence is recorded in
+    /// `D-Q557-the-link-inventory-desc-null-divergence` under
+    /// `docs/decisions/`, the bug shape in TB397 under `docs/tranquillity-bugs/`
+    /// and the run in `docs/found/Q557.md`, and no recorded case reaches it
+    /// because the pin's own run does not survive it.
+    fn scene_get_link_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryDesc arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryDesc arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Text(item.description.as_bytes().to_vec()));
+            }
+        }
+        SceneAnswer::Value(SceneValue::Text(Vec::new()))
+    }
+
+    /// `iwGetLinkInventoryLastOwner` (`LSLSystemAPI.cs` 6266-6273 at Pin10):
+    /// the last owner of the first item named over every part
+    /// `GetLinkParts(linknumber)` selects, and the zero key for a selection
+    /// holding no match and for one holding no prim, silently. The item's
+    /// `LastOwnerID` is its own field, written by a transfer and kept apart
+    /// from the item's owner and from the prim's — `iwGetLastOwner` (5125)
+    /// answers that one — so the recording sets the three apart on one item.
+    fn scene_get_link_inventory_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryLastOwner arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryLastOwner arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            if let Some(item) = part.items.iter().find(|item| item.name == *name) {
+                return SceneAnswer::Value(SceneValue::Key(
+                    item.last_owner_id.to_string().into_bytes(),
+                ));
+            }
+        }
+        Self::nil_key_answer()
     }
 
     // ── The Q558 inventory and link search bindings ─────────────────────────
@@ -27222,6 +27522,7 @@ mod tests {
     mod iw_inventory_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod link_inventory_getters_replay;
     mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;

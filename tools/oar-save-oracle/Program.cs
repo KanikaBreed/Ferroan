@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 // The Q676 observation: what Pin10 `save oar` writes, and what it calls the
-// members it writes. Q677 adds one group to it.
+// members it writes. Q677 adds one group to it, Q679 the `assets` group and
+// Q680 the `region_assets` group — the terrain-texture, PBR, environment and
+// parcel-media block `ArchiveOneRegion` runs beside the object walk
+// (`ArchiveWriteRequest.cs` 299–338).
 //
-// Five groups of cases. The `saves` group calls
-// ArchiverModule.HandleSaveOarConsoleCommand on an in-process scene and reads
-// the archive back with the pinned TarArchiveReader, so the member paths and
-// their order are the writer's own and not a re-derivation of them. The
-// `grammar` group runs the console forms the seven recorded lines never use —
+// The `saves` group calls ArchiverModule.HandleSaveOarConsoleCommand on an
+// in-process scene and reads the archive back with the pinned TarArchiveReader,
+// so the member paths and their order are the writer's own and not a
+// re-derivation of them. The `grammar` group runs the console forms the seven
+// recorded lines never use —
 // the `--` pieces, the `+` and `-` suffixes, the bundles and inline values of
 // the two short options that take a value, and the unregistered forms —
 // through the handler's own `NDesk.Options` registrations copied verbatim and
@@ -79,10 +82,18 @@ static class Program
     /// <summary>
     /// The files the recorded values came from: the eight the layout, the
     /// console observations and the object writer's two options call, the three
-    /// Q679 adds for the gatherer and the two asset writers, and — since the
-    /// review round of 16 December — <c>DAMap.cs</c>, whose <c>ToXml</c> is the
-    /// document the placed part's <c>DynAttrs</c> carries and whose
-    /// <c>TryGetStore</c> is the store the gatherer's materials read opens.
+    /// Q679 adds for the gatherer and the two asset writers, <c>DAMap.cs</c>
+    /// from the review round of 16 December, and the seven Q680 adds — the four
+    /// environment classes the region block's gather walks
+    /// (<c>ViewerEnvironment.cs</c>, <c>ViewerDaycycle.cs</c>,
+    /// <c>ViewerSky.cs</c> and <c>ViewerWater.cs</c>, the daycycle's
+    /// <c>GatherAssets</c> at 377–388 fixing the water frames before the sky
+    /// frames order this row records),
+    /// <c>RegionSettings.cs</c> whose eight terrain ids and the eight defaults
+    /// they compare against the block reads, <c>Util.cs</c> whose
+    /// <c>AddToGatheredIds</c> is the write every environment id goes through,
+    /// and <c>LandData.cs</c> whose <c>Environment</c> and <c>MediaID</c> the
+    /// parcel loop reads.
     /// </summary>
     static readonly string[] Sources =
     {
@@ -98,6 +109,13 @@ static class Program
         "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
         "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
         "Source/OpenSim.Framework/DAMap.cs",
+        "Source/OpenSim.Framework/ViewerEnvironment.cs",
+        "Source/OpenSim.Framework/ViewerDaycycle.cs",
+        "Source/OpenSim.Framework/ViewerSky.cs",
+        "Source/OpenSim.Framework/ViewerWater.cs",
+        "Source/OpenSim.Framework/RegionSettings.cs",
+        "Source/OpenSim.Framework/Util.cs",
+        "Source/OpenSim.Framework/LandData.cs",
     };
 
     static int Main(string[] args)
@@ -362,10 +380,18 @@ static class Program
                 + " cases, seed "
                 + (serialise["setup_error"] == null ? "loaded" : "failed"));
 
-        // Q679 (P5.65): last, because it adds a second part to the scene,
-        // deletes every group the rows above recorded and replaces the asset
-        // service the scene caches — and the groups above walk `GetEntities()`.
+        // Q679 (P5.65): last but one, because it adds a second part to the
+        // scene, deletes every group the rows above recorded and replaces the
+        // asset service the scene caches — and the groups above walk
+        // `GetEntities()`.
         var assetCases = AssetCases(scratch, archiver, scene);
+
+        // Q680 (P5.65a): last, because it changes the region settings, the
+        // region environment and a parcel's land data — every group above
+        // recorded the scene as P5.63 through P5.65 left it, and this group's
+        // own `region-defaults` case records the scene as Q679 left it before
+        // the change.
+        var regionAssetCases = RegionAssetCases(scratch, archiver, scene);
 
         var fixture = new Dictionary<string, object>
         {
@@ -395,6 +421,7 @@ static class Program
             ["perms"] = perms,
             ["tall"] = tall,
             ["assets"] = assetCases,
+            ["region_assets"] = regionAssetCases,
         };
 
         string json = JsonSerializer.Serialize(fixture, new JsonSerializerOptions { WriteIndented = true })
@@ -432,7 +459,7 @@ static class Program
             $"oar-save: {saves.Count} saves, {grammar.Count} grammar lines, "
             + $"{controls.Count} control files, "
             + $"{((List<Dictionary<string, object>>)fixture["names"]).Count} names, "
-            + "bodies, filters, perms, tall, serialise and assets recorded, "
+            + "bodies, filters, perms, tall, serialise, assets and region assets recorded, "
             + $"{args[0]} passed");
         return 0;
     }
@@ -1983,6 +2010,314 @@ static class Program
             ["saves"] = saves,
         };
     }
+
+    // --------------------------------------------------- region-side assets
+
+    /// <summary>
+    /// Q680's ids. <c>Terrain1</c> and <c>Terrain3</c> are the
+    /// <c>RegionSettings.TerrainTexture1</c> and <c>_3</c> the block reads
+    /// (ArchiveWriteRequest.cs 302–312); <c>TerrainPbr2</c> is a
+    /// <c>TerrainPBR2</c> the block queues for inspection (314–324) and seeds
+    /// as an <c>OSMaterial</c>, so the member is named by the type the asset
+    /// service answered and not by a guess. <c>Terrain3</c> is seeded with
+    /// nothing, so its not-found path (AssetsRequest.cs 146–150) is recorded.
+    /// The environment ids are the three frames' own; both sky frames leave
+    /// <c>bloom_id</c> at the <c>SkyData</c> default
+    /// <c>3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef</c>, a <c>UuidGatherer.ToSkip</c>
+    /// literal that <c>Util.AddToGatheredIds</c> (Util.cs 3704–3709) still
+    /// writes because it checks nothing but zero, and the dictionary holds it
+    /// once, at the first frame's position. <c>ParcelMedia</c> is parcel A's
+    /// <c>LandData.MediaID</c> (336–337).
+    /// </summary>
+    static readonly UUID Terrain1 = new("68000001-0000-4000-8000-000000000001");
+    static readonly UUID TerrainPbr2 = new("68000002-0000-4000-8000-000000000002");
+    static readonly UUID Terrain3 = new("68000003-0000-4000-8000-000000000003");
+    static readonly UUID EnvWaterNormal = new("68000010-0000-4000-8000-000000000010");
+    static readonly UUID EnvWaterTransp = new("68000011-0000-4000-8000-000000000011");
+    static readonly UUID EnvZSkyCloud = new("68000012-0000-4000-8000-000000000012");
+    static readonly UUID EnvZSkyHalo = new("68000013-0000-4000-8000-000000000013");
+    static readonly UUID EnvZSkyMoon = new("68000014-0000-4000-8000-000000000014");
+    static readonly UUID EnvZSkyRainbow = new("68000015-0000-4000-8000-000000000015");
+    static readonly UUID EnvZSkySun = new("68000016-0000-4000-8000-000000000016");
+    static readonly UUID EnvBSkyCloud = new("68000017-0000-4000-8000-000000000017");
+    static readonly UUID EnvBSkyHalo = new("68000018-0000-4000-8000-000000000018");
+    static readonly UUID EnvBSkyMoon = new("68000019-0000-4000-8000-000000000019");
+    static readonly UUID EnvBSkyRainbow = new("6800001a-0000-4000-8000-00000000001a");
+    static readonly UUID EnvBSkySun = new("6800001b-0000-4000-8000-00000000001b");
+    static readonly UUID ParcelEnvNormal = new("68000020-0000-4000-8000-000000000020");
+    static readonly UUID ParcelMedia = new("68000021-0000-4000-8000-000000000021");
+
+    /// <summary>
+    /// Q680 (P5.65a): the terrain-texture, PBR, environment and parcel-media
+    /// block <c>ArchiveOneRegion</c> runs beside the object walk
+    /// (<c>ArchiveWriteRequest.cs</c> 299–338), over the scene Q679 left. The
+    /// group runs last because it changes the region settings, the region
+    /// environment and a parcel's land data. Three saves are recorded:
+    /// <c>region-defaults</c> over the scene before the change — every input
+    /// at its default, so the block adds nothing and the member list is the
+    /// Q679 asset baseline the replay rebuilds — then <c>TerrainTexture1</c>
+    /// and <c>_3</c>, <c>TerrainPBR2</c>, the region environment with its
+    /// three frames and parcel A's environment and <c>MediaID</c> are set, and
+    /// <c>region-differ</c> and <c>region-differ-noassets</c> run. The block
+    /// is not inside <c>SaveAssets</c>: the noassets save still fetches the
+    /// PBR id through the block's own <c>GatherAll</c> (326) and still writes
+    /// the dictionary, and the recording carries that ask.
+    /// </summary>
+    static Dictionary<string, object> RegionAssetCases(
+        string scratch, ArchiverModule archiver, Scene scene)
+    {
+        var assets = new ScriptedAssets();
+        scene.RegisterModuleInterface<IAssetService>(assets);
+        AssetServiceField.SetValue(scene, assets);
+        // The two prim ids Q679 seeded, with the bytes Q679 seeded, so the
+        // defaults case's member list is the asset baseline itself.
+        assets.Seed(AssetTexture, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("texture-bytes"));
+        assets.Seed(AssetSound, (sbyte)AssetType.Sound, Encoding.UTF8.GetBytes("sound-bytes"));
+        assets.Seed(AssetNormMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("norm-map-bytes"));
+        assets.Seed(AssetSpecMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("spec-map-bytes"));
+        // This row's seeds. Terrain3, the water transparency and every id not
+        // listed here is seeded with nothing, so the block's not-found paths
+        // are recorded rather than described.
+        assets.Seed(Terrain1, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("terrain-texture-one"));
+        assets.Seed(TerrainPbr2, (sbyte)AssetType.OSMaterial, Encoding.UTF8.GetBytes("terrain-pbr-two"));
+        assets.Seed(EnvWaterNormal, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("env-water-normal"));
+        assets.Seed(EnvZSkyCloud, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("env-zsky-cloud"));
+        assets.Seed(EnvZSkySun, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("env-zsky-sun"));
+        assets.Seed(EnvBSkyCloud, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("env-bsky-cloud"));
+        assets.Seed(ParcelEnvNormal, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("env-parcel-normal"));
+        assets.Seed(ParcelMedia, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("parcel-media"));
+
+        var settingsBefore = TerrainIds(scene);
+        int mark = assets.Asked.Count;
+        var defaults = RunSave("region-defaults", scratch, archiver, new[] { "save", "oar" });
+        defaults["asked"] = assets.Asked.GetRange(mark, assets.Asked.Count - mark);
+
+        // The two environments, through the store's own load path:
+        // FromOSDString deserializes the notation and runs FromOSD, answering
+        // null for every failure, so a document that does not parse is an
+        // error here rather than a scene change that quietly gathers nothing.
+        string regionEnvText = RegionEnvironmentDocument();
+        string parcelEnvText = ParcelEnvironmentDocument();
+        ViewerEnvironment regionEnv = ViewerEnvironment.FromOSDString(regionEnvText);
+        ViewerEnvironment parcelEnv = ViewerEnvironment.FromOSDString(parcelEnvText);
+        string regionEnvError = regionEnv == null
+            ? "FromOSDString answered null for the recorded region environment document"
+            : null;
+        string parcelEnvError = parcelEnv == null
+            ? "FromOSDString answered null for the recorded parcel environment document"
+            : null;
+
+        // The direct observation of the ported method: the pin's own
+        // GatherAssets over each document, recorded as the dictionary it
+        // writes enumerates, apart from the archive the block runs in.
+        var regionGathered = regionEnv == null ? null : GatheredIds(regionEnv);
+        var parcelGathered = parcelEnv == null ? null : GatheredIds(parcelEnv);
+
+        string changeError = null;
+        try
+        {
+            scene.RegionInfo.RegionSettings.TerrainTexture1 = Terrain1;
+            scene.RegionInfo.RegionSettings.TerrainTexture3 = Terrain3;
+            scene.RegionInfo.RegionSettings.TerrainPBR2 = TerrainPbr2;
+            scene.RegionEnvironment = regionEnv;
+            foreach (var lo in scene.LandChannel.AllParcels())
+            {
+                if (lo.LandData.GlobalID == ParcelA)
+                {
+                    lo.LandData.Environment = parcelEnv;
+                    lo.LandData.MediaID = ParcelMedia;
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            changeError = error.GetType().FullName + ": " + error.Message;
+        }
+        var settings = TerrainIds(scene);
+        var parcelsAfter = new List<Dictionary<string, object>>();
+        foreach (var lo in scene.LandChannel.AllParcels())
+        {
+            parcelsAfter.Add(new Dictionary<string, object>
+            {
+                ["global_id"] = lo.LandData.GlobalID.ToString(),
+                ["environment_set"] = lo.LandData.Environment != null,
+                ["media_id"] = lo.LandData.MediaID.ToString(),
+            });
+        }
+
+        mark = assets.Asked.Count;
+        var differ = RunSave("region-differ", scratch, archiver, new[] { "save", "oar" });
+        differ["asked"] = assets.Asked.GetRange(mark, assets.Asked.Count - mark);
+        mark = assets.Asked.Count;
+        var differNoassets = RunSave(
+            "region-differ-noassets", scratch, archiver,
+            new[] { "save", "oar", "--noassets" });
+        differNoassets["asked"] = assets.Asked.GetRange(mark, assets.Asked.Count - mark);
+        Progress("region assets");
+
+        return new Dictionary<string, object>
+        {
+            ["settings_before"] = settingsBefore,
+            ["defaults"] = defaults,
+            ["settings"] = settings,
+            ["region_environment"] = new Dictionary<string, object>
+            {
+                ["document"] = regionEnvText,
+                ["gathered"] = regionGathered,
+                ["error"] = regionEnvError,
+            },
+            ["parcel_environment"] = new Dictionary<string, object>
+            {
+                ["document"] = parcelEnvText,
+                ["gathered"] = parcelGathered,
+                ["error"] = parcelEnvError,
+                ["global_id"] = ParcelA.ToString(),
+                ["media_id"] = ParcelMedia.ToString(),
+            },
+            ["parcels_after"] = parcelsAfter,
+            ["change_error"] = changeError,
+            ["seeded"] = new List<Dictionary<string, object>>
+            {
+                SeededAsset(AssetTexture, AssetType.Texture),
+                SeededAsset(AssetSound, AssetType.Sound),
+                SeededAsset(AssetNormMap, AssetType.Texture),
+                SeededAsset(AssetSpecMap, AssetType.Texture),
+                SeededAsset(Terrain1, AssetType.Texture),
+                SeededAsset(TerrainPbr2, AssetType.OSMaterial),
+                SeededAsset(EnvWaterNormal, AssetType.Texture),
+                SeededAsset(EnvZSkyCloud, AssetType.Texture),
+                SeededAsset(EnvZSkySun, AssetType.Texture),
+                SeededAsset(EnvBSkyCloud, AssetType.Texture),
+                SeededAsset(ParcelEnvNormal, AssetType.Texture),
+                SeededAsset(ParcelMedia, AssetType.Texture),
+            },
+            ["differ"] = differ,
+            ["differ_noassets"] = differNoassets,
+        };
+    }
+
+    /// <summary>
+    /// The eight terrain ids the block reads off <c>RegionInfo.RegionSettings</c>
+    /// (ArchiveWriteRequest.cs 300–324), recorded before and after the change
+    /// so the replay takes the block's inputs from the record and the defaults
+    /// case is witnessed as defaults rather than assumed.
+    /// </summary>
+    static Dictionary<string, object> TerrainIds(Scene scene)
+    {
+        RegionSettings settings = scene.RegionInfo.RegionSettings;
+        return new Dictionary<string, object>
+        {
+            ["terrain_textures"] = new[]
+            {
+                settings.TerrainTexture1.ToString(),
+                settings.TerrainTexture2.ToString(),
+                settings.TerrainTexture3.ToString(),
+                settings.TerrainTexture4.ToString(),
+            },
+            ["terrain_pbr"] = new[]
+            {
+                settings.TerrainPBR1.ToString(),
+                settings.TerrainPBR2.ToString(),
+                settings.TerrainPBR3.ToString(),
+                settings.TerrainPBR4.ToString(),
+            },
+        };
+    }
+
+    /// <summary>
+    /// The enumeration order of the dictionary the pin's own
+    /// <c>ViewerEnvironment.GatherAssets</c> (ViewerEnvironment.cs 812–815)
+    /// writes: the direct observation of the method Q680 ports, each entry the
+    /// id and the type <c>Util.AddToGatheredIds</c> (Util.cs 3704–3709) wrote.
+    /// </summary>
+    static List<Dictionary<string, object>> GatheredIds(ViewerEnvironment environment)
+    {
+        var uuids = new Dictionary<UUID, sbyte>();
+        environment.GatherAssets(uuids);
+        var list = new List<Dictionary<string, object>>();
+        foreach (KeyValuePair<UUID, sbyte> kvp in uuids)
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                ["id"] = kvp.Key.ToString(),
+                ["type"] = (int)kvp.Value,
+            });
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// The region environment document: three frames — sky <c>zsky</c>, water
+    /// <c>awater</c>, sky <c>bsky</c> — in this insertion order, which
+    /// <c>OSDMap</c>'s dictionary keeps through the notation round trip.
+    /// <c>DayCycle.GatherAssets</c> (ViewerDaycycle.cs 377–388) walks
+    /// <c>waterframes</c> first and <c>skyframes</c> after, each in its own
+    /// dictionary's insertion order, so the ids the block gathers are
+    /// awater's, then zsky's, then bsky's — neither the document's order nor
+    /// the keys' alphabetical order — and within a frame the ids go in the
+    /// field order the pin's <c>GatherAssets</c> writes them (ViewerSky.cs
+    /// 454–462, ViewerWater.cs 145–149). The id values are chosen so that
+    /// neither order sorts into the other, and a gather that merged through a
+    /// sorted collection would record asks and members in an order the pin
+    /// never produced.
+    /// </summary>
+    static string RegionEnvironmentDocument()
+    {
+        var zSky = new OSDMap
+        {
+            ["type"] = "sky",
+            ["cloud_id"] = EnvZSkyCloud,
+            ["halo_id"] = EnvZSkyHalo,
+            ["moon_id"] = EnvZSkyMoon,
+            ["rainbow_id"] = EnvZSkyRainbow,
+            ["sun_id"] = EnvZSkySun,
+        };
+        var aWater = new OSDMap
+        {
+            ["type"] = "water",
+            ["normal_map"] = EnvWaterNormal,
+            ["transparent_texture"] = EnvWaterTransp,
+        };
+        var bSky = new OSDMap
+        {
+            ["type"] = "sky",
+            ["cloud_id"] = EnvBSkyCloud,
+            ["halo_id"] = EnvBSkyHalo,
+            ["moon_id"] = EnvBSkyMoon,
+            ["rainbow_id"] = EnvBSkyRainbow,
+            ["sun_id"] = EnvBSkySun,
+        };
+        var frames = new OSDMap { ["zsky"] = zSky, ["awater"] = aWater, ["bsky"] = bSky };
+        var dayCycle = new OSDMap { ["frames"] = frames, ["name"] = "DayCycle" };
+        var document = new OSDMap { ["day_cycle"] = dayCycle };
+        return OSDParser.SerializeLLSDNotationFull(document);
+    }
+
+    /// <summary>
+    /// Parcel A's environment document: one water frame whose
+    /// <c>transparent_texture</c> is the zero id written out, so the parcel's
+    /// contribution is <c>ParcelEnvNormal</c> alone and the zero skip of
+    /// <c>Util.AddToGatheredIds</c> is recorded rather than implied.
+    /// </summary>
+    static string ParcelEnvironmentDocument()
+    {
+        var pWater = new OSDMap
+        {
+            ["type"] = "water",
+            ["normal_map"] = ParcelEnvNormal,
+            ["transparent_texture"] = UUID.Zero,
+        };
+        var frames = new OSDMap { ["pwater"] = pWater };
+        var dayCycle = new OSDMap { ["frames"] = frames, ["name"] = "DayCycle" };
+        var document = new OSDMap { ["day_cycle"] = dayCycle };
+        return OSDParser.SerializeLLSDNotationFull(document);
+    }
+
+    static Dictionary<string, object> SeededAsset(UUID id, AssetType type) => new()
+    {
+        ["id"] = id.ToString(),
+        ["type"] = (int)type,
+    };
 
     /// <summary>
     /// The legacy materials store on the placed part's <c>DynAttrs</c>: the

@@ -37,10 +37,17 @@
 //     (WriteAsset 64–68, WriteData 120–140)
 //   Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs
 //     (Execute 118–198, PostProcess 227–236)
+//   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveWriteRequest.cs
+//     (ArchiveOneRegion's terrain-texture, PBR, environment and parcel-media
+//      block 299–338)
 //   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
 //     (ASSETS_PATH 45, ASSET_EXTENSION_SEPARATOR 85,
 //      ASSET_TYPE_TO_EXTENSION 100–126)
 //   Source/OpenSim.Framework/Constants.cs (DefaultMaterial 81–82)
+//   Source/OpenSim.Framework/RegionSettings.cs (DEFAULT_TERRAIN_TEXTURE_1..4
+//     109–112, DEFAULT_TERRAIN_PBR_1..4 114–117)
+//   Source/OpenSim.Framework/Util.cs (AddToGatheredIds 3704–3709, through
+//     crate::sky::GatheredAssets)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -56,9 +63,19 @@
 //! `AssetsRequest.Execute` record.
 //!
 //! `ArchiveWriteRequest.Save` (186–200) writes the asset members only when
-//! `SaveAssets` is set, and `ArchiveOneRegion` gathers only inside the same
-//! test (250), so [`save::member_plan`] takes the gathered ids and adds no
-//! `assets/` member at all for `--noassets`.
+//! `SaveAssets` is set, and `ArchiveOneRegion`'s object walk gathers only
+//! inside the same test (256), so [`save::member_plan`] takes the gathered ids
+//! and adds no `assets/` member at all for `--noassets`.
+//!
+//! [`gather_region_assets`] is the block beside the object walk
+//! (`ArchiveWriteRequest.cs` 299–338), and it is not inside that test: the
+//! terrain textures and parcel `MediaID` are the pin's direct dictionary
+//! writes, the terrain PBR ids go through the gatherer's inspection queue and
+//! the block's own `GatherAll` (326) fetches them, and the region and parcel
+//! environments write through [`crate::sky::GatheredAssets`], which is
+//! `Util.AddToGatheredIds` — a zero id skipped, no skip-list check, because
+//! the pin's dictionary writes consult neither. Under `--noassets` the fetch
+//! still happens and the writes still land; `save_oar` is what drops the list.
 //!
 //! Three of the pin's six recursive scanners are not ported, and the reasons
 //! are recorded in [found/Q679.md](../../../../docs/found/Q679.md): the
@@ -81,6 +98,8 @@ use ferroan_diag::{
 
 use crate::objects::{ObjectGroup, ObjectPart};
 use crate::prim_appearance::{number_of_sides, parsed_entry};
+use crate::sky::GatheredAssets;
+use crate::viewer_environment::ViewerEnvironment;
 use crate::xml;
 
 use super::save::{
@@ -651,6 +670,21 @@ impl UuidGatherer {
         if self.queued.contains(&id) {
             return false;
         }
+        self.record(id, type_code)
+    }
+
+    /// The direct `GatheredUuids[uuid] = type` assignment `ArchiveOneRegion`
+    /// makes around the gatherer (`ArchiveWriteRequest.cs` 303, 337) and the
+    /// object walk makes inside it (`UuidGatherer.cs` 400, 426, 430, 438,
+    /// 462, 677, 699, 743, 752): no zero, skip-list or failed check — the
+    /// dictionary write consults none of them — an id the gather holds keeps
+    /// its place and takes the new type, and a new id is appended under the
+    /// `oar.save-asset-members` gate [`record`] enforces.
+    ///
+    /// [`UuidGatherer::add_gathered`] is the other write, `AddGathered`
+    /// (293–318), which refuses all three and this one does not; the pin uses
+    /// each where it uses it, and [`gather_region_assets`] follows it.
+    pub fn set_gathered(&mut self, id: Uuid, type_code: i8) -> bool {
         self.record(id, type_code)
     }
 
@@ -1405,6 +1439,132 @@ impl UuidGatherer {
             } else if node.starts_with("/TaskInventory") {
                 break;
             }
+        }
+    }
+}
+
+impl GatheredAssets for UuidGatherer {
+    /// `Util.AddToGatheredIds` (`Util.cs` 3704–3709): a zero id is skipped and
+    /// every other id is written with its type through
+    /// [`UuidGatherer::set_gathered`]. The pin's dictionary write consults
+    /// neither the skip list nor the failed set, so neither does this — the
+    /// default sky frame's bloom id is a `ToSkip` literal and still lands.
+    fn add_to_gathered(&mut self, id: Uuid, type_code: i8) {
+        if id.is_nil() {
+            return;
+        }
+        self.set_gathered(id, type_code);
+    }
+}
+
+/// `RegionSettings.DEFAULT_TERRAIN_TEXTURE_1` to `_4`
+/// (`RegionSettings.cs` 109–112), the ids a region's `TerrainTexture1` to
+/// `_4` hold when nobody set them: the pin's block
+/// (`ArchiveWriteRequest.cs` 302–312) gathers a texture only where it differs
+/// from these. `the_region_block_defaults_are_the_pins_literals` pins each
+/// byte array against the spelling above.
+const DEFAULT_TERRAIN_TEXTURES: [Uuid; 4] = [
+    uuid::uuid!("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+    uuid::uuid!("abb783e6-3e93-26c0-248a-247666855da3"),
+    uuid::uuid!("179cdabd-398a-9b6b-1391-4dc333ba321f"),
+    uuid::uuid!("beb169c7-11ea-fff2-efe5-0f24dc881df2"),
+];
+
+/// `RegionSettings.DEFAULT_TERRAIN_PBR_1` to `_4` (`RegionSettings.cs`
+/// 114–117) — the same four literals as the textures, declared separately
+/// because the pin declares them separately, and the block
+/// (`ArchiveWriteRequest.cs` 314–324) compares each `TerrainPBR` to its own.
+const DEFAULT_TERRAIN_PBRS: [Uuid; 4] = DEFAULT_TERRAIN_TEXTURES;
+
+/// One parcel's two reads of `ArchiveOneRegion`'s parcel loop
+/// (`ArchiveWriteRequest.cs` 331–338).
+#[derive(Clone, Copy, Debug)]
+pub struct ParcelAssets<'a> {
+    /// `LandData.Environment`: the parcel's viewer environment, `None` for the
+    /// pin's null (`LandData.cs` 754 initializes it null and a parcel that
+    /// never loaded one keeps it), which the loop skips.
+    pub environment: Option<&'a ViewerEnvironment>,
+    /// `LandData.MediaID` (`LandData.cs` 501–514): gathered as a texture when
+    /// it is not the zero id, and left alone when it is.
+    pub media_id: Uuid,
+}
+
+/// The region-side reads `ArchiveOneRegion`'s block
+/// (`ArchiveWriteRequest.cs` 299–338) makes of the scene: `RegionInfo`'s
+/// `RegionSettings` eight terrain ids, `scene.RegionEnvironment`
+/// (`Scene.cs` 2298–2309, null until the environment module assigns it) and
+/// every parcel of `scene.LandChannel.AllParcels()` in the channel's order.
+///
+/// The wiring that drives `save oar` fills this from the region settings row,
+/// the environment module and the parcel map; the P5.66 row owns the
+/// `settings/` and `landdata/` member bodies these same inputs feed there.
+#[derive(Clone, Copy, Debug)]
+pub struct RegionAssets<'a> {
+    /// `RegionSettings.TerrainTexture1` to `_4`.
+    pub terrain_textures: [Uuid; 4],
+    /// `RegionSettings.TerrainPBR1` to `_4`.
+    pub terrain_pbr: [Uuid; 4],
+    /// `scene.RegionEnvironment`, `None` for the scene that holds none.
+    pub region_environment: Option<&'a ViewerEnvironment>,
+    /// `scene.LandChannel.AllParcels()` in order, each one's `LandData`.
+    pub parcels: &'a [ParcelAssets<'a>],
+}
+
+/// `ArchiveOneRegion`'s terrain-texture, PBR, environment and parcel-media
+/// block, `ArchiveWriteRequest.cs` 299–338 — "Make sure that we also request
+/// terrain texture assets" — beside the object walk and in front of `Save`.
+///
+/// The order is the pin's, because the gathered list is the pin's dictionary
+/// and an archive's `assets/` members and a fetch pass follow it:
+///
+/// 1. each `TerrainTexture` that differs from its default is a direct
+///    `assetUuids[id] = Texture` write (302–312) — [`set_gathered`], no zero,
+///    skip or failed check, the dictionary write consulting none;
+/// 2. each `TerrainPBR` that differs from its default goes through
+///    `AddForInspection` (314–324), which refuses an id the direct writes or
+///    the object walk already gathered;
+/// 3. `assetGatherer.GatherAll()` (326) fetches what the queue holds and
+///    records each id with the type the asset service answered — a PBR
+///    material's member is named by that type, not by a guess;
+/// 4. `scene.RegionEnvironment.GatherAssets` (328–329) writes the region
+///    environment's ids, water frames before sky frames, each in its own
+///    order, through [`GatheredAssets`];
+/// 5. every parcel (331–338): its environment's ids the same way, then its
+///    `MediaID` as a texture when it is not the zero id.
+///
+/// The block is not inside `SaveAssets`: the pin runs it under `--noassets`
+/// too, the PBR fetch and the dictionary writes included, and `save_oar` is
+/// what drops the members. `gatherer` is the same gatherer the object walk
+/// filled — the pin constructs one per region against the shared dictionary
+/// (253) — and `source` is the asset service both the inspection fetch and
+/// [`request_assets`] read.
+pub fn gather_region_assets<F>(
+    gatherer: &mut UuidGatherer,
+    source: &mut F,
+    region: &RegionAssets<'_>,
+) where
+    F: FnMut(Uuid) -> Option<AssetData>,
+{
+    for (value, default) in region.terrain_textures.iter().zip(DEFAULT_TERRAIN_TEXTURES) {
+        if *value != default {
+            gatherer.set_gathered(*value, TEXTURE);
+        }
+    }
+    for (value, default) in region.terrain_pbr.iter().zip(DEFAULT_TERRAIN_PBRS) {
+        if *value != default {
+            gatherer.add_for_inspection(*value);
+        }
+    }
+    gatherer.gather_all(source);
+    if let Some(environment) = region.region_environment {
+        environment.gather_assets(gatherer);
+    }
+    for parcel in region.parcels {
+        if let Some(environment) = parcel.environment {
+            environment.gather_assets(gatherer);
+        }
+        if !parcel.media_id.is_nil() {
+            gatherer.set_gathered(parcel.media_id, TEXTURE);
         }
     }
 }
@@ -3169,5 +3329,340 @@ mod tests {
             gatherer.gathered()
         );
         assert_eq!(gatherer.error_count(), 0);
+    }
+
+    /// The region block's eight default ids are `RegionSettings`' four
+    /// literals, spelled the same for the textures and the PBR materials
+    /// (`RegionSettings.cs` 109–117).
+    #[test]
+    fn the_region_block_defaults_are_the_pins_literals() {
+        let expected = [
+            "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+            "abb783e6-3e93-26c0-248a-247666855da3",
+            "179cdabd-398a-9b6b-1391-4dc333ba321f",
+            "beb169c7-11ea-fff2-efe5-0f24dc881df2",
+        ];
+        for (index, literal) in expected.iter().enumerate() {
+            assert_eq!(
+                DEFAULT_TERRAIN_TEXTURES[index].to_string(),
+                *literal,
+                "DEFAULT_TERRAIN_TEXTURE_{}",
+                index + 1
+            );
+            assert_eq!(
+                DEFAULT_TERRAIN_PBRS[index].to_string(),
+                *literal,
+                "DEFAULT_TERRAIN_PBR_{}",
+                index + 1
+            );
+        }
+    }
+
+    /// A region at every default adds nothing: the four textures and the four
+    /// PBR ids equal their defaults, the scene holds no region environment and
+    /// its parcels hold no environment and the zero `MediaID`. The gatherer
+    /// stays empty and the block fetches nothing.
+    #[test]
+    fn a_default_region_adds_nothing() {
+        let mut gatherer = UuidGatherer::new();
+        let mut asked = Vec::new();
+        let mut source = |queried: Uuid| {
+            asked.push(queried);
+            None
+        };
+        let region = RegionAssets {
+            terrain_textures: DEFAULT_TERRAIN_TEXTURES,
+            terrain_pbr: DEFAULT_TERRAIN_PBRS,
+            region_environment: None,
+            parcels: &[ParcelAssets {
+                environment: None,
+                media_id: Uuid::nil(),
+            }],
+        };
+        gather_region_assets(&mut gatherer, &mut source, &region);
+        assert!(gatherer.gathered().is_empty(), "{:?}", gatherer.gathered());
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+
+    /// `ArchiveOneRegion`'s block (`ArchiveWriteRequest.cs` 299–338) in the
+    /// pin's order: the non-default textures are direct `Texture` writes in
+    /// index order, the non-default PBR id is queued and the block's own
+    /// `GatherAll` (326) is the one fetch — recorded with the type the asset
+    /// service answered, so the member is named `_material.xml` and not by a
+    /// guess — then the region environment's ids, then each parcel's
+    /// environment and a non-zero `MediaID`, the zero id and the null parcel
+    /// environment contributing nothing.
+    #[test]
+    fn the_region_block_adds_what_the_pin_adds_in_the_pins_order() {
+        let texture1 = id(0x21);
+        let pbr2 = id(0x22);
+        let texture3 = id(0x23);
+        let water_normal = id(0x31);
+        let sky_bloom = id(0x33);
+        let sky_halo = id(0x34);
+        let sky_moon = id(0x35);
+        let sky_rainbow = id(0x36);
+        let sky_sun = id(0x32);
+        let media = id(0x41);
+        let zero = Uuid::nil();
+
+        // The two environments through the store's own load path. The sky
+        // frame carries every id, the cloud one the zero the gather skips;
+        // the water frame the pin's two fields.
+        let water = environment_with_frames(&[(
+            "w",
+            "water",
+            &[("normal_map", water_normal), ("transparent_texture", zero)][..],
+        )]);
+        let sky = environment_with_frames(&[(
+            "s",
+            "sky",
+            &[
+                ("bloom_id", sky_bloom),
+                ("cloud_id", zero),
+                ("halo_id", sky_halo),
+                ("moon_id", sky_moon),
+                ("rainbow_id", sky_rainbow),
+                ("sun_id", sky_sun),
+            ][..],
+        )]);
+
+        let mut gatherer = UuidGatherer::new();
+        let mut asked = Vec::new();
+        let mut source = |queried: Uuid| {
+            asked.push(queried);
+            match queried {
+                x if x == pbr2 => Some(AssetData {
+                    type_code: OS_MATERIAL,
+                    data: b"pbr-bytes".to_vec(),
+                }),
+                _ => None,
+            }
+        };
+        let mut textures = DEFAULT_TERRAIN_TEXTURES;
+        textures[0] = texture1;
+        textures[2] = texture3;
+        let mut pbr = DEFAULT_TERRAIN_PBRS;
+        pbr[1] = pbr2;
+        let region = RegionAssets {
+            terrain_textures: textures,
+            terrain_pbr: pbr,
+            region_environment: Some(&water),
+            parcels: &[
+                ParcelAssets {
+                    environment: Some(&sky),
+                    media_id: media,
+                },
+                ParcelAssets {
+                    environment: None,
+                    media_id: Uuid::nil(),
+                },
+            ],
+        };
+        gather_region_assets(&mut gatherer, &mut source, &region);
+
+        // The PBR id is the block's only fetch: the textures, the environments
+        // and the MediaID are dictionary writes (303, 337) and the
+        // environments' ids go through `Util.AddToGatheredIds`.
+        assert_eq!(asked, vec![pbr2], "the block's own GatherAll fetch");
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (texture1, TEXTURE),
+                (texture3, TEXTURE),
+                (pbr2, OS_MATERIAL),
+                (water_normal, TEXTURE),
+                (sky_bloom, TEXTURE),
+                (sky_halo, TEXTURE),
+                (sky_moon, TEXTURE),
+                (sky_rainbow, TEXTURE),
+                (sky_sun, TEXTURE),
+                (media, TEXTURE),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        // The PBR member is named by the type the service answered.
+        let (path, recognized) = asset_member_path(pbr2, OS_MATERIAL);
+        assert!(recognized);
+        assert_eq!(path, format!("assets/{pbr2}_material.xml"));
+    }
+
+    /// The water frames before the sky frames even when the document stores
+    /// the sky frame first (`ViewerDaycycle.GatherAssets`, 377–388, walks
+    /// `waterframes` before `skyframes`), and the pin's order kept where it is
+    /// not the order a sorted collection would produce: the water id sorts
+    /// after every sky id, and the gathered list holds the water id first.
+    #[test]
+    fn the_environment_gather_keeps_the_pins_order_not_a_sorted_one() {
+        let water_normal = id(0xf1);
+        let zero = Uuid::nil();
+        // The sky frame is stored first and its ids sort below the water id;
+        // the pin still gathers the water frame's id first.
+        let environment = environment_with_frames(&[
+            (
+                "s",
+                "sky",
+                &[
+                    ("bloom_id", id(0x13)),
+                    ("cloud_id", id(0x14)),
+                    ("halo_id", id(0x15)),
+                    ("moon_id", id(0x16)),
+                    ("rainbow_id", id(0x17)),
+                    ("sun_id", id(0x12)),
+                ][..],
+            ),
+            (
+                "w",
+                "water",
+                &[("normal_map", water_normal), ("transparent_texture", zero)][..],
+            ),
+        ]);
+        let mut gatherer = UuidGatherer::new();
+        environment.gather_assets(&mut gatherer);
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (water_normal, TEXTURE),
+                (id(0x13), TEXTURE),
+                (id(0x14), TEXTURE),
+                (id(0x15), TEXTURE),
+                (id(0x16), TEXTURE),
+                (id(0x17), TEXTURE),
+                (id(0x12), TEXTURE),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        // The sorted order would put the sky ids first; the recorded one does
+        // not, so a gather that merged through a sorted collection reddens.
+        let mut sorted = gatherer.gathered().to_vec();
+        sorted.sort_by_key(|(id, _)| *id);
+        assert_ne!(sorted, gatherer.gathered().to_vec());
+    }
+
+    /// `Util.AddToGatheredIds` (Util.cs 3704–3709) checks nothing but zero:
+    /// the default sky frame's bloom id is a `UuidGatherer.ToSkip` literal and
+    /// still lands, where [`UuidGatherer::add_gathered`] on the same id would
+    /// refuse it. The default frame's sun id is the zero id and is skipped.
+    #[test]
+    fn the_environment_gather_does_not_consult_the_skip_list() {
+        let bloom = uuid::uuid!("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef");
+        let cloud = uuid::uuid!("1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b");
+        let halo = uuid::uuid!("12149143-f599-91a7-77ac-b52a3c0f59cd");
+        let moon = uuid::uuid!("ec4b9f0b-d008-45c6-96a4-01dd947ac621");
+        let rainbow = uuid::uuid!("11b4c57c-56b3-04ed-1f82-2004363882e4");
+        // A sky frame that sets no id: every field stays at its
+        // `ViewerSky.cs` default, the sun default being the zero id.
+        let environment = environment_with_frames(&[("s", "sky", &[][..])]);
+        let mut gatherer = UuidGatherer::new();
+        environment.gather_assets(&mut gatherer);
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (bloom, TEXTURE),
+                (cloud, TEXTURE),
+                (halo, TEXTURE),
+                (moon, TEXTURE),
+                (rainbow, TEXTURE),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        // The same id through the gatherer's own checked write is refused —
+        // the two writes differ, and the block uses the unchecked one.
+        let mut checked = UuidGatherer::new();
+        assert!(!checked.add_gathered(bloom, TEXTURE));
+        assert!(checked.gathered().is_empty());
+    }
+
+    /// The direct write is the pin's dictionary assignment (303, 337): an id
+    /// the gather already holds keeps its place and takes the new type, and an
+    /// id the object walk queued is refused by `AddForInspection` once the
+    /// direct write holds it (341–342), so the texture's type stands and the
+    /// inspection never fetches.
+    #[test]
+    fn the_direct_write_replaces_in_place_and_blocks_the_inspection() {
+        let texture1 = id(0x51);
+        let held = id(0x52);
+        let queued = id(0x53);
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_gathered(held, OBJECT);
+        let mut asked = Vec::new();
+        let mut source = |queried: Uuid| {
+            asked.push(queried);
+            match queried {
+                x if x == queued => Some(AssetData {
+                    type_code: TEXTURE,
+                    data: b"pbr-bytes".to_vec(),
+                }),
+                _ => None,
+            }
+        };
+        let mut textures = DEFAULT_TERRAIN_TEXTURES;
+        textures[0] = texture1;
+        textures[1] = held;
+        let mut pbr = DEFAULT_TERRAIN_PBRS;
+        pbr[0] = queued;
+        pbr[1] = texture1;
+        let region = RegionAssets {
+            terrain_textures: textures,
+            terrain_pbr: pbr,
+            region_environment: None,
+            parcels: &[],
+        };
+        gather_region_assets(&mut gatherer, &mut source, &region);
+
+        // The held id keeps its place under the new type; the texture written
+        // over a PBR id is the gatherer's texture, and the PBR queue holds
+        // only the id nothing else wrote: `texture1` was direct-written at
+        // index 0 before the inspection adds at 314–324 saw it, so
+        // `AddForInspection` (341–342) refuses it and only `queued` is
+        // fetched.
+        assert_eq!(asked, vec![queued], "only the unheld PBR id is fetched");
+        assert_eq!(
+            gatherer.gathered(),
+            &[(held, TEXTURE), (texture1, TEXTURE), (queued, TEXTURE)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+    }
+
+    /// One frame of [`environment_with_frames`]: the frame's key, its `type`
+    /// value and the field ids to render after it.
+    type FrameSpec<'a> = (&'a str, &'a str, &'a [(&'a str, Uuid)]);
+
+    /// One environment document with the given frames, read through the store's
+    /// own `FromOSDString` path the parcel and region rows load through. Each
+    /// frame is `{'type':<kind>, '<field>':u<uuid>...}` in the order given; the
+    /// frames map keeps that order, which is the order the pin's day cycle
+    /// stores the frames in.
+    fn environment_with_frames(frames: &[FrameSpec<'_>]) -> ViewerEnvironment {
+        let mut rendered = String::from("{'day_cycle':{'frames':{");
+        for (index, (key, kind, fields)) in frames.iter().enumerate() {
+            if index > 0 {
+                rendered.push(',');
+            }
+            rendered.push('\'');
+            rendered.push_str(key);
+            rendered.push_str("':{'type':'");
+            rendered.push_str(kind);
+            rendered.push('\'');
+            for &(field, value) in *fields {
+                rendered.push(',');
+                rendered.push('\'');
+                rendered.push_str(field);
+                rendered.push_str("':u");
+                rendered.push_str(&value.to_string());
+            }
+            rendered.push('}');
+        }
+        rendered.push_str("},'name':'DayCycle'}}");
+        let text = format!("<? llsd/notation ?>{rendered}");
+        let body = crate::environment::deserialize_document(&text)
+            .unwrap_or_else(|()| panic!("the document did not deserialize: {text}"));
+        ViewerEnvironment::from_osd(&body)
+            .unwrap_or_else(|()| panic!("the cell refused the document: {text}"))
     }
 }

@@ -49,8 +49,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/ViewerEnvironment.cs (FromOSD, ToOSD,
-//     FromOSDString, ToOSDString, SortAltitudes)
-//   Source/OpenSim.Framework/ViewerDaycycle.cs (FromOSD, ToOSD)
+//     FromOSDString, ToOSDString, SortAltitudes, GatherAssets)
+//   Source/OpenSim.Framework/ViewerDaycycle.cs (FromOSD, ToOSD, GatherAssets)
 //   Source/OpenSim.Framework/ViewerSky.cs (FromOSD, ToOSD)
 //   Source/OpenSim.Framework/ViewerWater.cs (FromOSD, ToOSD)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -123,7 +123,7 @@ use uuid::Uuid;
 use crate::environment::{
     Osd, as_integer, as_real, deserialize_document, osd_from_llsd, osd_to_llsd,
 };
-use crate::sky::FrameError;
+use crate::sky::{FrameError, GatheredAssets};
 
 /// A model call the C# would answer with an exception: a frames or track
 /// entry that is not a map, or a string component that will not parse. The
@@ -499,6 +499,21 @@ impl DayCycle {
         };
         Ok(())
     }
+
+    /// `ViewerDaycycle.GatherAssets`, 377-388: every water frame's assets,
+    /// then every sky frame's, each dictionary in its own order. The frames
+    /// here keep that order — the Vecs are the pin's dictionaries' insertion
+    /// order — so the ids reach [`GatheredAssets`] in the order the pin's
+    /// dictionary sees them, which is the order an archive's `assets/` members
+    /// and a fetch pass follow.
+    pub fn gather_assets<S: GatheredAssets + ?Sized>(&self, gathered: &mut S) {
+        for (_, water) in &self.water_frames {
+            water.gather_assets(gathered);
+        }
+        for (_, sky) in &self.sky_frames {
+            sky.gather_assets(gathered);
+        }
+    }
 }
 
 /// One keyframe entry of a track: both `key_keyframe` and `key_name` must be
@@ -767,6 +782,15 @@ impl ViewerEnvironment {
             ),
         );
         to_notation_full(&Llsd::Map(map))
+    }
+
+    /// `ViewerEnvironment.GatherAssets`, 812-815: `Cycle?.GatherAssets(uuids)`.
+    /// `Cycle` is a field every constructor and read initializes — `FromOSD`
+    /// even answers `Cycle ??= new DayCycle()` when the member carries no
+    /// day-cycle — so the C# null-conditional never skips here and the call is
+    /// unconditional.
+    pub fn gather_assets<S: GatheredAssets + ?Sized>(&self, gathered: &mut S) {
+        self.cycle.gather_assets(gathered);
     }
 }
 
@@ -1607,6 +1631,69 @@ mod tests {
         assert_eq!(environment.cycle.sky_tracks, [None, None, None]);
         assert!(environment.cycle.water_track.is_empty());
         assert!(environment.cycle.sky_track0.is_empty());
+    }
+
+    /// `ViewerEnvironment.GatherAssets` 812-815 on a fresh environment: the
+    /// new cycle holds no frame entries, so the pin's gather adds nothing.
+    /// This is the Q680 fixture's `region-defaults` case — a region carrying
+    /// the default environment writes no asset members of its own.
+    #[test]
+    fn a_fresh_environment_gathers_no_assets() {
+        let environment = ViewerEnvironment::new();
+        let mut gatherer = crate::oar::UuidGatherer::new();
+        environment.gather_assets(&mut gatherer);
+        assert!(gatherer.gathered().is_empty());
+    }
+
+    /// `ViewerDaycycle.GatherAssets` 377-388 through
+    /// `ViewerEnvironment.GatherAssets`: the water frames first, then the sky
+    /// frames, each in insertion order; inside a frame the water ids read
+    /// normal_map then transparent_texture (`ViewerWater.cs` `GatherAssets`)
+    /// and the sky ids read bloom, cloud, halo, moon, rainbow, sun. A zero id
+    /// is skipped and every other id lands as a texture even when it is one
+    /// of the gatherer's `ToSkip` literals — this path never consults the
+    /// skip list, only `Util.AddToGatheredIds`' zero check.
+    #[test]
+    fn the_gather_walks_water_frames_then_sky_frames() {
+        let mut environment = ViewerEnvironment::new();
+        let water = crate::water::WaterData {
+            normal_map: uuid::Uuid::parse_str("68000010-0000-4000-8000-000000000010").unwrap(),
+            transp_texture: uuid::Uuid::parse_str("68000011-0000-4000-8000-000000000011").unwrap(),
+            ..Default::default()
+        };
+        let sky = crate::sky::SkyData {
+            cloud_id: uuid::Uuid::parse_str("68000012-0000-4000-8000-000000000012").unwrap(),
+            // The nil sun is the default's own, and set here to name the skip.
+            sun_id: uuid::Uuid::nil(),
+            ..Default::default()
+        };
+        environment.cycle.water_frames = vec![("pwater".to_owned(), water)];
+        environment.cycle.sky_frames = vec![("zsky".to_owned(), sky)];
+
+        let mut gatherer = crate::oar::UuidGatherer::new();
+        environment.gather_assets(&mut gatherer);
+
+        let texture = |id: &str| {
+            (
+                uuid::Uuid::parse_str(id).unwrap(),
+                crate::sky::ASSET_TYPE_TEXTURE,
+            )
+        };
+        assert_eq!(
+            gatherer.gathered(),
+            [
+                texture("68000010-0000-4000-8000-000000000010"),
+                texture("68000011-0000-4000-8000-000000000011"),
+                // The default bloom — a `ToSkip` literal the environment path
+                // still gathers — then the set cloud, and the halo, moon and
+                // rainbow defaults. The nil sun is skipped.
+                texture("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef"),
+                texture("68000012-0000-4000-8000-000000000012"),
+                texture("12149143-f599-91a7-77ac-b52a3c0f59cd"),
+                texture("ec4b9f0b-d008-45c6-96a4-01dd947ac621"),
+                texture("11b4c57c-56b3-04ed-1f82-2004363882e4"),
+            ]
+        );
     }
 
     /// A JSON integer past `i32` inside a frame body reaches the sky field at

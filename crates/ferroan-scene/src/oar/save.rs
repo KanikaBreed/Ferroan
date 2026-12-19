@@ -1916,6 +1916,13 @@ mod tests {
             "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
             "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
             "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
+            "Source/OpenSim.Framework/ViewerEnvironment.cs",
+            "Source/OpenSim.Framework/ViewerDaycycle.cs",
+            "Source/OpenSim.Framework/ViewerSky.cs",
+            "Source/OpenSim.Framework/ViewerWater.cs",
+            "Source/OpenSim.Framework/RegionSettings.cs",
+            "Source/OpenSim.Framework/Util.cs",
+            "Source/OpenSim.Framework/LandData.cs",
         ] {
             assert!(
                 sources
@@ -2446,6 +2453,699 @@ mod tests {
             // above already fixed the archive's `assets/` members to exactly
             // these, so comparing each recorded digest against the archive's
             // bytes compares both directions.
+            for member in recorded {
+                let Some(digest) = member["digest"].as_str() else {
+                    continue;
+                };
+                let path = member["path"].as_str().unwrap();
+                let (_, body) = in_archive
+                    .iter()
+                    .find(|(name, _)| name == path)
+                    .unwrap_or_else(|| panic!("{}: {path} is not in the archive", at("member")));
+                assert_eq!(
+                    body.len() as u64,
+                    member["size"].as_u64().unwrap(),
+                    "{}: {path} size",
+                    at("member")
+                );
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(body)),
+                    digest,
+                    "{}: {path} digest",
+                    at("member")
+                );
+            }
+        }
+    }
+
+    /// The three saves of the `region_assets` group replayed: the same seeded
+    /// scene Q679's group leaves — the two prims, rebuilt from that group's
+    /// recording, names, positions and `DynAttrs` documents included — with
+    /// the region block's inputs read from this group's own recording, and
+    /// every id the block adds gathered through [`gather_region_assets`]
+    /// before the fetch and the writer run. Three cases: `region-defaults`
+    /// over the scene before the change, where every input sits at its
+    /// default, the block adds nothing and the asked list is the Q679 asset
+    /// baseline itself; `region-differ` after `TerrainTexture1`,
+    /// `TerrainTexture3`, `TerrainPBR2`, the region environment and parcel
+    /// A's environment and `MediaID` are set; and `region-differ-noassets`,
+    /// which witnesses that the block is not inside `SaveAssets` — the pin
+    /// still fetches the PBR id through the block's own `GatherAll`
+    /// (`ArchiveWriteRequest.cs` 326) and records that one ask, while the
+    /// archive carries no `assets/` member at all.
+    ///
+    /// The comparison is the recording's, in order: the whole asked list per
+    /// case — the gather phase's asks first, then the fetch phase's, which is
+    /// the gather order itself, the pin's dictionary enumeration — the member
+    /// plan, the written names, the tar names, the control file and every
+    /// recorded size and SHA-256. The port's `ViewerEnvironment::gather_assets`
+    /// is compared against the pin's direct `GatherAssets` observation of each
+    /// document, entry for entry. The recording's witnesses are asserted by
+    /// name: the default bloom — a `UuidGatherer.ToSkip` literal — is asked
+    /// for and gathered once despite both sky frames defaulting it, the
+    /// fetched PBR id is the gather phase's first and only ask and its member
+    /// is named by the type the service answered (`_material.xml`), the nil
+    /// `transparent_texture` of the parcel environment is skipped, and the
+    /// differ case's asked order is the pin's insertion order and not a
+    /// sorted one.
+    #[test]
+    fn the_recorded_region_asset_saves_are_what_the_port_writes() {
+        use crate::oar::save_assets::{
+            AssetData, OS_MATERIAL, SOUND, TEXTURE, UuidGatherer, asset_member_id,
+            asset_member_path, asset_naming, request_assets,
+        };
+        use crate::oar::{ParcelAssets, RegionAssets, gather_region_assets};
+        use sha2::{Digest as _, Sha256};
+
+        let document = save_fixture();
+        let stamp = document["stamp"].as_str().unwrap().parse::<i64>().unwrap();
+        let region = &document["region_assets"];
+        let assets = &document["assets"];
+        assert!(
+            region["change_error"].is_null(),
+            "the oracle could not change the region: {}",
+            region["change_error"]
+        );
+        assert!(
+            region["region_environment"]["error"].is_null(),
+            "the pin's FromOSDString answered null for the region document: {}",
+            region["region_environment"]["error"]
+        );
+        assert!(
+            region["parcel_environment"]["error"].is_null(),
+            "the pin's FromOSDString answered null for the parcel document: {}",
+            region["parcel_environment"]["error"]
+        );
+
+        // The two environments through the store's own load path, the one the
+        // pin's `FromOSDString` ran.
+        let region_env = crate::ViewerEnvironment::from_osd_string(
+            region["region_environment"]["document"].as_str().unwrap(),
+        )
+        .expect("the recorded region environment parses");
+        let parcel_env = crate::ViewerEnvironment::from_osd_string(
+            region["parcel_environment"]["document"].as_str().unwrap(),
+        )
+        .expect("the recorded parcel environment parses");
+
+        // The direct observation: the port's `gather_assets` over each
+        // document enumerates exactly what the pin's own `GatherAssets`
+        // wrote, in the pin's order, every entry a texture — the environment
+        // path consults no skip list and fails no id.
+        let bloom = crate::SkyData::default().bloom_id;
+        for (what, environment, recorded) in [
+            (
+                "region",
+                &region_env,
+                region["region_environment"]["gathered"].as_array().unwrap(),
+            ),
+            (
+                "parcel",
+                &parcel_env,
+                region["parcel_environment"]["gathered"].as_array().unwrap(),
+            ),
+        ] {
+            let mut gatherer = UuidGatherer::new();
+            environment.gather_assets(&mut gatherer);
+            let observed: Vec<(String, i8)> = gatherer
+                .gathered()
+                .iter()
+                .map(|(id, type_code)| (id.to_string(), *type_code))
+                .collect();
+            let expected: Vec<(String, i8)> = recorded
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap().to_owned(),
+                        entry["type"].as_i64().unwrap() as i8,
+                    )
+                })
+                .collect();
+            assert_eq!(observed, expected, "the {what} environment's gather");
+            assert!(
+                observed.iter().all(|(_, type_code)| *type_code == TEXTURE),
+                "the {what} environment gathered a non-texture id"
+            );
+        }
+        // The default bloom is one of the gatherer's `ToSkip` literals and
+        // both sky frames leave it at the default: `Util.AddToGatheredIds`
+        // checks nothing but zero, so the pin gathered it — once, at the
+        // first sky frame's position, the dictionary holding one entry. The
+        // parcel environment's `transparent_texture` is nil and was skipped:
+        // its observation is the water frame's one id alone.
+        let region_gathered: Vec<String> = region["region_environment"]["gathered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            region_gathered
+                .iter()
+                .filter(|id| *id == &bloom.to_string())
+                .count(),
+            1,
+            "the default bloom is gathered once, not once per sky frame"
+        );
+        assert_eq!(
+            region["parcel_environment"]["gathered"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "the parcel environment gathered one id"
+        );
+
+        // The seeded scene: the two prims of Q679's group, rebuilt from that
+        // group's recording — this group's `seeded` list carries the ids and
+        // types the scripted service answers, not the parts' shapes. The
+        // defaults case's two `objects/` members below prove the scene still
+        // holds exactly these two when the region group ran.
+        let mut scene = recorded_region(&document["scene"]);
+        scene.parcels = document["parcels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|parcel| Uuid::parse_str(parcel.as_str().unwrap()).unwrap())
+            .collect();
+        let mut groups = Vec::new();
+        for prim in assets["seeded"].as_array().unwrap() {
+            let position = prim["position"].as_array().unwrap();
+            let component = |index: usize| position[index].as_f64().unwrap() as f32;
+            scene.objects.push(SaveObject {
+                name: prim["name"].as_str().unwrap().to_owned(),
+                id: Uuid::parse_str(prim["id"].as_str().unwrap()).unwrap(),
+                position: [component(0), component(1), component(2)],
+            });
+            let mut part = crate::xml::blank_part();
+            let seeded_texture = Uuid::parse_str(prim["texture"].as_str().unwrap()).unwrap();
+            if !seeded_texture.is_nil() {
+                part.shape.texture = ferroan_types::TextureEntry::new(seeded_texture).to_bytes();
+            }
+            let seeded_sound = Uuid::parse_str(prim["sound"].as_str().unwrap()).unwrap();
+            if !seeded_sound.is_nil() {
+                part.sound = seeded_sound;
+            }
+            let seeded_collision =
+                Uuid::parse_str(prim["collision_sound"].as_str().unwrap()).unwrap();
+            if !seeded_collision.is_nil() {
+                part.collision_sound = seeded_collision;
+            }
+            match prim["dyn_attrs_xml"].as_str() {
+                Some(text) => {
+                    part.dyn_attrs =
+                        Some(crate::payloads::parse_dyn_attrs(text).unwrap_or_else(|()| {
+                            panic!("the recorded DynAttrs did not parse: {text}")
+                        }));
+                }
+                None => assert!(
+                    prim["dyn_attrs_xml"].is_null(),
+                    "the fixture's DynAttrs document is neither text nor null"
+                ),
+            }
+            groups.push(crate::objects::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            });
+        }
+
+        // The bytes the oracle's scripted service seeds, the same four ids
+        // and literals Q679's service used and this row's eight, in the
+        // recording's own `seeded` order — the table is required to equal
+        // that list below, and the digest comparisons bind the literals to
+        // the recording: a table that drifted from the oracle cannot answer
+        // the bytes the members' digests name. Every id the recording does
+        // not list here the service seeded with nothing, so the block's
+        // not-found paths are recorded rather than described.
+        let seeded_table: Vec<(Uuid, i8, Vec<u8>)> = [
+            (
+                "aaaaaaaa-0000-4000-8000-0000000000a1",
+                TEXTURE,
+                "texture-bytes",
+            ),
+            ("aaaaaaaa-0000-4000-8000-0000000000a2", SOUND, "sound-bytes"),
+            (
+                "aaaaaaaa-0000-4000-8000-0000000000a4",
+                TEXTURE,
+                "norm-map-bytes",
+            ),
+            (
+                "aaaaaaaa-0000-4000-8000-0000000000a5",
+                TEXTURE,
+                "spec-map-bytes",
+            ),
+            (
+                "68000001-0000-4000-8000-000000000001",
+                TEXTURE,
+                "terrain-texture-one",
+            ),
+            (
+                "68000002-0000-4000-8000-000000000002",
+                OS_MATERIAL,
+                "terrain-pbr-two",
+            ),
+            (
+                "68000010-0000-4000-8000-000000000010",
+                TEXTURE,
+                "env-water-normal",
+            ),
+            (
+                "68000012-0000-4000-8000-000000000012",
+                TEXTURE,
+                "env-zsky-cloud",
+            ),
+            (
+                "68000016-0000-4000-8000-000000000016",
+                TEXTURE,
+                "env-zsky-sun",
+            ),
+            (
+                "68000017-0000-4000-8000-000000000017",
+                TEXTURE,
+                "env-bsky-cloud",
+            ),
+            (
+                "68000020-0000-4000-8000-000000000020",
+                TEXTURE,
+                "env-parcel-normal",
+            ),
+            (
+                "68000021-0000-4000-8000-000000000021",
+                TEXTURE,
+                "parcel-media",
+            ),
+        ]
+        .iter()
+        .map(|(id, type_code, bytes)| {
+            (
+                Uuid::parse_str(id).unwrap(),
+                *type_code,
+                bytes.as_bytes().to_vec(),
+            )
+        })
+        .collect();
+        let table_seeded: Vec<(String, i8)> = seeded_table
+            .iter()
+            .map(|(id, type_code, _)| (id.to_string(), *type_code))
+            .collect();
+        let recorded_seeded: Vec<(String, i8)> = region["seeded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["id"].as_str().unwrap().to_owned(),
+                    entry["type"].as_i64().unwrap() as i8,
+                )
+            })
+            .collect();
+        assert_eq!(table_seeded, recorded_seeded, "the seeded table");
+        let pbr = seeded_table
+            .iter()
+            .find(|(_, type_code, _)| *type_code == OS_MATERIAL)
+            .expect("the table seeds one OSMaterial")
+            .0;
+        let missing_id = Uuid::parse_str(assets["missing"].as_str().unwrap()).unwrap();
+
+        // The region's own inputs, read from the recording: the settings the
+        // pin held before the change and after it.
+        let ids = |block: &serde_json::Value, field: &str| -> [Uuid; 4] {
+            block[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| Uuid::parse_str(id.as_str().unwrap()).unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        };
+        let before_textures = ids(&region["settings_before"], "terrain_textures");
+        let before_pbr = ids(&region["settings_before"], "terrain_pbr");
+        let changed_textures = ids(&region["settings"], "terrain_textures");
+        let changed_pbr = ids(&region["settings"], "terrain_pbr");
+        let added_textures: Vec<Uuid> = changed_textures
+            .iter()
+            .filter(|id| !before_textures.contains(id))
+            .copied()
+            .collect();
+
+        // The parcels the change left, in the recording's order, which is the
+        // scene's own: parcel A carries the environment and the media id, and
+        // parcel B stays at both defaults. The defaults case runs before the
+        // change, where the recording's asked list — no environment id and no
+        // media id in it — proves parcel A carried neither.
+        let after_ids: Vec<String> = region["parcels_after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|parcel| parcel["global_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            after_ids,
+            scene
+                .parcels
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            "the recording's parcels are the scene's, in order"
+        );
+        let changed_parcels: Vec<ParcelAssets> = region["parcels_after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|parcel| ParcelAssets {
+                environment: parcel["environment_set"]
+                    .as_bool()
+                    .unwrap()
+                    .then_some(&parcel_env),
+                media_id: Uuid::parse_str(parcel["media_id"].as_str().unwrap()).unwrap(),
+            })
+            .collect();
+        let default_parcels: Vec<ParcelAssets> = scene
+            .parcels
+            .iter()
+            .map(|_| ParcelAssets {
+                environment: None,
+                media_id: Uuid::nil(),
+            })
+            .collect();
+
+        let cases: [(&str, &serde_json::Value, bool); 3] = [
+            ("region-defaults", &region["defaults"], false),
+            ("region-differ", &region["differ"], true),
+            ("region-differ-noassets", &region["differ_noassets"], true),
+        ];
+        for (name, case, changed) in cases {
+            let at = |what: &str| format!("region assets {name}: {what}");
+            assert!(
+                case["thrown"].is_null(),
+                "{}: the pin threw {}",
+                at("result"),
+                case["thrown"]
+            );
+            assert_eq!(case["exists"].as_bool(), Some(true), "{}", at("archive"));
+            assert_eq!(case["name"].as_str().unwrap(), name, "{}", at("name"));
+
+            let args: Vec<&str> = case["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            let options = match parse_save_oar(&args) {
+                SaveOarParse::Ready(options) => options,
+                SaveOarParse::Option { message, notices } => {
+                    panic!(
+                        "{}: the line did not parse: {message} {notices:?}",
+                        at("parse")
+                    )
+                }
+            };
+            assert_eq!(
+                options.path,
+                case["written"].as_str().unwrap(),
+                "{}",
+                at("path")
+            );
+
+            // One gather per save, as the pin runs one `ArchiveWriteRequest`
+            // per console line: the walk under its own `SaveAssets` gate
+            // (256), then the region block under neither gate, then — when
+            // `SaveAssets` holds — the fetch. The asked list spans the
+            // block's own `GatherAll` ask and the fetch phase's, in that
+            // order.
+            let mut asked: Vec<String> = Vec::new();
+            let mut source = |queried: Uuid| {
+                asked.push(queried.to_string());
+                seeded_table
+                    .iter()
+                    .find(|(id, _, _)| *id == queried)
+                    .map(|(_, type_code, data)| AssetData {
+                        type_code: *type_code,
+                        data: data.clone(),
+                    })
+            };
+            let with_assets = !options.no_assets;
+            let mut gatherer = UuidGatherer::new();
+            if with_assets {
+                for group in &groups {
+                    gatherer.add_for_scene_object(group);
+                }
+            }
+            let inputs = RegionAssets {
+                terrain_textures: if changed {
+                    changed_textures
+                } else {
+                    before_textures
+                },
+                terrain_pbr: if changed { changed_pbr } else { before_pbr },
+                region_environment: changed.then_some(&region_env),
+                parcels: if changed {
+                    &changed_parcels
+                } else {
+                    &default_parcels
+                },
+            };
+            gather_region_assets(&mut gatherer, &mut source, &inputs);
+            let gathered = gatherer.gathered().to_vec();
+            let gathered_ids: Vec<String> = gathered.iter().map(|(id, _)| id.to_string()).collect();
+
+            // The recording's member ids and the gathered ids the recording
+            // never named: the fetch's not-found set, which the writer skips
+            // and `assets_missing` carries.
+            let recorded_member_ids: Vec<Uuid> = case["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|member| asset_member_id(member["path"].as_str().unwrap()))
+                .collect();
+            let expected_missing: Vec<Uuid> = gathered
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| !recorded_member_ids.contains(id))
+                .collect();
+
+            let mut naming = Vec::new();
+            let mut bodies = std::collections::HashMap::new();
+            if with_assets {
+                let (members, write) =
+                    request_assets(&gathered, gatherer.failed_count() as u64, &mut source)
+                        .expect("the region block's gather is under every cap");
+                // The fetch phase asks every gathered id in gather order —
+                // the pin's dictionary enumeration — after the gather phase's
+                // own asks.
+                assert_eq!(
+                    &asked[if changed { 1 } else { 0 }..],
+                    &gathered_ids[..],
+                    "{}",
+                    at("the fetch order is the gather order")
+                );
+                assert_eq!(write.found, recorded_member_ids, "{}", at("found ids"));
+                assert_eq!(write.not_found, expected_missing, "{}", at("not found"));
+                naming = asset_naming(&gathered, &members);
+                bodies = members
+                    .iter()
+                    .map(|member| (member.id, member.data.clone()))
+                    .collect();
+            }
+
+            let recorded_asked: Vec<String> = case["asked"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(asked, recorded_asked, "{}", at("asked order"));
+            if name == "region-defaults" {
+                // The block added nothing over the default scene: the asked
+                // list is the Q679 asset baseline itself.
+                let baseline: Vec<String> = assets["asked"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(recorded_asked, baseline, "{}", at("the baseline"));
+            }
+            if !with_assets {
+                // The block is not inside `SaveAssets`: the noassets save ran
+                // the block's `GatherAll` and nothing else asked.
+                assert_eq!(
+                    asked,
+                    vec![pbr.to_string()],
+                    "{}",
+                    at("the gather-phase ask is the whole list")
+                );
+            }
+            if changed && with_assets {
+                assert_eq!(
+                    recorded_asked.first().map(String::as_str),
+                    Some(pbr.to_string().as_str()),
+                    "{}: the block's GatherAll asks the PBR id first",
+                    at("asked")
+                );
+                assert!(
+                    recorded_asked.contains(&bloom.to_string()),
+                    "{}: the ToSkip-literal bloom was not asked for",
+                    at("bloom")
+                );
+                let mut sorted = recorded_asked.clone();
+                sorted.sort();
+                assert_ne!(
+                    sorted,
+                    recorded_asked,
+                    "{}: the order is the pin's insertion order, not a sorted one",
+                    at("asked")
+                );
+                assert!(
+                    expected_missing.contains(&missing_id),
+                    "{}: the collision id the service answers null for is missing",
+                    at("missing")
+                );
+                assert!(
+                    expected_missing.contains(&bloom),
+                    "{}: the never-seeded bloom is missing",
+                    at("missing")
+                );
+                for id in &added_textures {
+                    let seeded = seeded_table.iter().any(|(seeded_id, _, _)| seeded_id == id);
+                    if seeded {
+                        assert!(
+                            recorded_member_ids.contains(id),
+                            "{}: the seeded terrain texture {id} has no member",
+                            at("terrain")
+                        );
+                    } else {
+                        assert!(
+                            expected_missing.contains(id),
+                            "{}: the unseeded terrain texture {id} is missing",
+                            at("terrain")
+                        );
+                    }
+                }
+                let pbr_member = case["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|member| asset_member_id(member["path"].as_str().unwrap()) == Some(pbr))
+                    .expect("the recording names the PBR id's member");
+                assert!(
+                    pbr_member["path"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("_material.xml"),
+                    "{}: the PBR member is not named by the type the service answered",
+                    at("pbr member")
+                );
+                let (_, pbr_type) = naming
+                    .iter()
+                    .find(|(id, _)| *id == pbr)
+                    .expect("the naming carries the PBR id");
+                assert_eq!(
+                    *pbr_type,
+                    OS_MATERIAL,
+                    "{}: the port named the PBR member by another type",
+                    at("pbr naming")
+                );
+            }
+
+            let body_of = |member: &SaveMember| match asset_member_id(&member.path) {
+                Some(id) => bodies.get(&id).cloned(),
+                None => Some(Vec::new()),
+            };
+            let mut out = Vec::new();
+            let report = save_oar(
+                &mut out,
+                &options,
+                std::slice::from_ref(&scene),
+                stamp,
+                if with_assets { &naming } else { &[] },
+                body_of,
+            )
+            .unwrap();
+            if with_assets {
+                assert_eq!(
+                    report.assets_missing,
+                    expected_missing,
+                    "{}",
+                    at("assets_missing")
+                );
+            } else {
+                assert!(report.assets_missing.is_empty(), "{}", at("assets_missing"));
+            }
+
+            let expected: Vec<String> = case["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|member| member["path"].as_str().unwrap().to_owned())
+                .collect();
+            let planned: Vec<&str> = report
+                .plan
+                .iter()
+                .map(|member| member.path.as_str())
+                .collect();
+            // The plan carries every gathered id's member, the missing ones
+            // among them; the archive holds what was written, and that is the
+            // recording's. A planned name the recording carries must be the
+            // recording's, and a gathered id the recording never named must
+            // be one the fetch answered null for.
+            let split = expected
+                .iter()
+                .position(|path| path.starts_with("assets/"))
+                .unwrap_or(expected.len());
+            let mut plan_expected: Vec<String> = expected[..split].to_vec();
+            if with_assets {
+                for (id, type_code) in &naming {
+                    let name = asset_member_path(*id, *type_code).0;
+                    let recorded = expected[split..]
+                        .iter()
+                        .find(|path| asset_member_id(path) == Some(*id));
+                    match recorded {
+                        Some(recorded) => {
+                            assert_eq!(&name, recorded, "the planned name for {id}");
+                        }
+                        None => assert!(
+                            expected_missing.contains(id),
+                            "a gathered id the recording never named: {id}"
+                        ),
+                    }
+                    plan_expected.push(name);
+                }
+            }
+            let plan_expected: Vec<&str> = plan_expected.iter().map(String::as_str).collect();
+            assert_eq!(planned, plan_expected, "{}", at("member plan"));
+            let written: Vec<&str> = report
+                .written
+                .iter()
+                .map(|member| member.path.as_str())
+                .collect();
+            assert_eq!(written, expected, "{}", at("written members"));
+
+            let mut raw = Vec::new();
+            flate2::read::MultiGzDecoder::new(out.as_slice())
+                .read_to_end(&mut raw)
+                .unwrap_or_else(|error| panic!("{}: inflate: {error}", at("archive")));
+            let in_archive = tar_members(&raw);
+            let names: Vec<String> = in_archive
+                .iter()
+                .map(|(member, _)| member.clone())
+                .collect();
+            assert_eq!(names, expected, "{}", at("archive members"));
+
+            let recorded = case["members"].as_array().unwrap();
+            let control = recorded
+                .iter()
+                .find(|member| member["path"].as_str() == Some(CONTROL_FILE_PATH))
+                .unwrap_or_else(|| panic!("{}", at("control member")));
+            assert_eq!(
+                report.control_file,
+                control["control"].as_str().unwrap(),
+                "{}",
+                at("control file")
+            );
+
             for member in recorded {
                 let Some(digest) = member["digest"].as_str() else {
                     continue;

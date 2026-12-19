@@ -536,6 +536,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience connector-kv-generate|connector-kv-verify
        cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask experience caps-generate|caps-verify
+       cargo xtask experience preferences-generate|preferences-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -1173,6 +1174,20 @@ fn main() -> ExitCode {
             "experience-caps",
             "ExperienceCapsOracle",
             "experience",
+            false,
+        ),
+        ["experience", "preferences-generate"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
+            true,
+        ),
+        ["experience", "preferences-verify"] => access_oracle::run_into_doc(
+            "experience-caps",
+            "ExperienceCapsOracle",
+            "experience",
+            "preferences",
             false,
         ),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),

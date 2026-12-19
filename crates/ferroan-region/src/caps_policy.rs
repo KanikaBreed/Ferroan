@@ -184,11 +184,13 @@ mod tests {
     }
 
     /// `ExperienceModule.RegisterCaps` fires on the region's own
-    /// `OnRegisterCaps` event, so the ten read names are granted without the
+    /// `OnRegisterCaps` event, so the ten read names and — since Q644, which
+    /// ports the cap's GET — `ExperiencePreferences` are granted without the
     /// `[ClientStack.LindenCaps]` section and are absent whenever
-    /// `Initialise`'s string compare reads off. This is the wiring test for the
-    /// grant call in [`cap_grants`]: dropping that call, or moving it below the
-    /// section check, fails here rather than passing every other test.
+    /// `Initialise`'s string compare reads off. This is the wiring test for
+    /// the grant call in [`cap_grants`]: dropping that call, or moving it
+    /// below the section check, fails here rather than passing every other
+    /// test.
     #[test]
     fn the_experience_read_caps_need_their_own_section_alone() {
         const READ: [&str; 10] = [
@@ -203,20 +205,17 @@ mod tests {
             "FindExperienceByName",
             "ExperienceQuery",
         ];
-        // The write half is P5.51c (Q669) and the preferences GET with the
-        // permission cache is P5.52 (Q644); this row grants neither.
-        const LATER: [&str; 4] = [
-            "AgentExperiences",
-            "UpdateExperience",
-            "GetMetadata",
-            "ExperiencePreferences",
-        ];
+        // Q644 grants the preferences name for the cap's GET; its PUT and
+        // DELETE are Q669's.
+        const PREFS: &str = "ExperiencePreferences";
+        // The remaining write half is P5.51c (Q669); this row grants none.
+        const LATER: [&str; 3] = ["AgentExperiences", "UpdateExperience", "GetMetadata"];
         for text in [
             "[Startup]\n[Experience]\nEnabled = true\n",
             "[Startup]\n[ClientStack.LindenCaps]\n[Experience]\nEnabled = true\n",
         ] {
             let granted = grants(text);
-            for name in READ {
+            for name in READ.iter().copied().chain([PREFS]) {
                 assert!(granted.contains(name), "{name} missing from {text:?}");
             }
             for name in LATER {
@@ -234,7 +233,7 @@ mod tests {
             "[Experience]\nEnabled = \" true \"\n",
         ] {
             let granted = grants(text);
-            for name in READ.iter().chain(LATER.iter()) {
+            for name in READ.iter().chain(LATER.iter()).chain([PREFS].iter()) {
                 assert!(!granted.contains(name), "{name} granted by {text:?}");
             }
         }

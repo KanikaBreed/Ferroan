@@ -5543,6 +5543,18 @@ impl StoredScene {
         Some(self.script_part(local_id)?.uuid)
     }
 
+    /// A part's `LastOwnerID` (SceneObjectPart.cs 1547-1555), which
+    /// `iwGetLastOwner` (`LSLSystemAPI.cs` 5125 at Pin10) answers whole: the
+    /// field a transfer writes, seeded from the owner when the part is built
+    /// (486) and kept apart from `OwnerID`, the creator's and every task
+    /// item's own last owner. A part the store does not hold answers `None`,
+    /// and the read answers that with the zero key — the pin has no null-host
+    /// arm and `m_host.` would throw there, the divergence `docs/found/Q557.md`
+    /// records.
+    pub(crate) fn part_last_owner(&self, local_id: u32) -> Option<Uuid> {
+        Some(self.script_part(local_id)?.last_owner_id)
+    }
+
     #[cfg(test)]
     pub(crate) fn part_state(&self, local_id: u32) -> Option<PartState> {
         let part = self.script_part(local_id)?;

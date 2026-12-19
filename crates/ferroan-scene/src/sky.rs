@@ -783,25 +783,45 @@ impl SkyData {
         Ok(())
     }
 
-    /// `GatherAssets`, 454-462, through `Util.AddToGatheredIds`
-    /// (`Util.cs` 3704-3709): a zero id is skipped and every other id is
-    /// written with its type, replacing what the collection already held.
-    pub fn gather_assets(&self, gathered: &mut BTreeMap<Uuid, i8>) {
-        add_to_gathered(gathered, self.bloom_id);
-        add_to_gathered(gathered, self.cloud_id);
-        add_to_gathered(gathered, self.halo_id);
-        add_to_gathered(gathered, self.moon_id);
-        add_to_gathered(gathered, self.rainbow_id);
-        add_to_gathered(gathered, self.sun_id);
+    /// `GatherAssets`, 454-462, through [`GatheredAssets::add_to_gathered`],
+    /// which is `Util.AddToGatheredIds` (`Util.cs` 3704-3709): a zero id is
+    /// skipped and every other id is written with its type, replacing what the
+    /// collection already held. The six ids go in the pin's field order —
+    /// bloom, cloud, halo, moon, rainbow, sun.
+    pub fn gather_assets<S: GatheredAssets + ?Sized>(&self, gathered: &mut S) {
+        gathered.add_to_gathered(self.bloom_id, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.cloud_id, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.halo_id, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.moon_id, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.rainbow_id, ASSET_TYPE_TEXTURE);
+        gathered.add_to_gathered(self.sun_id, ASSET_TYPE_TEXTURE);
     }
 }
 
-/// `Util.AddToGatheredIds`, `Util.cs` 3704-3709.
-pub(crate) fn add_to_gathered(gathered: &mut BTreeMap<Uuid, i8>, id: Uuid) {
-    if id.is_nil() {
-        return;
+/// The collection the environment's `GatherAssets` writes: the pin's
+/// `Dictionary<UUID, sbyte>` (`ViewerEnvironment.cs` 812,
+/// `ArchiveWriteRequest.cs` 176). [`Self::add_to_gathered`] is
+/// `Util.AddToGatheredIds` (`Util.cs` 3704-3709) — the one write the pin's
+/// gathers make: a zero id is skipped, and every other id is written with its
+/// type, replacing what the collection already held.
+///
+/// The two collections the pinned tree reaches this through are a set and an
+/// order: `BTreeMap<Uuid, i8>` is the set the frame fixtures compare, and the
+/// OAR gather's list is the order — the pin's dictionary enumerates in
+/// insertion order, and the `assets/` members and the fetch order follow it,
+/// so a collection that only keeps the set would reorder them.
+pub trait GatheredAssets {
+    /// `Util.AddToGatheredIds`, `Util.cs` 3704-3709.
+    fn add_to_gathered(&mut self, id: Uuid, type_code: i8);
+}
+
+impl GatheredAssets for BTreeMap<Uuid, i8> {
+    fn add_to_gathered(&mut self, id: Uuid, type_code: i8) {
+        if id.is_nil() {
+            return;
+        }
+        self.insert(id, type_code);
     }
-    gathered.insert(id, ASSET_TYPE_TEXTURE);
 }
 
 /// An `OSD` read as OpenMetaverse's `Vector3` by the asset form's direct

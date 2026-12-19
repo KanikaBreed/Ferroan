@@ -24,6 +24,26 @@ pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> Exi
     }
 }
 
+/// [`run_into`] with the tool's `--doc <doc>` argument appended to the action.
+/// The experience tool writes two documents from one build — Q643's
+/// `caps.json` and Q644's `preferences.json` — and both take the same fixture
+/// directory and the same revision.
+pub fn run_into_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: &str,
+    writing: bool,
+) -> ExitCode {
+    match run_inner_doc(name, project, fixtures, Some(doc), writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `oar-save verify` plus the D180 load proof. Once the pinned writer has
 /// reproduced `fixtures/oar-save`, the gated scene test writes the tall
 /// (4095 m cell) archive through `save_oar` and the oracle reads its
@@ -106,6 +126,16 @@ pub fn run_oar_save_verify() -> ExitCode {
 }
 
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
+    run_inner_doc(name, project, fixtures, None, writing)
+}
+
+fn run_inner_doc(
+    name: &str,
+    project: &str,
+    fixtures: &str,
+    doc: Option<&str>,
+    writing: bool,
+) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
     let reference =
@@ -119,12 +149,16 @@ fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result
     }
     restore_clone(&reference)?;
     let action = if writing { "generate" } else { "verify" };
-    let args = vec![
+    let mut args = vec![
         action.to_owned(),
         root.join("fixtures").join(fixtures).display().to_string(),
         "--revision".into(),
         revision,
     ];
+    if let Some(doc) = doc {
+        args.push("--doc".into());
+        args.push(doc.to_owned());
+    }
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
         return Err(after_failure(&reference, "C# observations failed"));
     }
