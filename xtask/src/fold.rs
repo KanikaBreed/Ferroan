@@ -970,7 +970,10 @@ mod tests {
         sample.write("entries/001-set-x.md", "`x`");
         let err = fold(sample.root(), &sample.doc()).expect_err("no rows folder");
         assert!(err.contains("could not read"), "{err}");
-        assert!(err.contains("entries/rows"), "{err}");
+        assert!(
+            err.contains(&host_path(sample.root(), "entries/rows")),
+            "{err}"
+        );
 
         let empty = Sample::new();
         marked_document(&empty);
@@ -1006,7 +1009,10 @@ mod tests {
         // exactly the shape the old exemption swallowed for every region.
         sample.write("entries/rows/notes/001-x.md", "| x | 9 |");
         let err = fold(sample.root(), &sample.doc()).expect_err("a sibling-named folder in rows");
-        assert!(err.contains("entries/rows"), "{err}");
+        assert!(
+            err.contains(&host_path(sample.root(), "entries/rows")),
+            "{err}"
+        );
         assert!(err.contains("notes"), "{err}");
         // The exemption still serves its purpose: the `sets` region reads
         // the root, where `rows` and `notes` sit beside it, and the same
@@ -1027,6 +1033,23 @@ mod tests {
              <!-- ferroan-fold:begin notes -->\ny\n<!-- ferroan-fold:end notes -->\n\
              <!-- ferroan-fold:begin sets -->\nz\n<!-- ferroan-fold:end sets -->\n",
         );
+    }
+
+    /// A path under `root` spelled the way the fold's own errors spell it:
+    /// the host's separators, each component pushed one at a time as
+    /// `region_text` pushes the document root and the region folder. A
+    /// Windows runner therefore reads `…\entries\rows` where every other
+    /// host reads `…/entries/rows`, and the folder assertions hold on all
+    /// of them. The literal `"entries/rows"` these replaced reddened
+    /// #875's windows-latest run on the backslash rendering alone: the
+    /// error named the folder, but with the host's separator, and a
+    /// `contains` against the slash spelling missed it.
+    fn host_path(root: &Path, relative: &str) -> String {
+        let mut path = root.to_path_buf();
+        for component in relative.split('/') {
+            path.push(component);
+        }
+        path.display().to_string()
     }
 
     #[test]
