@@ -1,0 +1,1 @@
+Q141 records the compact mesh inputs, cook refusals and release order in the [cook-selection fixture](../../../../fixtures/jolt-file/cook-select/calls.txt). Run `cargo xtask jolt file-verify` for the Pin9 comparison.

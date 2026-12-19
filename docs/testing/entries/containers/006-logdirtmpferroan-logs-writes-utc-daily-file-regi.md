@@ -1,0 +1,1 @@
+`LOGDIR=/tmp/ferroan-logs` also writes a UTC daily file. The region file is `ferroan-regionYYYYMMDD.log` and Robust's is `ferroan-robustYYYYMMDD.log`. Tranquillity's own files are named `OpenSim.Server.*.log`. Ferroan writes the file only when `LOGDIR` is set. The images set it to `/app/logdata`.

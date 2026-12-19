@@ -1,0 +1,1 @@
+`[Logging]` keys are category prefixes. `ferroan_region` matches `ferroan_region::simulation`. `Default` is the floor, and the floor is `INFO` when that key is absent. The remote console command `set log level` changes the floor. It does not remove a category line. `get log level` prints the floor.

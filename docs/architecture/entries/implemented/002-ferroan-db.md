@@ -1,0 +1,1 @@
+| [`ferroan-db`](../../../../crates/ferroan-db/README.md) | sqlx pools for SQLite, MySQL and PostgreSQL, the migration-version check, and a pool close that waits until every connection is closed | 0 | Done |

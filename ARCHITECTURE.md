@@ -2,10 +2,11 @@
 
 Ferroan is a Cargo workspace. Crates move from Planned to Implemented when their code lands.
 
-This file keeps one line per crate. Each crate's README holds its detail: what it ports, from which C# files, its limits, its fixtures and what is still missing. Update the crate's README with each change, and its line here only when a crate is added, removed or changes purpose.
+This file keeps one line per crate. Each crate's README holds its detail: what it ports, from which C# files, its limits, its fixtures and what is still missing. Update the crate's README with each change, and its line in the Implemented table through its own file under `docs/architecture/entries/implemented/` when a crate is added, removed or changes purpose: the rows here are generated, and `cargo xtask fold-entries` writes them back from those files.
 
 ## Implemented
 
+<!-- ferroan-fold:begin implemented -->
 | Crate | Purpose | Phase | Status |
 | --- | --- | --- | --- |
 | [`ferroan-types`](crates/ferroan-types/README.md) | Packet-order value types: UUIDs, vectors, quaternions, colours, texture entries, extra parameters, prim shapes, permission masks | 0 | Done |
@@ -32,6 +33,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
 | [`ferroan-modules`](crates/ferroan-modules/README.md) | Map tiles and dynamic textures: the vector draw list, its pre-encode bitmap and the encoders that store them, and the two terrain map tile renderers with the five colour keys that choose their colours | 5 | In progress; the draw-command parameters and the bitmap they size and clear, recorded by `tools/vector-render-oracle` and checked by `cargo xtask vector-render verify`, and the `Image` command's URL gate over `ferroan-outbound` with its bounded decode are Q602, the JPEG 2000 codestream the draw finishes with and the font rasteriser it draws text with are Q603, the reuse cache the two `[Textures]` keys govern, its expiry and the `GetDrawStringSize` string measurement are Q607, recorded by `tools/dynamic-texture-reuse-oracle`, and the shaded and the textured terrain renderer with the JPEG 2000 decode of a terrain texture are Q672, recorded by `tools/maptile-oracle` and checked by `cargo xtask maptile verify`; the prim pass is P5.57a (Q673) and the encode and the asset store P5.58 (Q674) |
+<!-- ferroan-fold:end implemented -->
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 

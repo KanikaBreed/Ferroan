@@ -1,0 +1,1 @@
+Leave the keys unset and a server writes plain lines to stdout and stderr. `INFO` and below go to stdout. `WARN` and `ERROR` go to stderr. The plain line is `yyyy-MM-dd HH:mm:ss,fff`, then the level padded to five characters, then the message, matching Tranquillity's console sink. Other structured fields follow the message as `key=value`.

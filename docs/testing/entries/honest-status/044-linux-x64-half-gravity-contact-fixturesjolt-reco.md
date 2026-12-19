@@ -1,0 +1,1 @@
+The Linux x64 half-gravity contact in `fixtures/jolt-record/falling.txt` checks the frame-45 rebound bit for bit, including vertical velocity `3FF6416E`. All hosts compare the two rebounding boxes at that frame within 1 mm and 0.01 m/s per axis and compare the other falling samples exactly.

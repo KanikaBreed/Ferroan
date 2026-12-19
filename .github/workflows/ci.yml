@@ -171,10 +171,21 @@ jobs:
           PGPASSWORD=ferroan psql -h 127.0.0.1 -p 5432 -U ferroan -d ferroan -v ON_ERROR_STOP=1 -f fixtures/db/postgres/schema.sql
       - name: Check documentation and Rust workspace
         if: steps.scope.outputs.docs_only != 'true'
+        env:
+          # The real-tree fold test runs exactly where the staleness step
+          # below runs: `folded` is true on a push, a nightly, a manual run
+          # and a pull request whose diff touches one of the three documents
+          # or the fold task's own source `xtask/src/fold.rs`, and false for
+          # a pull request that adds entry files only, which must not fail
+          # on a section its own diff did not touch (D-Q797).
+          FERROAN_FOLD_REAL_TREE: ${{ steps.scope.outputs.folded }}
         run: cargo xtask check
       - name: Check documentation only
         if: steps.scope.outputs.docs_only == 'true'
         run: cargo xtask check --docs-only
+      - name: Check the folded entry sections
+        if: steps.scope.outputs.folded == 'true'
+        run: cargo xtask fold-entries --check
       - name: Build container images
         if: steps.scope.outputs.docs_only != 'true'
         run: cargo xtask docker build

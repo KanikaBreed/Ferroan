@@ -1,0 +1,1 @@
+The ids and the C# comparison are in [LIMITS.md](../../../LIMITS.md). Three of them can be tripped against a Ferroan region that was started with `[Monitoring] Metrics = true` and `Listen = "127.0.0.1:9109"`. The harness region trusts `127.0.0.1` and serves HTTP on `127.0.0.2`, so the POST must be bound to `127.0.0.1` or the control-plane check answers 403 before the body limit.
