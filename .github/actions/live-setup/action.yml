@@ -127,6 +127,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        # Q800: bound a transfer that is open but stalled, so the retry
+        # below sees it early: below one KB per second for 60 seconds the
+        # connection is dead. A connection that never completes is not a
+        # stall. curl's 300-second connect timeout bounds that one per
+        # attempt, Git has no connect-timeout key, and the retries bound
+        # how many attempts a job spends on it.
+        export GIT_HTTP_LOW_SPEED_LIMIT=1000
+        export GIT_HTTP_LOW_SPEED_TIME=60
         pin() {
           awk -v name="$1" -F'|' '
             index($0, "`" name "`") {
@@ -140,22 +148,52 @@ runs:
             }
           ' docs/REFERENCES.md
         }
-        clone_at() {
-          local url="$1" dest="$2" rev="$3"
+        # Dozens of live jobs fetch the same large repositories at once, and
+        # one transient network failure fails the job and drops the whole
+        # merge-queue batch: the merge-queue runs of 18 December 2026 died on
+        # "Connection timed out after 300016 milliseconds" and on "could not
+        # fetch <sha> from promisor remote" (Q800). Every network operation
+        # below therefore runs through this helper: up to four attempts,
+        # waiting 15, 30 and 60 seconds between them, and one printed line
+        # per retry.
+        retry() {
+          local label="$1"
+          shift
+          local attempt=1 delay
+          local backoffs=(15 30 60)
+          while :; do
+            if "$@"; then
+              return 0
+            fi
+            if [ "$attempt" -gt "${#backoffs[@]}" ]; then
+              echo "::error::$label failed after $attempt attempts"
+              return 1
+            fi
+            delay="${backoffs[$((attempt - 1))]}"
+            echo "::warning::$label failed on attempt $attempt of 4; retrying in ${delay}s"
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
+        }
+        # One blobless clone attempt. Full commit history:
+        # Nerdbank.GitVersioning refuses a shallow clone when it computes
+        # version height, and a blobless clone keeps every commit.
+        # `git clone` refuses a non-empty destination, so every attempt
+        # removes what a failed attempt left behind first (Q800).
+        clone_blobless() {
+          local url="$1" dest="$2"
           rm -rf "$dest"
-          mkdir -p "$(dirname "$dest")"
-          # Full commit history. Nerdbank.GitVersioning refuses a shallow
-          # clone when it computes version height. A blobless clone keeps
-          # every commit. Checkout fetches the files at the pinned revision.
-          # The height walk reads older version.json blobs through Nerdbank's
-          # own git reader, which does not ask Git to fetch a missing blob.
-          # Listing every object does ask, and that downloads every blob, so
-          # the ids come from `git log -m --raw --no-renames` (trees only).
-          # `-m` includes a merge commit whose version.json is not either
-          # parent's. Rename detection on a blobless clone fetches blobs, so
-          # it is off. Only those version files are fetched.
           git clone --filter=blob:none "$url" "$dest"
-          git -C "$dest" checkout --detach "$rev"
+        }
+        # The height walk reads older version.json blobs through Nerdbank's
+        # own git reader, which does not ask Git to fetch a missing blob.
+        # Listing every object does ask, and that downloads every blob, so
+        # the ids come from `git log -m --raw --no-renames` (trees only).
+        # `-m` includes a merge commit whose version.json is not either
+        # parent's. Rename detection on a blobless clone fetches blobs, so
+        # it is off. Only those version files are fetched.
+        fetch_version_blobs() {
+          local dest="$1"
           git -C "$dest" log -m --raw --no-renames --no-abbrev --pretty=format: HEAD \
             | awk -F'\t' 'NF >= 2 && $2 ~ /(^|\/)version\.json$/ {
                 split($1, a, " ")
@@ -164,6 +202,14 @@ runs:
               }' \
             | sort -u \
             | git -C "$dest" cat-file --batch >/dev/null
+        }
+        clone_at() {
+          local url="$1" dest="$2" rev="$3"
+          mkdir -p "$(dirname "$dest")"
+          # Checkout fetches the files at the pinned revision.
+          retry "blobless clone of $url" clone_blobless "$url" "$dest"
+          retry "checkout of $rev" git -C "$dest" checkout --detach "$rev"
+          retry "version.json blobs of $rev" fetch_version_blobs "$dest"
         }
         repository() {
           awk -v name="$1" -F'|' '
@@ -186,18 +232,13 @@ runs:
           git -C "$dest" remote add jolt "$url"
           git -C "$dest" config remote.jolt.promisor true
           git -C "$dest" config remote.jolt.partialclonefilter blob:none
-          git -C "$dest" fetch --no-tags --filter=blob:none jolt \
+          retry "jolt fetch of $rev" git -C "$dest" fetch --no-tags --filter=blob:none jolt \
             "+$rev:refs/ferroan/jolt"
-          git -C "$dest" checkout --detach "$rev"
-          git -C "$dest" log -m --raw --no-renames --no-abbrev --pretty=format: HEAD \
-            | awk -F'\t' 'NF >= 2 && $2 ~ /(^|\/)version\.json$/ {
-                split($1, a, " ")
-                if (a[3] !~ /^0+$/) print a[3]
-                if (a[4] !~ /^0+$/) print a[4]
-              }' \
-            | sort -u \
-            | git -C "$dest" cat-file --batch >/dev/null
-          git -C "$dest" checkout --detach "$main"
+          retry "checkout of $rev" git -C "$dest" checkout --detach "$rev"
+          retry "version.json blobs of $rev" fetch_version_blobs "$dest"
+          # Checking back out to the main revision fetches its tree's blobs
+          # too, so it retries as well (Q800).
+          retry "checkout back of $main" git -C "$dest" checkout --detach "$main"
           test "$(git -C "$dest" rev-parse HEAD)" = "$main"
           test -z "$(git -C "$dest" status --porcelain)"
         }
