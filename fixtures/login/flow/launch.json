@@ -1,0 +1,231 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "launch",
+  "cases": [
+    {
+      "id": "launch-failure-wire",
+      "rule": "the create's member failure is the attempt's, and the failure reply carries its reason",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "home",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse",
+      "reply_members": {"key": "key", "value": "no access", "login": "false"},
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-4000-8000-0000000000c1", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": true, "rows": [{ "key": "Serial", "value": "42" }, { "key": "AvatarHeight", "value": "1.85" }, { "key": "BodyItem", "value": "00000000-0000-4000-8000-0000000000d1" }, { "key": "BodyAsset", "value": "00000000-0000-4000-8000-0000000000d2" }]},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "wire": true, "script": [{ "status": 200, "content_type": "application/json", "body": "{\"success\": true, \"reason\": \"\"}" }, { "status": 200, "content_type": "application/json", "body": "{\"success\": false, \"reason\": \"no access\"}" }]}
+      },
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000c1)",
+        "IAvatarService.GetAppearance(00000000-0000-4000-8000-0000000000aa)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 0, 0)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "wire": [
+        {
+          "method": "QUERYACCESS",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/00000000-0000-4000-8000-0000000000c1/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "timeout=30, max=10",
+          "connection": "Keep-Alive",
+          "compressed_bytes": 414,
+          "body": {"viaTeleport": true, "position": "<127.5, 129.25, 31>", "my_version": "SIMULATION/0.3", "simulation_service_supported_min": 0.30000001192092896, "simulation_service_supported_max": 0.800000011920929, "simulation_service_accepted_min": 0.30000001192092896, "simulation_service_accepted_max": 0.800000011920929, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "features": []}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": true,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<127.5, 129.25, 31>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "appearance_serial": 42, "packed_appearance": {"serial": 42, "height": 1.850000023841858, "wearables": [[{"item": "00000000-0000-4000-8000-0000000000d1", "asset": "00000000-0000-4000-8000-0000000000d2"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [], [], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Home Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c1", "teleport_flags": "160"}
+        }
+      ]
+    },
+    {
+      "id": "launch-retry-order",
+      "rule": "the bare false earns the uncompressed retry, and the fallback relaunch carries ViaRegionID at the same circuit",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "home",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse",
+      "reply_members": {"key": "key", "value": "", "login": "false"},
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-4000-8000-0000000000c1", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": null, "fallback": [{"region_id": "00000000-0000-4000-8000-0000000000c3", "region_name": "Fallback Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "wire": true, "script": [{ "status": 200, "content_type": "application/json", "body": "{\"success\": true, \"reason\": \"\"}" }, { "status": 200, "content_type": "application/json", "body": "false" }, { "status": 200, "content_type": "application/json", "body": "false" }, { "status": 200, "content_type": "application/json", "body": "{\"success\": true, \"reason\": \"\"}" }, { "status": 200, "content_type": "application/json", "body": "false" }, { "status": 200, "content_type": "application/json", "body": "false" }]}
+      },
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000c1)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 0, 0)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "wire": [
+        {
+          "method": "QUERYACCESS",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/00000000-0000-4000-8000-0000000000c1/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "timeout=30, max=10",
+          "connection": "Keep-Alive",
+          "compressed_bytes": 414,
+          "body": {"viaTeleport": true, "position": "<127.5, 129.25, 31>", "my_version": "SIMULATION/0.3", "simulation_service_supported_min": 0.30000001192092896, "simulation_service_supported_max": 0.800000011920929, "simulation_service_accepted_min": 0.30000001192092896, "simulation_service_accepted_max": 0.800000011920929, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "features": []}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": true,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<127.5, 129.25, 31>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "packed_appearance": {"height": 1.899999976158142, "wearables": [[{"item": "66c41e39-38f9-f75a-024e-585989bfaba9", "asset": "66c41e39-38f9-f75a-024e-585989bfab73"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [{"item": "77c41e39-38f9-f75a-0000-585989bf0000", "asset": "00000000-38f9-1111-024e-222222111110"}], [{"item": "77c41e39-38f9-f75a-0000-5859892f1111", "asset": "00000000-38f9-1111-024e-222222111120"}], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Home Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c1", "teleport_flags": "160"}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<127.5, 129.25, 31>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "packed_appearance": {"height": 1.899999976158142, "wearables": [[{"item": "66c41e39-38f9-f75a-024e-585989bfaba9", "asset": "66c41e39-38f9-f75a-024e-585989bfab73"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [{"item": "77c41e39-38f9-f75a-0000-585989bf0000", "asset": "00000000-38f9-1111-024e-222222111110"}], [{"item": "77c41e39-38f9-f75a-0000-5859892f1111", "asset": "00000000-38f9-1111-024e-222222111120"}], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Home Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c1", "teleport_flags": "160"}
+        },
+        {
+          "method": "QUERYACCESS",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/00000000-0000-4000-8000-0000000000c3/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "timeout=30, max=10",
+          "connection": "Keep-Alive",
+          "compressed_bytes": 414,
+          "body": {"viaTeleport": true, "position": "<127.5, 129.25, 31>", "my_version": "SIMULATION/0.3", "simulation_service_supported_min": 0.30000001192092896, "simulation_service_supported_max": 0.800000011920929, "simulation_service_accepted_min": 0.30000001192092896, "simulation_service_accepted_max": 0.800000011920929, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "features": []}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": true,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<127.5, 129.25, 31>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "packed_appearance": {"height": 1.899999976158142, "wearables": [[{"item": "66c41e39-38f9-f75a-024e-585989bfaba9", "asset": "66c41e39-38f9-f75a-024e-585989bfab73"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [{"item": "77c41e39-38f9-f75a-0000-585989bf0000", "asset": "00000000-38f9-1111-024e-222222111110"}], [{"item": "77c41e39-38f9-f75a-0000-5859892f1111", "asset": "00000000-38f9-1111-024e-222222111120"}], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Fallback Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c3", "teleport_flags": "4256"}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<127.5, 129.25, 31>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "packed_appearance": {"height": 1.899999976158142, "wearables": [[{"item": "66c41e39-38f9-f75a-024e-585989bfaba9", "asset": "66c41e39-38f9-f75a-024e-585989bfab73"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [{"item": "77c41e39-38f9-f75a-0000-585989bf0000", "asset": "00000000-38f9-1111-024e-222222111110"}], [{"item": "77c41e39-38f9-f75a-0000-5859892f1111", "asset": "00000000-38f9-1111-024e-222222111120"}], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Fallback Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c3", "teleport_flags": "4256"}
+        }
+      ]
+    },
+    {
+      "id": "launch-uri-position-wire",
+      "rule": "the uri start-location's parsed coordinates ride both vector members past the fixed band, spelled the raw float rule answers",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "uri:Named Region&0.00001&100000000000000000000&30",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse",
+      "reply_members": {"key": "key", "value": "no access", "login": "false"},
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": true, "rows": [{ "key": "Serial", "value": "42" }, { "key": "AvatarHeight", "value": "1.85" }, { "key": "BodyItem", "value": "00000000-0000-4000-8000-0000000000d1" }, { "key": "BodyAsset", "value": "00000000-0000-4000-8000-0000000000d2" }]},
+        "region": {"by_uuid": [], "by_name": [{"region_id": "00000000-0000-4000-8000-0000000000c5", "region_name": "Named Region", "server_uri": "http://127.0.0.1:<port>/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "defaults": null, "fallback": null, "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": false, "wire": true, "script": [{ "status": 200, "content_type": "application/json", "body": "{\"success\": true, \"reason\": \"\"}" }, { "status": 200, "content_type": "application/json", "body": "{\"success\": false, \"reason\": \"no access\"}" }]}
+      },
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByName(00000000-0000-4000-8000-0000000000bb, \"Named Region\")",
+        "IAvatarService.GetAppearance(00000000-0000-4000-8000-0000000000aa)",
+        "IGridService.GetFallbackRegions(00000000-0000-4000-8000-0000000000bb, 0, 0)",
+        "IPresenceService.LogoutAgent(session=<uuid-v4>)"
+      ],
+      "wire": [
+        {
+          "method": "QUERYACCESS",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/00000000-0000-4000-8000-0000000000c5/",
+          "content_type": "application/json",
+          "gzip": false,
+          "keep_alive": "timeout=30, max=10",
+          "connection": "Keep-Alive",
+          "compressed_bytes": 413,
+          "body": {"viaTeleport": true, "position": "<1E-05, 1E+20, 30>", "my_version": "SIMULATION/0.3", "simulation_service_supported_min": 0.30000001192092896, "simulation_service_supported_max": 0.800000011920929, "simulation_service_accepted_min": 0.30000001192092896, "simulation_service_accepted_max": 0.800000011920929, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "features": []}
+        },
+        {
+          "method": "POST",
+          "target": "http://127.0.0.1:<port>/agent/00000000-0000-4000-8000-0000000000aa/",
+          "content_type": "application/json",
+          "gzip": true,
+          "keep_alive": "",
+          "connection": "close",
+          "compressed_bytes": null,
+          "body": {"agent_id": "00000000-0000-4000-8000-0000000000aa", "caps_path": "<uuid>", "circuit_code": "<uint32>", "first_name": "Fixture", "last_name": "Resident", "secure_session_id": "00000000-0000-4000-8000-0000000000dd", "session_id": "<uuid>", "start_pos": "<1E-05, 1E+20, 30>", "client_ip": "192.0.2.10", "viewer": "Firestorm 7.2.0", "channel": "login", "mac": "02:00:00:00:00:aa", "id0": "id0-01", "appearance_serial": 42, "packed_appearance": {"serial": 42, "height": 1.850000023841858, "wearables": [[{"item": "00000000-0000-4000-8000-0000000000d1", "asset": "00000000-0000-4000-8000-0000000000d2"}], [{"item": "77c41e39-38f9-f75a-024e-585989bfabc9", "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"}], [{"item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66", "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"}], [{"item": "cdc31054-eed8-4021-994f-4e0c6e861b50", "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"}], [], [], [], [], [], [], [], [], [], [], []], "te8": [194, 40, 209, 207, 75, 93, 75, 168, 132, 244, 137, 154, 7, 150, 170, 151, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "visualparams": [33, 61, 85, 23, 58, 127, 63, 85, 63, 42, 0, 85, 63, 36, 85, 95, 153, 63, 34, 0, 63, 109, 88, 132, 63, 136, 81, 85, 103, 136, 127, 0, 150, 150, 150, 127, 0, 0, 0, 0, 0, 127, 0, 0, 255, 127, 114, 127, 99, 63, 127, 140, 127, 127, 0, 0, 0, 191, 0, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 145, 216, 133, 0, 127, 0, 127, 170, 0, 0, 127, 127, 109, 85, 127, 127, 63, 85, 42, 150, 150, 150, 150, 150, 150, 150, 25, 150, 150, 150, 0, 127, 0, 0, 144, 85, 127, 132, 127, 85, 0, 127, 127, 127, 127, 127, 127, 59, 127, 85, 127, 127, 106, 47, 79, 127, 127, 204, 2, 141, 66, 0, 0, 127, 127, 0, 0, 0, 0, 127, 0, 159, 0, 0, 178, 127, 36, 85, 131, 127, 127, 127, 153, 95, 0, 140, 75, 27, 127, 127, 0, 150, 150, 198, 0, 0, 63, 30, 127, 165, 209, 198, 127, 127, 153, 204, 51, 51, 255, 255, 255, 204, 0, 255, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 0, 150, 150, 150, 150, 150, 0, 127, 127, 150, 150, 150, 150, 150, 150, 150, 150, 0, 0, 150, 51, 132, 150, 150, 150], "attachments": []}, "context": {"InboundVersion": 0.800000011920929, "OutboundVersion": 0.800000011920929, "WearablesCount": -1}, "destination_x": "0", "destination_y": "0", "destination_name": "Named Region", "destination_uuid": "00000000-0000-4000-8000-0000000000c5", "teleport_flags": "4224"}
+        }
+      ]
+    }
+  ]
+}

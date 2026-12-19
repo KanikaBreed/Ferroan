@@ -1717,6 +1717,8 @@ mod tests {
             name: "Speaker".to_owned(),
             position: [0.0, 0.0, 0.0],
             owner: Uuid::nil(),
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
         let before = drop_hits(ferroan_diag::SCRIPT_START_CHAT_QUEUE);
         for n in 0..START_CHAT_QUEUE {

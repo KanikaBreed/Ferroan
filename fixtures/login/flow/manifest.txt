@@ -3,11 +3,12 @@ mode flow
 service OpenSim.Services.LLLoginService.LLLoginService
 
 The constructor's plugin loads are pointed at this tool's own assembly, which
-holds no public type implementing any of the six service interfaces, so
+holds no public type implementing any of the service interfaces, so
 ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)
 and the constructor completes; the two required keys are checked for length
-only (LLLoginService.cs 237-238). The six services the admission reads are
-then installed as DispatchProxy recorders over the pin's protected fields.
+only (LLLoginService.cs 237-238). The seven services the admission and the
+launch read are then installed as DispatchProxy recorders over the pin's
+protected fields.
 That departs from the way Robust builds the service.
 
 MainConsole.Instance is installed before every construction and the static
@@ -74,6 +75,30 @@ blank host, so a row with the default constructor's null endpoint throws
 a NullReferenceException there and the case answers InternalError before
 the launch. The endpoint keeps the stub robust to that line; it is not a
 recorded member.
+
+launch.json is the launch's wire (Q36d): the pin's real
+SimulationServiceConnector installed as the local simulation service (275,
+982-983) over a loopback sink the case scripts, and the Login driven to the
+failure path at 645-651 on purpose — the success path past 654 is the reply's
+row (P1.13f). Each wire row carries the method, the masked target, the four
+headers the connector's shape turns on (Content-Type, X-Content-Encoding,
+Keep-Alive, Connection), the body gunzipped when the send compressed it and
+folded over the three members nothing outside fixes: the random circuit code
+(990), the random caps path (CapsUtil.cs 53-57) and the random session (367),
+each to its shape marker (the two UUID members fold their canonical 8-4-4-4-12
+runs, so a compound value's separators survive the fold and a value that is not
+UUID-shaped keeps its own text), and the body's byte count where the body carries
+no random member — the access questions' own count, byte for byte; the create
+posts' counts answer null, because the random members' digit counts leak into
+every raw length and the fold replaces the values but not the bytes, and
+their folded bodies carry the comparison. The secure session, the service
+session id, the scripted versions and positions and the appearance conversion
+are the case's own and recorded as they came. The pin also carries
+opensim-request-id (WebUtil.cs 649), the per-process diagnostic counter at
+105-113 that no reader branches on; Ferroan omits it, docs/found/Q36d.md
+names the departure and the recording does not carry it. Member order folds
+away — the serializer's order fidelity is the region simulation client's byte
+comparison's job.
 
 A loopback port is replaced by the token <port> wherever one appears. The
 operating system hands the listener its port out and it differs on every run,

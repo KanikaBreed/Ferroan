@@ -839,6 +839,14 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The characters `llRegionSay`'s message may carry (Q365): the pin's
+/// `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10), which
+/// `CapCharacters` (1585-1591) cuts the text to before it speaks
+/// `ChatTypeEnum.Region`. That cut counts UTF-16 code units and not bytes, so
+/// it is a different bound from `script.chat-bytes` and a text of supplementary
+/// characters reaches a different length under each. Ferroan reports the
+/// truncate; the pin cuts silently.
+pub const SCRIPT_REGION_SAY_CHARACTERS: &str = "script.region-say-characters";
 /// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
 /// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
 /// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
@@ -1131,6 +1139,29 @@ pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 /// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
 /// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
+
+/// Bytes one launch reply may hold — the region's `QueryAccess` answer
+/// (`SimulationServiceConnector.cs` 300–443 at Pin10) or its `CreateAgent`
+/// answer (109–174). The pin parses both at any size; Ferroan bounds the body
+/// read at 64 KiB and reports the refusal under this id, so a dead or hostile
+/// `ServerURI` cannot make the login buffer an unbounded reply. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_REPLY_BYTES: &str = "login.launch-reply-bytes";
+
+/// The relaunch attempts one login may make in total — the primary `CreateAgent`
+/// launch plus up to seven fallback relaunches (`LLLoginService.cs` 990–1012 at
+/// Pin10). The pin walks the grid database's fallback list uncapped and each
+/// attempt can block the full 30 s timeout, so Ferroan stops the loop at eight
+/// attempts and reports the stop under this id; the login then answers through
+/// the launch-failure path as the pin's exhausted loop does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
+
+/// Bytes the `[LoginService]` section snapshot may hold in total — every key
+/// and value the section carries (`LLLoginService.cs` 1115's per-login
+/// `GetKeys()` read at Pin10, taken once at startup and walked by the
+/// launch's `SRV_` merge). The pin walks the section's keys at any size;
+/// Ferroan bounds what it retains, measuring as it collects so the overflow
+/// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";

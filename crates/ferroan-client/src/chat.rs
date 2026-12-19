@@ -46,6 +46,12 @@
 //! when `maxDistSQ` stays negative. DEBUG_CHANNEL reaches every connected
 //! avatar with a scene pose as chat type 6. The caller provides positions from
 //! the scene. The production freeze set stays empty.
+//!
+//! Q365's three script chat calls do not all route through the chat module's
+//! broadcast: `llRegionSay` does, while `llRegionSayTo` on channel 0 and
+//! `llOwnerSay` are a direct `SendChatMessage` to one resolved avatar and carry
+//! no channel gate, no distance and no range cap. `deliver_object_chat`
+//! branches on the line's own `viewers` to say which it is.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -314,6 +320,20 @@ impl ChatAudience {
             }
         }
     }
+
+    /// One seat's chat packet, addressed to a single avatar (Q365): the pin's
+    /// `llRegionSayTo` on channel 0 to a present non-child avatar
+    /// (`LSLSystemAPI.cs` 1652-1659) and `llOwnerSay` (1597-1602) each call
+    /// `sp.ControllingClient.SendChatMessage` on the presence it resolved, and
+    /// that call takes no channel gate, no distance and no range cap — the
+    /// viewer's own `TrySendChatMessage` range tests (`ChatModule.cs`
+    /// 418-462) belong to the chat module's broadcast and never run here. The
+    /// seat queue is the same `client.chat-queue` both routes share.
+    pub(crate) fn publish_object_chat_to(&self, packet: &ChatFromSimulator, agent: Uuid) {
+        if let Some(seat) = self.0.get(&agent) {
+            seat.send(ViewerBound::Chat(packet.clone()));
+        }
+    }
 }
 
 /// Where a caller outside the circuit serves reads the region's chat
@@ -388,7 +408,7 @@ pub fn deliver_script_say(
 
 /// Deliver one computed script chat line (Q364): the viewer packet on channel
 /// 0 and `DEBUG_CHANNEL`, and the say to the region's listens on every
-/// channel. Returns the viewer packet when the channel is viewer-bound, and
+/// channel. Returns the viewer packet when the line is viewer-bound, and
 /// `None` otherwise — the say still reaches the listens.
 ///
 /// The packet's chat type and owner id carry the `DEBUG_CHANNEL` rewrite to
@@ -403,19 +423,53 @@ pub fn deliver_script_say(
 /// LIMITS rows `script.chat-name` and `script.chat-bytes`). A name past the
 /// field, or a message at the API cut's full length, therefore reaches the
 /// two forms differently; the test beside the ranges pins it.
+///
+/// Q365's three do not all take the chat module's route, and `chat.viewers`
+/// says which one they take. `Audience` is Q364's: `llRegionSay` speaks
+/// through `Scene.SimChat`, so the chat module answers it and the packet goes
+/// to the seats on channel 0 and `DEBUG_CHANNEL` alone, under the range caps
+/// and the owner-only rule. `Agent` is a direct `SendChatMessage` to one
+/// avatar and never a broadcast — `llRegionSayTo` on channel 0 to a present
+/// non-child avatar (`LSLSystemAPI.cs` 1652-1659) and `llOwnerSay`
+/// (1597-1602) — so no channel gate, no distance and no cap applies, and the
+/// packet's chat type is 9 or 8 as the pin passes it. `Nobody` is the same
+/// call with the avatar the pin resolved absent, or a child: `sp?.` answers
+/// nothing and the packet goes to no one, while the listens still hear the
+/// line.
 pub fn deliver_object_chat(
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
     router: &mut ferroan_scripting::ListenRouter,
     chat: &ferroan_scene::chat::ScriptChat,
 ) -> Option<ChatFromSimulator> {
-    let packet = if chat.channel == 0 || chat.channel == ferroan_scene::chat::DEBUG_CHANNEL {
-        let packet = ferroan_scene::object_chat_packet(chat);
-        audience.publish_object_chat(&packet, places);
-        Some(packet)
-    } else {
-        None
+    let packet = match chat.viewers {
+        // The chat module's broadcast: channel 0 and DEBUG_CHANNEL alone, under
+        // its range caps and its owner-only rule.
+        ferroan_scene::chat::ChatViewers::Audience
+            if chat.channel == 0 || chat.channel == ferroan_scene::chat::DEBUG_CHANNEL =>
+        {
+            let packet = ferroan_scene::object_chat_packet(chat);
+            audience.publish_object_chat(&packet, places);
+            Some(packet)
+        }
+        // The pin's direct send to one resolved presence: no channel gate, no
+        // distance and no cap, because `TrySendChatMessage` never runs.
+        ferroan_scene::chat::ChatViewers::Agent(agent) => {
+            let packet = ferroan_scene::object_chat_packet(chat);
+            audience.publish_object_chat_to(&packet, agent);
+            Some(packet)
+        }
+        // An audience line on any other channel, and a line whose avatar the
+        // pin resolved absent or a child: no packet, and the listens below hear
+        // the line all the same.
+        ferroan_scene::chat::ChatViewers::Audience | ferroan_scene::chat::ChatViewers::Nobody => {
+            None
+        }
     };
+    // The hosts resolver stays closed (D-Q365-the-addressed-chat-host-resolver):
+    // the pin's own `DestIdMatches` refuses a listen whose host it cannot
+    // resolve (`PhloxListenManager.cs` 553), so an unresolvable host hears
+    // nothing, and no production `llListen` registration exists until Q366.
     router.deliver_object_chat(
         chat.kind,
         chat.speaker,
@@ -423,7 +477,9 @@ pub fn deliver_object_chat(
         &chat.name,
         &chat.message,
         chat.position,
+        chat.destination,
         &|key| places.get(&key).copied(),
+        &|_| None,
     );
     packet
 }
@@ -1005,6 +1061,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // Channel 0 whisper: the whispered type's packet, both viewers hear it.
@@ -1065,6 +1123,133 @@ mod tests {
         );
     }
 
+    /// Q365: the pin's two direct sends are not the chat module's broadcast.
+    /// `llRegionSayTo` on channel 0 to a present non-child avatar and
+    /// `llOwnerSay` each call `sp.ControllingClient.SendChatMessage` on the
+    /// presence they resolved (`LSLSystemAPI.cs` 1652-1659, 1597-1602), so the
+    /// packet goes to that one seat whatever its distance and whatever the
+    /// channel, and to no other; and a line whose avatar the pin resolved
+    /// absent, or a child it refuses at 1652, goes to no seat at all. The
+    /// listens still hear the line on every channel — `deliver_object_chat`'s
+    /// own router call — and the destination matching is pinned in
+    /// `ferroan-scripting`'s listens tests beside it.
+    #[tokio::test]
+    async fn an_addressed_chat_reaches_its_one_seat_and_nobody_reaches_any() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let near_id = Uuid::from_u128(0x3333);
+        let far_id = Uuid::from_u128(0x3334);
+        let prim_at = [12.5, 40.0, 23.0];
+        let near_at = [12.5, 45.0, 23.0]; // 5 m from the prim
+        let far_at = [212.5, 240.0, 23.0]; // 200 m: past every chat range
+        let hub = RegionChat::new();
+        let mut owner_seat = hub.seat(owner, "Owner".to_owned());
+        let mut near_seat = hub.seat(near_id, "Near".to_owned());
+        let mut far_seat = hub.seat(far_id, "Far".to_owned());
+        // Every seat has a pose, so a route that fell through to the audience
+        // rule would deliver to all three and this test would catch it: types 8
+        // and 9 carry no range cap on either side (`ChatModule.cs` 418-462,
+        // `default: -1f`), so distance is the only thing an addressed send must
+        // ignore, and the map must not be able to supply it.
+        let here = places(&[
+            (source, prim_at),
+            (owner, near_at),
+            (near_id, near_at),
+            (far_id, far_at),
+        ]);
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let chat = |kind: u8,
+                    channel: i32,
+                    message: &str,
+                    viewers: ferroan_scene::chat::ChatViewers,
+                    destination: Uuid| ferroan_scene::chat::ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+            viewers,
+            destination,
+        };
+
+        // `llOwnerSay`: type 8, to the owner's seat alone. This layer passes the
+        // line's own `owner` through to the packet's owner field unchanged; that
+        // the frame sets it to the speaking prim and not the part's owner is
+        // TB174, and `ll_owner_say_reaches_its_owner_alone_even_as_a_child` in
+        // `ferroan-scene` pins it at the source.
+        let sent = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(
+                8,
+                0,
+                "owner",
+                ferroan_scene::chat::ChatViewers::Agent(owner),
+                Uuid::nil(),
+            ),
+        )
+        .expect("an addressed send builds a viewer packet");
+        // The literal is the pin's own (`ChatTypeEnum.cs` 30-42: Owner 8), not
+        // this crate's, for the reason the test above records.
+        assert_eq!(sent.chat_data.chat_type, 8);
+        assert_eq!(
+            sent.chat_data.owner_id, owner,
+            "the line's owner, unchanged"
+        );
+        assert_eq!(sent.chat_data.source_id, source);
+        assert_eq!(chat_of(&take(&mut owner_seat.rx)).len(), 1);
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut far_seat.rx)).is_empty());
+
+        // `llRegionSayTo` on a private channel: no viewer at all, because the
+        // pin's channel-0 test at 1652 is the only send it makes.
+        assert!(
+            deliver_object_chat(
+                &audience,
+                &here,
+                &mut router,
+                &chat(
+                    9,
+                    7,
+                    "prim",
+                    ferroan_scene::chat::ChatViewers::Nobody,
+                    near_id
+                ),
+            )
+            .is_none()
+        );
+        assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut far_seat.rx)).is_empty());
+
+        // The same call on channel 0 to an avatar 200 m out: served, where the
+        // audience route's say range would have refused it.
+        let far = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(
+                9,
+                0,
+                "far",
+                ferroan_scene::chat::ChatViewers::Agent(far_id),
+                Uuid::nil(),
+            ),
+        )
+        .expect("an addressed send builds a viewer packet");
+        assert_eq!(far.chat_data.chat_type, 9);
+        assert_eq!(chat_of(&take(&mut far_seat.rx)), vec![&far]);
+        assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+    }
+
     /// Q364's self-review, round fifteen: the debug channel's two delivery
     /// forms disagree on the type by design, and the listen side's half had no
     /// test. The pin rewrites object chat on `DEBUG_CHANNEL` to `DebugChannel`
@@ -1118,6 +1303,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // The viewer side: the owner is served 200 m out, because the packet
@@ -1198,6 +1385,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // A whisper at 5 m is heard; one exactly at the 10 m range is not.
@@ -1281,7 +1470,7 @@ mod tests {
         let near_item = Uuid::from_u128(0x8801);
         assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
         // 300 ASCII bytes: past the 255-byte name field and under the listen
-        // delivery's own 1,024-byte bound, which is Ferroan's and not the
+        // delivery's own 3,072-byte bound, which is Ferroan's and not the
         // pin's (`script.listen-text-bytes`).
         let long_name = "N".repeat(300);
         let packet = deliver_object_chat(
@@ -1296,6 +1485,8 @@ mod tests {
                 name: long_name.clone(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             },
         )
         .expect("channel 0 builds a viewer packet");
@@ -1320,6 +1511,8 @@ mod tests {
                 name: "Prim".to_owned(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             },
         )
         .expect("channel 0 builds a viewer packet");
@@ -1377,6 +1570,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // A whisper on channel 0: the 9 m and the exactly-10 m viewers hear it,
@@ -2684,6 +2879,8 @@ mod tests {
                 name: "Prim".to_owned(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             };
             let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
                 .expect("channel 0 builds a viewer packet");
@@ -2805,5 +3002,1675 @@ mod tests {
                 row.label
             );
         }
+    }
+
+    // ── P4.F3.2's recording (Q365) ───────────────────────────────────────────
+
+    /// One `line` of `fixtures/script-oracle/region-say-owner-say.txt`: a chat
+    /// as the pin's `Scene.SimChat` raised it, with the type the script spoke.
+    /// `llRegionSayTo` and `llOwnerSay` never reach `Scene.SimChat`, so a
+    /// section of either carries no `line` row, and that absence is the pin's
+    /// evidence and not a gap in the file.
+    #[derive(Debug)]
+    struct RsoLine {
+        kind: String,
+        channel: i32,
+        at: [f32; 3],
+        name: Vec<u8>,
+        from: Uuid,
+        owner: Uuid,
+        message: Vec<u8>,
+    }
+
+    /// One `viewer` row: a `SendChatMessage` call the pin made to one seat, with
+    /// the arguments as passed (`LLClientView.cs` 1115-1148 at Pin10).
+    #[derive(Debug)]
+    struct RsoCall {
+        chat_type: u8,
+        source_type: u8,
+        audible: u8,
+        from: Uuid,
+        owner: Uuid,
+        at: [f32; 3],
+        name: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    /// One `heard` row: a listen event the pin posted to one listener script.
+    #[derive(Debug)]
+    struct RsoHeard {
+        listener: String,
+        channel: i32,
+        name: Vec<u8>,
+        key: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    /// One `cut` row: a `CapCharacters` case by the length and digest of each
+    /// side. The long inputs are not carried as text; the compare rebuilds the
+    /// same literal and proves it with the input digest, as Q364's does.
+    #[derive(Debug)]
+    struct RsoCut {
+        label: String,
+        in_bytes: usize,
+        in_sha: String,
+        out_bytes: usize,
+        out_sha: String,
+    }
+
+    /// One `listener` row: a prim the run holds one `llListen` in, the channel
+    /// it holds it on, its owner and the avatar it is worn by.
+    #[derive(Clone, Debug)]
+    struct RsoListener {
+        name: String,
+        prim: Uuid,
+        at: [f32; 3],
+        owner: Uuid,
+        worn: Option<Uuid>,
+        channel: i32,
+    }
+
+    /// One `seat` row: a viewer the pin seated for the whole run, and the
+    /// `IsChildAgent` flag its presence read back after the seat was made.
+    #[derive(Debug)]
+    struct RsoSeat {
+        name: String,
+        id: Uuid,
+        at: [f32; 3],
+        child: bool,
+    }
+
+    #[derive(Debug, Default)]
+    struct RsoSection {
+        name: String,
+        speaker: Option<(String, Uuid, [f32; 3], Uuid)>,
+        listeners: Vec<RsoListener>,
+        lines: Vec<RsoLine>,
+        viewers: Vec<(String, RsoCall)>,
+        packets: Vec<(String, Vec<u8>)>,
+        heard: Vec<RsoHeard>,
+        cuts: Vec<RsoCut>,
+        quiet: Option<String>,
+    }
+
+    #[derive(Debug, Default)]
+    struct RsoRecording {
+        pin: String,
+        engine: String,
+        caps: (i32, i32, i32),
+        ranges: (i32, i32, i32),
+        debug_channel: i32,
+        seats: Vec<RsoSeat>,
+        sections: Vec<RsoSection>,
+        queue: Option<usize>,
+    }
+
+    /// One field of a recording row. No `unwrap` on fixture text: every number,
+    /// uuid, flag and hex field in the parser below comes back as the named
+    /// failure the test reports, so a row that does not carry what its shape
+    /// says fails by name and not by a bare panic with no message.
+    fn rso_field<T, E: std::fmt::Display>(
+        what: &str,
+        text: &str,
+        parse: impl Fn(&str) -> Result<T, E>,
+    ) -> Result<T, String> {
+        parse(text).map_err(|error| format!("{what} {text:?}: {error}"))
+    }
+
+    fn rso_i32(what: &str, text: &str) -> Result<i32, String> {
+        rso_field(what, text, str::parse)
+    }
+
+    fn rso_usize(what: &str, text: &str) -> Result<usize, String> {
+        rso_field(what, text, str::parse)
+    }
+
+    fn rso_uuid(what: &str, text: &str) -> Result<Uuid, String> {
+        rso_field(what, text, Uuid::parse_str)
+    }
+
+    fn rso_flag(what: &str, text: &str) -> Result<bool, String> {
+        match text {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!("{what} {other:?} is neither true nor false")),
+        }
+    }
+
+    /// The three words of an `at` field. The slice patterns below fix each row's
+    /// arity, so this is called with three words whenever a row matched.
+    fn rso_vec3(what: &str, words: &[&str]) -> Result<[f32; 3], String> {
+        let (Some(x), Some(y), Some(z)) = (words.first(), words.get(1), words.get(2)) else {
+            return Err(format!("{what} {words:?} carries no position"));
+        };
+        Ok([
+            rso_field(&format!("{what} x"), x, str::parse)?,
+            rso_field(&format!("{what} y"), y, str::parse)?,
+            rso_field(&format!("{what} z"), z, str::parse)?,
+        ])
+    }
+
+    fn rso_hex(what: &str, text: &str) -> Result<Vec<u8>, String> {
+        if !text.len().is_multiple_of(2) {
+            return Err(format!("{what} {text:?} is an odd number of hex digits"));
+        }
+        let mut out = Vec::with_capacity(text.len() / 2);
+        for at in (0..text.len()).step_by(2) {
+            let pair = &text[at..at + 2];
+            out.push(
+                u8::from_str_radix(pair, 16)
+                    .map_err(|error| format!("{what} {text:?} is not hex: {error}"))?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// A `worn` field: `-` for a prim that is not an attachment, and the avatar's
+    /// uuid otherwise.
+    fn rso_worn(text: &str) -> Result<Option<Uuid>, String> {
+        if text == "-" {
+            return Ok(None);
+        }
+        rso_uuid("the listener's worn avatar", text).map(Some)
+    }
+
+    /// `fixtures/script-oracle/region-say-owner-say.txt`, or the named reason it
+    /// did not parse.
+    fn parse_rso(text: &str) -> Result<RsoRecording, String> {
+        let mut out = RsoRecording::default();
+        let mut section = RsoSection::default();
+        for (number, row) in text.lines().enumerate() {
+            let at = format!("line {}", number + 1);
+            let words: Vec<&str> = row.split(' ').collect();
+            match words.as_slice() {
+                ["pin", sha] => out.pin = (*sha).to_owned(),
+                ["engine", name] => out.engine = (*name).to_owned(),
+                ["caps", "per-script", a, "per-region", b, "rate", c] => {
+                    out.caps = (
+                        rso_i32(&format!("{at} caps per-script"), a)?,
+                        rso_i32(&format!("{at} caps per-region"), b)?,
+                        rso_i32(&format!("{at} caps rate"), c)?,
+                    )
+                }
+                ["ranges", "whisper", w, "say", s, "shout", h] => {
+                    out.ranges = (
+                        rso_i32(&format!("{at} ranges whisper"), w)?,
+                        rso_i32(&format!("{at} ranges say"), s)?,
+                        rso_i32(&format!("{at} ranges shout"), h)?,
+                    )
+                }
+                ["debug", channel] => out.debug_channel = rso_i32(&format!("{at} debug"), channel)?,
+                ["seat", name, id, "at", x, y, z, "child", flag] => out.seats.push(RsoSeat {
+                    name: (*name).to_owned(),
+                    id: rso_uuid(&format!("{at} seat"), id)?,
+                    at: rso_vec3(&format!("{at} seat"), &[x, y, z])?,
+                    child: rso_flag(&format!("{at} seat child"), flag)?,
+                }),
+                ["section", name] => {
+                    if !section.name.is_empty() {
+                        out.sections.push(std::mem::take(&mut section));
+                    }
+                    section.name = (*name).to_owned();
+                }
+                ["speaker", name, id, "at", x, y, z, "owner", owner] => {
+                    section.speaker = Some((
+                        (*name).to_owned(),
+                        rso_uuid(&format!("{at} speaker"), id)?,
+                        rso_vec3(&format!("{at} speaker"), &[x, y, z])?,
+                        rso_uuid(&format!("{at} speaker owner"), owner)?,
+                    ))
+                }
+                [
+                    "listener",
+                    name,
+                    id,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "owner",
+                    owner,
+                    "worn",
+                    worn,
+                    "channel",
+                    channel,
+                ] => section.listeners.push(RsoListener {
+                    name: (*name).to_owned(),
+                    prim: rso_uuid(&format!("{at} listener"), id)?,
+                    at: rso_vec3(&format!("{at} listener"), &[x, y, z])?,
+                    owner: rso_uuid(&format!("{at} listener owner"), owner)?,
+                    worn: rso_worn(worn)?,
+                    channel: rso_i32(&format!("{at} listener channel"), channel)?,
+                }),
+                [
+                    "line",
+                    kind,
+                    channel,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "name",
+                    name,
+                    "from",
+                    from,
+                    "owner",
+                    owner,
+                    "message",
+                    message,
+                ] => section.lines.push(RsoLine {
+                    kind: (*kind).to_owned(),
+                    channel: rso_i32(&format!("{at} line channel"), channel)?,
+                    at: rso_vec3(&format!("{at} line"), &[x, y, z])?,
+                    name: rso_hex(&format!("{at} line name"), name)?,
+                    from: rso_uuid(&format!("{at} line from"), from)?,
+                    owner: rso_uuid(&format!("{at} line owner"), owner)?,
+                    message: rso_hex(&format!("{at} line message"), message)?,
+                }),
+                [
+                    "viewer",
+                    which,
+                    "type",
+                    chat_type,
+                    "source",
+                    source_type,
+                    "audible",
+                    audible,
+                    "from",
+                    from,
+                    "owner",
+                    owner,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "name",
+                    name,
+                    "message",
+                    message,
+                ] => section.viewers.push((
+                    (*which).to_owned(),
+                    RsoCall {
+                        chat_type: rso_byte(&format!("{at} viewer type"), chat_type)?,
+                        source_type: rso_byte(&format!("{at} viewer source"), source_type)?,
+                        audible: rso_byte(&format!("{at} viewer audible"), audible)?,
+                        from: rso_uuid(&format!("{at} viewer from"), from)?,
+                        owner: rso_uuid(&format!("{at} viewer owner"), owner)?,
+                        at: rso_vec3(&format!("{at} viewer"), &[x, y, z])?,
+                        name: rso_hex(&format!("{at} viewer name"), name)?,
+                        message: rso_hex(&format!("{at} viewer message"), message)?,
+                    },
+                )),
+                ["packet", which, datagram] => section.packets.push((
+                    (*which).to_owned(),
+                    rso_hex(&format!("{at} packet"), datagram)?,
+                )),
+                ["heard", listener, channel, name, key, message] => section.heard.push(RsoHeard {
+                    listener: (*listener).to_owned(),
+                    channel: rso_i32(&format!("{at} heard channel"), channel)?,
+                    name: rso_hex(&format!("{at} heard name"), name)?,
+                    key: rso_hex(&format!("{at} heard key"), key)?,
+                    message: rso_hex(&format!("{at} heard message"), message)?,
+                }),
+                [
+                    "cut",
+                    label,
+                    "in",
+                    in_bytes,
+                    in_sha,
+                    "out",
+                    out_bytes,
+                    out_sha,
+                ] => section.cuts.push(RsoCut {
+                    label: (*label).to_owned(),
+                    in_bytes: rso_usize(&format!("{at} cut in"), in_bytes)?,
+                    in_sha: (*in_sha).to_owned(),
+                    out_bytes: rso_usize(&format!("{at} cut out"), out_bytes)?,
+                    out_sha: (*out_sha).to_owned(),
+                }),
+                ["quiet", name] => section.quiet = Some((*name).to_owned()),
+                ["queue", count] => out.queue = Some(rso_usize(&format!("{at} queue"), count)?),
+                _ => return Err(format!("{at} is a row this parser does not know: {row:?}")),
+            }
+        }
+        if !section.name.is_empty() {
+            out.sections.push(section);
+        }
+        Ok(out)
+    }
+
+    /// A byte-valued field of a recording row: the pin's `byte` arguments to
+    /// `SendChatMessage`, which a negative or over-wide number is not.
+    fn rso_byte(what: &str, text: &str) -> Result<u8, String> {
+        let value = rso_i32(what, text)?;
+        u8::try_from(value).map_err(|_| format!("{what} {text:?} is not a byte"))
+    }
+
+    /// The pin's own chat-type literals (`ChatTypeEnum.cs` 30-42 at Pin10:
+    /// Whisper 0, Say 1, Shout 2, DebugChannel 6, Region 7, Owner 8, Direct 9),
+    /// not this workspace's constants, for the reason Q364's `wss_pin_type`
+    /// names: a wrong mapping in the packet builder must not be able to satisfy
+    /// the assertion it ships with.
+    fn rso_pin_type(kind: &str) -> u8 {
+        match kind {
+            "whisper" => 0,
+            "say" => 1,
+            "shout" => 2,
+            "debug" => 6,
+            "region" => 7,
+            "owner" => 8,
+            "direct" => 9,
+            other => panic!("the recording carries a {other} chat kind"),
+        }
+    }
+
+    /// One section's script: the text the pin compiled, persisted beside the
+    /// recording by the set, so this runs the source and not a copy of it.
+    fn rso_source(name: &str) -> &'static str {
+        match name {
+            "region0" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-region0.lsl")
+            }
+            "regionchannel" => {
+                include_str!(
+                    "../../../fixtures/script-oracle/region-say-owner-say-regionchannel.lsl"
+                )
+            }
+            "regiondebug" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-regiondebug.lsl")
+            }
+            "regioncut" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-regioncut.lsl")
+            }
+            "saytodebug" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytodebug.lsl")
+            }
+            "saytonull" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytonull.lsl")
+            }
+            "saytobad" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytobad.lsl")
+            }
+            "saytoavatar" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytoavatar.lsl")
+            }
+            "saytochild" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytochild.lsl")
+            }
+            "saytoprim" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-saytoprim.lsl")
+            }
+            "saytoattachment" => {
+                include_str!(
+                    "../../../fixtures/script-oracle/region-say-owner-say-saytoattachment.lsl"
+                )
+            }
+            "ownerpresent" => {
+                include_str!(
+                    "../../../fixtures/script-oracle/region-say-owner-say-ownerpresent.lsl"
+                )
+            }
+            "ownerabsent" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-ownerabsent.lsl")
+            }
+            "ownergroup" => {
+                include_str!("../../../fixtures/script-oracle/region-say-owner-say-ownergroup.lsl")
+            }
+            other => panic!("the recording holds no {other} section's script"),
+        }
+    }
+
+    /// One section's speaker item. The recording carries no item id — the pin's
+    /// harness makes one per rez and the file does not name it — so the compare
+    /// gives every section its own, distinct from every seat's uuid, from every
+    /// listener's and from every other section's.
+    fn rso_item(index: usize) -> Uuid {
+        Uuid::from_u128(0x5151_0000_0000_0000_0000_0000_0000_0000 + index as u128)
+    }
+
+    /// One listener's script item, from its own prim's uuid, so a listener's
+    /// registration is its own and two listeners never share a queue.
+    fn rso_listen_item(prim: Uuid) -> Uuid {
+        Uuid::from_u128(
+            u128::from_le_bytes(*prim.as_bytes()) ^ 0x7151_0000_0000_0000_0000_0000_0000_0000,
+        )
+    }
+
+    /// The pose a seat is posted with: the recording's own position, the identity
+    /// rotation and no velocity, as the scene crate's own Q365 rig posts one.
+    fn rso_pose(at: [f32; 3]) -> ferroan_scene::Presence {
+        ferroan_scene::Presence {
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
+    }
+
+    /// Let the frame thread serve what was queued before it. `set_child` is an
+    /// inbound slot with no answer (`frame.rs` 6805-6807), so the wait is on the
+    /// frame counter moving past the posts, as the scene crate's own Q365 rig
+    /// waits; a flag still in flight would read as a root and the two sections
+    /// that turn on the flag would answer the pin's opposite.
+    fn rso_drain(frame: &ferroan_scene::TerrainFrame, ticks: u64) {
+        let read = || {
+            frame
+                .frames()
+                .expect("the frame counter reads")
+                .blocking_wait()
+                .expect("the frame answers")
+        };
+        let start = read();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while read() < start.saturating_add(ticks) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame did not tick in sixty seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// The frame the whole recording runs on: one group per section's speaker
+    /// under the uuid, name, owner and pose the file carries, and every seat
+    /// posted as a presence at its own pose and with the child flag the file
+    /// read back. One frame for all fourteen sections, as the pin's one run
+    /// holds all fourteen prims and all four seats at once — which is also what
+    /// makes a section's silence evidence rather than an empty rig.
+    struct RsoRig {
+        frame: ferroan_scene::TerrainFrame,
+        collected: Arc<Mutex<Vec<ferroan_scene::chat::ScriptChat>>>,
+    }
+
+    impl RsoRig {
+        fn new(rec: &RsoRecording) -> Result<Self, String> {
+            struct Collect(Arc<Mutex<Vec<ferroan_scene::chat::ScriptChat>>>);
+            impl ferroan_scene::chat::ScriptChatSink for Collect {
+                fn deliver(&self, chat: ferroan_scene::chat::ScriptChat) {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(chat);
+                }
+            }
+
+            let mut groups = Vec::new();
+            for (index, section) in rec.sections.iter().enumerate() {
+                let (name, uuid, at, owner) = section
+                    .speaker
+                    .clone()
+                    .ok_or_else(|| format!("the {} section names no speaker", section.name))?;
+                let mut part = ferroan_scene::blank_part();
+                part.uuid = uuid;
+                part.name = name;
+                part.owner_id = owner;
+                part.group_position = at;
+                let mut item = ferroan_scene::blank_item(1);
+                item.item_id = rso_item(index);
+                item.inv_type = ferroan_scene::INV_TYPE_LSL;
+                item.running = true;
+                part.items.push(item);
+                groups.push(ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                });
+            }
+            let frame = ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None)
+                .map_err(|error| format!("the frame builds: {error}"))?;
+
+            let collected = Arc::new(Mutex::new(Vec::new()));
+            frame
+                .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+                .map_err(|error| format!("the sink installs: {error}"))?
+                .blocking_wait()
+                .map_err(|error| format!("the sink is installed: {error}"))?;
+
+            // Every seat, posted and drained before the first script runs, so a
+            // scene call reads the child flags the recording states and not an
+            // inbound one still in flight.
+            for seat in &rec.seats {
+                frame
+                    .post_login(seat.id, rso_pose(seat.at), Uuid::nil())
+                    .map_err(|error| format!("the seat posts: {error}"))?
+                    .blocking_wait()
+                    .map_err(|error| format!("the seat is posted: {error}"))?;
+            }
+            for seat in rec.seats.iter().filter(|seat| seat.child) {
+                frame
+                    .set_child(seat.id, true)
+                    .map_err(|error| format!("the child flag posts: {error}"))?;
+            }
+            rso_drain(&frame, 2);
+            Ok(Self { frame, collected })
+        }
+
+        /// One section's script run on the frame, and the two things it answers
+        /// with: every line the chat sink took and every say the start's outbox
+        /// carries, in the order they were made. The sink is drained before the
+        /// start, so what comes back is this section's and not the last one's.
+        fn run(
+            &mut self,
+            rec: &RsoRecording,
+            index: usize,
+            source: &str,
+        ) -> Result<
+            (
+                Vec<ferroan_scene::chat::ScriptChat>,
+                Vec<ferroan_scripting::HostSay>,
+            ),
+            String,
+        > {
+            self.collected
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear();
+            let section = rec
+                .sections
+                .get(index)
+                .ok_or_else(|| format!("the recording holds no section {index}"))?;
+            let (_, uuid, _, _) = section
+                .speaker
+                .clone()
+                .ok_or_else(|| format!("the {} section names no speaker", section.name))?;
+            let outcome = self
+                .frame
+                .start_region_script(
+                    ferroan_scene::RegionScriptItem {
+                        item_id: rso_item(index),
+                        part_id: uuid,
+                        asset_id: Uuid::nil(),
+                    },
+                    source.as_bytes(),
+                    true,
+                    Box::new(|_| {}),
+                    ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+                )
+                .map_err(|error| format!("the start is taken: {error}"))?
+                .blocking_wait()
+                .map_err(|error| format!("the start answers: {error}"))?;
+            let says = match outcome {
+                ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+                other => {
+                    return Err(format!(
+                        "the {} item did not start: {other:?}",
+                        section.name
+                    ));
+                }
+            };
+            let mut guard = self
+                .collected
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            Ok((std::mem::take(&mut *guard), says))
+        }
+    }
+
+    /// Q365 against the Phlox recording: the pin's own engine ran each of the
+    /// fourteen sections' scripts, and every chat line, every viewer call, every
+    /// listen the run's listeners were posted and every `CapCharacters` cut is in
+    /// `fixtures/script-oracle/region-say-owner-say.txt`. The Rust side runs the
+    /// same fourteen texts — the ones the set persisted beside the recording —
+    /// through its own bindings on a frame holding the recording's own parts,
+    /// seats and child flags, delivers what they answer through the two paths
+    /// `ferroan-region` installs (`deliver_script_say` for a start's says,
+    /// `deliver_object_chat` for a sink's lines), and compares every field and
+    /// every silence against the file.
+    ///
+    /// What the test is for is the three-way split the pin's calls make.
+    /// `llRegionSay` speaks through `Scene.SimChat`, so its lines carry the chat
+    /// module's audience rule and the file's channel gate and owner-only rule are
+    /// its. `llRegionSayTo` on channel 0 and `llOwnerSay` never reach
+    /// `Scene.SimChat`: each resolves one presence and calls `SendChatMessage` on
+    /// it, with no channel gate, no distance and no cap, and the packet's source
+    /// id and owner id are both the speaking prim (TB174). And the
+    /// child-agent asymmetry between the two — `LSLSystemAPI.cs` 1653's
+    /// `!sp.IsChildAgent` against 1596-1597's absence of one — is what
+    /// `saytochild` and `ownerpresent` measure together: one avatar, served by
+    /// one call and refused by the other, while the listens still hear the
+    /// addressed line either way.
+    ///
+    /// One family of rows is compared by count and not by byte, and is named
+    /// here so it is not mistaken for covered: the `packet` rows' wire bytes.
+    /// Q364's second pass already holds this same packet builder byte for byte
+    /// against the pin's `LLClientView.SendChatMessage`, and a second
+    /// circuit-per-chat walk here would re-prove that builder rather than the
+    /// three deliveries. What is compared is every field a datagram carries —
+    /// type, source, owner, position, name and message — plus the per-seat
+    /// parity between a section's `viewer` and `packet` rows, so neither family
+    /// can be missing behind the other.
+    ///
+    /// The `heard` rows go through a router this test hands the recording's own
+    /// hosts, because production's is closed until Q366 registers a listener:
+    /// `deliver_object_chat` passes `&|_| None`, which
+    /// [D-Q365-the-addressed-chat-host-resolver](../../../../../docs/decisions/D-Q365-the-addressed-chat-host-resolver.md)
+    /// records as the pin's own unresolvable-host `continue`
+    /// (`PhloxListenManager.cs` 553). The production router is driven beside it
+    /// and asserted to have heard nothing in the four addressed sections, so
+    /// that decision is witnessed here and not only cited.
+    #[test]
+    fn the_region_say_owner_say_recording_matches_the_phlox_run() {
+        let text = include_str!("../../../fixtures/script-oracle/region-say-owner-say.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/region-say-owner-say.sha256");
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "the recording is not the digest the oracle wrote beside it"
+        );
+        let rec = match parse_rso(text) {
+            Ok(rec) => rec,
+            Err(problem) => panic!("the recording does not parse: {problem}"),
+        };
+        // docs/REFERENCES.md's main row, and the Phlox engine the shipped
+        // default script engine is.
+        assert_eq!(rec.pin, "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
+        assert_eq!(rec.engine, "InWorldz.Phlox");
+        // The caps and the ranges read back out of the engine, not taken from
+        // the ini, so a reach a section's listens show is a number this file
+        // carries rather than a claim.
+        assert_eq!(rec.caps, (64, 1000, 20));
+        assert_eq!(rec.ranges, (10, 20, 100));
+        assert_eq!(rec.debug_channel, 2147483647);
+        assert_eq!(rec.queue, Some(0), "every listener's queue is empty");
+
+        let names: Vec<&str> = rec.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "region0",
+                "regionchannel",
+                "regiondebug",
+                "regioncut",
+                "saytodebug",
+                "saytonull",
+                "saytobad",
+                "saytoavatar",
+                "saytochild",
+                "saytoprim",
+                "saytoattachment",
+                "ownerpresent",
+                "ownerabsent",
+                "ownergroup",
+            ],
+            "the fourteen sections, in the order the set ran them"
+        );
+        for section in &rec.sections {
+            assert!(
+                section.speaker.is_some(),
+                "the {} section names no speaker",
+                section.name
+            );
+            if let Some(quiet) = &section.quiet {
+                assert_eq!(
+                    quiet, &section.name,
+                    "the {} section's quiet row names another section",
+                    section.name
+                );
+            }
+        }
+
+        // The seats, and the child flag each one reads back. Exactly one seat is
+        // a child, and it is the seat the two sections that turn on the flag
+        // address: `saytochild` sends to it and gets nothing on the viewer while
+        // the attachment it wears hears the line, and `ownerpresent`'s speaker is
+        // owned by it and IS served. A rig that seated every agent a root would
+        // answer both the same way and the pair would prove nothing.
+        let children: Vec<&RsoSeat> = rec.seats.iter().filter(|seat| seat.child).collect();
+        assert_eq!(
+            children.len(),
+            1,
+            "the recording marks {} seats as children",
+            children.len()
+        );
+        let child_seat = children[0];
+        let seat_of = |id: Uuid| rec.seats.iter().find(|seat| seat.id == id);
+        let seat_named = |name: &str| rec.seats.iter().find(|seat| seat.name == name);
+
+        let mut rig = match RsoRig::new(&rec) {
+            Ok(rig) => rig,
+            Err(problem) => panic!("the rig does not build: {problem}"),
+        };
+
+        let hub = RegionChat::new();
+        let mut seats: Vec<(String, ChatSeat)> = rec
+            .seats
+            .iter()
+            .map(|seat| (seat.name.clone(), hub.seat(seat.id, seat.name.clone())))
+            .collect();
+        let audience = hub.audience();
+
+        // Every place the pin resolved: every seat where it stands, every
+        // speaker and every listener at the position the file carries.
+        let mut places: HashMap<Uuid, [f32; 3]> =
+            rec.seats.iter().map(|seat| (seat.id, seat.at)).collect();
+        for section in &rec.sections {
+            if let Some((_, uuid, at, _)) = &section.speaker {
+                places.insert(*uuid, *at);
+            }
+            for listener in &section.listeners {
+                places.insert(listener.prim, listener.at);
+            }
+        }
+
+        // The listeners the run holds, in the order the sections declared them.
+        // A listener, once declared, is held for the rest of the run exactly as
+        // the pin holds it, so a section's audience is every listener declared by
+        // then and no later one.
+        let mut alive: Vec<RsoListener> = Vec::new();
+        let mut hosts: HashMap<Uuid, ferroan_scripting::ListenHost> = HashMap::new();
+        let limits = ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        };
+        // Handed the recording's hosts, so the `heard` rows are comparable.
+        let mut router = ferroan_scripting::ListenRouter::new(limits);
+        // Fed only through `deliver_object_chat` and `deliver_script_say`, whose
+        // hosts resolver is closed, so what it hears is D-Q365's decision.
+        let mut production = ferroan_scripting::ListenRouter::new(limits);
+
+        let mut lines_seen = 0usize;
+        let mut cuts_seen = 0usize;
+        let mut heard_seen = 0usize;
+        let mut viewers_seen = 0usize;
+
+        for (index, section) in rec.sections.iter().enumerate() {
+            let tag = section.name.clone();
+            for listener in &section.listeners {
+                let item = rso_listen_item(listener.prim);
+                assert!(
+                    !alive.iter().any(|held| held.prim == listener.prim),
+                    "the {} listener is declared in two sections",
+                    listener.name
+                );
+                assert!(
+                    router.add(item, listener.prim, listener.channel, "", Uuid::nil(), "") > 0,
+                    "the {} listener's listen was refused",
+                    listener.name
+                );
+                assert!(
+                    production.add(item, listener.prim, listener.channel, "", Uuid::nil(), "") > 0,
+                    "the {} listener's listen was refused on the production router",
+                    listener.name
+                );
+                hosts.insert(
+                    listener.prim,
+                    ferroan_scripting::ListenHost::Part {
+                        attachment: listener.worn.is_some(),
+                        owner: listener.owner,
+                    },
+                );
+                alive.push(listener.clone());
+            }
+
+            // `production` is one router for all fourteen sections and its only
+            // drain is the addressed-section silence check below, so an
+            // unaddressed line an earlier section delivered — a region chat,
+            // which asks neither resolver — would sit in a listener's queue and
+            // redden a later section's check. Drain it before this section runs,
+            // so what the check finds is what this section delivered.
+            for held in &alive {
+                while production.take(rso_listen_item(held.prim)).is_some() {}
+            }
+
+            let (chats, says) = match rig.run(&rec, index, rso_source(&section.name)) {
+                Ok(answered) => answered,
+                Err(problem) => panic!("the {tag} section did not run: {problem}"),
+            };
+            let Some((_, speaker, _, owner)) = &section.speaker else {
+                panic!("the {tag} section names no speaker");
+            };
+            let speaker = *speaker;
+            let owner = *owner;
+
+            // ── What the script answered ─────────────────────────────────────
+            // A `say` line is the type `ShoutError` speaks, and on Ferroan a
+            // refusal rides the start's outbox rather than the chat sink, exactly
+            // as `llSay` does in Q364's recording. Every other kind the file
+            // carries here is a `Scene.SimChat` line and comes from the sink.
+            let mut computed: Vec<ferroan_scene::chat::ScriptChat> = Vec::new();
+            let mut say_used = 0usize;
+            let mut chat_used = 0usize;
+            if section.cuts.is_empty() {
+                for line in &section.lines {
+                    let kind = format!("the {tag} section's {} line", line.kind);
+                    if line.kind == "say" {
+                        let Some(got) = says.get(say_used) else {
+                            panic!("{kind} rode no say into the start's outbox");
+                        };
+                        say_used += 1;
+                        assert_eq!(
+                            line.channel, rec.debug_channel,
+                            "{kind}: the pin's ShoutError speaks on DEBUG_CHANNEL"
+                        );
+                        assert_eq!(got.channel, line.channel, "{kind}: the channel");
+                        assert_eq!(
+                            got.message, line.message,
+                            "{kind}: the message bytes, `Script error: <text>` cut by CapChatBytes"
+                        );
+                        assert!(
+                            line.message.starts_with(b"Script error: "),
+                            "{kind}: the message is not a Script error line"
+                        );
+                        if tag == "region0" {
+                            assert_eq!(
+                                &got.message, b"Script error: llRegionSay: cannot use channel 0",
+                                "the channel-0 refusal is not the pin's text at LSLSystemAPI.cs 1611"
+                            );
+                        }
+                        if tag == "saytodebug" {
+                            assert_eq!(
+                                &got.message,
+                                b"Script error: Cannot use llRegionSayTo() on DEBUG_CHANNEL.",
+                                "the DEBUG_CHANNEL refusal is not the pin's text at LSLSystemAPI.cs 1646"
+                            );
+                        }
+                    } else {
+                        let Some(chat) = chats.get(chat_used) else {
+                            panic!("{kind} reached no chat sink");
+                        };
+                        chat_used += 1;
+                        assert_eq!(
+                            chat.kind,
+                            rso_pin_type(&line.kind),
+                            "{kind}: the spoken type"
+                        );
+                        assert_eq!(chat.channel, line.channel, "{kind}: the channel");
+                        assert_eq!(
+                            chat.message.as_bytes(),
+                            line.message.as_slice(),
+                            "{kind}: the cut text"
+                        );
+                        assert_eq!(chat.speaker, line.from, "{kind}: the speaking part");
+                        assert_eq!(
+                            chat.name.as_bytes(),
+                            line.name.as_slice(),
+                            "{kind}: the name"
+                        );
+                        assert_eq!(chat.position, line.at, "{kind}: the speaking part's pose");
+                        assert_eq!(
+                            chat.owner, line.owner,
+                            "{kind}: the owner the chat module's debug rule keeps"
+                        );
+                        // A `Scene.SimChat` line is the chat module's audience
+                        // rule and is never addressed.
+                        assert_eq!(
+                            chat.viewers,
+                            ferroan_scene::chat::ChatViewers::Audience,
+                            "{kind}: llRegionSay speaks through Scene.SimChat"
+                        );
+                        assert_eq!(chat.destination, Uuid::nil(), "{kind}: unaddressed");
+                        computed.push(chat.clone());
+                    }
+                    lines_seen += 1;
+                }
+            } else {
+                assert!(
+                    section.lines.is_empty(),
+                    "the {tag} section carries chat lines and cut rows together"
+                );
+                for cut in &section.cuts {
+                    let Some(chat) = chats.get(chat_used) else {
+                        panic!("the {} cut case reached no chat sink", cut.label);
+                    };
+                    chat_used += 1;
+                    // The input the pin cut, rebuilt here and proved by its own
+                    // digest before the cut is compared.
+                    let input: Vec<u8> = match cut.label.as_str() {
+                        "exact" => b"a".repeat(1024),
+                        "over" => b"a".repeat(1025),
+                        // 1022 ASCII and one supplementary character: 1024 UTF-16
+                        // code units and 1026 UTF-8 bytes. `CapCharacters` keeps
+                        // all of it; `CapChatBytes`, the cut every other chat call
+                        // in the file takes, would keep 1022 ASCII.
+                        "emoji-fit" => format!("{}{}", "a".repeat(1022), "\u{1F600}").into_bytes(),
+                        // 1023 ASCII and the same pair: the cut lands on the
+                        // pair's high half and the pin backs one code unit off,
+                        // dropping the pair whole.
+                        "emoji-split" => {
+                            format!("{}{}", "a".repeat(1023), "\u{1F600}").into_bytes()
+                        }
+                        // A lone high half between two ASCII characters. The
+                        // pin's string holds one UTF-16 unit and its encoder
+                        // writes U+FFFD's three bytes, so the input is five and
+                        // not the engine's three-byte form's seven.
+                        "lone-half" => vec![0x61, 0xEF, 0xBF, 0xBD, 0x62],
+                        other => panic!("the recording carries a {other} cut"),
+                    };
+                    assert_eq!(
+                        input.len(),
+                        cut.in_bytes,
+                        "the {} input's length",
+                        cut.label
+                    );
+                    assert_eq!(
+                        sha256_hex(&input),
+                        cut.in_sha,
+                        "the {} input is not the text the pin cut",
+                        cut.label
+                    );
+                    assert_eq!(
+                        chat.kind,
+                        rso_pin_type("region"),
+                        "the {} cut case is a region line",
+                        cut.label
+                    );
+                    assert_eq!(
+                        chat.channel, 8,
+                        "the {} cut case is on the section's own channel",
+                        cut.label
+                    );
+                    assert_eq!(
+                        chat.message.len(),
+                        cut.out_bytes,
+                        "the {} cut's length in bytes",
+                        cut.label
+                    );
+                    assert_eq!(
+                        sha256_hex(chat.message.as_bytes()),
+                        cut.out_sha,
+                        "the {} cut is not the pin's",
+                        cut.label
+                    );
+                    computed.push(chat.clone());
+                    cuts_seen += 1;
+                }
+            }
+            assert_eq!(
+                say_used,
+                says.len(),
+                "the {tag} section's engine said more than the recording carries"
+            );
+            // The sections whose call never reaches `Scene.SimChat` carry no
+            // `line` row at all, so the loop above counted none of them and
+            // their sink lines are expected here instead. The pin's
+            // `llRegionSayTo` (`LSLSystemAPI.cs` 1640-1676) and `llOwnerSay`
+            // (1594-1605) call `SendChatMessage` and
+            // `ListenManager.DeliverChat` directly and never raise a chat line,
+            // while Ferroan's one `ScriptChat` serves both routes — the viewer
+            // packet when its `viewers` says so, and the listen delivery always.
+            // A section the pin refuses before it speaks carries no chat on
+            // either side, which is why `saytonull` and `saytobad` expect none.
+            let expected: usize = match tag.as_str() {
+                "saytonull" | "saytobad" => 0,
+                "saytoavatar" | "saytochild" | "saytoprim" | "saytoattachment" => 1,
+                "ownerpresent" | "ownerabsent" | "ownergroup" => 1,
+                _ => chat_used,
+            };
+            assert_eq!(
+                chats.len(),
+                expected,
+                "the {tag} section's sink lines are not the {expected} the pin's call implies"
+            );
+            // These sections' sink lines join `computed` here, so the delivery
+            // and the file's own `viewer`, `packet` and `heard` rows below
+            // compare them; what each one's type, channel, `viewers` and
+            // `destination` must be is asserted in the section's own block, read
+            // off the file and not off this test.
+            computed.extend_from_slice(&chats[chat_used..]);
+
+            // ── The delivery ─────────────────────────────────────────────────
+            // Every computed line through the path the region installs for it:
+            // `deliver_object_chat` for a sink's line, which also builds the
+            // viewer packet, and the same line through the router handed the
+            // recording's hosts for the `heard` rows.
+            for chat in &computed {
+                deliver_object_chat(&audience, &places, &mut production, chat);
+                router.deliver_object_chat(
+                    chat.kind,
+                    chat.speaker,
+                    chat.channel,
+                    &chat.name,
+                    &chat.message,
+                    chat.position,
+                    chat.destination,
+                    &|key: Uuid| places.get(&key).copied(),
+                    &|key: Uuid| hosts.get(&key).copied(),
+                );
+            }
+            // The refusals: the region's own say path, on the say the start's
+            // outbox carried and not on a text this test wrote.
+            for say in &says {
+                let message = String::from_utf8_lossy(&say.message).into_owned();
+                match deliver_script_say(
+                    &rig.frame,
+                    &audience,
+                    &places,
+                    &mut production,
+                    speaker,
+                    say.channel,
+                    &message,
+                ) {
+                    Ok(_) => {}
+                    Err(error) => panic!("the {tag} refusal did not deliver: {error}"),
+                }
+            }
+
+            // ── Each seat's inbox against the file's viewer rows ─────────────
+            for (name, seat) in seats.iter_mut() {
+                let drained = take(&mut seat.rx);
+                let got = chat_of(&drained);
+                let want: Vec<&RsoCall> = section
+                    .viewers
+                    .iter()
+                    .filter(|(other, _)| *other == *name)
+                    .map(|(_, call)| call)
+                    .collect();
+                let seat_tag = format!("seat {name} in the {tag} section");
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{seat_tag} got {} calls, the pin gave it {}",
+                    got.len(),
+                    want.len()
+                );
+                for (packet, call) in got.iter().zip(&want) {
+                    assert_eq!(
+                        packet.chat_data.chat_type, call.chat_type,
+                        "{seat_tag}: the type"
+                    );
+                    assert_eq!(
+                        packet.chat_data.source_type, call.source_type,
+                        "{seat_tag}: the source type"
+                    );
+                    assert_eq!(
+                        packet.chat_data.audible, call.audible,
+                        "{seat_tag}: the audible level"
+                    );
+                    assert_eq!(
+                        packet.chat_data.source_id, call.from,
+                        "{seat_tag}: the source id"
+                    );
+                    assert_eq!(
+                        packet.chat_data.owner_id, call.owner,
+                        "{seat_tag}: the owner id, which TB174 records as the speaking prim on both direct sends and as the part's owner on the chat module's"
+                    );
+                    assert_eq!(
+                        packet.chat_data.position,
+                        Vec3::from_array(call.at),
+                        "{seat_tag}: the speaking part's pose"
+                    );
+                    assert_eq!(
+                        wss_field(&packet.chat_data.from_name),
+                        call.name.as_slice(),
+                        "{seat_tag}: the name field"
+                    );
+                    assert_eq!(
+                        wss_field(&packet.chat_data.message),
+                        call.message.as_slice(),
+                        "{seat_tag}: the message field"
+                    );
+                }
+                viewers_seen += got.len();
+            }
+
+            // A section's `packet` rows are its `viewer` rows' datagrams, one
+            // each and in the same seat order, so neither family can be missing
+            // behind the other.
+            for (name, _) in seats.iter() {
+                let viewers = section
+                    .viewers
+                    .iter()
+                    .filter(|(other, _)| other == name)
+                    .count();
+                let packets = section
+                    .packets
+                    .iter()
+                    .filter(|(other, _)| other == name)
+                    .count();
+                assert_eq!(
+                    packets, viewers,
+                    "seat {name} in the {tag} section carries {packets} packet rows and {viewers} viewer rows"
+                );
+            }
+
+            // ── The listens ──────────────────────────────────────────────────
+            for listener in &alive {
+                let item = rso_listen_item(listener.prim);
+                let want: Vec<&RsoHeard> = section
+                    .heard
+                    .iter()
+                    .filter(|heard| heard.listener == listener.name)
+                    .collect();
+                let mut got: Vec<ferroan_scripting::ListenEvent> = Vec::new();
+                while let Some(event) = router.take(item) {
+                    got.push(event);
+                }
+                let name_tag = format!("the {} listener in the {tag} section", listener.name);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{name_tag} heard {} listens, the {} section records {}",
+                    got.len(),
+                    tag,
+                    want.len()
+                );
+                for (event, heard) in got.iter().zip(&want) {
+                    assert_eq!(event.channel, heard.channel, "{name_tag}: the channel");
+                    assert_eq!(
+                        event.name.as_bytes(),
+                        heard.name.as_slice(),
+                        "{name_tag}: the speaker's name"
+                    );
+                    assert_eq!(
+                        event.key.as_bytes(),
+                        heard.key.as_slice(),
+                        "{name_tag}: the speaker's key"
+                    );
+                    assert_eq!(
+                        event.message.as_bytes(),
+                        heard.message.as_slice(),
+                        "{name_tag}: the message"
+                    );
+                    heard_seen += 1;
+                }
+            }
+            // The four addressed sections, on the production router whose hosts
+            // resolver D-Q365 closes: an addressed line reaches no listen there,
+            // which is the pin's own unresolvable-host `continue` at 553.
+            if matches!(
+                tag.as_str(),
+                "saytoavatar" | "saytochild" | "saytoprim" | "saytoattachment"
+            ) {
+                for listener in &alive {
+                    assert!(
+                        production.take(rso_listen_item(listener.prim)).is_none(),
+                        "the {} listener heard an addressed listen through the production router, whose hosts resolver D-Q365 closes",
+                        listener.name
+                    );
+                }
+            }
+
+            // ── The quiet sections, asserted rather than skipped ─────────────
+            if let Some(quiet) = &section.quiet {
+                assert_eq!(quiet, &tag, "the quiet row names another section");
+                assert!(
+                    section.lines.is_empty(),
+                    "the {tag} section carries a chat line"
+                );
+                assert!(
+                    section.cuts.is_empty(),
+                    "the {tag} section carries a cut row"
+                );
+                assert!(
+                    section.viewers.is_empty(),
+                    "the {tag} section carries a viewer row"
+                );
+                assert!(
+                    section.packets.is_empty(),
+                    "the {tag} section carries a packet row"
+                );
+                assert!(
+                    section.heard.is_empty(),
+                    "the {tag} section carries a heard row"
+                );
+                // Quiet measures what left the region, not what was computed:
+                // the frame hands `llOwnerSay`'s line to the sink even when no
+                // presence carries the owner, with `Nobody` for its viewers, and
+                // the listen route refuses an owner's type at the pin's own
+                // `default: return`. So a computed line is allowed here only if
+                // it can reach no seat and no listen — and the `want`/`got`
+                // comparison above is what proves the router delivered nothing.
+                for chat in &computed {
+                    assert_eq!(
+                        chat.viewers,
+                        ferroan_scene::chat::ChatViewers::Nobody,
+                        "the {tag} section computed a line that reaches a seat"
+                    );
+                    assert_eq!(
+                        chat.destination,
+                        Uuid::nil(),
+                        "the {tag} section computed an addressed line"
+                    );
+                }
+                assert!(says.is_empty(), "the {tag} section answered a say");
+            }
+
+            // ── The addressed sections' own line ─────────────────────────────
+            // `llRegionSayTo` and `llOwnerSay` raise no chat line through
+            // `Scene.SimChat`, so their sections carry no `line` row and their
+            // only answer is the sink's. What each one's `viewers` and
+            // `destination` say is read against the file's own rows, so the
+            // expectation is not this test's.
+            match tag.as_str() {
+                "saytoavatar" | "saytochild" | "saytoprim" | "saytoattachment" | "ownerpresent"
+                | "ownerabsent" | "ownergroup" => {
+                    let owner_call =
+                        matches!(tag.as_str(), "ownerpresent" | "ownerabsent" | "ownergroup");
+                    let kind = if owner_call { "owner" } else { "direct" };
+                    let Some(chat) = computed.first() else {
+                        panic!("the {tag} section answered no chat line");
+                    };
+                    assert_eq!(
+                        chat.kind,
+                        rso_pin_type(kind),
+                        "the {tag} section's line is not the {} type the pin sends",
+                        kind
+                    );
+                    assert!(
+                        section.lines.is_empty(),
+                        "the {tag} section carries a chat line, and the pin never calls Scene.SimChat for this call"
+                    );
+                }
+                _ => {}
+            }
+            match tag.as_str() {
+                "saytoavatar" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("saytoavatar answered no chat line");
+                    };
+                    let ferroan_scene::chat::ChatViewers::Agent(agent) = chat.viewers else {
+                        panic!(
+                            "saytoavatar's line is {:?}, and the pin sends a channel-0 Direct chat to a present non-child avatar's client",
+                            chat.viewers
+                        );
+                    };
+                    let seat = match seat_of(agent) {
+                        Some(seat) => seat,
+                        None => panic!("saytoavatar's destination {agent} is not a recorded seat"),
+                    };
+                    assert!(
+                        !seat.child,
+                        "saytoavatar's destination {} reads a child, and the pin refuses one at 1653",
+                        seat.name
+                    );
+                    let Some((name, call)) = section.viewers.first() else {
+                        panic!("saytoavatar records no viewer row");
+                    };
+                    // The row's seat token is the recipient. Its `from` and
+                    // `owner` fields are the packet's source and owner ids,
+                    // which for a direct send are both the speaking prim and
+                    // not the recipient (TB174).
+                    assert_eq!(
+                        seat_named(name).map(|seat| seat.id),
+                        Some(agent),
+                        "saytoavatar sent to a seat other than the one its viewer row names"
+                    );
+                    assert_eq!(
+                        call.from, chat.speaker,
+                        "saytoavatar's packet source is not the speaking prim"
+                    );
+                    assert_eq!(
+                        call.owner, chat.speaker,
+                        "saytoavatar's packet owner is not the speaking prim (TB174)"
+                    );
+                    assert_eq!(
+                        seat_named(name).map(|seat| seat.child),
+                        Some(false),
+                        "saytoavatar's viewer seat {} does not read a root agent",
+                        name
+                    );
+                    assert!(
+                        section.heard.is_empty(),
+                        "a channel-0 listen heard a chat addressed to an avatar and not to its prim or its attachment"
+                    );
+                    assert_eq!(
+                        chat.destination, agent,
+                        "saytoavatar's destination is not the avatar its viewer row names"
+                    );
+                }
+                "saytochild" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("saytochild answered no chat line");
+                    };
+                    assert_eq!(
+                        chat.viewers,
+                        ferroan_scene::chat::ChatViewers::Nobody,
+                        "saytochild's line is not the pin's Nobody, and 1653's !sp.IsChildAgent is what this section measures"
+                    );
+                    let seat = match seat_of(chat.destination) {
+                        Some(seat) => seat,
+                        None => panic!(
+                            "saytochild's destination {} is not a recorded seat, so the section cannot tell a child from an absent avatar",
+                            chat.destination
+                        ),
+                    };
+                    assert!(
+                        seat.child,
+                        "saytochild's destination {} does not read a child",
+                        seat.name
+                    );
+                    assert_eq!(
+                        seat.id, child_seat.id,
+                        "saytochild does not address the recording's child seat"
+                    );
+                    assert!(
+                        section.viewers.is_empty(),
+                        "saytochild carries a viewer row, and the pin's 1653 test refuses a child"
+                    );
+                    // The addressed line still reaches the listens, and the one
+                    // that hears it is the attachment the child wears — the
+                    // second arm of DestIdMatches (594-595), read off the file's
+                    // own listener row.
+                    let Some(heard) = section.heard.first() else {
+                        panic!(
+                            "saytochild records no heard row, and the pin's DeliverChat runs on every call that parsed its key"
+                        );
+                    };
+                    let listener = match alive.iter().find(|held| held.name == heard.listener) {
+                        Some(listener) => listener,
+                        None => {
+                            panic!("saytochild's heard row names no listener the run holds")
+                        }
+                    };
+                    assert_eq!(
+                        listener.worn,
+                        Some(child_seat.id),
+                        "saytochild's hearing listener is not the attachment the child seat wears"
+                    );
+                    assert_eq!(
+                        listener.owner, chat.destination,
+                        "the attachment's owner is not the destination DestIdMatches' second arm compares"
+                    );
+                    assert_eq!(
+                        chat.message.as_bytes(),
+                        heard.message.as_slice(),
+                        "the line the attachment heard is not the line the pin addressed"
+                    );
+                }
+                "saytoprim" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("saytoprim answered no chat line");
+                    };
+                    assert_eq!(
+                        chat.viewers,
+                        ferroan_scene::chat::ChatViewers::Nobody,
+                        "saytoprim is not on channel 0, so the pin sends no viewer packet"
+                    );
+                    assert!(section.viewers.is_empty(), "saytoprim carries a viewer row");
+                    assert_eq!(
+                        section.heard.len(),
+                        1,
+                        "saytoprim records {} heard rows, and only the destination prim's listen hears an addressed chat",
+                        section.heard.len()
+                    );
+                    let heard = &section.heard[0];
+                    let listener = match alive.iter().find(|held| held.name == heard.listener) {
+                        Some(listener) => listener,
+                        None => panic!("saytoprim's heard row names no listener the run holds"),
+                    };
+                    assert!(
+                        listener.worn.is_none(),
+                        "saytoprim's destination is a prim and not an attachment"
+                    );
+                    assert_eq!(
+                        chat.destination, listener.prim,
+                        "saytoprim's destination is not the prim that heard it"
+                    );
+                }
+                "saytoattachment" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("saytoattachment answered no chat line");
+                    };
+                    assert_eq!(
+                        chat.viewers,
+                        ferroan_scene::chat::ChatViewers::Nobody,
+                        "saytoattachment is not on channel 0, so the pin sends no viewer packet"
+                    );
+                    assert!(
+                        section.viewers.is_empty(),
+                        "saytoattachment carries a viewer row"
+                    );
+                    assert_eq!(
+                        section.heard.len(),
+                        1,
+                        "saytoattachment records {} heard rows, and only the destination's attachment hears an addressed chat",
+                        section.heard.len()
+                    );
+                    let heard = &section.heard[0];
+                    let listener = match alive.iter().find(|held| held.name == heard.listener) {
+                        Some(listener) => listener,
+                        None => {
+                            panic!("saytoattachment's heard row names no listener the run holds")
+                        }
+                    };
+                    assert!(
+                        listener.worn.is_some(),
+                        "saytoattachment's hearing listener is not an attachment"
+                    );
+                    assert_eq!(
+                        listener.worn,
+                        Some(chat.destination),
+                        "saytoattachment's attachment is not worn by the destination"
+                    );
+                    assert_eq!(
+                        listener.owner, chat.destination,
+                        "the attachment's OwnerID is not the destination, and DestIdMatches' second arm compares it"
+                    );
+                }
+                "ownerpresent" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("ownerpresent answered no chat line");
+                    };
+                    let ferroan_scene::chat::ChatViewers::Agent(agent) = chat.viewers else {
+                        panic!(
+                            "ownerpresent's line is {:?}, and the pin's presence test has no IsChildAgent arm so it serves the owner's presence whatever the flag reads",
+                            chat.viewers
+                        );
+                    };
+                    assert_eq!(
+                        agent, owner,
+                        "ownerpresent's line is not addressed to the owner"
+                    );
+                    let seat = match seat_of(owner) {
+                        Some(seat) => seat,
+                        None => panic!("ownerpresent's owner {owner} is not a recorded seat"),
+                    };
+                    assert!(
+                        seat.child,
+                        "ownerpresent's owner {} does not read a child, and the pin's missing IsChildAgent arm is what this section measures",
+                        seat.name
+                    );
+                    assert_eq!(
+                        seat.id, child_seat.id,
+                        "ownerpresent does not address the recording's child seat"
+                    );
+                    assert_eq!(
+                        chat.destination,
+                        Uuid::nil(),
+                        "ownerpresent is not addressed"
+                    );
+                    let Some((name, call)) = section.viewers.first() else {
+                        panic!("ownerpresent records no viewer row");
+                    };
+                    assert_eq!(
+                        seat_named(name).map(|seat| seat.id == child_seat.id),
+                        Some(true),
+                        "ownerpresent's viewer seat {} is not the child seat the pin served",
+                        name
+                    );
+                    assert_eq!(
+                        call.chat_type,
+                        rso_pin_type("owner"),
+                        "ownerpresent's viewer type is not Owner"
+                    );
+                    assert_eq!(
+                        call.from, speaker,
+                        "ownerpresent's packet source id is not the speaking prim"
+                    );
+                    assert_eq!(
+                        call.owner, speaker,
+                        "ownerpresent's packet owner id is not the speaking prim, which TB174 records at LSLSystemAPI.cs 1600-1602"
+                    );
+                    assert_eq!(
+                        chat.owner, speaker,
+                        "ownerpresent's line does not carry the prim as its owner"
+                    );
+                    assert!(
+                        section.heard.is_empty(),
+                        "a listen heard an owner say, and the chat never reaches Scene.SimChat so DeliverChat never runs"
+                    );
+                }
+                "ownerabsent" | "ownergroup" => {
+                    let Some(chat) = computed.first() else {
+                        panic!("{tag} answered no chat line");
+                    };
+                    assert_eq!(
+                        chat.viewers,
+                        ferroan_scene::chat::ChatViewers::Nobody,
+                        "{tag}'s owner has no presence, so the pin's `sp?.` sends nothing"
+                    );
+                    assert!(
+                        seat_of(owner).is_none(),
+                        "{tag}'s owner {owner} is a recorded seat, and the section measures an owner no presence carries"
+                    );
+                    assert_eq!(
+                        chat.kind,
+                        rso_pin_type("owner"),
+                        "{tag}'s line is not the Owner type"
+                    );
+                    assert!(
+                        section.viewers.is_empty() && section.heard.is_empty(),
+                        "{tag} carries a viewer or a heard row"
+                    );
+                }
+                "saytonull" | "saytobad" => {
+                    assert!(
+                        computed.is_empty() && says.is_empty(),
+                        "{tag} answered something, and the pin returns at 1649 with nothing sent and no sleep taken"
+                    );
+                    assert!(
+                        section.quiet.is_some(),
+                        "{tag} is a refusal that delivers nothing and carries no quiet row"
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // The two absent owners are different ids: one is an id no presence
+        // carries and the other a group's, and the file names both.
+        let owner_of = |name: &str| {
+            rec.sections
+                .iter()
+                .find(|section| section.name == name)
+                .and_then(|section| section.speaker.as_ref())
+                .map(|(_, _, _, owner)| *owner)
+                .unwrap_or_else(|| panic!("the recording holds no {name} section's speaker owner"))
+        };
+        assert_ne!(
+            owner_of("ownerabsent"),
+            owner_of("ownergroup"),
+            "the two absent-owner sections share one owner id, and the row names both cases"
+        );
+        assert!(
+            seat_of(owner_of("ownerabsent")).is_none() && seat_of(owner_of("ownergroup")).is_none(),
+            "an absent-owner section names an owner a seat carries"
+        );
+
+        // The parity totals: what the pin recorded is what Ferroan answered, row
+        // for row, so a section that silently delivered nothing or a row that
+        // was never consumed shows up here and not only in the per-section
+        // counts above. The five cut cases and the shape of each section are
+        // asserted where the section is walked.
+        let recorded_lines: usize = rec.sections.iter().map(|s| s.lines.len()).sum();
+        let recorded_cuts: usize = rec.sections.iter().map(|s| s.cuts.len()).sum();
+        let recorded_heard: usize = rec.sections.iter().map(|s| s.heard.len()).sum();
+        let recorded_viewers: usize = rec.sections.iter().map(|s| s.viewers.len()).sum();
+        assert_eq!(lines_seen, recorded_lines, "the recording's chat lines");
+        assert_eq!(cuts_seen, recorded_cuts, "the recording's cut cases");
+        assert_eq!(heard_seen, recorded_heard, "the recording's heard rows");
+        assert_eq!(
+            viewers_seen, recorded_viewers,
+            "the viewer calls Ferroan delivered are not the ones the pin recorded"
+        );
+        let cut_section = match rec.sections.iter().find(|s| s.name == "regioncut") {
+            Some(section) => section,
+            None => panic!("the recording holds no regioncut section"),
+        };
+        assert_eq!(
+            cut_section.cuts.len(),
+            5,
+            "the cut section carries {} cases, and the set declares five",
+            cut_section.cuts.len()
+        );
+        assert!(
+            cut_section.lines.is_empty(),
+            "the cut section carries a chat line"
+        );
+        // The speaker stands 200 m out on a channel no viewer answers, so the
+        // section carries no viewer call and no packet. Its delivery is the one
+        // listener the section declares on that channel: the pin's chat module
+        // returns before it delivers on a channel that is neither 0 nor
+        // DEBUG_CHANNEL (`ChatModule.cs` 192 at Pin10), and its
+        // `PostListenEvent` copies the message with no byte cap
+        // (`PhloxListenManager.cs` 751-789), so what the listener heard is the
+        // cut text and the two row families are one evidence.
+        assert!(
+            cut_section.viewers.is_empty() && cut_section.packets.is_empty(),
+            "the cut section's speaker stands 200 m out on a channel no viewer answers"
+        );
+        let cut_listeners: Vec<&RsoListener> = cut_section
+            .listeners
+            .iter()
+            .filter(|listener| listener.channel == 8)
+            .collect();
+        assert_eq!(
+            cut_listeners.len(),
+            1,
+            "the cut section declares {} listeners on channel 8, and its delivery evidence needs exactly one",
+            cut_listeners.len()
+        );
+        let cut_listener = cut_listeners[0].name.clone();
+        let heard: Vec<&RsoHeard> = cut_section
+            .heard
+            .iter()
+            .filter(|row| row.listener == cut_listener)
+            .collect();
+        assert_eq!(
+            heard.len(),
+            cut_section.cuts.len(),
+            "the {} listener heard {} of the section's {} cut lines",
+            cut_listener,
+            heard.len(),
+            cut_section.cuts.len()
+        );
+        assert_eq!(
+            cut_section.heard.len(),
+            heard.len(),
+            "a heard row in the cut section belongs to a listener that is not the section's own"
+        );
+        for (row, cut) in heard.iter().zip(&cut_section.cuts) {
+            assert_eq!(
+                row.channel, 8,
+                "the {} line the listener heard is on another channel",
+                cut.label
+            );
+            assert_eq!(
+                row.message.len(),
+                cut.out_bytes,
+                "the {} line the listener heard is not the length the cut left",
+                cut.label
+            );
+            assert_eq!(
+                sha256_hex(&row.message),
+                cut.out_sha,
+                "the {} line the listener heard is not the text the cut left",
+                cut.label
+            );
+        }
+        // The discriminator the delivered-text bound turns on. One of the five
+        // lines the pin posted is wider than the object-chat cut, so a bound at
+        // 1,024 bytes drops that line and keeps the other four, and this
+        // section's parity count is what reddens.
+        let widest = heard
+            .iter()
+            .map(|row| row.message.len())
+            .max()
+            .unwrap_or_default();
+        assert_eq!(
+            widest, 1026,
+            "the cut section's widest delivered line is {widest} bytes, and the emoji-fit case is 1024 code units and 1026 UTF-8 bytes"
+        );
+        assert!(
+            widest > ferroan_scripting::LISTEN_FILTER_BYTES,
+            "the cut section's widest delivered line is {widest} bytes, inside the object-chat cut, and no line in it tells a delivered-text bound at that cut from the pin's"
+        );
+        assert!(
+            seats
+                .iter_mut()
+                .all(|(_, seat)| chat_of(&take(&mut seat.rx)).is_empty()),
+            "a seat holds a chat no section delivered"
+        );
     }
 }

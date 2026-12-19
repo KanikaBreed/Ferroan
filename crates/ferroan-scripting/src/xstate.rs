@@ -50,8 +50,10 @@
 //! `ReadXTypedValue` answers it, routes the answers through the same arms
 //! into the same slot arrays, and produces the [`Plan`] the restore needs —
 //! the state index the name table resolves the document's state name to, the
-//! `Running` flag, the encoded globals blob for the shim to place, and the
-//! per-entry [`Outcome`]s the recording's `global`/`refused` lines carry.
+//! `Running` flag, the encoded globals blob for the shim to place, the
+//! per-entry [`Outcome`]s the recording's `global`/`refused` lines carry,
+//! and the [`Perms`] grant the `<Permissions>` case leaves the reader
+//! holding (P4.13d, Q250).
 //!
 //! The pin's reader never refuses a start: `SetXMLState` refuses the
 //! document's form before the `.state` file is written, and a read failure
@@ -412,6 +414,23 @@ pub struct Plan {
     /// The document's entries classified in document order, the shape
     /// `RecordGlobals` records (`Variables.cs` 421-445).
     pub outcomes: Vec<Outcome>,
+    /// The grant the `<Permissions>` case leaves the reader holding
+    /// (P4.13d, Q250): what the pin assigns to the item at the end of the
+    /// read (`XMRInstCtor.cs` 1107-1110), the zero key and 0 where the
+    /// element's two gates reject the grant.
+    pub perms: Perms,
+}
+
+/// The grant a document's `<Permissions>` element leaves the reader holding,
+/// the shape the pin's `processXstate` assigns to the item's `PermsGranter`
+/// and `PermsMask` (`XMRInstCtor.cs` 814-815, 1058-1080, 1107-1110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Perms {
+    /// The granter key: the parsed `granter` attribute, the zero key where
+    /// the mask gate or the granter gate rejects the grant.
+    pub granter: Uuid,
+    /// The mask: the parsed `mask` attribute, 0 where either gate rejects.
+    pub mask: i32,
 }
 
 /// One entry's outcome: the `global` line or the `refused` line.
@@ -583,14 +602,20 @@ pub fn plan_document(
     }
 
     // The switch over <ScriptState>'s children (XMRInstCtor.cs 875-1085).
-    // State and Running are read here and the Variables entries follow, in
-    // the order the switch reaches them. Queue, Plugins, Permissions,
+    // State, Running and Permissions are read here and the Variables entries
+    // follow, in the order the switch reaches them. Queue, Plugins,
     // MinEventDelay and ExperienceKey belong to the later rows (P4.19j-1)
     // and are skipped without their content read, and an unknown element
     // takes the switch's silent default. A text child is skipped here as
     // the switch skips it: #text takes no case.
     let mut state_name = String::new();
     let mut running = false;
+    // The grant the reader ends up holding (P4.13d, Q250): the zero key and
+    // 0 the pin's locals start at (`XMRInstCtor.cs` 814-815), replaced only
+    // where the Permissions case's two gates take the grant, and assigned to
+    // the item unconditionally at the end of the read (1107-1110).
+    let mut perms_granter = Uuid::nil();
+    let mut perms_mask = 0i32;
     let mut entries: Vec<Entry> = Vec::new();
     for piece in &script_state.content {
         let Content::Node(node) = piece else {
@@ -606,6 +631,7 @@ pub fn plan_document(
                     .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
             }
             "Variables" => read_variables(node, globals, &mut entries)?,
+            "Permissions" => read_permissions(node, &mut perms_granter, &mut perms_mask)?,
             _ => {}
         }
     }
@@ -658,7 +684,60 @@ pub fn plan_document(
         running,
         blob,
         outcomes,
+        perms: Perms {
+            granter: perms_granter,
+            mask: perms_mask,
+        },
     })
+}
+
+/// The `<Permissions>` case (`XMRInstCtor.cs` 1058-1080), read the way the
+/// pin's switch reads it.
+///
+/// The `mask` attribute is read first and parsed with `int.TryParse`
+/// (`NumberStyles.Integer`: the trim, the one sign, the ASCII digits and the
+/// `i32` range [`crate::functions::try_parse_integer`] carries) — a
+/// text the parse refuses answers 0, and the granter is not read behind a
+/// zero mask. A missing `mask` attribute is no refusal of the element:
+/// `GetNamedItem` answers null, the `.Value` read throws, and the bare catch
+/// turns it into the whole document's `Xstate fail decode` (1089). A non-zero
+/// mask reads the `granter` attribute the same way — missing there too fails
+/// the whole document — and parses it with `UUID.TryParse`, which answers the
+/// zero key on a failed parse (`UUID.cs` 846-864, the port
+/// [`crate::functions::omv::uuid_try_parse`], compared with the uuid crate's
+/// nil test). The grant is taken only where
+/// the granter is not the zero key, and then both are taken together: the
+/// mask never survives the granter's gate, and the granter never survives
+/// the mask's. What the gates leave is what the read ends holding, and the
+/// pin assigns it to the item unconditionally (1107-1110), so an element the
+/// gates reject leaves the zero key and 0 the locals started at (814-815).
+///
+/// A second element behaves as the pin's switch leaves it: the assignment is
+/// inside the gates, so a later element the gates reject does not clear an
+/// earlier grant.
+fn read_permissions(node: &Node, granter: &mut Uuid, mask: &mut i32) -> Result<(), DocumentError> {
+    let mask_text = node
+        .attr("mask")
+        .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
+    let parsed_mask = crate::functions::try_parse_integer(mask_text).unwrap_or(0);
+    if parsed_mask == 0 {
+        return Ok(());
+    }
+    let granter_text = node
+        .attr("granter")
+        .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
+    // The parse answers the canonical dashed text; a failed parse answers the
+    // zero key the pin's out parameter holds, and neither is the granter the
+    // gates take unless it is not the zero key.
+    let parsed = omv::uuid_try_parse(granter_text)
+        .and_then(|text| Uuid::parse_str(&text).ok())
+        .unwrap_or_else(Uuid::nil);
+    if parsed.is_nil() {
+        return Ok(());
+    }
+    *granter = parsed;
+    *mask = parsed_mask;
+    Ok(())
 }
 
 /// Read the `<Variables>` element's entries into `entries`, in document

@@ -47,7 +47,7 @@
 //! (233–235). The plugin loads (240–287) and the command registration
 //! (289–293) are [`super::native`]'s, not this module's.
 //!
-//! Three things here are Ferroan's own and are recorded as departures, all
+//! Four things here are Ferroan's own and are recorded as departures, all
 //! under [D249](../../../docs/DECISIONS.md):
 //!
 //! - the four access-control texts are bounded at
@@ -60,6 +60,12 @@
 //!   under `login.welcome-bytes`. The pin's own ceiling is its client's
 //!   `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs` 345), so
 //!   nothing between 1 MiB and that is refused there.
+//! - the `[LoginService]` section snapshot is bounded at [`SECTION_BYTE_CAP`]
+//!   in total and reported under `login.section-bytes`. The pin walks the
+//!   section's keys per login (1115's `GetKeys()`) at any size; Ferroan
+//!   retains the snapshot once at startup and measures as it collects, so a
+//!   section past the bound refuses the startup the way the four
+//!   access-control texts do, before its overflow is retained.
 //! - the download's request carries the pin's own fixed timeout, 100 s
 //!   (`WebUtil.GetLegacyHttpClient(100000, verifyCertificate: true)` at
 //!   180). On timeout, error or refusal the client stops waiting with
@@ -107,6 +113,11 @@ use super::open::{LoginError, config_var, nini_bool, nini_int, nini_text};
 /// `docs/LIMITS.md`'s `login.access-control-bytes`: 64 KiB, each of the four
 /// keys on its own.
 pub const ACCESS_CONTROL_BYTE_CAP: usize = 64 * 1024;
+
+/// `docs/LIMITS.md`'s `login.section-bytes`: 1 MiB, the `[LoginService]`
+/// section snapshot's total — every key and value summed. The cap admits
+/// every section the four per-key bounds admit: they sum to 256 KiB at most.
+pub const SECTION_BYTE_CAP: usize = 1024 * 1024;
 
 /// `docs/LIMITS.md`'s `login.welcome-bytes`: 1 MiB, generous for a greeting.
 pub const WELCOME_BYTE_CAP: usize = 1024 * 1024;
@@ -236,6 +247,16 @@ pub struct Startup {
     pub allow_duplicate_presences: bool,
     /// `[Messaging] MessageKey` (233–235), the god-kill's message key.
     pub message_key: String,
+    /// The `[LoginService]` section's keys in load order, with their values:
+    /// the snapshot [`super::launch::set_service_urls`] reads where the pin
+    /// calls `m_LoginServerConfig.GetKeys()` per login (1115). The loaded
+    /// config is immutable after it and no console command writes the
+    /// section, so the snapshot and the pin's read enumerate the same keys
+    /// in the same order. The snapshot's total is bounded at
+    /// [`SECTION_BYTE_CAP`], measured as it collects. Not printed by the
+    /// `Debug` impl: the section carries `WelcomeMessage` (191), operator
+    /// text the dump keeps out.
+    pub login_keys: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for Startup {
@@ -339,6 +360,10 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
             .map_err(|error| LoginError::Config(error.to_string()))
     };
 
+    // 1115's read, taken once: the section's keys in load order, measured as
+    // they collect so the overflow is never retained.
+    let login_keys = bounded_login_keys(config, section)?;
+
     let account_service = text("UserAccountService");
     let auth_service = text("AuthenticationService");
 
@@ -391,6 +416,7 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
         max_agent_groups: DEFAULT_MAX_AGENT_GROUPS,
         allow_duplicate_presences: false,
         message_key: String::new(),
+        login_keys,
     };
 
     // 142–172: the four access-control texts, each bounded on its own.
@@ -647,6 +673,36 @@ fn bounded_text(config: &Config, key: &str) -> Result<String, LoginError> {
         )));
     }
     Ok(value)
+}
+
+/// The bound of the `[LoginService]` snapshot (1115's read): every key and
+/// value of the section, summed and measured **as it collects**, so the
+/// overflow is never retained. The pin walks the section's keys per login at
+/// any size; Ferroan bounds what it retains and reports the refusal under
+/// its own id ([D249]), the way the four access-control texts bound each.
+fn bounded_login_keys(config: &Config, section: &str) -> Result<Vec<(String, String)>, LoginError> {
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let mut total = 0usize;
+    for (key, value) in config.keys(section) {
+        total = total.saturating_add(key.len()).saturating_add(value.len());
+        if total > SECTION_BYTE_CAP {
+            tracing::warn!(
+                "[LOGIN SERVICE]: the section is past the {SECTION_BYTE_CAP}-byte bound; refusing to start"
+            );
+            ferroan_diag::refuse(
+                ferroan_diag::LOGIN_SECTION_BYTES,
+                Kind::Hard,
+                SECTION_BYTE_CAP as u64,
+                total as u64,
+                "login section",
+            );
+            return Err(LoginError::Config(format!(
+                "LoginService section is past the {SECTION_BYTE_CAP}-byte bound"
+            )));
+        }
+        keys.push((key.to_string(), value.to_string()));
+    }
+    Ok(keys)
 }
 
 /// A transport failure with every line break flattened and the text cut to the

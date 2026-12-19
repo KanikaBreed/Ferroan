@@ -7,7 +7,7 @@ cargo xtask login generate
 cargo xtask login verify
 ```
 
-One hundred and two of the files are the oracle's. Forty-four are the Q36a recordings, twelve the Q36e sections and forty-one the Q36f key sets. The five the bot lane left (`request.xml`, `request.json`, `reply-refused.xml`, `reply-success.xml`, `reply-fault.xml`) are unchanged, and `reply-refused.xml` is byte-identical to `failed-user-problem.xml` — the same recording under two names, which the Rust tests assert so the two cannot drift.
+One hundred and three of the files are the oracle's. Forty-four are the Q36a recordings, twelve the Q36e sections, forty-one the Q36f key sets and one the Q36d connector's number recording (`osd-numbers.json`). The five the bot lane left (`request.xml`, `request.json`, `reply-refused.xml`, `reply-success.xml`, `reply-fault.xml`) are unchanged, and `reply-refused.xml` is byte-identical to `failed-user-problem.xml` — the same recording under two names, which the Rust tests assert so the two cannot drift.
 
 - The eight `LLFailedLoginResponse` statics, each through both serializations: `failed-{user-problem,grid-problem,inventory-problem,dead-region-problem,login-blocked-problem,unverified-account-problem,already-logged-in-problem,internal-error}.{xml,llsd}` — `.xml` through `ToHashtable` over the response serializer, `.llsd` through `ToOSDMap` over the informal LLSD serialization.
 - The two handler failures the dispatch modes answer differently: `failed-credentials-xmlrpc.xml` (`FailedXMLRPCResponse`'s text) and `failed-credentials-llsd.llsd` (`FailedOSDResponse`'s text), both from the real handler over a request without `first`.
@@ -20,6 +20,7 @@ One hundred and two of the files are the oracle's. Forty-four are the Q36a recor
 - The first param's shape under both registered methods: `request-first-params.json` — nine shapes (the nil, a string, `<i4>`, `<int>`, a boolean, a double, a `dateTime.iso8601`, an array and a struct that satisfies both credential rules) under `login_to_simulator` and `set_login_level`, 18 cases, each carrying the serialized reply the real handler gave. The nil is the one shape the pin's `(Hashtable)` cast accepts and then null-checks, so it answers the failed reply; the seven rows beside it throw the cast, and each fault names the runtime type the pinned deserializer produced — `System.String`, `System.Int32` for both integer spellings, `System.Boolean`, `System.Double`, `System.DateTime`, `System.Collections.ArrayList`. The struct row drives the recording service and answers the success reply.
 - The param count's effect on the three values `BaseHttpServer` appends: `request-appended-params.json` — fifteen cases (no params, marked and unmarked; one, with and without the header; two, with a struct first and with a nil first; three, marked and unmarked; four with a parsable string, an unparsable string, a nil, a whitespace string and an `<i4>`; and five) under `login_to_simulator` and `set_login_level`, 30 rows, each carrying the serialized reply the real handler gave beside what the login service saw. `Params[0]` is the caller for a call whose wire carried none, and `Params[3]` — the value the `(string)` cast at `LLLoginHandlers.cs` 61 reads, and reads before the request-data null check — is the header for one param, a `System.Uri` for two, the caller for three and the fourth wire param for four or more. So the two- and three-param rows answer that cast's fault, the nil-first row answers it too where a null check first would answer the failure, and the four-param rows record the address their fourth param became: `203.0.113.7:0`, never the `203.0.113.9` header those rows also carry, with the proxy row classifying by it. A marked request's caller is a `ScriptRequestEndPoint`, and every fault on one names `OpenSim.Framework.Servers.HttpServer.ScriptRequestEndPoint`. `set_login_level` reads `Params[0]` only, so its rows answer the same reply at every count that carries a param and record the caller's own address unmoved.
 - The Nini Core tolerance the connector's reads run through: `request-nini.json` — the pinned `nini-core` 0.9.2.16 reading an ini file the recorder wrote, then `GetBoolean` and `GetInt` on the section `LLLoginServiceInConnector` reads. Thirty-two boolean rows and twenty-eight integer rows, each carrying the text fed to the reader, what the reader stored, and the answer or the exception. The raw column is the trim half of the rule: a trailing no-break space and a leading space or tab go, and a leading no-break space, VT, FF, U+2000, U+3000 and every NUL stay. `GetBoolean` then strips the NULs and resolves what is left against its alias table, so only the two words in any case reach a Boolean and `on`, `off`, `yes`, `no`, `1`, `0` and the empty value throw; `GetInt` runs `Int32.Parse` over the raw text, so a trailing NUL reads and a leading one, a separator, a hex or a fraction does not, and past the range throws `OverflowException` rather than `FormatException`. The fixture carries no runtime version: `Environment.Version` is host-local metadata in a byte-compared gate, so each run's log names the runtime instead.
+- The connector's number reads (Q36d): `osd-numbers.json` — the shipped OSD package's `AsString` spelling over the thirty-two reals of the exponent-range table (fixed notation for decimal exponents -4 through 16, `e+xx`/`e-xx` past it, `-0` keeping its sign), the package's JSON parser's spellings over the four number reader members, and, over each of the forty-two parse-table texts, the package's `AsReal` beside the version branch's own `float.Parse` under `Culture.FormatProvider` (`SimulationServiceConnector.cs` 377–378) — the value each answered, the float widened to the double it fills, or the exception it threw — and the package's JSON writer's own member text over the nineteen Real values of the writer table, because the launch's bodies go through `OSDParser.SerializeJsonString` and its spelling is not `AsString`'s: fixed notation for decimal exponents -4 through 16, .NET's upper-case `E` form past it, a `.0` appended to a text carrying neither a dot nor an `E`, and the specials as `Infinity.0`, `-Infinity.0` and `NaN.0` — not valid JSON on either side of the wire, and the pin's spelling all the way down. Both parses run under the fixed en-US culture the pin's handler installs (`BaseHttpServer.cs` 620), and the culture is half the finding: the package's `AsReal` matches the `Infinity` words against the current culture's positive-infinity symbol, `∞` under en-US on Linux and the word only under Windows' NLS data, so every word records the parse's `0` ([docs/found/Q36d.md](../../docs/found/Q36d.md)'s culture bullet), and the `float_to_string` rows measure the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride (316, `AgentCircuitData.cs` 214) under the same culture — fixed notation for decimal exponents -4 through 8, .NET's upper-case `E` form with a two-digit exponent past it and below -4 at every digit count, `NaN` the word and the culture's infinite symbols — over the forty-six values the reachable domain spans. The `member_reads` rows measure the package's `AsBoolean`, `AsString` and `AsReal` over the twenty JSON member forms the launch's answers carry — the `success` reads, the `carried_riders` capability and the version members — the one-member containers' `true` content arm, the string rejects and the untrimmed `"False "` accept, and the empty string's parse to the `Unknown` included. The table tests in `crates/ferroan-services/src/login/launch.rs` read their expected values from this file and nowhere else.
 - The address rule over fourteen recorded cases: `request-addresses.json` — the eight rule cases beside six padded first parts (a lone space, leading, trailing, both, a padded first part of a list and a leading tab), every one recorded as the caller's own address: the pin's `IPAddress.Parse` trims nothing, so a padded first part is a parse failure and the handler keeps the connection's address.
 - The credential rule over fifteen: `request-credentials.json`, including the web-key cases (`web-key-empty` fails the rule because the deserializer's null is the missing member's equal) and the `start-blank` `NullReferenceException` fault.
 - The LLSD login form: `request-llsd.xml` (the request body), `request-llsd.json` (what the real `HandleLLSDLogin` passed to `Login`, its `missing_key` drive, its `undef_members` drive — the three credential members present as `<undef/>`, which the pin's `TryGetValue` passes and whose `AsString()` is `""`, so `Login` is called with three empty strings — and the non-map shape) and `reply-llsd.xml` (the handler's reply for the main drive, byte-identical to `failed-user-problem.llsd` because the recording service answers `UserProblem`).
@@ -27,7 +28,7 @@ One hundred and two of the files are the oracle's. Forty-four are the Q36a recor
 
 - The reply's two key sets, the buddy list and both serializers over twenty fixed input sets (Q36f): `reply-keys-*.xml`, `reply-keys-*.llsd` and `request-keys.json`. Each case records the same object twice, as `BaseHttpServer` serializes `ToHashtable` (492–610) and through `OSDParser.SerializeLLSDXmlBytes` over `ToOSDMap` (612–732). The XML-RPC comparison is byte for byte, which is what makes the pin's `XmlTextWriter` spellings observable — a CLR null as `<value />` and not `<value><nil/>`, an empty `ArrayList` as `<array><data /></array>` — and the LLSD comparison folds every map ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration is a per-process one. Array order is not folded. `request-keys.json` carries each case's inputs, the `seconds_since_epoch` both serializers read from the wall clock (525, 631) and `osd_top_level_keys`, the live `OSDMap`'s insertion order per case. `SerializeLLSDXmlBytes` sorts every map before it writes one, so all twenty recorded files are in ordinal order and that sequence is a property of the recording rather than of the wire; the two forms test their conditionals in a different order (557–597 against 696–720), and the recording is where that shows. `tests/login_keys.rs` (13 tests) also drives every case through `LLLoginHandlers`' two registered handlers and compares the XML-RPC bytes with the fixture.
 
-## `flow/` — what the service decides (Q36b)
+## `flow/` — what the service decides (Q36b–Q36d)
 
 The files beside this one record the wire: what `LLLoginHandlers` and
 `LLLoginResponse` answer. [`flow/`](flow/) records the service behind them, and
@@ -64,7 +65,7 @@ cargo xtask login flow verify
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
   which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
   running value as the next section's default.
-- `flow/admission.json` — thirty-seven cases, each carrying the config, the eleven
+- `flow/admission.json` — forty-five cases, each carrying the config, the eleven
   `Login` arguments, the reply, the three console commands the constructor
   registered, the ordered call log of every service call the admission made and
   every HTTP request it sent. The reply is named by the
@@ -88,10 +89,11 @@ cargo xtask login flow verify
   file held.
   Each case also carries the `stubs` block its stubs were configured with — the
   account's level, principal, scope and refusal, the token and real id, the
-  GridUser record, the region's shape and URI, the presence count and the
-  inventory skeleton — so a Rust test can be fed the pin's own inputs and
-  compared on its outputs alone; a recording of outputs only would leave such a
-  test comparing Ferroan against its own expectations. The call log carries the
+  GridUser record, the region's shape and URI, the presence count, the
+  inventory skeleton, the simulation service's and the avatar service's rows —
+  so a Rust test can be fed the pin's own inputs and compared on its outputs
+  alone; a recording of outputs only would leave such a test comparing Ferroan
+  against its own expectations. The call log carries the
   pin's own signature for every call, down to the `out realID` the
   four-argument `Authenticate` writes and the `(position)` and `(look)` the
   `LoggedOut` calls carry.
@@ -122,9 +124,29 @@ cargo xtask login flow verify
   `escape()` now carries and `every_posted_god_kill_body_is_the_pin_s` compares
   byte for byte. The response-side recording above says the same rule, so the
   two serializers of `xmlrpc.dll` agree.
+- `flow/destination.json` — fifteen destination decisions (Q36c), recorded by
+  driving the pin's own private `FindDestination` by reflection because no
+  `Login` reply carries it: each case's start location, the account, the record
+  and the home built the way the admission would, and the decision block the
+  method answered — the destination region, `where`, the position, the lookAt
+  and the flags — beside the call sequence it made.
+- `flow/launch.json` — the launch's wire (Q36d): the pin's real
+  `SimulationServiceConnector` installed as the local simulation service over a
+  loopback sink the case scripts, the `Login` driven to the launch-failure path
+  at 645–651 on purpose — the success path past 654 is the reply's row
+  (P1.13f) — and every exchange the connector made captured: the method, the
+  masked target, the four headers the connector's shape turns on, the body
+  folded over the three random members and the byte count where the body
+  carries none, beside the scripted answers, the failed reply's three members
+  read off the object the pin answered, the whole call sequence and the
+  stubs' configured inputs. The three cases: the create's member failure is
+  the attempt's, the bare-`false` answer's retry order through the fallback
+  relaunch, and the `uri:` start-location's parsed coordinates — past the
+  fixed band in opposite directions — riding both vector members at the raw
+  float rule's spelling.
 - `flow/manifest.txt` — the revision and every member the recording fixes
   rather than captures.
 
-`flow/` holds exactly those five files and `flow verify` fails on a stray one.
+`flow/` holds exactly those seven files and `flow verify` fails on a stray one.
 
 The identities are fixed test values. No live grid or real account is involved.

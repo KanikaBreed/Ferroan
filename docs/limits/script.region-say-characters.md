@@ -1,0 +1,5 @@
+# `script.region-say-characters`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.region-say-characters` | 1,024 characters | `crates/ferroan-scene/src/frame.rs` | hard | no | Phlox `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10 `7dbaf74dd6`), which `llRegionSay` cuts its message to with `CapCharacters` (1585-1591) before `HostSimChat` speaks it as `ChatTypeEnum.Region` (1614-1615). The cut counts the text's UTF-16 code units — `text.Length` and `char.IsHighSurrogate(text[cut - 1])` — and drops a surrogate pair the cut would split whole; it is therefore a different bound from `script.chat-bytes`, which is `CapUtf8Bytes`'s 1,024 UTF-8 bytes (`CapChatBytes` 1570-1582) and what `llWhisper`, `llSay`, `llShout` and `llRegionSayTo` take. The two differ on a text of supplementary characters, which is one character and two code units at the pin and four bytes under the other. Ferroan reports the truncate on this id with the text's original code-unit count; the pin cuts silently. |

@@ -256,7 +256,7 @@ fn pin_refusal(pinned: &str, given: &str, resolved: &str) -> Option<String> {
 }
 
 /// The workspace root: the parent of this crate's manifest directory.
-fn repo_root() -> std::path::PathBuf {
+pub(crate) fn repo_root() -> std::path::PathBuf {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest
         .parent()
@@ -776,13 +776,13 @@ fn classify_semi(header: &str) -> Option<(&'static str, String)> {
 /// statement that ended in `;`); `path` holds the ancestor labels, nearest
 /// first.
 #[derive(Debug)]
-struct Item {
-    kind: &'static str,
-    label: String,
-    start: usize,
-    end: usize,
-    brace_line: usize,
-    path: Vec<String>,
+pub(crate) struct Item {
+    pub(crate) kind: &'static str,
+    pub(crate) label: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) brace_line: usize,
+    pub(crate) path: Vec<String>,
 }
 
 /// The stable identity a hunk is attributed to: an item that only moved
@@ -797,8 +797,8 @@ fn key_of(it: &Item) -> Key {
     (it.kind.to_string(), it.label.clone(), it.path.clone())
 }
 
-struct Scan {
-    items: Vec<Item>,
+pub(crate) struct Scan {
+    pub(crate) items: Vec<Item>,
     /// 1-based line to the innermost item that spans it. Sized as the
     /// Python scan's: `split('\n')` length plus two.
     owner: Vec<Option<usize>>,
@@ -807,7 +807,7 @@ struct Scan {
 /// Walk the neutralised code tracking brace, paren and bracket depth, and
 /// return the items plus a per-line owner map. Unbalanced input is an error,
 /// as in the scan this port reproduces.
-fn scan(text: &str) -> Result<Scan, String> {
+pub(crate) fn scan(text: &str) -> Result<Scan, String> {
     let code_bytes = neutralise(text.as_bytes());
     let code = String::from_utf8(code_bytes)
         .map_err(|_| "neutralised code is not valid UTF-8".to_string())?;
@@ -2144,7 +2144,7 @@ fn split_usage(problem: &str) -> ExitCode {
 /// frame's `async` is not a keyword and the files would not parse, and a
 /// hardcoded edition in this command would go stale the day the workspace
 /// moves.
-fn workspace_edition(root: &Path) -> Result<String, String> {
+pub(crate) fn workspace_edition(root: &Path) -> Result<String, String> {
     let path = root.join("Cargo.toml");
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -2358,12 +2358,12 @@ fn write_and_format(
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
-struct Placed {
-    area: usize,
-    kind: &'static str,
-    label: String,
-    start: usize,
-    end: usize,
+pub(crate) struct Placed {
+    pub(crate) area: usize,
+    pub(crate) kind: &'static str,
+    pub(crate) label: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// Everything the split computed. Writing is the caller's, so nothing reaches
@@ -2836,7 +2836,10 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
 /// The item's text as the file holds it, widened, and whether every widened
 /// line is the original with `WIDEN` inserted after its indent and nothing
 /// else touched.
-fn moved_and_widened(orig: &[&str], p: &Placed) -> Result<(Vec<String>, usize, bool), String> {
+pub(crate) fn moved_and_widened(
+    orig: &[&str],
+    p: &Placed,
+) -> Result<(Vec<String>, usize, bool), String> {
     if p.end >= orig.len() {
         return Err(format!(
             "the item at {}-{} runs past the file's {} lines",
@@ -2930,7 +2933,11 @@ fn widen_block(block: &mut [String], kind: &str) -> Result<usize, String> {
 }
 
 /// The keyword that declares a line, read off the text after an optional `pub`
-/// and its scope, or `None` when the line declares nothing the walk knows.
+/// and its scope and the qualifiers that only precede a declaration's own
+/// keyword -- `async fn`, `unsafe fn` and `unsafe impl`, `default fn` -- or
+/// `None` when the line declares nothing the walk knows. `const` is not a
+/// qualifier: `const fn` stays `const`, and a `const` before a name is the
+/// item itself.
 fn decl_keyword(line: &str) -> Option<&'static str> {
     let mut t = line.trim_start();
     if let Some(rest) = t.strip_prefix("pub") {
@@ -2941,6 +2948,23 @@ fn decl_keyword(line: &str) -> Option<&'static str> {
             t = rest.trim_start();
         } else {
             return None;
+        }
+    }
+    loop {
+        let mut stripped = false;
+        // A qualifier before the declaration keyword moves the keyword on,
+        // which is what reads an `async fn` item as an `fn`. `const` is not
+        // among them: `const fn` is the frame table's own shape, and its
+        // keyword stays `const`.
+        for q in ["async ", "unsafe ", "default "] {
+            if let Some(rest) = t.strip_prefix(q) {
+                t = rest.trim_start();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
         }
     }
     for kw in [
@@ -2987,7 +3011,7 @@ fn decl_is(orig: &[&str], it: &Item, keyword: &str) -> bool {
 
 /// Whether a top-level item is test code: its own header or attributes carry a
 /// `cfg` that reads `test`. `#[cfg(not(test))]` is production code.
-fn gated_test(orig: &[&str], it: &Item) -> bool {
+pub(crate) fn gated_test(orig: &[&str], it: &Item) -> bool {
     let stop = if it.brace_line > 0 {
         it.brace_line
     } else {
@@ -3070,7 +3094,7 @@ fn widen_line(line: &str) -> String {
 }
 
 /// The neutralised code of a file, one entry per line.
-fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
     let code = neutralise(text.as_bytes());
     String::from_utf8(code)
         .map(|text| text.split('\n').map(str::to_string).collect())
@@ -3080,7 +3104,7 @@ fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
 /// How many times a line names `name` as a path of its own: not as a field or
 /// a method after a `.`, and not after a `::`, which is a variant or another
 /// item's member.
-fn count_refs(line: &str, name: &str) -> usize {
+pub(crate) fn count_refs(line: &str, name: &str) -> usize {
     let b = line.as_bytes();
     let nb = name.as_bytes();
     let mut count = 0usize;
@@ -4333,6 +4357,22 @@ fn one() -> u32 {
         assert_eq!(decl_keyword("macro_rules! make {"), Some("macro_rules!"));
         assert_eq!(decl_keyword("static COUNT: u32 = 1;"), Some("static"));
         assert_eq!(decl_keyword("type Alias = u64;"), Some("type"));
+        // A qualifier before the declaration keyword moves the keyword on,
+        // which is how the region tool reads `async fn serve` as an `fn`;
+        // `const` is not a qualifier and keeps its own keyword.
+        assert_eq!(decl_keyword("async fn pump() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub async fn pump() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("async unsafe fn both_qualifiers() {}"),
+            Some("fn")
+        );
+        assert_eq!(decl_keyword("unsafe fn raw() {}"), Some("fn"));
+        assert_eq!(
+            decl_keyword("unsafe impl Marker for Scene {}"),
+            Some("impl")
+        );
+        assert_eq!(decl_keyword("default fn fallback() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub(crate) const fn keep() {}"), Some("const"));
         // An attribute, a comment and a longer word that starts with a keyword
         // declare nothing.
         assert_eq!(decl_keyword("#[cfg(test)]"), None);

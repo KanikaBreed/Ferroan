@@ -1,0 +1,5 @@
+# `login.section-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `login.section-bytes` | 1 MiB | `crates/ferroan-services/src/login/startup.rs` | hard | no | The pin walks the `[LoginService]` section's keys per login — `SetServiceURLs` (`LLLoginService.cs` 1096–1151) calls `m_LoginServerConfig.GetKeys()` at 1115 and merges every `SRV_` key into the circuit — and Nini stores whatever the section holds at any size. Ferroan takes the read once at startup as a retained snapshot (`login_keys`) for that same loop, bounds the snapshot's total bytes — every key and value summed — at 1 MiB, and measures as it collects, so a section past the bound refuses the startup before its overflow is retained, with a warning and this report, the way the four access-control texts refuse under `login.access-control-bytes`. The cap admits every section the per-key bounds admit: the four texts' own 64 KiB bounds sum to 256 KiB at most, and the rest of a legitimate section is URLs, flags and short texts. [D249](../DECISIONS.md) |

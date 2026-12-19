@@ -37,7 +37,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScheduleError,
+    CHANGED_REGION_START, EngineLayout, HostSay, RanEvent, RegionNote, RegionSink, ScheduleError,
     ScriptThread, StartRouting, UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
@@ -145,6 +145,64 @@ fn says_then_settle(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<Hos
     // no fault, no kill. The drive's Ran trace is expected output of every
     // start (P4.6): the region's delivery ignores these too, so a Ran note
     // inside the window is not something arriving.
+    loop {
+        match notes.recv_timeout(SETTLE) {
+            Ok(RegionNote::Ran(_)) => continue,
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
+    }
+    says
+}
+
+/// The session's says and its `state_entry` completion, converged across
+/// every drive, then the pin's settle window.
+///
+/// One region-start drive is a budget of eight 2.5 ms wall-clock windows
+/// (`kRegionStartSlices` × `kRegionStartQuanta`, `executor.cpp` 11144 and
+/// 11154, the count from `ferroan_executor.h` 38), and a loaded host can
+/// end it before `state_entry` finishes at either park path: the slice
+/// cap, or the engine's punishment sleep on a window that overruns three
+/// times its quanta (`Script.cpp` `tryYield`, `executor.cpp` 11151-11152).
+/// The script thread's scheduler then drives the rest without a further
+/// call (`schedule_held`, `thread.rs` 2410), and the sink carries every
+/// drive's says and ran trace, each say once. The pin never stalls a start
+/// on a wall clock: its slice is a count of interpreter ticks per pass
+/// (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices` at 1406), so a slow
+/// machine spans more passes and the script's observable output is the
+/// same. A first drive's `ran_state_entry`/`finished` readout is therefore
+/// a host-speed contract neither the pin nor production guarantees, and
+/// the verdict is collected from the sink instead: the says to their
+/// count, then the ran trace's completed `RanEvent::StateEntry` — its
+/// note trails the completing drive's Says note, so the wait takes it —
+/// then the settle window below, which must add nothing but Ran notes.
+/// A wait that never converges fails at the per-note bound.
+fn says_then_settle_completed(notes: &mpsc::Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    let mut state_entry_completed = false;
+    while says.len() < count || !state_entry_completed {
+        match notes.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Ran(entries)) => {
+                if entries
+                    .iter()
+                    .any(|(event, ran)| *event == RanEvent::StateEntry && *ran)
+                {
+                    state_entry_completed = true;
+                }
+            }
+            Ok(RegionNote::Fault(message)) => panic!("the session faulted: {message}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+            Err(error) => panic!(
+                "the start never converged: {} says arrived, state_entry completion {state_entry_completed}: {error}",
+                says.len()
+            ),
+        }
+    }
+    // The settle window: the session must add nothing - no further says,
+    // no fault, no kill. The drive's Ran trace is expected output of every
+    // start (P4.6), as the wait above reads it, so a Ran note inside the
+    // window is not something arriving.
     loop {
         match notes.recv_timeout(SETTLE) {
             Ok(RegionNote::Ran(_)) => continue,
@@ -390,7 +448,10 @@ state second
 /// carry the argument to the module — lossily converted, one replacement
 /// character per byte that fails the strict validation — and must never
 /// fault the script for it; a release argument is not a bound this row may
-/// turn into a kill.
+/// turn into a kill. The verdict is collected from the sink across every
+/// drive: a first drive's ran and finished readouts are a host-speed
+/// contract on a loaded host, and the collection helper's own doc carries
+/// the citations.
 #[test]
 fn a_release_argument_that_is_not_text_reaches_the_module_and_no_ops() {
     let mut thread = ScriptThread::start().expect("the script thread starts");
@@ -417,12 +478,27 @@ fn a_release_argument_that_is_not_text_reaches_the_module_and_no_ops() {
             Some(host.clone()),
         )
         .expect("the start is admitted");
-    assert!(start.ran_state_entry, "the handler ran");
-    assert!(start.finished, "the session finished within its drive");
+    // The first drive's ran and finished readouts are not this test's
+    // verdict: the drive is a budget of eight 2.5 ms wall-clock windows,
+    // and a loaded host can park it before `state_entry` finishes — at
+    // the slice cap or on the engine's punishment sleep — with the script
+    // thread's scheduler driving the rest (`says_then_settle_completed`
+    // carries the citations). What the first drive answers and no later
+    // drive moves is the say outbox's cap readout, and that stays.
+    assert!(
+        !start.says_truncated,
+        "the say outbox stopped at a cap: {:?}",
+        start.says
+    );
 
-    let says = says_then_settle(&notes, 1);
+    let says = says_then_settle_completed(&notes, 1);
     thread.stop().expect("the thread stops");
 
+    assert_eq!(
+        says.len(),
+        1,
+        "the script said its one alive line across every drive, and once"
+    );
     assert_eq!(says[0].channel, 0);
     assert_eq!(
         &says[0].message, b"alive",

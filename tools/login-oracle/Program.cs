@@ -393,6 +393,14 @@ static class Program
         // same constructor over one fixed input set per case, recorded through
         // ToHashtable (492-610) and ToOSDMap (612-732).
         Keys(outputs, revision);
+
+        // The connector's number reads (Q36d): the shipped OSD package's
+        // AsString spellings and AsReal parse beside the version branch's
+        // float.Parse under Culture.FormatProvider, over the two table
+        // tests' own inputs, so their expected spellings and grammars
+        // regenerate with the fixture instead of resting on a probe left in
+        // a scratch clone.
+        outputs["osd-numbers.json"] = Encoding.UTF8.GetBytes(OsdNumbers(revision) + "\n");
     }
 
     #region Q36e reply sections
@@ -2450,6 +2458,250 @@ static class Program
     }
 
     sealed record LlsdFormResult(byte[] Request, string Json, byte[] Reply);
+
+    #endregion
+
+    #region Q36d OSD numbers
+
+    /// <summary>
+    /// The connector's answer reads (Q36d): the shipped OSD package's
+    /// <c>AsString</c> over the exponent-range table's reals and over the
+    /// JSON reader's number members, the package's <c>AsReal</c> beside the
+    /// version branch's own <c>float.Parse</c> under
+    /// <c>Culture.FormatProvider</c> (SimulationServiceConnector.cs
+    /// 364-381, the parse at 377-378) over every parse-table text, and the
+    /// package's three member reads over the JSON member forms the
+    /// launch's answers carry. The table tests in
+    /// <c>crates/ferroan-services/src/login/launch.rs</c> read their
+    /// expected values from this recording and nowhere else, so
+    /// the spellings and grammars regenerate at the pin with
+    /// <c>cargo xtask login generate</c> and <c>verify</c> re-derives them
+    /// byte for byte.
+    /// </summary>
+    static string OsdNumbers(string revision)
+    {
+        // The spelling table: the thirty-two doubles the exponent-range
+        // test carries, each through the package's own AsString. The value
+        // is recorded in its round-trip form so the test feeds the port the
+        // same double the package saw.
+        double[] reals =
+        {
+            0.0, -0.0, 1.0, -1.0, 0.5, 1.5, -2.5, 0.1, 0.3,
+            0.0001, 1e-5, 1e-6, 1e-7, 1e-300, 5e-324,
+            1e14, 1e15, 1e16, 1e17, 1e20, double.MaxValue,
+            123456789012345.0, 1234567890123456.0, 12345678901234567.0,
+            0.1 + 0.2, 9.999999999999999e-5, -1e20,
+            1e100, 1e-100, 1.5e-300, -5e-324, 12345.6789,
+        };
+
+        // The reader table: the four JSON number texts the same test feeds
+        // the port's reader, each through the package's own JSON parser,
+        // which answers the member's type beside its spelling.
+        string[] readers = { "1e20", "-0.0", "0.00001", "3" };
+
+        // The parse table: every text the two grammar tests carry, through
+        // both of the pin's parses — the package's AsReal, which answers
+        // the NaN word and zeroes every refusal under the culture the pin
+        // installs, the well-spelled Infinity words included (the recording's
+        // own note names why), and the version branch's float.Parse under
+        // the connector's fixed en-US provider, which answers the NaN word,
+        // throws on the Infinity words and overflows to infinity. The float
+        // is recorded widened to the double it fills, losslessly.
+        string[] texts =
+        {
+            // The grammar both parses share, the test's accepted table.
+            " 1.5", "1.5 ", "\t1.5\n", "+1.5", "1e20", "1E+20", "1E-05",
+            "1,000", "1,00", "10,00", "1,000,000", "1,000.5", " .5", "5.",
+            "-.5", "1.5e+3", "1.5E3", "  +1.5  ", "1e40", "0.3", "5",
+            // The refusals both make, the test's refused table.
+            "", "   ", "1.5.0", "0x10", "1.5e", ".e5", "1_000", "1 000",
+            "1.2.3", "--1", "++1", "\u00A01.5", "\u30001.5", "iNf", "inf",
+            "Infinity",
+            // The words and the signed zero the AsReal rows carry.
+            "NaN", "nan", "+Infinity", "-Infinity", "-0",
+        };
+
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The connector's number reads: the shipped OSD package's AsString over the exponent-range table's reals and over the JSON reader's number members, and the package's AsReal beside the version branch's float.Parse under Culture.FormatProvider over every parse-table text — the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin's handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture's fixed en-US), and the recording is of that culture: the package's AsReal matches the Infinity words against the current culture's positive-infinity symbol, which is the word under the invariant culture and U+221E under en-US on Linux, so every Infinity word records the parse's 0 here and the scratch probe that measured them under the host's default culture recorded the artifact. The `float_to_string` section measures the raw `float.ToString()` and the `Vector3.ToString()` compound the launch's two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain — the uri branch's decimal texts, the stored rows' bits, the band boundaries and the specials. The `member_reads` section measures the package's AsBoolean, AsString and AsReal over the JSON member forms the launch's answers carry — the two success reads, the carried_riders capability and the version members — so the coercion grammar the launch's read helpers rest on is the recording's on the wire's own forms, the one-member containers' content arm included.");
+            json.WriteStartArray("real_string");
+            foreach (var value in reals)
+            {
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("spelling", OSD.FromReal(value).AsString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartArray("json_reader");
+            foreach (var text in readers)
+            {
+                var member = ((OSDMap)OSDParser.Deserialize("{\"r\": " + text + "}"))["r"];
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("type", member.Type.ToString());
+                json.WriteString("spelling", member.AsString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartArray("number_parse");
+            foreach (var text in texts)
+            {
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("as_real",
+                    OSD.FromString(text).AsReal().ToString("R", CultureInfo.InvariantCulture));
+                try
+                {
+                    var parsed = (double)float.Parse(text, Culture.FormatProvider);
+                    json.WriteString("float_parse",
+                        parsed.ToString("R", CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("float_parse_exception", e.GetType().Name);
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The writer table: the launch's bodies go through the package's
+            // own JSON serializer (WebUtil.cs 609/614), and its Real spelling
+            // is not AsString's — the fixed form carries a ".0" the bare text
+            // lacks, the exponent form is .NET's upper-case E, and the two
+            // special words answer "Infinity.0" and "NaN.0", which is not
+            // valid JSON on either side of the wire. Each row records the
+            // member text the serializer answers for the value, so the
+            // writer's port rests on this and not on a reading of .NET's
+            // formatter. The values are the reachable domain: the floats the
+            // launch widens at the OSD.FromReal call site, the boundaries the
+            // shortest-round-trip digits cross, and the three specials.
+            double[] written =
+            {
+                (double)0.3f, (double)0.8f, (double)0.55f, (double)1.85f,
+                5, -2.5, 1e16, 1e-4, (double)1e-4f, 9.999999999999999e-5,
+                1e17, (double)1e20f, -1e20, (double)float.MaxValue, (double)1e-5f,
+                1e39, double.PositiveInfinity, double.NegativeInfinity, double.NaN,
+            };
+            const string memberPrefix = "{\"InboundVersion\":";
+            json.WriteStartArray("json_writer");
+            foreach (var value in written)
+            {
+                var map = new OSDMap { ["InboundVersion"] = OSD.FromReal(value) };
+                var serialized = OSDParser.SerializeJsonString(map);
+                if (!serialized.StartsWith(memberPrefix, StringComparison.Ordinal)
+                    || !serialized.EndsWith("}", StringComparison.Ordinal))
+                    throw new InvalidOperationException("writer row shape: " + serialized);
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("text", serialized[memberPrefix.Length..^1]);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The float-spelling table: the launch's two vector members ride
+            // the raw float.ToString() inside Vector3.ToString() — 316's
+            // position.ToString() for the access question and
+            // AgentCircuitData.cs 214's startpos.ToString() for the create —
+            // under the culture the pin installs, so the section measures the
+            // runtime's own spelling rather than resting on either neighbour
+            // (AsString's lower-case exponent form, the writer's ".0"). The
+            // values are the reachable domain: the uri branch's non-negative
+            // decimal texts (the regex at 699 admits digits and at most one
+            // dot, and 811-813 parses them under Culture.NumberFormatInfo),
+            // the stored rows' bits the home and last branches carry, the
+            // boundaries the shortest-round-trip digits cross, and the three
+            // specials. Each row records the value's round-trip text, the raw
+            // spelling and the compound the member carries.
+            float[] floats =
+            {
+                0f, -0.0f, 1f, -1f, 0.5f, 128f, 127.5f, 129.25f, 511.5f,
+                0.3f, 0.8f, 1.85f, 16777216f, 16777218f, 1234567f, 0.0001f,
+                0.00005f, 1e-5f, 1e-6f, 1e-45f, 1e14f, 1e15f, 1e16f, 1e17f,
+                1e20f, float.MaxValue, -1e-5f, -1e20f, float.NaN,
+                float.PositiveInfinity, float.NegativeInfinity,
+                // The fixed-notation side's boundary rows: the exponent the
+                // digit count reaches (1200's e=3 over n=2, 12340's e=4 over
+                // n=4), the single-digit mantissas past the measured 16777218
+                // (1e7 through 1e13), the eight-digit integer below it
+                // (12345678) and the two decimal edges (e=-4 fixed, e=-5
+                // scientific with digits behind the point). The second
+                // boundary row set narrows the exponent the single-digit
+                // mantissas switch at (1e9 through 1e12) and asks whether the
+                // digit count moves it (120000000 at e=8 over n=2,
+                // 1200000000 at e=9, 123450000 at e=8 over n=5).
+                1200f, 12340f, 1e7f, 1e8f, 1e13f, 12345678f,
+                0.00012345f, 0.000012345f,
+                1e9f, 1e10f, 1e11f, 1e12f,
+                120000000f, 1200000000f, 123450000f,
+            };
+            json.WriteStartArray("float_to_string");
+            foreach (var value in floats)
+            {
+                json.WriteStartObject();
+                json.WriteString("value", value.ToString("R", CultureInfo.InvariantCulture));
+                json.WriteString("spelling", value.ToString());
+                json.WriteString("vector", new Vector3(value, 0f, 0f).ToString());
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+
+            // The member-reads table: the JSON member forms the launch's
+            // answers carry — the two success reads (133/138/146/153 and
+            // 342/360), the carried_riders capability (EntityTransferContext
+            // .cs 64-70's ReadAnswer, called at 349 and 355) and the version
+            // members (364-381) — through the package's own three reads. Each
+            // row records the form, the type the package's parser answers for
+            // it, and AsBoolean, AsString and AsReal on that member, so the
+            // launch's read helpers rest on a measured grammar over the
+            // wire's own forms rather than a reading of the package. The
+            // forms cover every JSON value: the booleans; the integers and
+            // reals with the zeros and the negative zero the coerce rows
+            // discriminate; the strings — the three rejects the override
+            // names (the empty, "0" and "false" under ignore-case), the
+            // casing row and the untrimmed trailing-space accept; the null
+            // the lenient indexer answers Unknown on; and the empty and
+            // one-member containers, whose content the package answers true
+            // on.
+            string[] members =
+            {
+                "true", "false",
+                "0", "1", "-3", "2.5", "0.0", "-0.0",
+                "\"\"", "\"0\"", "\"false\"", "\"FALSE\"",
+                "\"yes\"", "\"true\"", "\"False \"",
+                "null",
+                "{}", "{\"a\":1}", "[]", "[\"x\"]",
+            };
+            json.WriteStartArray("member_reads");
+            foreach (var text in members)
+            {
+                var member = ((OSDMap)OSDParser.Deserialize("{\"m\": " + text + "}"))["m"];
+                json.WriteStartObject();
+                json.WriteString("text", text);
+                json.WriteString("type", member.Type.ToString());
+                json.WriteBoolean("bool", member.AsBoolean());
+                json.WriteString("string", member.AsString());
+                try
+                {
+                    json.WriteString(
+                        "real",
+                        member.AsReal().ToString("R", CultureInfo.InvariantCulture));
+                }
+                catch (Exception e)
+                {
+                    json.WriteString("real_exception", e.GetType().Name);
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
 
     #endregion
 

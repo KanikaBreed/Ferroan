@@ -20,8 +20,13 @@ using System.Text;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Framework.Servers;
+using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Region.CoreModules.ServiceConnectorsOut.Asset;
+using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.CoreModules.World.LegacyMap;
 using OpenSim.Region.CoreModules.World.Terrain;
+using OpenSim.Region.CoreModules.World.WorldMap;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
@@ -345,6 +350,264 @@ rotLines.Append("pin ").Append(revision).Append('\n');
 rotLines.Append("sweep seed 99 draws 200000 mismatches 0\n");
 rotLines.Append(rotSamples);
 
+// Q674, P5.58: the terrain and parcel map assets. Each case builds a fresh
+// scene, registers the real legacy generator behind a capturing proxy and the
+// pinned WorldMapModule, and calls the module's public GenerateMaptile() —
+// the deletes at 1562-1575, the scale at 1585-1604, the two JPEG encodes at
+// 1786-1800, the two stores at 1626 and 1655 and the settings row at
+// 1628-1629 and 1657-1658 — end to end. What is recorded is what the pin
+// stored and what the row carries after: the pre-encode bitmap's digest or
+// pixels, the two JPEGs' bytes, the stored assets' metadata, and the old ids'
+// deletion. The asset ids are UUID.Random() per run (1610, 1642), so the
+// recording carries the scene's region id, which names the assets, and whether
+// each settings id was set, not the ids themselves. The three ids the
+// recording does carry — the region id and the two previous ones — are derived
+// from the case index, not drawn per run: verify byte-compares the recording,
+// and random ids would answer a different digest on every regeneration.
+var assetLines = new StringBuilder();
+assetLines.Append("pin ").Append(revision).Append('\n');
+assetLines.Append("asset-type ").Append((sbyte)AssetType.Texture).Append('\n');
+assetLines.Append("maptile-flag ").Append((int)AssetFlags.Maptile).Append('\n');
+assetLines.Append("land-unit ").Append(Constants.LandUnit).Append('\n');
+assetLines.Append("region-size ").Append(Constants.RegionSize).Append('\n');
+// The sale bit the overlay's scan tests at 1723, recorded as the fifth
+// constant the Rust test compares against `map_assets::PARCEL_FOR_SALE`. The
+// sale case's `SaleLandChannel` proxy below sets it through the enum and the
+// test's own channel answers the bit it names, so without this line a Rust
+// constant that drifted from the pin's would still paint the recorded rect
+// and verify.
+assetLines.Append("for-sale-flag ").Append((int)ParcelFlags.ForSale).Append('\n');
+// One asset cache for the whole section. The harness's connector resolves its
+// cache in RegionLoaded, which SceneHelpers fires (178) before the scene's
+// module interfaces exist (SetModuleInterfaces is at 201), so m_Cache stays
+// null: a Local asset is stored nowhere and the mock storage provider confirms
+// no delete. WireAssetCache below restores the production order before the
+// section's first store.
+Oracle.RecordingAssetCache assetCache = new Oracle.RecordingAssetCache();
+int assetSceneIndex = 0;
+foreach (Oracle.AssetCase tile in Oracle.AssetCases())
+{
+    // One grid square east of the prim cases' (1001-1011), so a scene's
+    // registration cannot meet one already registered (GridService.cs
+    // 236-268), and the 512 case's two squares are clear of them too. The
+    // region id is recorded — both stored assets carry it as their name and
+    // creator (1614-1616, 1646-1648) — so it is derived from the case index,
+    // region under `d`; the index is the case's own at every recorded id
+    // below and steps at the end of the loop.
+    Scene assetScene = helpers.SetupScene(
+        $"maptile-asset-{assetSceneIndex}",
+        new UUID($"00000000-0000-4000-8000-0000000d{assetSceneIndex:0000}"),
+        1100u + (uint)assetSceneIndex, 1000);
+    SceneHelpers.SetupSceneModules(assetScene, new TerrainModule());
+
+    // Before the first store of the case: with no cache wired, Store() returns
+    // a Local asset's id without storing it (LocalAssetServiceConnector.cs
+    // 312-320) and the local case's assets read back nothing, and the delete
+    // below leaves no trace the storage provider confirms (MockAssetDataPlugin.cs
+    // 63-66).
+    Oracle.WireAssetCache(assetScene, assetCache);
+
+    // 1585-1587 reads RegionInfo's two uints before any cast; they are public
+    // fields, so the case sets the sizes the scale test sees.
+    assetScene.RegionInfo.RegionSizeX = (uint)tile.RegionX;
+    assetScene.RegionInfo.RegionSizeY = (uint)tile.RegionY;
+
+    Oracle.SetHeightmap(assetScene, tile.Width, tile.Height, tile.Pattern);
+    Oracle.SetSettings(assetScene, tile.Water, tile.Start, tile.Range, tile.Textures);
+    foreach (UUID id in tile.Textures)
+    {
+        if (textures.TryGetValue(id, out byte[] data))
+            Oracle.Store(assetScene, id, data);
+    }
+
+    var records = new List<Oracle.PrimRecord>();
+    int assetUuidTail = 1;
+    uint localIdTail = 0;
+    foreach (Oracle.PrimSpec spec in tile.Prims)
+        records.Add(Oracle.AddPrim(assetScene, spec, assetUuidTail++, ++localIdTail));
+
+    // The previous assets the row carries (1562, 1570): stored so the delete
+    // has something to delete and the recording can confirm the id is gone.
+    // The recording carries both ids, so like the region id they are derived
+    // from the case index — terrain under `e`, parcel under `f` — and not
+    // drawn per run.
+    UUID oldTerrain = UUID.Zero;
+    UUID oldParcel = UUID.Zero;
+    if (tile.OldTerrain)
+    {
+        oldTerrain = new UUID($"00000000-0000-4000-8000-0000000e{assetSceneIndex:0000}");
+        Oracle.StoreOld(assetScene, oldTerrain);
+    }
+    if (tile.OldParcel)
+    {
+        oldParcel = new UUID($"00000000-0000-4000-8000-0000000f{assetSceneIndex:0000}");
+        Oracle.StoreOld(assetScene, oldParcel);
+    }
+    assetScene.RegionInfo.RegionSettings.TerrainImageID = oldTerrain;
+    assetScene.RegionInfo.RegionSettings.ParcelImageID = oldParcel;
+
+    // The overlay's scan reads the scene's LandChannel (1722). The test channel
+    // answers "NO LAND" at every cell, so a sale case swaps in a proxy that
+    // answers a for-sale parcel at the case's cells. The swap is after the
+    // prims: AddNewSceneObject runs against the test channel, and only
+    // GenerateOverlay reads the land during the generation.
+    if (tile.SaleCells.Length > 0)
+        assetScene.LandChannel = Oracle.SaleLandChannel(assetScene, tile.SaleCells);
+
+    IConfigSource config = new IniConfigSource();
+    config.AddConfig("Map");
+    config.Configs["Map"].Set("MapImageModule", "MapImageModule");
+    config.Configs["Map"].Set("WorldMapModule", "WorldMap");
+    config.Configs["Map"].Set("TextureOnMapTile", tile.Textured ? "true" : "false");
+    config.Configs["Map"].Set("MapColorWater", tile.Colours[0]);
+    for (int index = 0; index < 4; index++)
+        config.Configs["Map"].Set($"MapColor{index + 1}", tile.Colours[index + 1]);
+    config.Configs["Map"].Set("LocalV1MapAssets", tile.Local ? "true" : "false");
+
+    var generator = new MapImageModule();
+    var capture = new Oracle.CapturingGenerator(generator);
+    var map = new WorldMapModule();
+    // RegionLoaded (205) requests the generator through the scene's module
+    // interfaces, and SetupSceneModules fires it before SetModuleInterfaces,
+    // so the capturing proxy is registered here first — as the pin's own
+    // WorldMap test registers its stub generator.
+    assetScene.RegisterModuleInterface((IMapImageGenerator)capture);
+
+    // AddRegion's AddHandlers (192-196) registers the map page on the default
+    // HTTP server; the pin's own test adds one for the same reason.
+    const uint Port = 19438;
+    bool added = MainServer.Instance.DefaultServer is null;
+    if (added)
+        MainServer.Instance.AddHttpServer(new BaseHttpServer(Port));
+    try
+    {
+        SceneHelpers.SetupSceneModules(assetScene, config, generator, map);
+        map.GenerateMaptile();
+    }
+    finally
+    {
+        if (added)
+            MainServer.Instance.RemoveHttpServer(Port);
+    }
+
+    RegionSettings settings = assetScene.RegionInfo.RegionSettings;
+    string regionId = assetScene.RegionInfo.RegionID.ToString();
+
+    // The old ids' deletion (1564, 1572): a deleted id answers null from the
+    // scene's asset service. The connector expires the id in its cache, and
+    // the cache answers a miss with null, so the null is the delete's; the
+    // storage provider behind it removes nothing (MockAssetDataPlugin.cs
+    // 63-66) and confirms no delete either way. An id the case did not set is
+    // trivially gone.
+    bool oldTerrainDeleted =
+        oldTerrain == UUID.Zero || assetScene.AssetService.Get(oldTerrain.ToString()) == null;
+    bool oldParcelDeleted =
+        oldParcel == UUID.Zero || assetScene.AssetService.Get(oldParcel.ToString()) == null;
+
+    // The row carries the new ids (1628-1629, 1657-1658), and each reads back
+    // as an asset the pin stored.
+    bool terrainIdSet = settings.TerrainImageID != UUID.Zero;
+    bool parcelIdSet = settings.ParcelImageID != UUID.Zero;
+    AssetBase terrainAsset = terrainIdSet
+        ? assetScene.AssetService.Get(settings.TerrainImageID.ToString())
+        : null;
+    AssetBase parcelAsset = parcelIdSet
+        ? assetScene.AssetService.Get(settings.ParcelImageID.ToString())
+        : null;
+    if (terrainIdSet && terrainAsset == null)
+    {
+        Console.Error.WriteLine(
+            $"case {tile.Name}: TerrainImageID {settings.TerrainImageID} reads back nothing");
+        return 1;
+    }
+    if (parcelIdSet && parcelAsset == null)
+    {
+        Console.Error.WriteLine(
+            $"case {tile.Name}: ParcelImageID {settings.ParcelImageID} reads back nothing");
+        return 1;
+    }
+    if (capture.CapturedDigest == null)
+    {
+        Console.Error.WriteLine($"case {tile.Name}: CreateMapTile answered no bitmap");
+        return 1;
+    }
+
+    // The pre-encode bitmap: the digest for a case with no prims — the terrain
+    // half is the Q672 renderer's exact output, as cases.txt proves — and the
+    // pixels for a case with one, because the two rasterizers' antialiasing is
+    // not bit-identical and the comparison is within 2 per channel.
+    string bitmapKind = tile.Prims.Length == 0 ? "digest" : "pixels";
+    string bitmapData = tile.Prims.Length == 0 ? capture.CapturedDigest : capture.CapturedPixels;
+
+    assetLines.Append("case ")
+        .Append(tile.Name).Append(' ')
+        .Append(tile.Textured ? "textured" : "shaded").Append(' ')
+        .Append(tile.Width).Append(' ').Append(tile.Height).Append(' ')
+        .Append(Oracle.Number(tile.Water)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1SW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1NW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1SE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1NE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2SW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2NW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2SE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2NE)).Append(' ')
+        .Append(settings.TerrainTexture1).Append(' ')
+        .Append(settings.TerrainTexture2).Append(' ')
+        .Append(settings.TerrainTexture3).Append(' ')
+        .Append(settings.TerrainTexture4).Append(' ')
+        .Append(tile.Colours[0]).Append(' ')
+        .Append(tile.Colours[1]).Append(' ')
+        .Append(tile.Colours[2]).Append(' ')
+        .Append(tile.Colours[3]).Append(' ')
+        .Append(tile.Colours[4]).Append(' ')
+        .Append(Oracle.HeightmapDigest(assetScene.Heightmap)).Append(' ')
+        .Append(tile.Pattern).Append(' ')
+        .Append(tile.RegionX).Append(' ').Append(tile.RegionY).Append(' ')
+        .Append(tile.Local ? "true" : "false").Append(' ')
+        .Append(oldTerrain).Append(' ')
+        .Append(oldParcel).Append(' ')
+        .Append(tile.SaleCells.Length == 0
+            ? "-"
+            : string.Join(";", tile.SaleCells.Select(cell => $"{cell.X},{cell.Y}")))
+        .Append(' ')
+        .Append(records.Count).Append(' ');
+    foreach (Oracle.PrimRecord record in records)
+    {
+        assetLines.Append(record.LocalId).Append(';')
+            .Append(Oracle.NumberF(record.Position.X)).Append(';')
+            .Append(Oracle.NumberF(record.Position.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Position.Z)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.X)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.Z)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.W)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.X)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.Z)).Append(';')
+            .Append(record.PCode).Append(';');
+        if (record.Texture is OpenMetaverse.Color4 texture)
+            assetLines.Append(Oracle.NumberF(texture.R)).Append(',')
+                .Append(Oracle.NumberF(texture.G)).Append(',')
+                .Append(Oracle.NumberF(texture.B)).Append(',')
+                .Append(Oracle.NumberF(texture.A));
+        else
+            assetLines.Append("none");
+        assetLines.Append(' ');
+    }
+    assetLines.Append(regionId).Append(' ')
+        .Append(assetScene.RegionInfo.RegionName).Append(' ')
+        .Append(bitmapKind).Append(' ')
+        .Append(bitmapData).Append(' ');
+    Oracle.AppendAsset(assetLines, terrainAsset);
+    Oracle.AppendAsset(assetLines, parcelAsset);
+    assetLines.Append(terrainIdSet ? "true" : "false").Append(' ')
+        .Append(parcelIdSet ? "true" : "false").Append(' ')
+        .Append(oldTerrainDeleted ? "true" : "false").Append(' ')
+        .Append(oldParcelDeleted ? "true" : "false").Append('\n');
+    assetSceneIndex++;
+}
+
 lines.Insert(lines.ToString().IndexOf('\n') + 1,
     $"layout colour-type {colourType} alpha-type {alphaType}\n");
 primLines.Insert(primLines.ToString().IndexOf('\n') + 1,
@@ -356,6 +619,8 @@ byte[] primEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).Ge
 string primDigest = Convert.ToHexString(SHA256.HashData(primEncoded)).ToLowerInvariant();
 byte[] rotEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(rotLines.ToString());
 string rotDigest = Convert.ToHexString(SHA256.HashData(rotEncoded)).ToLowerInvariant();
+byte[] assetEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(assetLines.ToString());
+string assetDigest = Convert.ToHexString(SHA256.HashData(assetEncoded)).ToLowerInvariant();
 Directory.CreateDirectory(directory);
 string casesPath = Path.Combine(directory, "cases.txt");
 string digestPath = Path.Combine(directory, "digest.txt");
@@ -363,12 +628,15 @@ string primCasesPath = Path.Combine(directory, "prims.txt");
 string primDigestPath = Path.Combine(directory, "prims-digest.txt");
 string rotProbePath = Path.Combine(directory, "rotprobe.txt");
 string rotProbeDigestPath = Path.Combine(directory, "rotprobe-digest.txt");
+string assetCasesPath = Path.Combine(directory, "assets.txt");
+string assetDigestPath = Path.Combine(directory, "assets-digest.txt");
 
 if (action == "verify")
 {
     if (!File.Exists(casesPath) || !File.Exists(digestPath)
         || !File.Exists(primCasesPath) || !File.Exists(primDigestPath)
-        || !File.Exists(rotProbePath) || !File.Exists(rotProbeDigestPath))
+        || !File.Exists(rotProbePath) || !File.Exists(rotProbeDigestPath)
+        || !File.Exists(assetCasesPath) || !File.Exists(assetDigestPath))
     {
         Console.Error.WriteLine("map tile fixture is missing");
         return 1;
@@ -394,6 +662,13 @@ if (action == "verify")
         Console.Error.WriteLine($"map tile rotation fixture differs: {rotDigest}");
         return 1;
     }
+    byte[] storedAssets = File.ReadAllBytes(assetCasesPath);
+    string storedAssetDigest = File.ReadAllText(assetDigestPath).Trim();
+    if (!storedAssets.AsSpan().SequenceEqual(assetEncoded) || storedAssetDigest != assetDigest)
+    {
+        Console.Error.WriteLine($"map tile asset fixture differs: {assetDigest}");
+        return 1;
+    }
 }
 else
 {
@@ -403,11 +678,14 @@ else
     File.WriteAllText(primDigestPath, primDigest + "\n", new UTF8Encoding(false));
     File.WriteAllBytes(rotProbePath, rotEncoded);
     File.WriteAllText(rotProbeDigestPath, rotDigest + "\n", new UTF8Encoding(false));
+    File.WriteAllBytes(assetCasesPath, assetEncoded);
+    File.WriteAllText(assetDigestPath, assetDigest + "\n", new UTF8Encoding(false));
 }
 
 Console.WriteLine($"map tile: {colourType} {alphaType} {digest}");
 Console.WriteLine($"map tile prims: {primColourType} {primAlphaType} {primDigest}");
 Console.WriteLine($"map tile rotprobe: {rotDigest}");
+Console.WriteLine($"map tile assets: {assetDigest}");
 return 0;
 
 /// The cases, the scene setup and the digests.
@@ -421,9 +699,12 @@ static class Oracle
         public int Width = 16;
         public int Height = 16;
 
-        /// `flat:<v>`, `ramp:<base>:<dx>:<dy>` or
-        /// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`. The block's four bounds
-        /// are two `x` fields and then two `y` fields, as `HeightAt` reads them.
+        /// `flat:<v>`, `ramp:<base>:<dx>:<dy>`,
+        /// `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>`,
+        /// `checker:<period>:<lo>:<hi>` or `cells:<v0>:<v1>:...`. The block's
+        /// four bounds are two `x` fields and then two `y` fields, as
+        /// `HeightAt` reads them, and the checker alternates its two levels by
+        /// the parity of the cell's block of `period` cells.
         public string Pattern = "flat:20";
         public double Water = 20;
 
@@ -759,7 +1040,7 @@ static class Oracle
     }
 
     /// One pattern's height at a cell, as a `float`, computed in `double` and
-    /// cast once. `crates/ferroan-modules` computes the same four patterns the
+    /// cast once. `crates/ferroan-modules` computes the same five patterns the
     /// same way and records the digest of its own buffer, so the two agree or
     /// the fixture says so.
     public static float HeightAt(string[] pattern, int width, int x, int y)
@@ -767,13 +1048,17 @@ static class Oracle
         // The block's four bounds are read as two `x` fields and then two `y`
         // fields — `block:<base>:<raised>:<x0>:<x1>:<y0>:<y1>` — because that is
         // the order the fields arrive in. `crates/ferroan-modules/tests/map_tile_oracle.rs`
-        // rebuilds the same four patterns and its heightmap digest is checked
+        // rebuilds the same five patterns and its heightmap digest is checked
         // against this side's, so the two readings have to agree.
         //
         // `cells:<v0>:<v1>:...` names every cell of the map in the order
         // `Terrain::cells` keeps them, `y * width + x`, so the list is read the
         // same way on both sides and a transposed reading changes the heightmap
         // digest rather than passing.
+        //
+        // `checker:<period>:<lo>:<hi>` alternates the two levels by the parity
+        // of the cell's block of `period` cells, `(x / period + y / period) % 2`,
+        // the integer division both sides carry.
         double value = pattern[0] switch
         {
             "flat" => Parse(pattern[1]),
@@ -784,6 +1069,9 @@ static class Oracle
                           ? Parse(pattern[2])
                           : 0),
             "cells" => Parse(pattern[1 + y * width + x]),
+            "checker" => (x / ToInt(pattern[1]) + y / ToInt(pattern[1])) % 2 == 0
+                             ? Parse(pattern[2])
+                             : Parse(pattern[3]),
             _ => throw new InvalidOperationException($"unknown pattern {pattern[0]}"),
         };
         return (float)value;
@@ -951,7 +1239,7 @@ static class Oracle
         public int Width = 16;
         public int Height = 16;
 
-        /// The same four pattern kinds as `MapTileCase.Pattern`.
+        /// The same pattern kinds as `MapTileCase.Pattern`.
         public string Pattern = "flat:20";
         public double Water = 10;
 
@@ -1257,5 +1545,364 @@ static class Oracle
             PCode = part.Shape.PCode,
             Texture = stored?.DefaultTexture?.RGBA,
         };
+    }
+
+    /// One asset case (Q674, P5.58): the terrain inputs of a `PrimCase` plus
+    /// the region's two sizes, the `LocalV1MapAssets` value, the previous
+    /// asset ids the row carries, the for-sale land cells and the prims.
+    public sealed class AssetCase
+    {
+        public string Name = "";
+        public bool Textured;
+        public int Width = 16;
+        public int Height = 16;
+
+        /// The same pattern kinds as `MapTileCase.Pattern`.
+        public string Pattern = "flat:20";
+        public double Water = 10;
+
+        /// Elevation1 and Elevation2 in wire order SW, NW, SE, NE.
+        public double[] Start = { 10, 10, 10, 10 };
+        public double[] Range = { 60, 60, 60, 60 };
+        public UUID[] Textures = { UUID.Zero, UUID.Zero, UUID.Zero, UUID.Zero };
+
+        /// `MapColorWater`, then `MapColor1` to `MapColor4`.
+        public string[] Colours = { "#1D475F", "#A58976", "#455931", "#A29A8D", "#C8C8C8" };
+
+        /// `RegionInfo.RegionSizeX` and `RegionSizeY`, the two uints the scale
+        /// test at 1585-1587 reads.
+        public int RegionX = 256;
+        public int RegionY = 256;
+
+        /// `LocalV1MapAssets` (152-153), which both assets' `Local` flag
+        /// follows (1618, 1650).
+        public bool Local;
+
+        /// The row carries a previous terrain and/or parcel asset (1562, 1570),
+        /// stored so the delete has something to delete.
+        public bool OldTerrain;
+        public bool OldParcel;
+
+        /// The land cells that are for sale, in land units — the cells
+        /// `GenerateOverlay`'s scan marks (1722-1723).
+        public (int X, int Y)[] SaleCells = Array.Empty<(int, int)>();
+
+        public PrimSpec[] Prims = Array.Empty<PrimSpec>();
+    }
+
+    public static IEnumerable<AssetCase> AssetCases()
+    {
+        yield return new AssetCase
+        {
+            // The row's first comparison: a terrain-only tile. Flat land above
+            // water, no prims, no sale parcel, the default LocalV1MapAssets and
+            // no previous asset on the row — one terrain JPEG at quality 100
+            // and nothing else.
+            Name = "asset-terrain-16",
+            Pattern = "flat:20",
+            Water = 10,
+        };
+        yield return new AssetCase
+        {
+            // The row's second: the stored JPEG includes one visible prim from
+            // P5.57a — the same box south of centre prim-box-16 draws, so the
+            // dot is the inverse of white at rows 10 and 11 under the pin's Y
+            // flip. The terrain half is the Q672 renderer's.
+            Name = "asset-prim-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 4, 25) },
+            },
+        };
+        yield return new AssetCase
+        {
+            // Previous terrain and parcel assets on the row (1562, 1570): both
+            // deleted, the cached tile cleared with the terrain's (1566), and
+            // the row carries the two new ids. A port that stored without
+            // deleting answers the same two assets and leaves the old ids.
+            Name = "asset-replace-16",
+            Pattern = "flat:20",
+            Water = 10,
+            OldTerrain = true,
+            OldParcel = true,
+        };
+        yield return new AssetCase
+        {
+            // LocalV1MapAssets true: both assets' Local flag follows the key.
+            // A port that stored them local-agnostic answers false here and
+            // true at asset-terrain-16 only by accident; the two cases together
+            // pin the flag to the key.
+            Name = "asset-local-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Local = true,
+        };
+        yield return new AssetCase
+        {
+            // One for-sale parcel: the overlay is generated, its rect painted
+            // at the pin's flipped place — land cell (1, 1) paints at
+            // (4, regionSizeY - 8), the bottom — and stored at quality 95
+            // beside the terrain. A port that dropped the scan answers no
+            // overlay, one that dropped the flip paints at the top, and one
+            // that ignored the region's sizes paints the terrain's size. The
+            // overlay is the region's 256 by 256 whatever the terrain is.
+            Name = "asset-sale-16",
+            Pattern = "flat:20",
+            Water = 10,
+            SaleCells = new[] { (1, 1) },
+        };
+        yield return new AssetCase
+        {
+            // A region past the legacy edge (1585-1604): the 512 by 512 bitmap
+            // is scaled to 256 by 256 before the quality-100 encode. The scale
+            // is exactly 0.5, so the `(int)` casts at 1597-1598 land the edge;
+            // the stored JPEG's decoded size is the witness, and the block's
+            // edge inside it is diluted past what a wrong kernel moves —
+            // bilinear and box kernels over the same window both pass this
+            // case's comparison (docs/found/Q674.md), which is what the next
+            // case is for.
+            Name = "asset-scale-512",
+            Width = 512,
+            Height = 512,
+            Pattern = "block:20:60:128:384:128:384",
+            Water = 10,
+            RegionX = 512,
+            RegionY = 512,
+        };
+        yield return new AssetCase
+        {
+            // The resize kernel's own comparison. The block case above cannot
+            // witness the kernel: measured on its recording, a bilinear
+            // triangle answers a whole-image MAE of 0.1994 against Mitchell's
+            // 0.2035 and a box filter 0.3663, all inside the item's 3,
+            // because a four-metre step is a small fraction of 65536 pixels.
+            // A checkerboard at the block scale puts a boundary inside every
+            // destination pixel's resample window, so the kernel's weights
+            // decide the decoded colours across the image: measured on this
+            // board, a box filter over the same window answers 5.03 against
+            // the pin's decode where the committed Mitchell answers 2.21 —
+            // the box fails the item's 3 where the block case diluted it past
+            // noticing. The period is odd, so at the 0.5 scale every
+            // destination column cycles through the board's phases; the
+            // levels keep the step at 4 because the shaded renderer's shadow
+            // term deepens a band at every step and this crate's resampler
+            // diverges from Skia's the more at dense boundaries.
+            // docs/found/Q674.md measures the four boards, the bilinear
+            // masking and the encoder floor.
+            Name = "asset-scale-checker-512",
+            Width = 512,
+            Height = 512,
+            Pattern = "checker:5:40:44",
+            Water = 10,
+            RegionX = 512,
+            RegionY = 512,
+        };
+    }
+
+    /// Stores a previous map asset the row carries, so the delete at 1564 or
+    /// 1572 has something to delete and the recording can confirm the id is
+    /// gone afterwards. The bytes are inert: nothing decodes a deleted asset.
+    public static void StoreOld(Scene scene, UUID id)
+    {
+        var asset = new AssetBase(id, "old-map-asset", (sbyte)AssetType.Texture, UUID.Zero.ToString());
+        asset.Data = new byte[] { 1, 2, 3, 4 };
+        string stored = scene.AssetService.Store(asset);
+        if (stored != id.ToString())
+            throw new InvalidOperationException($"Store answered {stored} for {id}");
+    }
+
+    /// The section's asset cache: an in-memory `IAssetCache` the connector
+    /// resolves the way a production region's wiring resolves one, with the two
+    /// differences from the harness's `TestsAssetCache` the recording needs.
+    /// `Get` answers false for an id it does not hold — `TestsAssetCache.Get`
+    /// (107-110) answers true with a null asset, which sends the connector's
+    /// `Get` (140-162) through to the service — and `Expire` removes the asset,
+    /// so a deleted id answers null from the connector. The harness's service
+    /// cannot confirm a delete of its own: `SceneHelpers.StartAssetService`
+    /// (214-237) configures the asset service with the `OpenSim.Tests.Common`
+    /// storage provider, whose `Delete` removes nothing and answers false
+    /// (MockAssetDataPlugin.cs 63-66). Without this cache the local case's
+    /// assets — which `Store` caches instead of storing
+    /// (LocalAssetServiceConnector.cs 312-320) — are unobservable, and the
+    /// delete at 1564 or 1572 leaves no trace the recording can read.
+    public sealed class RecordingAssetCache : ISharedRegionModule, IAssetCache
+    {
+        private readonly Dictionary<string, AssetBase> m_assets = new();
+
+        public string Name => "MapTileOracleAssetCache";
+
+        public Type ReplaceableInterface => null;
+
+        public void Initialise(IConfigSource source)
+        {
+        }
+
+        public void PostInitialise()
+        {
+        }
+
+        public void Close()
+        {
+        }
+
+        public void AddRegion(Scene scene)
+        {
+            // The registration TestsAssetCache.AddRegion makes (70): the
+            // connector's RegionLoaded resolves the cache through it.
+            scene.RegisterModuleInterface<IAssetCache>(this);
+        }
+
+        public void RemoveRegion(Scene scene)
+        {
+        }
+
+        public void RegionLoaded(Scene scene)
+        {
+        }
+
+        public void Cache(AssetBase asset, bool replace = false)
+        {
+            if (asset != null)
+                m_assets[asset.ID] = asset;
+        }
+
+        public void CacheNegative(string id)
+        {
+        }
+
+        public bool Get(string id, out AssetBase asset)
+        {
+            if (m_assets.TryGetValue(id, out AssetBase held))
+            {
+                asset = held;
+                return true;
+            }
+            asset = null;
+            return false;
+        }
+
+        public AssetBase GetCached(string id)
+        {
+            m_assets.TryGetValue(id, out AssetBase asset);
+            return asset;
+        }
+
+        public bool GetFromMemory(string id, out AssetBase asset) => Get(id, out asset);
+
+        public bool Check(string id) => m_assets.ContainsKey(id);
+
+        public void Expire(string id) => m_assets.Remove(id);
+
+        public void Clear() => m_assets.Clear();
+    }
+
+    /// Gives the scene's connector the cache a production region's wiring gives
+    /// it. SceneHelpers fires the connector's RegionLoaded (178) before the
+    /// scene's module interfaces are registered (SetModuleInterfaces is at
+    /// 201), so LocalAssetServiceConnector.m_Cache (118-130) stays null in
+    /// every harness scene. This registers the cache through its AddRegion and
+    /// fires the connector's RegionLoaded again, so it resolves m_Cache in the
+    /// order production gives it. The connector keeps the first cache it
+    /// resolves for every later scene of the same helpers, so the section
+    /// shares one; the ids are UUID.Random() per run, so the scenes cannot meet
+    /// in it.
+    public static void WireAssetCache(Scene scene, RecordingAssetCache cache)
+    {
+        cache.AddRegion(scene);
+        cache.RegionLoaded(scene);
+        scene.AddRegionModule(cache.Name, cache);
+        ((LocalAssetServicesConnector)scene.AssetService).RegionLoaded(scene);
+    }
+
+    /// The scene's `ILandChannel` for a sale case. `GenerateOverlay` reads
+    /// `GetLandObject(xx, yy)` at every four-metre cell (1722) and tests the
+    /// `ForSale` bit (1723); the test channel answers "NO LAND" everywhere, so
+    /// a sale case swaps in a proxy that answers a for-sale parcel at the
+    /// case's cells and a parcel without the bit at the rest. The int overload
+    /// is the one the scan's two int arguments bind; only that call is handled
+    /// and nothing else in `GenerateMaptile` reads the channel.
+    public static ILandChannel SaleLandChannel(Scene scene, (int X, int Y)[] saleCells)
+    {
+        var saleLand = new LandObject(UUID.Zero, false, scene);
+        saleLand.LandData.Flags |= (uint)ParcelFlags.ForSale;
+        var plainLand = new LandObject(UUID.Zero, false, scene);
+        plainLand.LandData.Flags &= ~(uint)ParcelFlags.ForSale;
+        var cells = new HashSet<(int, int)>(saleCells);
+        return StubProxy.Create<ILandChannel>((method, args) =>
+        {
+            if (method.Name != nameof(ILandChannel.GetLandObject) || args is not [int x, int y])
+                return (false, null);
+            if (x < 0 || y < 0)
+                return (true, (object)null);
+            return (true,
+                cells.Contains((x / Constants.LandUnit, y / Constants.LandUnit))
+                    ? (object)saleLand
+                    : (object)plainLand);
+        });
+    }
+
+    /// The scene's `IMapImageGenerator` for an asset case: the real legacy
+    /// module with the bitmap `GenerateMaptile` encoded captured on the way
+    /// out. The module's `CreateMapTile` is not virtual, and the pin's public
+    /// `GenerateMaptile` disposes the bitmap its `using` owns (1539-1548), so
+    /// the digest and the pixels are copied inside the call, before the
+    /// dispose. `CreateViewImage` and `WriteJpeg2000Image` delegate; nothing
+    /// in this row calls them.
+    public sealed class CapturingGenerator : IMapImageGenerator
+    {
+        private readonly MapImageModule inner;
+
+        /// The SHA-256 of the pre-encode bitmap, or null when it answered none.
+        public string CapturedDigest;
+
+        /// The bitmap's pixels in logical RGBA, base64, or null.
+        public string CapturedPixels;
+
+        public CapturingGenerator(MapImageModule inner)
+        {
+            this.inner = inner;
+        }
+
+        public SKBitmap CreateMapTile()
+        {
+            SKBitmap bitmap = inner.CreateMapTile();
+            if (bitmap != null)
+            {
+                CapturedDigest = BitmapDigest(bitmap);
+                CapturedPixels = BitmapPixels(bitmap);
+            }
+            return bitmap;
+        }
+
+        public SKBitmap CreateViewImage(
+            Vector3 camPos, Vector3 camDir, float fov, int width, int height, bool useTextures)
+            => inner.CreateViewImage(camPos, camDir, fov, width, height, useTextures);
+
+        public byte[] WriteJpeg2000Image() => inner.WriteJpeg2000Image();
+    }
+
+    /// One stored asset's recorded fields: whether it is there, the JPEG's
+    /// bytes as base64, and the metadata the pin stored with it (1612-1621,
+    /// 1644-1653). An asset that is not there answers false and nine dashes,
+    /// which is what the row's absent half records.
+    public static void AppendAsset(StringBuilder lines, AssetBase asset)
+    {
+        if (asset == null)
+        {
+            // Nine fields: present, then the eight the stored asset answers.
+            lines.Append("false - - - - - - - - ");
+            return;
+        }
+        lines.Append("true ")
+            .Append(Convert.ToBase64String(asset.Data ?? Array.Empty<byte>()))
+            .Append(' ').Append(asset.Name).Append(' ')
+            .Append(asset.Description).Append(' ')
+            .Append((sbyte)asset.Type).Append(' ')
+            .Append((int)asset.Flags).Append(' ')
+            .Append(asset.Local ? "true" : "false").Append(' ')
+            .Append(asset.Temporary ? "true" : "false").Append(' ')
+            .Append(asset.CreatorID).Append(' ');
     }
 }

@@ -25,6 +25,18 @@
 //! the start outbox), so the say line reaches the same sink from the region's
 //! say delivery rather than from a scene-call handler. The three functions
 //! share the cut, the chat types and the ranges; only the entry differs.
+//!
+//! Q365 (the P4.F3.2 region say / region say to / owner say row) adds the two
+//! fields the three later functions need and that the whisper, say and shout
+//! lines leave at their empty values. `llRegionSay` speaks
+//! [`ferroan_scripting::CHAT_REGION`] through the same `HostSimChat` the other
+//! three use, so its line is a [`ScriptChat`] of that kind with [`ChatViewers::Audience`] and no destination. `llRegionSayTo` and
+//! `llOwnerSay` never reach `Scene.SimChat` at all — the pin calls
+//! `ListenManager.DeliverChat` and `ControllingClient.SendChatMessage`
+//! directly (`LSLSystemAPI.cs` 1594-1605, 1652-1662 at Pin10) — so their
+//! lines carry [`ChatViewers::Agent`] or [`ChatViewers::Nobody`] for the one
+//! client the pin would have sent to, and `llRegionSayTo`'s carries the
+//! destination its listens are filtered by.
 
 use uuid::Uuid;
 
@@ -68,6 +80,49 @@ pub struct ScriptChat {
     pub position: [f32; 3],
     /// The speaking part's owner id.
     pub owner: Uuid,
+    /// Where the viewer packet goes (Q365). The whisper, say and shout lines
+    /// and `llRegionSay`'s carry [`ChatViewers::Audience`], the chat module's
+    /// own rule; `llOwnerSay` and `llRegionSayTo` carry [`ChatViewers::Agent`]
+    /// or [`ChatViewers::Nobody`], because the pin sends theirs straight to one
+    /// client and never enters the chat module.
+    pub viewers: ChatViewers,
+    /// `llRegionSayTo`'s destination key, nil for every other chat (Q365).
+    /// `PhloxListenManager.DeliverChat` takes it as `destId`
+    /// (`LSLSystemAPI.cs` 1661-1662 at Pin10) and only a destination that
+    /// matches hears an addressed chat (`DestIdMatches` 589-596).
+    pub destination: Uuid,
+}
+
+/// Where one computed chat line's viewer packet goes, as the pin's three
+/// deliveries decide (Q365).
+///
+/// The pin has three ways out to a client, and only the first is the chat
+/// module's. `Scene.SimChat` raises `OnChatFromWorld`, which
+/// `ChatModule.OnChatFromWorld` 189-195 lets through on channel 0 and
+/// `DEBUG_CHANNEL` alone and then broadcasts to the scene's presences
+/// (`DeliverChatToAvatars` 197-301) — [`ChatViewers::Audience`]. `llRegionSayTo`
+/// on channel 0 to a present non-child avatar calls
+/// `sp.ControllingClient.SendChatMessage` itself (`LSLSystemAPI.cs` 1652-1659
+/// at Pin10) and `llOwnerSay` calls it for the owner's presence (1597-1601),
+/// both with no channel test, no distance test and no parcel hide —
+/// [`ChatViewers::Agent`]. A missing owner, a group-owned prim, an absent
+/// destination or a child agent is the pin sending nothing —
+/// [`ChatViewers::Nobody`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatViewers {
+    /// The chat module's audience rule: channel 0 and `DEBUG_CHANNEL` reach
+    /// the seated viewers, and every other channel reaches none.
+    Audience,
+    /// One named agent, straight to its client, with no channel gate and no
+    /// range. The id is the packet's destination and not necessarily its owner
+    /// field: `llOwnerSay` and the channel-0 `llRegionSayTo` both write the
+    /// prim's UUID there (TB174: `LSLSystemAPI.cs` 1600-1602 and 1655-1659 at
+    /// Pin10 pass `m_host.UUID` as both ids into `SendChatMessage`'s `sourceID`
+    /// and `ownerID`, which `LLClientView.cs` 1130-1131 writes to the packet).
+    Agent(Uuid),
+    /// No viewer packet. The pin's `llOwnerSay` with no owner or no such
+    /// presence, and its `llRegionSayTo` with an absent or child destination.
+    Nobody,
 }
 
 /// The scene-chat sink: where the frame's `llWhisper` and `llShout` handlers

@@ -227,11 +227,11 @@ pub use lane::{
     SERVICE_THREAD_IDLE_MS,
 };
 pub use listens::{
-    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
-    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
-    ListenManager, ListenRouter, ListenSink,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
+    ListenLimits, ListenManager, ListenRouter, ListenSink,
 };
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
@@ -302,5 +302,5 @@ pub use wallclock::{
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{
     DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, EnvelopeRefusal, Outcome,
-    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Plan, plan_document,
+    OutcomeKind, PHLOX_ENVELOPE_ROUTE, Perms, Plan, plan_document,
 };

@@ -148,6 +148,10 @@ pub use formatstrings::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
 };
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+/// The .NET `int.TryParse` integer grammar, re-exported for the state
+/// document reader's `<Permissions>` mask (P4.13d, Q250), which parses it
+/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064).
+pub(crate) use net::try_parse_integer;
 pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,

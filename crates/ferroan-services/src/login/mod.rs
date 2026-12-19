@@ -4,8 +4,9 @@
 //! The login wire layer: `LLLoginServiceInConnector`'s registrations,
 //! `LLLoginHandlers`' three handlers, `LLFailedLoginResponse`'s eight failed
 //! replies (P1.13a, Q36a), the sections a successful reply carries (P1.13e,
-//! Q36e), and the reply's two key sets, its buddy list and both serializers
-//! (P1.13f, Q36f).
+//! Q36e), the reply's two key sets, its buddy list and both serializers
+//! (P1.13f, Q36f), and the avatar fetch, the agent launch and the circuit
+//! (P1.13d, Q36d).
 //!
 //! The pin's sources, at
 //! OpenSim-NGC/OpenSim-Tranquillity @
@@ -49,6 +50,18 @@
 //!   and the fabricated record, the destination call and its null path, the
 //!   `Godlike` join, `URIRegex`, `FindDestination` and `FindAlternativeRegion`,
 //!   which [`native`]'s continuation holds (P1.13c, Q36c).
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (629–654,
+//!   964–1013, 1061–1094, 1096–1151, 1153–1162) with
+//!   `SimulationServiceConnector.cs` (72–94, 96–107, 109–175, 300–443),
+//!   `AgentCircuitData.cs` (131–150, 183–259), `EntityTransferContext.cs`
+//!   (34–39, 63–80), `AvatarAppearance.cs` (201–295, 568–605, 634–688,
+//!   781–869), `AvatarWearable.cs` (68, 119–165), `AvatarAttachment.cs`
+//!   (58–66), `CapsUtil.cs` (53–57), `VersionInfo.cs` (76–79), `WebUtil.cs`
+//!   (511–520, 584–743, 869–877) and `IAvatarService.cs` (274–460, read not
+//!   copied): the avatar fetch, `LaunchAgentAtGrid`'s local branch and its
+//!   fallback relaunches, the launch-failure path and the login marker in
+//!   [`native`], and `MakeAgent`, `SetServiceURLs`, `LaunchAgentDirectly` and
+//!   the connector's wire in [`launch`] (P1.13d, Q36d).
 //!
 //! Every reply class the row names is recorded from the pinned classes by
 //! `cargo xtask login generate` into `fixtures/login` and compared here
@@ -56,7 +69,7 @@
 //! evidence, and so is the native service's: `tools/login-oracle`'s flow
 //! mode — `cargo xtask login flow generate` and `flow verify` — constructs
 //! the pin's real `LLLoginService` from a `[LoginService]`-shaped config with
-//! six `DispatchProxy` recorders over its protected fields and records, per
+//! seven `DispatchProxy` recorders over its protected fields and records, per
 //! case under `fixtures/login/flow/`, the config, the request, the reply, the
 //! stubs' configured inputs, the whole call sequence in order, every HTTP
 //! exchange and the console transcript. `tests/login_flow.rs` feeds Ferroan
@@ -66,19 +79,21 @@
 //! against `flow/god-kill.json`, the same POSTs as the writer emitted them —
 //! the file that fixes the escaping, because a rendering read through a
 //! document decodes a character reference back to the character it names.
-//! Q36c moved the admission's boundary from 522 to the launch: [`native`]'s
-//! `admit_inner` now runs the pin's whole `try` block through the `Godlike`
-//! join at 628 and stops there, before the launch (P1.13d's) and the reply
-//! (P1.13f's), so every case the admission answers is compared against the
-//! recording's whole call sequence and reply and not against a prefix. The one
-//! case the pin runs past 628 — `godlike-flag`, whose launch the row does not
-//! port — answers a constructed `LLFailedLoginResponse` with no static name, is
-//! skipped by that comparison and checked in
-//! `the_godlike_join_reaches_the_launch`, which reads the joined flags off the
-//! recording's `CreateAgent` line. The destination decision no `Login` reply
-//! carries is recorded on its own under `fixtures/login/flow/destination.json`
-//! by driving the pin's private `FindDestination` by reflection;
-//! `docs/found/Q36c.md` names the boundary and the rest of what the recording
+//! Q36d moved the admission's boundary from the `Godlike` join at 628 to the
+//! launch's answer at 654: [`native`]'s `admit_inner` now runs the pin's whole
+//! `try` block — the avatar fetch, `LaunchAgentAtGrid`'s local branch, the
+//! fallback relaunch loop, the launch-failure path and the login marker — so
+//! every case the admission answers is compared against the recording's whole
+//! call sequence and reply and not against a prefix. The one case whose reply
+//! no static name carries — `godlike-flag`, whose launch fails at
+//! `CreateAgent` — answers the general constructor at 649, is skipped by that
+//! comparison and checked in `the_godlike_launch_matches_the_recording`, which
+//! renders the pin's `ISimulationService` lines through the seam's stand-in
+//! and reads the joined flags off the wire body. The destination decision no
+//! `Login` reply carries is recorded on its own under
+//! `fixtures/login/flow/destination.json` by driving the pin's private
+//! `FindDestination` by reflection; `docs/found/Q36c.md` and
+//! `docs/found/Q36d.md` name the boundary and the rest of what the recording
 //! found.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
@@ -109,6 +124,7 @@ pub mod god_kill;
 pub mod handlers;
 pub mod http;
 pub mod keys;
+pub mod launch;
 pub mod native;
 pub mod open;
 pub mod response;
@@ -124,6 +140,11 @@ pub use god_kill::{
 pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
 pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
+pub use launch::{
+    AgentCircuit, Attachment, CreateOutcome, LaunchAttempt, LaunchContext, LaunchError,
+    LaunchMethod, LaunchQuery, LaunchReply, LaunchSender, QueryOutcome, ServiceUrls,
+    WireAppearance, make_agent, random_circuit_code, set_service_urls, settle,
+};
 pub use native::{
     AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Decision, Failure, GridUserInfoRow,
     LLLoginService, LoginStores, RegionRow, TELEPORT_GODLIKE, TELEPORT_VIA_HOME,

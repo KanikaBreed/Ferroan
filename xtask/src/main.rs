@@ -445,6 +445,7 @@ mod pin3_oracle;
 mod ports;
 mod raw32;
 mod region_report;
+mod region_split;
 mod regionstore;
 mod schema;
 mod sculpt_j2k;
@@ -477,6 +478,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
        cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
+       cargo xtask frame-split split-region [--list] <startup|circuit_dispatch|scene_call|all>...   (Q795d's move: cut the areas' items out of the region binary's main.rs, cut serve into its stages, widen the moved items to pub(super), rewrite the three child modules and re-cut main.rs's use block and the two source-text tests; re-runnable against an unsplit main.rs -- while the branch is unmerged a merge round is take main's main.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -729,6 +731,7 @@ fn main() -> ExitCode {
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
         ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
+        ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {

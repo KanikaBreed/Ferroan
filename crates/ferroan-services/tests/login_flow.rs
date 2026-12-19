@@ -1,31 +1,40 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q36b: `LLLoginService`'s constructor, its admission, its `SetLevel` and
-//! its three console commands, against the flow recordings.
+//! Q36b–Q36d: `LLLoginService`'s constructor, its admission through the
+//! launch, its `SetLevel` and its three console commands, against the flow
+//! recordings.
 //!
 //! Every comparison here is against a file `cargo xtask login flow generate`
 //! wrote by constructing the pin's real `LLLoginService` at
 //! OpenSim-NGC/OpenSim-Tranquillity @
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with six `DispatchProxy`
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with seven `DispatchProxy`
 //! recorders over its protected fields (`fixtures/login/flow`); none is
 //! against a Ferroan round trip. The recordings carry the pin's outputs
 //! *and* the inputs its stubs were configured with, so each case below
 //! feeds Ferroan the same inputs and compares only its outputs.
 //!
-//! The row's admission stops at `LLLoginService.cs` 522, where the pin's
-//! does not: the inventory gate (524–533), the skeleton fetch (539–546) and
-//! the presence `LoginAgent` (548–562) are P1.13c's. The recording runs
-//! past that line, so a case whose recorded sequence reaches
-//! `IInventoryService` is one the pin answered *after* 522 — Ferroan
-//! answers [`Admitted`] there and its call sequence is compared against
-//! the recording's prefix. That is the boundary the row names, checked
-//! rather than assumed: the prefix ends at the last call the row ports,
-//! and no case is compared against a shorter one.
+//! Q36d moved the boundary from the `Godlike` join at 628 to the launch's
+//! answer at 654, so every case the admission answers is compared against
+//! the recording's whole call sequence and reply. The one case whose reply
+//! no static name carries — `godlike-flag`, whose launch fails at
+//! `CreateAgent` — is compared in its own test, its `ISimulationService`
+//! lines rendered by [`LaunchRecorder`] from the wire bodies the real
+//! parsing read.
 //!
 //! The god-kill is the one send the recording captures from the wire, so
 //! `god-kill-request.xml` is the pin's own body and is compared member by
 //! member, tag included.
+//!
+//! The launch's own wire is compared end to end in
+//! `the_launch_wire_matches_the_recording`: `fixtures/login/flow/launch.json`
+//! scripts the answers the pin's real `SimulationServiceConnector` saw from
+//! its recording sink, and the test replays the same script on a local
+//! listener the production `reqwest::Client` sends through, comparing every
+//! captured request — method, target, content type, the gzip and keep-alive
+//! headers, the body's length as sent and the folded body — against the
+//! exchanges the oracle recorded, beside the call sequence and the failure
+//! reply's members.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -37,12 +46,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
+use ferroan_llsd::Llsd;
+use ferroan_services::avatar::{AvatarAppearance, AvatarData};
 use ferroan_services::inventory::FolderBase;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
-    GodKillSender, GridUserInfoRow, LLLoginService, LoginFuture, LoginRequest, LoginStores,
-    RegionRow, Session, TELEPORT_GODLIKE, TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill,
-    god_kill_body, god_kill_fields, startup,
+    GodKillSender, GridUserInfoRow, LLLoginService, LaunchError, LaunchMethod, LaunchReply,
+    LaunchSender, LoginFuture, LoginRequest, LoginStores, RegionRow, Session, TELEPORT_GODLIKE,
+    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill, god_kill_body, god_kill_fields, settle,
+    startup,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -158,6 +170,9 @@ struct Store {
     login_agent: bool,
     inventory_configured: bool,
     skeleton: Option<Vec<FolderBase>>,
+    /// The avatar stub's stored rows: `None` when the case installed no
+    /// avatar service — every case but the launch recording's two.
+    avatar: Option<Vec<(String, String)>>,
 }
 
 /// The grid stub's answers, as the recording carries them: the regions the
@@ -182,6 +197,7 @@ impl Store {
         let grid_user = &stubs["grid_user"];
         let region = &stubs["region"];
         let inventory = &stubs["inventory"];
+        let avatar = &stubs["avatar"];
         // The account's name is the request's: the stub echoes the first and
         // last the admission passed at 442-448, and the pin's `account.Name`
         // (the two missing-home warnings at 570-589 and the destination
@@ -196,6 +212,14 @@ impl Store {
                 user_level: account["level"].as_i64().unwrap_or_default() as i32,
                 first_name: first,
                 last_name: last,
+                // The recording's account stubs carry no `ServiceURLs`, and
+                // no case configures an `SRV_` key the merge would write
+                // back, so `StoreUserAccount` never runs here. The account
+                // service's own loader always builds the dictionary
+                // (`UserAccountService.cs` 231, 248), so the pin's null arm
+                // has no production counterpart either; `docs/found/Q36d.md`
+                // names the departure.
+                service_urls: None,
             }),
             refuses,
             token: AuthToken {
@@ -258,6 +282,16 @@ impl Store {
                 ),
                 _ => Some(Vec::new()),
             },
+            avatar: avatar["installed"].as_bool().unwrap_or(false).then(|| {
+                avatar["rows"]
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|row| (text_of(row, "key"), text_of(row, "value")))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }),
         }
     }
 
@@ -477,6 +511,90 @@ impl LoginStores for Store {
         ));
         Box::pin(std::future::ready(Ok(self.regions.online.clone())))
     }
+
+    fn avatar_appearance(
+        &self,
+        principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<AvatarAppearance>, Failure>> {
+        // 633–636: the guard's shape. A case that installed no avatar
+        // service makes no call and answers the pin's null fetch, which
+        // `MakeAgent` (1072–1073) turns into the default appearance; an
+        // installed stub records its line — rendered the way the oracle's
+        // `IAvatarService` stub renders it — and answers what the pin's
+        // conversion answers over the stored rows: the same rows the
+        // recording's `rows` entry carries, through the port the avatar
+        // service itself answers with.
+        let Some(fields) = self.avatar.clone() else {
+            return Box::pin(std::future::ready(Ok(None)));
+        };
+        self.note(format!("IAvatarService.GetAppearance({principal})"));
+        let data = AvatarData {
+            avatar_type: 0,
+            fields,
+        };
+        match data.to_appearance() {
+            Ok(appearance) => Box::pin(std::future::ready(Ok(appearance))),
+            // The recorded rows convert; an error here is a bug in the
+            // harness or the port, not a case's answer.
+            Err(error) => panic!("the recorded avatar rows do not convert: {error:?}"),
+        }
+    }
+
+    fn store_user_account(
+        &self,
+        account: &AccountRow,
+        _service_urls: &[(String, String)],
+    ) -> LoginFuture<'_, Result<bool, Failure>> {
+        // 1148's write-back, rendered the way the recording renders a
+        // `UserAccount` (`FlowOracle.cs`'s `Render`): the pin stores the
+        // account object it holds, merged URLs included. No recorded case
+        // reaches it — the merge writes back only when an account URL is
+        // new or changed, and no case configures an `SRV_` key.
+        self.note(format!(
+            "IUserAccountService.StoreUserAccount(UserAccount{{principal={}, scope={}, level={}, first={}, last={}}})",
+            account.principal_id,
+            account.scope_id,
+            account.user_level,
+            json_string(&account.first_name),
+            json_string(&account.last_name),
+        ));
+        Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn grid_user_logged_in(
+        &self,
+        principal: &str,
+    ) -> LoginFuture<'_, Result<GridUserInfoRow, Failure>> {
+        // 654's call: the login marker, rendered beside the record
+        // lookup's line. No recorded case reaches it — the only launch the
+        // admission recording runs fails at `CreateAgent` — so the answer
+        // is the configured record, and the rendering is the convention
+        // the oracle's grid-user stub will carry when a success case lands.
+        self.note(format!("IGridUserService.LoggedIn(\"{principal}\")"));
+        Box::pin(std::future::ready(Ok(self
+            .grid_user
+            .clone()
+            .unwrap_or_else(GridUserInfoRow::fabricated))))
+    }
+}
+
+impl Store {
+    /// The row one of the grid's lists holds, keyed by its id: the launch
+    /// lines' `GridRegion` rendering reads the region name back, and a
+    /// fallback row is not in `by_uuid`.
+    fn region_by_id(&self, region_id: Uuid) -> Option<RegionRow> {
+        if let Some(row) = self.regions.by_uuid.get(&region_id) {
+            return Some(row.clone());
+        }
+        self.regions
+            .defaults
+            .iter()
+            .flatten()
+            .chain(self.regions.fallback.iter().flatten())
+            .chain(self.regions.online.iter().flatten())
+            .find(|row| row.region_id == region_id)
+            .cloned()
+    }
 }
 
 /// The spelling the recording gives a session `UUID.Random()` made (367): a
@@ -487,6 +605,31 @@ fn session_spelling(session: Uuid) -> String {
     } else {
         format!("session=<not-v4>{session}")
     }
+}
+
+/// A string the way the recording's `Render` quotes one
+/// (`FlowOracle.cs`'s `JsonString`): backslash, quote, the three short
+/// escapes, and every other control, DEL and non-ASCII character as a
+/// lowercase `\uXXXX`. The launch lines' region names and URIs go through
+/// it, so a name carrying an escape renders the same on both sides.
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if c < ' ' || c as u32 >= 0x7F => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The sender the god-kill is recorded through. The pin's real send is a
@@ -521,6 +664,235 @@ impl GodKillSender for Sender {
     }
 }
 
+// The launch: the recording's `ISimulationService` lines, answered through
+// Ferroan's wire seam.
+
+/// One send, structured, beside the line it renders: the wire shape the
+/// godlike test asserts — the gzip and keep-alive flags each of the pin's
+/// two call sites carries (326's uncompressed, keep-alive access question
+/// and 132's compressed create).
+#[derive(Clone)]
+struct LaunchSend {
+    method: LaunchMethod,
+    url: String,
+    gzip: bool,
+    keepalive: bool,
+    body: Vec<u8>,
+}
+
+/// The launch seam's stand-in for a recorded case. The pin's `SimStub`
+/// (`FlowOracle.cs`) implements `ISimulationService` and records its
+/// signature lines; Ferroan's seam is the wire, so this answers the same
+/// observables — the access answer and the create answer, each carrying the
+/// stub's empty reason — through JSON bodies the real parsing reads, and
+/// records the same lines into the shared call log.
+///
+/// The bodies are the shapes a region answering at the interface level
+/// answers through the connector: a JSON map the canonicalizer unpacks into
+/// `_Result` (`WebUtil.cs` 706–743), so the connector's first branch reads
+/// the members (137–140 for the create, 355–361 for the access question)
+/// and a failure never reaches the bare-`false` retry at 144. The stub's
+/// `QueryAccessResult` and `CreateAgentResult` become the bodies'
+/// `success`; the stub's `reason = string.Empty` its `reason`.
+struct LaunchRecorder {
+    store: Arc<Store>,
+    query_access: bool,
+    create_agent: bool,
+    sends: Mutex<Vec<LaunchSend>>,
+}
+
+impl LaunchRecorder {
+    fn from_case(case: &serde_json::Value, store: Arc<Store>) -> Self {
+        let sim = &case["stubs"]["sim"];
+        Self {
+            store,
+            // The stub's defaults are the recording's: an installed stub
+            // answers access and refuses the create unless the case says
+            // otherwise, which is the shape every recorded launch case
+            // carries.
+            query_access: sim["query_access"].as_bool().unwrap_or(true),
+            create_agent: sim["create_agent"].as_bool().unwrap_or(false),
+            sends: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn log(&self) -> Vec<LaunchSend> {
+        self.sends.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The line the pin's `SimStub` renders for one call, in its `Sig`
+    /// shape: the label, the method and the arguments comma-joined, with
+    /// `out reason=` as the literal marker the stub writes — it records no
+    /// reason value, and the reason the wire answer carries is compared
+    /// through the reply instead.
+    fn render(&self, method: LaunchMethod, url: &str, body: &[u8]) -> String {
+        let parsed: serde_json::Value = serde_json::from_slice(body)
+            .unwrap_or_else(|error| panic!("the launch body is not JSON: {error}"));
+        match method {
+            LaunchMethod::QueryAccess => {
+                // 312: ServerURI + "agent/" + agentID + "/" + RegionID + "/".
+                let (server_uri, mut ids) = split_launch_url(url, 2).unwrap_or_else(|| {
+                    panic!("the access URL {url:?} is not the shape 312 concatenates")
+                });
+                let region_id = ids.remove(0);
+                let agent_id = ids.remove(0);
+                let region = self.store.region_by_id(region_id).unwrap_or_else(|| {
+                    panic!(
+                        "the access question went to region {region_id}, which no stub row holds"
+                    )
+                });
+                // The home URI the access question carries: 1157's null, so
+                // the member is absent and the stub renders `null`.
+                let home = match parsed.get("agent_home_uri") {
+                    Some(value) if !value.is_null() => json_string(
+                        value
+                            .as_str()
+                            .unwrap_or_else(|| panic!("the home URI member is not a string")),
+                    ),
+                    _ => "null".to_string(),
+                };
+                let via = parsed
+                    .get("viaTeleport")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or_else(|| panic!("the access body carries no viaTeleport"));
+                format!(
+                    "ISimulationService.QueryAccess({}, {}, {}, {}, {}, features={}, out reason=)",
+                    grid_region(region_id, &region.region_name, &server_uri),
+                    agent_id,
+                    home,
+                    via,
+                    parenthesised(parsed.get("position"), "position"),
+                    rendered_features(parsed.get("features")),
+                )
+            }
+            LaunchMethod::Post => {
+                // 122: ServerURI + "agent/" + AgentID + "/". The region the
+                // create names is the body's `destination_uuid`, which
+                // PackData writes (89–92); the URL carries no region id.
+                let (server_uri, mut ids) = split_launch_url(url, 1).unwrap_or_else(|| {
+                    panic!("the create URL {url:?} is not the shape 122 concatenates")
+                });
+                let agent_id = ids.remove(0);
+                let region_id = Uuid::parse_str(
+                    parsed
+                        .get("destination_uuid")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_else(|| panic!("the create body carries no destination_uuid")),
+                )
+                .unwrap_or_else(|error| panic!("the destination_uuid is not a UUID: {error}"));
+                let region = self.store.region_by_id(region_id).unwrap_or_else(|| {
+                    panic!("the create went to region {region_id}, which no stub row holds")
+                });
+                let flags = parsed
+                    .get("teleport_flags")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_else(|| panic!("the create body carries no teleport_flags"));
+                // The source is 1160's null, so the stub renders `null` and
+                // PackData writes no `source_*` members (78–88).
+                format!(
+                    "ISimulationService.CreateAgent(null, {}, flags={}, agent={}, startpos={}, out reason=)",
+                    grid_region(region_id, &region.region_name, &server_uri),
+                    flags,
+                    agent_id,
+                    parenthesised(parsed.get("start_pos"), "start_pos"),
+                )
+            }
+        }
+    }
+}
+
+impl LaunchSender for LaunchRecorder {
+    fn send<'a>(
+        &'a self,
+        method: LaunchMethod,
+        url: &'a str,
+        body: &'a [u8],
+        gzip: bool,
+        keepalive: bool,
+    ) -> LoginFuture<'a, Result<LaunchReply, LaunchError>> {
+        let line = self.render(method, url, body);
+        self.sends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(LaunchSend {
+                method,
+                url: url.to_string(),
+                gzip,
+                keepalive,
+                body: body.to_vec(),
+            });
+        self.store.note(line);
+        let success = match method {
+            LaunchMethod::QueryAccess => self.query_access,
+            LaunchMethod::Post => self.create_agent,
+        };
+        // The programmed reply answers through the seam's bound check, the
+        // way the production send's streaming read does.
+        Box::pin(std::future::ready(settle(
+            format!(r#"{{"success": {success}, "reason": ""}}"#).into_bytes(),
+        )))
+    }
+}
+
+/// Splits the URL the connector builds — `server_uri` then `agent/` then
+/// the ids the pin concatenates (312 for the access question, 122 for the
+/// create) — into the server URI exactly as the row held it and the `count`
+/// trailing id segments, rightmost first.
+fn split_launch_url(url: &str, count: usize) -> Option<(String, Vec<Uuid>)> {
+    let inner = url.strip_suffix('/')?;
+    let mut parts = inner.rsplitn(count + 1, '/');
+    let mut ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        ids.push(parts.next()?.parse::<Uuid>().ok()?);
+    }
+    let prefix = parts.next()?.strip_suffix("agent")?;
+    Some((prefix.to_string(), ids))
+}
+
+/// The `GridRegion` rendering the stub's line carries: `Render`'s shape —
+/// the id, the name quoted, the server URI exactly as the row held it. The
+/// URI is the URL's own prefix, which 312 and 122 concatenate the row from,
+/// so it is the row's value however the recording masked it elsewhere.
+fn grid_region(region_id: Uuid, name: &str, server_uri: &str) -> String {
+    format!(
+        "GridRegion{{regionId={region_id}, name={}, serverUri={}}}",
+        json_string(name),
+        json_string(server_uri),
+    )
+}
+
+/// A vector member as the stub renders it: `Render(Vector3)` writes
+/// `(x, y, z)` and the body carries `Vector3.ToString()`'s `<x, y, z>`
+/// (316's `position.ToString()`); the components' spellings are the raw
+/// float rule the recording's `float_to_string` rows carry — fixed notation
+/// through exponent 8, the upper-case `E` form past it and below -4 — which
+/// the uri case's exponent coordinates tell apart from Rust's `Display`.
+fn parenthesised(member: Option<&serde_json::Value>, name: &str) -> String {
+    let text = member
+        .and_then(|value| value.as_str())
+        .unwrap_or_else(|| panic!("the launch body carries no {name} member"));
+    let inner = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .unwrap_or_else(|| panic!("the {name} member {text:?} is not a Vector3 spelling"));
+    format!("({inner})")
+}
+
+/// The features member as the stub's line hard-codes it: the login's caller
+/// passes an empty list (1157), so the body always carries an empty array
+/// and the stub records `features=[]`; a non-empty one would render its
+/// UUIDs the way the recording's arrays render, joined and bracketed.
+fn rendered_features(member: Option<&serde_json::Value>) -> String {
+    let array = member
+        .and_then(|value| value.as_array())
+        .unwrap_or_else(|| panic!("the access body carries no features member"));
+    let items: Vec<String> = array
+        .iter()
+        .map(|item| item.as_str().unwrap_or("null").to_string())
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
 /// The service one recorded case built, through the production constructor.
 /// The service the recording's own case built. Ferroan reads the same ini text,
 /// and the rows the ini format could not carry go in through [`Config::set`],
@@ -530,6 +902,7 @@ async fn service_for(
     case: &serde_json::Value,
     store: Arc<Store>,
     sender: Arc<Sender>,
+    launch: Arc<dyn LaunchSender>,
 ) -> LLLoginService {
     let mut config = Config::parse(&text_of(case, "config"))
         .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
@@ -540,7 +913,7 @@ async fn service_for(
     let opened = startup::open(&config, &http)
         .await
         .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
-    LLLoginService::new(opened, store, sender)
+    LLLoginService::new(opened, store, sender, launch)
 }
 
 /// The config rows a case installed on the source rather than wrote into the
@@ -1123,9 +1496,10 @@ async fn download_cases(port: u16, dead: u16) {
 // The admission.
 
 /// The eight failed replies the recording can name, and the line each is
-/// answered at. The last two are answered past the row's 522, so a case
-/// whose recorded reply is one of them and whose sequence reaches the
-/// inventory service is one Ferroan answers with [`Admitted`].
+/// answered at. Every case whose reply is one of them is compared whole —
+/// call sequence and reply — since Q36d moved the boundary to the launch's
+/// answer at 654; the ninth reply the recording answers, `godlike-flag`'s,
+/// is the general constructor and is compared in its own test.
 fn named_reply(name: &str) -> Option<fn() -> FailedLoginResponse> {
     type Constructor = fn() -> FailedLoginResponse;
     let statics: [(&str, Constructor); 8] = [
@@ -1198,18 +1572,21 @@ async fn the_admission_matches_the_recording() {
 
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender.clone()).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender.clone(), launch).await;
         let admission = service.admit(&request_of(&case)).await;
 
-        // The call sequence, against the whole recording. Q36c moved the
-        // boundary from 522 to the launch at 629, so every case the admission
-        // answers is compared whole: the inventory gate, the skeleton fetch,
-        // the presence login, the home region and the destination call are all
-        // in the recording and all in Ferroan's sequence now. The one case the
-        // admission answers and the pin does not — `godlike-flag`, whose launch
-        // the pin runs and Ferroan's boundary stops before — answers a reply
-        // with no `LLFailedLoginResponse.` prefix and is skipped above; its
-        // flags are compared in `the_godlike_join_reaches_the_launch`.
+        // The call sequence, against the whole recording. Q36d moved the
+        // boundary from the Godlike join at 628 to the launch's answer at
+        // 654, so every case the admission answers is compared whole: the
+        // inventory gate, the skeleton fetch, the presence login, the home
+        // region, the destination call and the launch are all in the
+        // recording and all in Ferroan's sequence now. The one case the
+        // admission answers and the static replies do not name —
+        // `godlike-flag`, whose launch fails at `CreateAgent` — answers the
+        // general constructor (649) with the launch's reason and is skipped
+        // above; its launch lines and reply are compared in
+        // `the_godlike_launch_matches_the_recording`.
         let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
         assert_eq!(
             store.log(),
@@ -1317,22 +1694,26 @@ async fn the_admission_matches_the_recording() {
     }
     // Forty-five cases: thirty-six the admission answers and compares whole,
     // seven SetLevel and one console (both in their own tests below), and
-    // `godlike-flag`, whose launch the pin runs past the row's boundary at 628
-    // and whose reply is therefore the launch-failure `LLFailedLoginResponse`
-    // with no static name — skipped above and compared in
-    // `the_godlike_join_reaches_the_launch`.
+    // `godlike-flag`, whose launch fails at `CreateAgent` and whose reply is
+    // therefore the failure path's general `LLFailedLoginResponse` with no
+    // static name — skipped above and compared in
+    // `the_godlike_launch_matches_the_recording`.
     //
-    // Q36c moved the boundary from 522 to the launch, so every case the
-    // admission answers is compared whole: the eleven the Q36b recording left
-    // as "past 522" — the empty-skeleton refusals, `live-session-nil-last-region`
-    // and `live-session-null-grid-user`, which reach the gate because 511's and
+    // Q36c moved the boundary from 522 to the Godlike join, and Q36d from the
+    // join to the launch's answer at 654, so every case the admission answers
+    // is compared whole: the eleven the Q36b recording left as "past 522" —
+    // the empty-skeleton refusals, `live-session-nil-last-region` and
+    // `live-session-null-grid-user`, which reach the gate because 511's and
     // 502's guards fail on a nil region and a missing record, and
     // `exception-null-skeleton`, whose null skeleton with `RequireInventory` off
-    // throws on the count at 540 — now answer the reply the pin answered, and
-    // the seven Q36c cases added here (the inventory gate with no service and
-    // with a null skeleton, the presence login's failure, the two start
-    // locations that match no form, the `uri:` `@` path's null destination and
-    // the fabricated grid user) join them.
+    // throws on the count at 540 — answer the reply the pin answered, and the
+    // seven Q36c cases added here (the inventory gate with no service and with
+    // a null skeleton, the presence login's failure, the two start locations
+    // that match no form, the `uri:` `@` path's null destination and the
+    // fabricated grid user) join them. None of the thirty-six reaches the
+    // continuation: each refuses before the join, so the launch never runs for
+    // them and the only case whose sequence carries `ISimulationService` lines
+    // is `godlike-flag`, compared in its own test.
     assert_eq!(
         compared, 36,
         "the recording's admission cases changed count"
@@ -1356,7 +1737,8 @@ async fn the_destination_matches_the_recording() {
         let id = text_of(&case, "id");
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender, launch).await;
 
         // The inputs the drive built, in the admission's order: the account
         // (442-448), the record (497-498, fabricated at 592-598 when the fetch
@@ -1462,13 +1844,17 @@ async fn the_destination_matches_the_recording() {
     );
 }
 
-/// The Godlike join (627-628), against the one place its product is observable:
-/// the `flags` argument the launch carries to `CreateAgent` (1161). The pin
-/// runs the launch and the recording's `CreateAgent` line carries the joined
-/// flags; Ferroan's boundary stops at the join, so its admission answers
-/// `Admitted` with the same flags in its decision.
+/// The Godlike join (627-628) and the launch it feeds, against the one case
+/// that runs past the join: `godlike-flag`'s recording carries the whole
+/// launch — the access question, the create at the joined flags, the
+/// fallback walk and the failure path's logout — because the pin's `SimStub`
+/// answers the create with a failure. Q36d moved the boundary from the join to
+/// the launch's answer at 654, so the case is compared whole: the call
+/// sequence with the launch lines the seam's stand-in renders into it, the
+/// wire shape each of the pin's two call sites carries, and the reply the
+/// failure path (645-651) constructs.
 #[tokio::test]
-async fn the_godlike_join_reaches_the_launch() {
+async fn the_godlike_launch_matches_the_recording() {
     let case = cases("admission.json")
         .into_iter()
         .find(|case| text_of(case, "id") == "godlike-flag")
@@ -1499,37 +1885,568 @@ async fn the_godlike_join_reaches_the_launch() {
 
     let store = Arc::new(Store::from_case(&case));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&case, store.clone(), sender).await;
-    let Admission::Admitted(admitted) = service.admit(&request_of(&case)).await else {
-        panic!("{id}: the godlike admission passes and carries the decision");
-    };
+    let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+    let service = service_for(&case, store.clone(), sender, launch.clone()).await;
 
-    // The pre-launch calls, against the recording's prefix: Ferroan's boundary
-    // stops at the join, so it makes the account, authentication, record,
-    // skeleton, presence and home-region calls and no simulation call.
-    let boundary = recorded
-        .iter()
-        .position(|call| call.starts_with("ISimulationService."))
-        .unwrap_or_else(|| panic!("{id}: the godlike case made no simulation call"));
+    // The launch fails — the stub answers the create with a failure and the
+    // grid's fallback list is null — so the admission answers the failure
+    // path's reply: the general constructor (649) with the stub's empty
+    // reason, which the stand-in's answer body carries too.
+    let Admission::Refused(reply) = service.admit(&request_of(&case)).await else {
+        panic!("{id}: the godlike launch fails and the admission refuses");
+    };
     assert_eq!(
-        store.log(),
-        recorded[..boundary]
-            .iter()
-            .map(|call| comparable(call))
-            .collect::<Vec<_>>(),
-        "{id}: the godlike admission did not make the calls the pin made before the launch"
+        reply,
+        FailedLoginResponse::new("key", ""),
+        "{id}: the reply is not the failure path's with the stub's empty reason"
     );
 
-    // The flags the join left, against the pin's and against the bits.
+    // The whole call sequence: the stand-in renders the pin's
+    // `ISimulationService` lines into the same log, so the sequence carries
+    // the access question, the create, the fallback walk and the logout the
+    // recording carries, in its order.
+    let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
     assert_eq!(
-        admitted.decision.flags, pinned_flags,
+        store.log(),
+        expected,
+        "{id}: the godlike admission did not make the calls the pin made, in its order"
+    );
+
+    // The wire shape each of the pin's two call sites carries: the access
+    // question is uncompressed and keeps its connection alive (326), the
+    // create is compressed and closes (132). Two sends and no more — the
+    // JSON-map failure never reaches the bare-`false` retry at 144, and the
+    // null fallback list ends the walk after the one attempt.
+    let sends = launch.log();
+    assert_eq!(
+        sends.len(),
+        2,
+        "{id}: the launch made other sends than the pin's two"
+    );
+    let query = sends
+        .iter()
+        .find(|send| send.method == LaunchMethod::QueryAccess)
+        .unwrap_or_else(|| panic!("{id}: the launch made no access question"));
+    assert!(
+        !query.gzip && query.keepalive,
+        "{id}: the access question is not the shape 326 sends"
+    );
+    let create = sends
+        .iter()
+        .find(|send| send.method == LaunchMethod::Post)
+        .unwrap_or_else(|| panic!("{id}: the launch made no create"));
+    assert!(
+        create.gzip && !create.keepalive,
+        "{id}: the create is not the shape 132 sends"
+    );
+
+    // The URLs, against the two concatenations: the home region's row the
+    // destination decision answered, whose URI is empty, so the question
+    // went to 312's shape and the create to 122's.
+    let agent = uuid_of(&case["stubs"]["account"], "principal");
+    let home = uuid_of(&case["stubs"]["grid_user"], "home_region");
+    assert_eq!(
+        query.url,
+        format!("agent/{agent}/{home}/"),
+        "{id}: the access question did not go to the URL 312 concatenates"
+    );
+    assert_eq!(
+        create.url,
+        format!("agent/{agent}/"),
+        "{id}: the create did not go to the URL 122 concatenates"
+    );
+
+    // The flags the join left, on the wire body, against the pin's and
+    // against the bits.
+    let flags: u32 = serde_json::from_slice::<serde_json::Value>(&create.body)
+        .expect("the create body is JSON")
+        .get("teleport_flags")
+        .and_then(|value| value.as_str())
+        .unwrap_or_else(|| panic!("{id}: the create body carries no teleport_flags"))
+        .parse()
+        .unwrap_or_else(|error| panic!("{id}: the create body's flags do not parse: {error}"));
+    assert_eq!(
+        flags, pinned_flags,
         "{id}: Ferroan's flags are not the ones the pin's launch carried"
     );
     assert_eq!(
-        admitted.decision.flags,
+        flags,
         TELEPORT_VIA_LOGIN | TELEPORT_VIA_HOME | TELEPORT_GODLIKE,
         "{id}: the level-200 join is ViaLogin | ViaHome | Godlike"
     );
+}
+
+/// One scripted answer the recording's sink serves for a launch wire case
+/// (`WireAnswer` in `FlowOracle.cs`): the status, the content type and the
+/// body the pin's connector saw, in the case's order.
+struct ScriptedAnswer {
+    status: u16,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+/// One request the launch listener captured, in the shape the recording's
+/// `wire` section carries: the method and target the request named — the
+/// target reconstructed from the Host header the way the listener's request
+/// URL carried it — the content type, the gzip marker, the keep-alive
+/// header, the connection token, the body's length as sent, and the body
+/// parsed and folded.
+#[derive(Debug, Clone)]
+struct CapturedRequest {
+    method: String,
+    target: String,
+    content_type: String,
+    gzip: bool,
+    keep_alive: String,
+    connection: String,
+    compressed_bytes: usize,
+    body: serde_json::Value,
+}
+
+/// The recording's sink on a local port: the scripted answers served in
+/// order, a 500 past the script the way the oracle's `ScriptResponder`
+/// answers, and every request captured whole — the head parsed, the body
+/// read to its Content-Length, gunzipped when the marker says so. One
+/// request per connection: the answers close, and the flow sends one at a
+/// time.
+async fn launch_sink(
+    script: Vec<ScriptedAnswer>,
+) -> (
+    u16,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<CapturedRequest>>>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback listener");
+    let port = listener
+        .local_addr()
+        .expect("the listener's address")
+        .port();
+    let answers = Arc::new(Mutex::new(script));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let logged = Arc::clone(&captured);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Some((method, path, headers, raw)) = read_one_request(&mut socket).await else {
+                continue;
+            };
+            let header = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or_default()
+            };
+            let gzip = header("x-content-encoding").eq_ignore_ascii_case("gzip");
+            let plain = if gzip {
+                let mut plain = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&raw[..]), &mut plain)
+                    .expect("the gzip request body decodes");
+                plain
+            } else {
+                raw.clone()
+            };
+            let parsed = serde_json::from_slice::<serde_json::Value>(&plain)
+                .unwrap_or(serde_json::Value::Null);
+            let host = header("host");
+            let target = if host.is_empty() {
+                path.clone()
+            } else {
+                format!("http://{host}{path}")
+            };
+            let compressed_bytes = raw.len();
+            logged
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(CapturedRequest {
+                    method,
+                    target,
+                    content_type: header("content-type").to_string(),
+                    gzip,
+                    keep_alive: header("keep-alive").to_string(),
+                    connection: header("connection").to_string(),
+                    compressed_bytes,
+                    body: fold_member("", &parsed),
+                });
+            let answer = {
+                let mut answers = answers.lock().unwrap_or_else(|error| error.into_inner());
+                if answers.is_empty() {
+                    None
+                } else {
+                    Some(answers.remove(0))
+                }
+            }
+            .unwrap_or(ScriptedAnswer {
+                status: 500,
+                content_type: "text/plain".to_string(),
+                body: Vec::new(),
+            });
+            let reason = match answer.status {
+                200 => "OK",
+                500 => "Internal Server Error",
+                _ => "Status",
+            };
+            let mut response = format!(
+                "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+                answer.status,
+                answer.body.len(),
+                answer.content_type,
+            )
+            .into_bytes();
+            response.extend_from_slice(&answer.body);
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+        }
+    });
+    (port, handle, captured)
+}
+
+/// One request off one connection: the request line's method and target,
+/// the headers with their names lowercased, and the body its
+/// Content-Length named, read whole — the answers close the connection
+/// after one request.
+async fn read_one_request(
+    socket: &mut tokio::net::TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    let mut head = Vec::new();
+    let mut body = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = head.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if head.len() > 65536 {
+            return None;
+        }
+        match tokio::io::AsyncReadExt::read(socket, &mut buffer).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => head.extend_from_slice(&buffer[..n]),
+        }
+    };
+    let (head, rest) = head.split_at(head_end);
+    body.extend_from_slice(rest);
+    let text = String::from_utf8_lossy(head).into_owned();
+    let mut lines = text.lines();
+    let mut request = lines.next()?.split(' ');
+    let method = request.next()?.to_string();
+    let path = request.next()?.to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+    }
+    let content_length: usize = headers
+        .iter()
+        .find(|(key, _)| key == "content-length")
+        .map(|(_, value)| value.parse().unwrap_or(0))
+        .unwrap_or(0);
+    while body.len() < content_length {
+        match tokio::io::AsyncReadExt::read(socket, &mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => body.extend_from_slice(&buffer[..n]),
+        }
+    }
+    Some((method, path, headers, body))
+}
+
+/// The fixture's fold (`FlowOracle.cs`'s `FoldToken`): the three members
+/// nothing outside fixes answer as their markers when they are string
+/// members — the random circuit code (990), the random caps path
+/// (`CapsUtil.cs` 53–57) and the random session (367) — at any depth,
+/// arrays inheriting the member name. The two UUID members fold run by run
+/// at the canonical UUID shape —
+/// `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+/// to `<uuid>`, the pattern the recording's own fold uses — so a compound
+/// value's separators survive the fold and the bare random UUID answers
+/// the marker it always did, while a value the wire does not carry as a
+/// UUID keeps its own text and fails the comparison. The secure session
+/// (487–489's token parse) is the case's own and is compared as it came.
+fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), fold_member(key, item)))
+                .collect(),
+        ),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|item| fold_member(member, item)).collect())
+        }
+        serde_json::Value::String(text) => match member {
+            "circuit_code" => serde_json::Value::String("<uint32>".to_string()),
+            "caps_path" | "session_id" => {
+                // The pattern, the subject and the replacement are fixed and
+                // small; the engine's bounds — a 65,536-UTF-16-unit subject
+                // and one 250 ms deadline for the call — are the only
+                // refusals this arm can earn, and a member the wire carries
+                // as a UUID earns neither. A refused call answers the value
+                // unfolded, so junk past the bound fails the comparison
+                // closed instead of folding to the marker the recording
+                // carries.
+                let folded = ferroan_regex::replace(
+                    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                    text,
+                    "<uuid>",
+                    -1,
+                    0,
+                )
+                .unwrap_or_else(|_| text.clone());
+                serde_json::Value::String(folded)
+            }
+            _ => serde_json::Value::String(text.clone()),
+        },
+        other => other.clone(),
+    }
+}
+
+/// The fold keeps a value's shape: the bare random UUID answers the marker
+/// it always did, and a compound value answers its runs with the separators
+/// between them — the shape the whole-value fold erased and the wire
+/// comparison would otherwise not carry.
+#[test]
+fn the_uuid_fold_keeps_a_compound_value_runs() {
+    let bare = serde_json::Value::String("6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5a".to_string());
+    assert_eq!(
+        fold_member("caps_path", &bare),
+        serde_json::Value::String("<uuid>".to_string()),
+        "the bare random UUID must answer the marker it always did"
+    );
+    let compound = serde_json::Value::String(
+        "6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5a/0a1b2c3d-4e5f-4a69-8b7c-0d1e2f3a4b5c".to_string(),
+    );
+    assert_eq!(
+        fold_member("caps_path", &compound),
+        serde_json::Value::String("<uuid>/<uuid>".to_string()),
+        "a compound value's runs and separators must survive the fold"
+    );
+    assert_eq!(
+        fold_member("session_id", &bare),
+        serde_json::Value::String("<uuid>".to_string()),
+    );
+    assert_eq!(
+        fold_member(
+            "circuit_code",
+            &serde_json::Value::String("1234567".to_string())
+        ),
+        serde_json::Value::String("<uint32>".to_string()),
+    );
+}
+
+/// The fold matches the canonical UUID shape and nothing else. The loose
+/// pattern the fold replaced (`[0-9a-fA-F-]{36}` — any 36 characters of
+/// hex and dashes) answered the bare marker for `----------------` and for
+/// 36 undashed hex characters, so a sender carrying junk in either member
+/// recorded the same `<uuid>` the pin's real value answers and passed the
+/// wire comparison on a value the wire does not carry. Every value here
+/// keeps its own text under the canonical pattern: the first three have no
+/// canonical run in them, the truncated and underscored ones miss the
+/// shape's exact lengths and separators, and the last is past the engine's
+/// 65,536-unit subject bound, where the refused call answers the value
+/// unfolded rather than the marker.
+#[test]
+fn the_uuid_fold_refuses_what_is_not_a_uuid_shape() {
+    let refused = [
+        "-".repeat(36),
+        "a".repeat(36),
+        "0123456789abcdef0123456789abcdef0123".to_string(),
+        "6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5".to_string(),
+        "6f9a1c2e_3d4b_4a59_8c7e_0f1e2d3c4b5a".to_string(),
+        "a".repeat(65_537),
+    ];
+    for value in &refused {
+        for member in ["caps_path", "session_id"] {
+            assert_eq!(
+                fold_member(member, &serde_json::Value::String(value.clone())),
+                serde_json::Value::String(value.clone()),
+                "{member}: a value that is not the canonical UUID shape must keep its own text"
+            );
+        }
+    }
+}
+
+/// The shape rule cuts both ways: junk glued around a canonical run keeps
+/// its own text beside the folded run, so the folded value is never the
+/// bare marker, and the upper-case spelling of a canonical run folds like
+/// the lower-case one — the pin spells its UUIDs lower-case, and the fold
+/// takes either.
+#[test]
+fn the_uuid_fold_keeps_junk_beside_the_run() {
+    let glued = serde_json::Value::String("x6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5ax".to_string());
+    let folded = fold_member("caps_path", &glued);
+    assert_ne!(
+        folded,
+        serde_json::Value::String("<uuid>".to_string()),
+        "junk beside a run must not fold to the bare marker"
+    );
+    assert_eq!(
+        folded,
+        serde_json::Value::String("x<uuid>x".to_string()),
+        "the run folds and the junk beside it survives"
+    );
+    let upper = serde_json::Value::String("6F9A1C2E-3D4B-4A59-8C7E-0F1E2D3C4B5A".to_string());
+    assert_eq!(
+        fold_member("session_id", &upper),
+        serde_json::Value::String("<uuid>".to_string()),
+        "the canonical shape folds in either case"
+    );
+}
+
+/// The case with the recording's masked port in the live listener's place:
+/// every URL the fixture carries masks the sink's port, and the region rows
+/// and the wire section both hold the mask.
+fn unmask_port(case: &serde_json::Value, port: u16) -> serde_json::Value {
+    let text = serde_json::to_string(case).expect("the case re-serializes");
+    let text = text.replace("<port>", &port.to_string());
+    serde_json::from_str(&text).expect("the unmasked case parses")
+}
+
+/// The launch wire end to end (`fixtures/login/flow/launch.json`): the
+/// recording's script replayed on a local listener the production
+/// `reqwest::Client` sends through as the launch seam, with every captured
+/// request compared against the exchanges the oracle recorded from the pin's
+/// connector — method, target, content type, the gzip marker, the
+/// keep-alive header, the connection token, the folded body, and for the
+/// sends whose body holds no random member — the access questions — the
+/// body's length as sent, which with an equal folded body means the packed
+/// JSON is byte for byte the pin's. The two lengths the create posts carry
+/// are not comparable: the gzip stream's length belongs to the compressor,
+/// not the message, and the raw length carries the random circuit code's
+/// digit count (990's draw varies in length on both sides), which the fold
+/// replaces in the value but not in the bytes. The folded bodies carry the
+/// create posts' comparison instead. The call sequence and the failure
+/// reply's members are compared beside them.
+#[tokio::test]
+async fn the_launch_wire_matches_the_recording() {
+    let cases = cases("launch.json");
+    assert_eq!(cases.len(), 3, "the launch recording carries three cases");
+    for case in &cases {
+        let id = text_of(case, "id");
+        let script: Vec<ScriptedAnswer> = case["stubs"]["sim"]["script"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|answer| ScriptedAnswer {
+                status: answer["status"].as_u64().unwrap_or(200) as u16,
+                content_type: text_of(answer, "content_type"),
+                body: text_of(answer, "body").into_bytes(),
+            })
+            .collect();
+        let (port, handle, captured) = launch_sink(script).await;
+        let case = unmask_port(case, port);
+        let store = Arc::new(Store::from_case(&case));
+        let sender = Sender::new(Outcome::Delivered);
+        let launch: Arc<dyn LaunchSender> = Arc::new(reqwest::Client::new());
+        let service = service_for(&case, store.clone(), sender, launch).await;
+
+        let admission = service.admit(&request_of(&case)).await;
+        handle.abort();
+
+        // The failure reply: the general constructor (649) with the launch
+        // failure path's reason, compared member for member against the
+        // three the recording read off the object the pin answered.
+        let Admission::Refused(reply) = &admission else {
+            panic!("{id}: the scripted launch fails and the admission refuses");
+        };
+        let members = &case["reply_members"];
+        let rendered = reply.to_osd_map();
+        for (member, field) in [("reason", "key"), ("message", "value"), ("login", "login")] {
+            let Llsd::String(text) = rendered.get(member) else {
+                panic!("{id}: the reply's {member} member is not a string");
+            };
+            assert_eq!(
+                text.as_str(),
+                text_of(members, field),
+                "{id}: the reply's {member} member is not what the pin answered"
+            );
+        }
+
+        // The whole call sequence: the store renders the same signature
+        // lines the recording carries — the avatar fetch's and the fallback
+        // walk's included — in its order.
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
+        assert_eq!(
+            store.log(),
+            expected,
+            "{id}: the admission did not make the calls the pin made, in its order"
+        );
+
+        // The wire: every request the listener captured, against the
+        // exchanges the oracle recorded, in order.
+        let wire = case["wire"].as_array().cloned().unwrap_or_default();
+        let captured = captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(
+            captured.len(),
+            wire.len(),
+            "{id}: the launch made {} sends, the recording carries {}",
+            captured.len(),
+            wire.len()
+        );
+        for (send, entry) in captured.iter().zip(&wire) {
+            assert_eq!(
+                send.method,
+                text_of(entry, "method"),
+                "{id}: the method differs"
+            );
+            assert_eq!(
+                send.target,
+                text_of(entry, "target"),
+                "{id}: the target differs"
+            );
+            assert_eq!(
+                send.content_type,
+                text_of(entry, "content_type"),
+                "{id}: the content type differs"
+            );
+            assert_eq!(
+                send.gzip,
+                entry["gzip"].as_bool().unwrap_or(false),
+                "{id}: the gzip marker differs"
+            );
+            assert_eq!(
+                send.keep_alive,
+                text_of(entry, "keep_alive"),
+                "{id}: the keep-alive header differs"
+            );
+            assert_eq!(
+                send.connection,
+                text_of(entry, "connection"),
+                "{id}: the connection token differs"
+            );
+            // The raw length is comparable only where the recording carries
+            // it: the access questions' bodies hold no random member and
+            // their count is the pin's own, byte for byte; the create posts'
+            // counts carry the random members' digits and the recording
+            // answers them null, and their folded bodies carry the
+            // comparison instead.
+            if let Some(pinned) = entry["compressed_bytes"].as_u64() {
+                assert_eq!(
+                    send.compressed_bytes, pinned as usize,
+                    "{id}: the send's length is not the pin's"
+                );
+            }
+            assert_eq!(
+                send.body, entry["body"],
+                "{id}: the {} send's body is not the pin's",
+                send.method
+            );
+        }
+    }
 }
 
 /// The three components of a recorded vector, as the decision block carries
@@ -1849,7 +2766,8 @@ async fn set_level_matches_the_recording() {
             .collect();
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender, launch).await;
         let request = request_of(&case);
         let level = 137;
         let answered = service
@@ -1954,7 +2872,8 @@ async fn the_console_commands_match_the_recording() {
 
     let store = Arc::new(Store::from_case(&case));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&case, store, sender).await;
+    let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+    let service = service_for(&case, store, sender, launch).await;
 
     // The oracle echoes each command it dispatches and captures what the
     // pin wrote to its console beside it.
@@ -2193,6 +3112,51 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
     );
     assert_eq!(ferroan_diag::LOGIN_WELCOME_BYTES, "login.welcome-bytes");
     assert_eq!(startup::WELCOME_BYTE_CAP, 1024 * 1024);
+}
+
+/// `login.section-bytes`: the `[LoginService]` snapshot the per-login
+/// `SRV_` merge walks is bounded in total — every key and value summed —
+/// and measured as it collects, so a section one byte past the total
+/// refuses the startup naming the bound, while a section exactly at the
+/// total reads whole and retains its value. The pin walks the section's
+/// keys per login at any size (1115's `GetKeys()`).
+#[test]
+fn the_section_snapshot_refuses_past_its_total_and_reads_whole_at_it() {
+    let others = "UserAccountService".len()
+        + "<oracle-assembly>".len()
+        + "AuthenticationService".len()
+        + "<oracle-assembly>".len()
+        + "SearchURL".len();
+    let at = startup::SECTION_BYTE_CAP - others;
+    let section = |value: &str| {
+        format!(
+            "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nSearchURL = {value}\n"
+        )
+    };
+    let config = Config::parse(&section(&"x".repeat(at))).expect("the config parses");
+    let opened = startup::reads(&config).expect("a section exactly at the bound reads whole");
+    assert_eq!(
+        opened
+            .login_keys
+            .iter()
+            .find(|(key, _)| key == "SearchURL")
+            .map(|(_, value)| value.len()),
+        Some(at),
+        "the snapshot did not retain the section's value whole"
+    );
+
+    let over = Config::parse(&section(&"x".repeat(at + 1))).expect("the config parses");
+    let error =
+        startup::reads(&over).expect_err("a section one byte past the bound must be refused");
+    let report = error.to_string();
+    assert!(
+        report.contains("1048576-byte bound"),
+        "the refusal does not name the bound it breached: {report}"
+    );
+    // The report goes out under the id docs/LIMITS.md's row names, and the
+    // constant the code reports is the one the catalog carries.
+    assert_eq!(ferroan_diag::LOGIN_SECTION_BYTES, "login.section-bytes");
+    assert_eq!(startup::SECTION_BYTE_CAP, 1024 * 1024);
 }
 
 // The wire helpers.

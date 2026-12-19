@@ -82,7 +82,8 @@ use ferroan_diag::{
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -126,21 +127,22 @@ use ferroan_scripting::scene_ids::{
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
     SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
     SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
-    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
-    SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC,
-    SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_OWNER_SAY, SCENE_PARTICLE_SYSTEM, SCENE_REGION_SAY,
+    SCENE_REGION_SAY_TO, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
+    SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY,
+    SCENE_SEARCH_LINK_INVENTORY, SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
+    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
+    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -184,7 +186,7 @@ use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
-use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
+use crate::chat::{ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
@@ -844,19 +846,28 @@ pub(crate) fn terrain_frame_interval(configured: i64) -> Result<u64, TerrainErro
 
 /// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
 const OBJECT_SAY_BYTES: usize = 1024;
+/// Phlox `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10): the cut
+/// `llRegionSay` takes, in UTF-16 code units and not bytes (Q365).
+const REGION_SAY_CHARACTERS: usize = 1024;
 /// `StringToBytes1024`: the message field, terminator included.
 const OBJECT_SAY_FIELD: usize = 1024;
 /// `osUTF8Getbytes` destination for the sender name, terminator included.
 const OBJECT_SAY_NAME: usize = 255;
-// The listen text bounds tie to this cut and cannot drift from it: a filter
-// longer than the cut can never match the cut text a listener hears, and no
-// delivered line longer than the cut arrives on the wired path, which is the
-// grounding both `script.listen-filter-bytes` and `script.listen-text-bytes`
-// state in docs/LIMITS.md (Phlox `CapChatBytes`, `LSLSystemAPI.cs`
-// 1532–1581). If either constant in ferroan-scripting drifts from this one
-// the build fails here.
+// The two listen bounds tie to the two cuts above and cannot drift from them,
+// and they are not the same width. `script.listen-filter-bytes` is the
+// object-chat cut's: a filter longer than `CapChatBytes` cuts can never match
+// the cut text a listener hears (`LSLSystemAPI.cs` 1563–1582 at Pin10), so
+// `OBJECT_SAY_BYTES` is its grounding. `script.listen-text-bytes` is
+// `llRegionSay`'s, because `CapCharacters` (1585–1591) cuts
+// `REGION_SAY_CHARACTERS` UTF-16 code units and bounds no byte count, and a
+// code unit outside the surrogate range is three UTF-8 bytes: the densest
+// legal line is `REGION_SAY_CHARACTERS * 3` bytes, and a delivered-text bound
+// under it would drop a legal region say before the channel walk while the pin
+// delivers it. Three is the multiplier and not four because a surrogate pair is
+// four bytes for two units, which is the less dense of the two. If either
+// constant in ferroan-scripting drifts from these, the build fails here.
 const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_FILTER_BYTES);
-const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_TEXT_BYTES);
+const _: () = assert!(REGION_SAY_CHARACTERS * 3 == ferroan_scripting::LISTEN_TEXT_BYTES);
 /// `ChatSourceType.Object`.
 const SOURCE_OBJECT: u8 = 2;
 /// `ChatTypeEnum.Say`.
@@ -941,6 +952,48 @@ fn cap_object_say(message: &str) -> &str {
         agent_id: None,
     });
     &message[..cut]
+}
+
+/// Phlox `CapCharacters` (`LSLSystemAPI.cs` 1585-1591 at Pin10), the cut
+/// `llRegionSay` takes before it speaks `ChatTypeEnum.Region` (1614). It
+/// counts the text's UTF-16 code units — .NET's `text.Length` — and drops a
+/// surrogate pair the cut would split whole: `int cut = max; if
+/// (char.IsHighSurrogate(text[cut - 1])) cut--;`. That is a different bound
+/// from [`cap_object_say`]'s UTF-8 bytes, and the two differ on a text of
+/// supplementary characters, which is one character and two code units here
+/// and four bytes there.
+///
+/// The count is the converted text's, not the engine's: the caller runs
+/// `strict_utf8_text` and the lossy read first, so a supplementary character
+/// is one Rust character and two units here exactly as it is the pin's two
+/// units, and an unpaired half is the one U+FFFD unit the pin's encoder
+/// writes. The prefix the cut keeps is well-formed by construction — the
+/// back-off removes a dangling high surrogate and the input holds no lone
+/// unit — so the lossy decode replaces nothing; it is the decode that cannot
+/// fail rather than one that expects not to.
+fn cap_region_say(message: &str) -> String {
+    let units: Vec<u16> = message.encode_utf16().collect();
+    if units.len() <= REGION_SAY_CHARACTERS {
+        return message.to_owned();
+    }
+    let mut cut = REGION_SAY_CHARACTERS;
+    // `char.IsHighSurrogate` is 0xD800..=0xDBFF, the mask the .NET character
+    // test and the UTF-16 lead range share.
+    if units[cut - 1] & 0xFC00 == 0xD800 {
+        cut -= 1;
+    }
+    let observed = u64::try_from(units.len()).unwrap_or(u64::MAX);
+    let configured = u64::try_from(REGION_SAY_CHARACTERS).unwrap_or(u64::MAX);
+    hit(&Hit {
+        id: SCRIPT_REGION_SAY_CHARACTERS,
+        kind: Kind::Hard,
+        configured,
+        observed,
+        action: Action::Truncate,
+        route: "region-say",
+        agent_id: None,
+    });
+    String::from_utf16_lossy(&units[..cut])
 }
 
 /// `Utils.StringToBytes` with a maximum that includes the terminator.
@@ -1036,11 +1089,16 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
 /// `ChatModule.DeliverChatToAvatars` hands `LLClientView.SendChatMessage`
 /// (`ChatModule.cs` 197-301 at Pin10). The chat type is the spoken one, or
 /// `DebugChannel` (6) on `DEBUG_CHANNEL` as the chat module rewrites it
-/// (212); the source is the object, the owner the part's `OwnerID`, and the
-/// name and message the `osUTF8Getbytes`/`StringToBytes1024` fields the say
-/// path builds. The message is already the API cut (`build_chat`), so the
-/// field's own cut only trims for the terminator. The delivery's range and
-/// owner-only rules read this packet's `chat_type` and `owner_id`.
+/// (212); the source is the object, and the name and message the
+/// `osUTF8Getbytes`/`StringToBytes1024` fields the say path builds. The owner
+/// is the line's own `owner` field: the part's `OwnerID` for Q364's three and
+/// for `llRegionSay`, and the speaking prim for Q365's two direct sends, which
+/// is what the pin's `SendChatMessage` passes there (`LSLSystemAPI.cs`
+/// 1600-1602, 1657-1659) and what TB174 records. The message is cut for every
+/// line but `llOwnerSay`, which the pin cuts on no API bound (1594-1605), so
+/// for that one the field's own cut is the bound and its `script.chat-bytes`
+/// readout the report. The delivery's range and owner-only rules read this
+/// packet's `chat_type` and `owner_id`.
 pub fn object_chat_packet(chat: &ScriptChat) -> ChatFromSimulator {
     let chat_type = if chat.channel == DEBUG_CHANNEL {
         DEBUG_CHAT_TYPE
@@ -16534,6 +16592,14 @@ impl Scene {
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
             SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
             SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
+            // Q365's three: region say, region say to and owner say. Each has
+            // its own body rather than `scene_chat`'s, because the pin's three
+            // differ in the cut (`CapCharacters` against `CapChatBytes` against
+            // none), in the two refusals and in the fact that the last two
+            // never reach `Scene.SimChat` at all.
+            SCENE_REGION_SAY => self.scene_region_say(call),
+            SCENE_REGION_SAY_TO => self.scene_region_say_to(call),
+            SCENE_OWNER_SAY => self.scene_owner_say(call),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
@@ -16805,6 +16871,38 @@ impl Scene {
             name,
             position,
             owner,
+            // Q364's three speak through `Scene.SimChat`, so the chat module's
+            // audience rule is theirs, and none of them is addressed.
+            viewers: ChatViewers::Audience,
+            destination: Uuid::nil(),
+        })
+    }
+
+    /// One computed chat line for the part `source` names, from text that has
+    /// already taken its own cut or none (Q365's three: `llRegionSay` cuts with
+    /// [`cap_region_say`], `llRegionSayTo` with [`cap_object_say`] and
+    /// `llOwnerSay` takes no API cut). `None` when the part is gone or hidden —
+    /// the pin's null host, where nothing is spoken and the call still answers.
+    fn spoken_line(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        text: &str,
+        viewers: ChatViewers,
+        destination: Uuid,
+    ) -> Option<ScriptChat> {
+        let (position, name, owner) = self.objects.speaker(source)?;
+        Some(ScriptChat {
+            kind,
+            channel,
+            message: text.to_owned(),
+            speaker: source,
+            name,
+            position,
+            owner,
+            viewers,
+            destination,
         })
     }
 
@@ -16877,6 +16975,235 @@ impl Scene {
             && let Some(sink) = self.chat_sink.as_ref()
         {
             sink.deliver(chat);
+        }
+        void()
+    }
+
+    /// `llRegionSay` (Q365, the P4.F3.2 row): the pin's body at
+    /// `LSLSystemAPI.cs` 1607-1617 at Pin10 `7dbaf74dd6`, in its order.
+    ///
+    /// Channel 0 is a refusal — `ScriptShoutError("llRegionSay: cannot use
+    /// channel 0")` (1608-1612), which is `ShoutError` (269-272 over
+    /// 658-663): the line's own `"Script error: "` prefix, `CapChatBytes` over
+    /// the whole of it, spoken as `ChatTypeEnum.Say` on `DEBUG_CHANNEL`, then
+    /// `ChatSleep` and `return`. Nothing else is sent, so the answer carries
+    /// the shout and no chat. The 15 ms `ChatSleep` is the P4.19o recording
+    /// (`fixtures/script-oracle/sleeps.txt`) and its implementation is P4.23
+    /// (Q275), so this call carries no pause, as Q364's whisper and shout
+    /// carry none.
+    ///
+    /// Any other channel cuts the text with [`cap_region_say`] — the pin's
+    /// `CapCharacters` (1585-1591), 1024 UTF-16 code units and not
+    /// `CapChatBytes`'s bytes — and speaks it as `ChatTypeEnum.Region` through
+    /// the same sink the three typed calls use (1614-1615). Region chat has no
+    /// range on either side, so the whole region hears it: the viewers on
+    /// channel 0 and `DEBUG_CHANNEL` alone (`ChatModule.cs` 189-195, where
+    /// `DEBUG_CHANNEL` is rewritten to type 6 and the speaking part's owner is
+    /// its only recipient, 212 and 289-301), and every listen on the channel.
+    ///
+    /// The pin's `ChatToWorldComm(Region, channel, msg)` (1625-1633) is the
+    /// core WorldComm's delivery to YEngine's listeners and is not ported, the
+    /// same absence Q364 records for the three typed calls;
+    /// `docs/found/Q365.md` carries it.
+    fn scene_region_say(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("region say arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("region say arrived without its message".into());
+        };
+        if *channel == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout("llRegionSay: cannot use channel 0")),
+            };
+        }
+        // The pin's encoding, not the engine's, for the reason `scene_chat`
+        // records: `CapCharacters` counts the UTF-16 units of the one .NET
+        // string the pin's VM holds, so the conversion runs before the cut.
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        let text = cap_region_say(&message);
+        if let Some(chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_REGION,
+            *channel,
+            &text,
+            ChatViewers::Audience,
+            Uuid::nil(),
+        ) && let Some(sink) = self.chat_sink.as_ref()
+        {
+            sink.deliver(chat);
+        }
+        void()
+    }
+
+    /// `llRegionSayTo` (Q365): the pin's body at `LSLSystemAPI.cs`
+    /// 1640-1676 at Pin10 `7dbaf74dd6`, in its order.
+    ///
+    /// A null host returns at 1641 with no shout and no sleep. `DEBUG_CHANNEL`
+    /// is a refusal — `ScriptShoutError("Cannot use llRegionSayTo() on
+    /// DEBUG_CHANNEL.")` (1644-1647), the same `ShoutError` shape as
+    /// [`Self::scene_region_say`]'s — and the destination is never parsed. A
+    /// key that does not parse, or is `NULL_KEY`, returns at 1649 with no shout
+    /// and no sleep; the parse is the pin's `UUID.TryParse`, which
+    /// [`try_parse_uuid`] already is, and a string argument crosses the
+    /// boundary as its own text, so a malformed key reaches this body as the
+    /// pin's body receives it.
+    ///
+    /// Otherwise the text takes [`cap_object_say`] — the pin's `CapChatBytes`
+    /// (1550, 1570-1582) — and the chat is addressed: `ChatTypeEnum.Direct`,
+    /// the destination key, and the viewer packet on channel 0 to a present
+    /// non-child avatar alone (1652-1659), which is a direct
+    /// `SendChatMessage` to that client and not a chat-module broadcast, so it
+    /// carries no channel gate, no distance and no parcel hide. The pin does
+    /// not call `DeliverMessageTo` on that path either (1668). Every channel
+    /// then reaches the listens through `ListenManager.DeliverChat`
+    /// (1661-1662), whole region, and only a destination that matches hears it
+    /// (`PhloxListenManager.cs` 540-557, `DestIdMatches` 589-596).
+    ///
+    /// The presence test is the frame's own: `World.GetScenePresence` is the
+    /// frame's `presences` map, and `IsChildAgent` is the child-agent flag
+    /// alone — [`Self::presence_is_child`], not [`Self::presence_is_root`],
+    /// whose extra "not yet arrived" leg is a Ferroan question the pin's flag
+    /// does not carry (`docs/found/Q515.md`). An avatar the frame does not
+    /// hold, and a child it holds, get nothing.
+    fn scene_region_say_to(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(dest) = call.args.texts.first() else {
+            return SceneAnswer::Failed("region say to arrived without its destination".into());
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("region say to arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed("region say to arrived without its message".into());
+        };
+        if *channel == DEBUG_CHANNEL {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "Cannot use llRegionSayTo() on DEBUG_CHANNEL.",
+                )),
+            };
+        }
+        let dest_text = String::from_utf8_lossy(dest);
+        let Some(target) = try_parse_uuid(&dest_text) else {
+            return void();
+        };
+        if target.is_nil() {
+            return void();
+        }
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        let text = cap_object_say(&message);
+        let viewers = if *channel == 0
+            && self.presences.contains_key(&target)
+            && !self.presence_is_child(target)
+        {
+            ChatViewers::Agent(target)
+        } else {
+            ChatViewers::Nobody
+        };
+        if let Some(mut chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_DIRECT,
+            *channel,
+            text,
+            viewers,
+            target,
+        ) {
+            // The pin passes `m_host.UUID` as the source id **and** as the
+            // owner id (`LSLSystemAPI.cs` 1657-1659), so the packet's owner
+            // field is the speaking prim and not the part's `OwnerID`, which
+            // is what the chat module's packet carries. TB174.
+            chat.owner = source;
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
+        }
+        void()
+    }
+
+    /// `llOwnerSay` (Q365): the pin's body at `LSLSystemAPI.cs` 1594-1605 at
+    /// Pin10 `7dbaf74dd6`, and its whole of it.
+    ///
+    /// `UUID ownerID = m_host?.OwnerID ?? UUID.Zero` (1595); when it is not
+    /// zero the pin reads the presence and sends to its client (1596-1601):
+    /// `SendChatMessage(msg, ChatTypeEnum.Owner, m_host.AbsolutePosition,
+    /// m_host.Name, m_host.UUID, m_host.UUID, ChatSourceType.Object,
+    /// ChatAudibleLevel.Fully)`. The source id and the owner id are both the
+    /// prim's UUID — TB174, and the row's own words — and the packet is a
+    /// direct send with no channel gate, no distance and no parcel hide,
+    /// because `HostSimChat` never runs. A missing owner sends nothing, and a
+    /// group-owned prim's `OwnerID` *is* the group, which no presence carries,
+    /// so it sends nothing too; the row names that case.
+    ///
+    /// No listen hears it: the chat never reaches `Scene.SimChat`, so
+    /// `PhloxEngine.OnChatFromWorld` never runs and `DeliverChat` is never
+    /// called. The line is still handed to the sink with the owner's type,
+    /// which `ListenManager::deliver_chat` refuses at its `default: return`
+    /// (`PhloxListenManager.cs` 508 at Pin10), so the refusal is the pin's own
+    /// arm and not a special case here.
+    ///
+    /// The text takes no API cut — the pin cuts nothing on this path — so it
+    /// runs to the packet's own 1024-byte message field
+    /// (`LLClientView.SendChatMessage` 1135-1148). `ChatSleep` (1603) runs
+    /// whether or not the owner hears it; like the other two it is the P4.19o
+    /// recording and P4.23's implementation, so this call carries no pause.
+    fn scene_owner_say(&mut self, call: &SceneCall) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("owner say arrived without its message".into());
+        };
+        let Some((_, _, owner)) = self.objects.speaker(source) else {
+            return void();
+        };
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        // `ownerID != UUID.Zero` (1596) and then the presence at 1597. A
+        // group-owned prim passes the first test and fails the second, which
+        // is the pin's own two-step and the row's group-owned case. No
+        // `IsChildAgent` arm: `ScenePresence` is a child as much as a root in
+        // `m_scenePresenceMap`, and this test asks only for it.
+        let viewers = if owner.is_nil() || !self.presences.contains_key(&owner) {
+            ChatViewers::Nobody
+        } else {
+            ChatViewers::Agent(owner)
+        };
+        // The pin's packet carries no channel: `SendChatMessage` does not take
+        // one (`LLClientView.cs` 1115-1116 at Pin10). Zero is this line's own,
+        // and the delivery reads it nowhere — the viewer route is `viewers` and
+        // the listen route refuses the owner's type at its `default` arm
+        // (`PhloxListenManager.cs` 508).
+        if let Some(mut chat) = self.spoken_line(
+            source,
+            ferroan_scripting::CHAT_OWNER,
+            0,
+            &message,
+            viewers,
+            Uuid::nil(),
+        ) {
+            // `SendChatMessage(msg, Owner, pos, name, m_host.UUID, m_host.UUID, …)`
+            // (`LSLSystemAPI.cs` 1600-1602): the source id and the owner id are
+            // both the prim, so the packet's owner field is not the part's
+            // `OwnerID`. TB174.
+            chat.owner = source;
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
         }
         void()
     }
@@ -23744,6 +24071,20 @@ impl Scene {
             .is_some_and(|avatar| !avatar.body.is_child())
     }
 
+    /// The pin's `IsChildAgent` and nothing more (Q365): the child-agent flag
+    /// alone, which [`Body::child_agent`] (`crates/ferroan-scene/src/motion.rs`
+    /// 550-554) is documented as. [`Self::presence_is_root`] asks a different
+    /// question — it adds "not yet arrived", and the pin's flag does not carry
+    /// that; `docs/found/Q515.md` records where the two part company. A freshly
+    /// logged-in presence therefore reads child to `presence_is_root` and root
+    /// to this one, which is the whole reason `llRegionSayTo`'s test at
+    /// `LSLSystemAPI.cs` 1652 reads this one and not the other.
+    fn presence_is_child(&self, agent: Uuid) -> bool {
+        self.presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.child_agent())
+    }
+
     /// The owner's look as the [`crate::npc::NpcAppearance`] that stands in for
     /// the pin's `new AvatarAppearance(ownerSP.Appearance, true)`
     /// (`BotManager.cs` 1610): the viewer link's look or a seated NPC's, the two
@@ -28427,8 +28768,8 @@ mod tests {
     /// one computed chat line. Object chat on `DEBUG_CHANNEL` is rewritten to
     /// `ChatTypeEnum.DebugChannel` (6) before the owner test reads it
     /// (`ChatModule.cs` 212), and every other channel carries the spoken kind.
-    /// The source is the object, the owner the part's `OwnerID`, and the name
-    /// and message the same fields the say path builds.
+    /// The source is the object, the owner the line carries, and the name and
+    /// message the same fields the say path builds.
     #[test]
     fn object_chat_packet_rewrites_debug_and_carries_the_spoken_type() {
         let speaker = Uuid::from_u128(0x4443);
@@ -28442,6 +28783,8 @@ mod tests {
             name: "Speaker".to_owned(),
             position: at,
             owner,
+            viewers: ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // Channel 0 carries the spoken type: whisper 0, say 1, shout 2.
@@ -28580,6 +28923,437 @@ mod tests {
             assert_eq!(chat.owner, owner);
             assert_eq!(chat.position, at);
         }
+    }
+
+    // ---- Q365: llRegionSay, llRegionSayTo and llOwnerSay ----
+
+    /// Q365's sink, in the shape Q364's two tests beside it use: every line the
+    /// frame hands over, in call order.
+    struct Q365Collect(Arc<Mutex<Vec<ScriptChat>>>);
+    impl ScriptChatSink for Q365Collect {
+        fn deliver(&self, chat: ScriptChat) {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(chat);
+        }
+    }
+
+    /// One frame with a single speaking prim, a sink collecting every line, and
+    /// three seated avatars: the owner the prim is given, a second root it is
+    /// not owned by, and a child. The seats are posted and drained before the
+    /// rig is returned, so a scene call reads the flags it was given and not an
+    /// in-flight one; `set_child` is inbound and answers nothing, which is why
+    /// the drain is here and not at each call site.
+    struct Q365Rig {
+        frame: TerrainFrame,
+        collected: Arc<Mutex<Vec<ScriptChat>>>,
+        part_id: Uuid,
+        owner: Uuid,
+        bystander: Uuid,
+        child: Uuid,
+    }
+
+    impl Q365Rig {
+        /// A frame whose prim is owned by `owner`, with the owner seated a
+        /// root, a second root seated and a child seated.
+        fn new(owner: Uuid) -> Self {
+            Self::seat_owner(true, owner)
+        }
+
+        /// The same frame with the owner **not** seated, which is the pin's
+        /// `World?.GetScenePresence(ownerID)` answering null and `sp?.`
+        /// producing nothing at `LSLSystemAPI.cs` 1597-1601.
+        fn unseated(owner: Uuid) -> Self {
+            Self::seat_owner(false, owner)
+        }
+
+        fn seat_owner(seat_owner: bool, owner: Uuid) -> Self {
+            let part_id = Uuid::from_u128(0x6501);
+            let item_id = Uuid::from_u128(0x6503);
+            let bystander = Uuid::from_u128(0x6504);
+            let child = Uuid::from_u128(0x6505);
+            let at = [12.5, 40.0, 23.0];
+            let mut part = crate::xml::blank_part();
+            part.uuid = part_id;
+            part.name = "Speaker".to_owned();
+            part.owner_id = owner;
+            part.group_position = at;
+            let mut item = crate::xml::blank_item(1);
+            item.item_id = item_id;
+            item.inv_type = INV_TYPE_LSL;
+            item.running = true;
+            part.items.push(item);
+            let frame = TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap();
+            let seats: Vec<(Uuid, bool)> = std::iter::once((owner, false))
+                .filter(|&(agent, _)| seat_owner && agent != Uuid::nil())
+                .chain([(bystander, false), (child, true)])
+                .collect();
+            for (agent, is_child) in seats {
+                let _ = login(&frame, agent, pose_at([23.5, 141.0, 23.0]));
+                if is_child {
+                    frame.set_child(agent, true).unwrap();
+                    wait_frames(&frame, 2);
+                }
+            }
+            let collected = Arc::new(Mutex::new(Vec::new()));
+            frame
+                .set_chat_sink(Some(Arc::new(Q365Collect(Arc::clone(&collected)))))
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            Self {
+                frame,
+                collected,
+                part_id,
+                owner,
+                bystander,
+                child,
+            }
+        }
+
+        /// Run one script through the region-start drive, then answer with the
+        /// outcome and the lines the sink took.
+        fn say(&self, source: &str) -> (RegionScriptOutcome, Vec<ScriptChat>) {
+            let started = self
+                .frame
+                .start_region_script(
+                    RegionScriptItem {
+                        item_id: Uuid::from_u128(0x6503),
+                        part_id: self.part_id,
+                        asset_id: Uuid::nil(),
+                    },
+                    source.as_bytes(),
+                    true,
+                    Box::new(|_| {}),
+                    shipped_layout(),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let mut guard = self
+                .collected
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (started, std::mem::take(&mut *guard))
+        }
+    }
+
+    /// Q365: `llRegionSay` on a private channel speaks the pin's
+    /// `ChatTypeEnum.Region` (`LSLSystemAPI.cs` 1607-1618 through `HostSimChat`
+    /// 670-683) with the speaking part's own identity, unaddressed and with no
+    /// destination — the chat module's audience rule is the pin's own for it,
+    /// and the whole region's listens hear it.
+    #[test]
+    fn a_region_say_reaches_the_sink_as_an_unaddressed_region_line() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        let owner = rig.owner;
+        let (started, chats) =
+            rig.say("default { state_entry() { llRegionSay(7, \"region say\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "one line, the region say");
+        let chat = &chats[0];
+        assert_eq!(chat.kind, ferroan_scripting::CHAT_REGION);
+        assert_eq!(chat.channel, 7);
+        assert_eq!(chat.message, "region say");
+        assert_eq!(chat.speaker, rig.part_id);
+        assert_eq!(chat.name, "Speaker");
+        assert_eq!(chat.owner, owner);
+        assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+        assert_eq!(chat.viewers, ChatViewers::Audience);
+        assert_eq!(chat.destination, Uuid::nil());
+    }
+
+    /// Q365: channel 0 is the pin's refusal — `ScriptShoutError` at
+    /// `LSLSystemAPI.cs` 1609-1613, which is `ShoutError`'s `"Script error: "`
+    /// line on `DEBUG_CHANNEL` (658-663) — and no chat line is spoken at all,
+    /// so neither the region nor any listen hears the message.
+    #[test]
+    fn ll_region_say_on_channel_zero_is_the_refusal_and_no_line() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        let (started, chats) = rig.say("default { state_entry() { llRegionSay(0, \"nope\"); } }");
+        assert!(chats.is_empty(), "the refusal spoke a chat line: {chats:?}");
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "the refusal is one debug-channel shout");
+                assert_eq!(says[0].channel, DEBUG_CHANNEL);
+                assert_eq!(
+                    &says[0].message,
+                    b"Script error: llRegionSay: cannot use channel 0"
+                );
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+    }
+
+    /// Q365: `llRegionSayTo`'s two refusals that reach the body, in the pin's
+    /// order (`LSLSystemAPI.cs` 1640-1650). `DEBUG_CHANNEL` is the shout; a
+    /// `NULL_KEY` destination returns at 1649 with no shout, no line and no
+    /// send. A destination that does not parse takes the same arm, and the
+    /// recording's `saytobad` section is where the pin measures it: the LSL
+    /// compiler's own reading of a malformed key literal is the pin's question
+    /// there, not this test's.
+    #[test]
+    fn ll_region_say_to_answers_its_refusals_with_nothing() {
+        let rig = Q365Rig::new(Uuid::from_u128(0x6502));
+        // The source carries the pin's literal `2147483647` — `SlConst.cs` 77
+        // at Pin10 `7dbaf74dd6`, the recording's `debug` row and the
+        // `saytodebug` section's own compiled call — and not `{DEBUG_CHANNEL}`:
+        // the assertion below reads the crate's constant, so a wrong
+        // `DEBUG_CHANNEL` leaves the refusal's `*channel == DEBUG_CHANNEL` test
+        // unfired and this test red, where a source built from the constant
+        // feeds the trigger and the assertion from one value and passes with
+        // any.
+        let source = "default { state_entry() { \
+             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", 2147483647, \"debug\"); \
+             llRegionSayTo(NULL_KEY, 7, \"null\"); } }";
+        let (started, chats) = rig.say(source);
+        assert!(chats.is_empty(), "a refusal spoke a chat line: {chats:?}");
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "only the DEBUG_CHANNEL refusal shouts");
+                assert_eq!(says[0].channel, DEBUG_CHANNEL);
+                assert_eq!(
+                    &says[0].message,
+                    b"Script error: Cannot use llRegionSayTo() on DEBUG_CHANNEL."
+                );
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+    }
+
+    /// Q365: `llRegionSayTo`'s one viewer send and its two silences. Channel 0
+    /// to a present root avatar is `ChatViewers::Agent` with the destination as
+    /// the listen address (1652-1659); the same call to an avatar the frame
+    /// holds as a child gets `Nobody`, because the pin tests `!sp.IsChildAgent`
+    /// while `SceneGraph.GetScenePresence` (995-1018) reads a child as readily
+    /// as a root; and a private channel to a prim the frame does not hold gets
+    /// `Nobody` with that prim as the destination, so only its listens hear it.
+    /// Every one of the three carries `ChatTypeEnum.Direct`, and the speaking
+    /// prim as **both** the source and the owner id (1655-1659; TB174) — not
+    /// the part's owner, which is what the chat module's packet carries.
+    #[test]
+    fn ll_region_say_to_addresses_its_destination_and_sends_to_an_avatar_alone() {
+        let owner = Uuid::from_u128(0x6502);
+        let rig = Q365Rig::new(owner);
+        let child = rig.child;
+        let stranger = Uuid::from_u128(0x6506);
+        let bystander = rig.bystander;
+        let source = format!(
+            "default {{ state_entry() {{ \
+             llRegionSayTo((key)\"{owner}\", 0, \"to a root\"); \
+             llRegionSayTo((key)\"{child}\", 0, \"to a child\"); \
+             llRegionSayTo((key)\"{stranger}\", 7, \"to a prim\"); \
+             llRegionSayTo((key)\"{bystander}\", 0, \"to another root\"); }} }}"
+        );
+        let (started, chats) = rig.say(&source);
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 4, "one line per call");
+        for chat in &chats {
+            assert_eq!(chat.kind, ferroan_scripting::CHAT_DIRECT);
+            assert_eq!(chat.speaker, rig.part_id);
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+            assert_eq!(
+                chat.owner, rig.part_id,
+                "the pin passes m_host.UUID as the owner id too"
+            );
+        }
+        assert_eq!(chats[0].channel, 0);
+        assert_eq!(chats[0].message, "to a root");
+        assert_eq!(chats[0].destination, owner);
+        assert_eq!(chats[0].viewers, ChatViewers::Agent(owner));
+
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "to a child");
+        assert_eq!(chats[1].destination, child);
+        assert_eq!(chats[1].viewers, ChatViewers::Nobody);
+
+        assert_eq!(chats[2].channel, 7);
+        assert_eq!(chats[2].message, "to a prim");
+        assert_eq!(chats[2].destination, stranger);
+        assert_eq!(chats[2].viewers, ChatViewers::Nobody);
+
+        // A second root avatar is served exactly as the first: the pin's test
+        // is the presence, not the part's owner.
+        assert_eq!(chats[3].channel, 0);
+        assert_eq!(chats[3].message, "to another root");
+        assert_eq!(chats[3].destination, bystander);
+        assert_eq!(chats[3].viewers, ChatViewers::Agent(bystander));
+    }
+
+    /// Q365: `llOwnerSay` resolves the part's `OwnerID` and sends to that
+    /// presence alone (`LSLSystemAPI.cs` 1594-1605), with the prim as both the
+    /// source and the owner id (TB174), and the packet carries no channel
+    /// because `SendChatMessage` does not take one (1115-1116). The presence
+    /// test has **no** `IsChildAgent` arm, so the owner below — seated a child —
+    /// is served, which is the one way this call differs from
+    /// `llRegionSayTo`'s. The text takes no API cut: the pin cuts nothing on
+    /// this path, and the packet's own 1024-byte message field is the only
+    /// bound (`LLClientView.cs` 1135-1148).
+    #[test]
+    fn ll_owner_say_reaches_its_owner_alone_even_as_a_child() {
+        let child = Uuid::from_u128(0x6505);
+        let rig = Q365Rig::new(child);
+        let long = "o".repeat(2000);
+        let (started, chats) = rig.say(&format!(
+            "default {{ state_entry() {{ llOwnerSay(\"{long}\"); }} }}"
+        ));
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "one line, the owner say");
+        let chat = &chats[0];
+        assert_eq!(chat.kind, ferroan_scripting::CHAT_OWNER);
+        assert_eq!(chat.channel, 0);
+        assert_eq!(
+            chat.message.len(),
+            2000,
+            "the pin cuts no text on this path, so the frame cuts none"
+        );
+        assert_eq!(chat.speaker, rig.part_id);
+        assert_eq!(chat.name, "Speaker");
+        assert_eq!(chat.position, [12.5, 40.0, 23.0]);
+        assert_eq!(chat.owner, rig.part_id, "the packet's owner is the prim");
+        assert_eq!(chat.destination, Uuid::nil());
+        assert_eq!(
+            chat.viewers,
+            ChatViewers::Agent(child),
+            "a child owner is served: GetScenePresence reads m_scenePresenceMap"
+        );
+
+        // The pin cuts no text on this path, so the packet's own field is the
+        // bound: `Util.StringToBytes1024` (`LLClientView.cs` 1137), which is
+        // `Utils.StringToBytes(str, 1024)` (`Util.cs` 2913-2916 at Pin10
+        // `7dbaf74dd6`), and on Ferroan `message_field`'s cut, which reports on
+        // `script.chat-bytes`. That 1024 counts the terminator: the oracle's
+        // compiled conversion of an over-length text returns 1023 bytes of text
+        // and the NUL (`fixtures/object-say/wire-over.bin`, whose length
+        // `wire.txt` records as 1024).
+        //
+        // The expectation below is built from that literal and **not** from
+        // `OBJECT_SAY_FIELD`, the crate's copy of it. The cut in
+        // `message_field` and this assertion would otherwise read one value, so
+        // a drifted `OBJECT_SAY_FIELD` would move both together and leave this
+        // green — the coupling the debug-channel refusal's trigger breaks by
+        // carrying the pin's `2147483647` of its own (`SlConst.cs` 77).
+        let packet = object_chat_packet(chat);
+        let mut expected = long.as_bytes()[..1023].to_vec();
+        expected.push(0);
+        assert_eq!(
+            packet.chat_data.message, expected,
+            "the field is exactly at its bound: the first 1023 bytes are the \
+             text and the last the terminator"
+        );
+    }
+
+    /// Q365: `llOwnerSay`'s two silences. An owner id no presence carries sends
+    /// nothing (`sp?.` at 1597), and so does a `NULL_KEY` owner, which fails
+    /// the pin's `ownerID != UUID.Zero` test at 1596 before the presence is
+    /// read. A group-owned prim takes the first silence: its `OwnerID` *is* the
+    /// group, and no presence carries a group.
+    #[test]
+    fn ll_owner_say_sends_to_no_one_without_a_presence() {
+        let absent = Uuid::from_u128(0x6507);
+        let rig = Q365Rig::unseated(absent);
+        let (started, chats) = rig.say("default { state_entry() { llOwnerSay(\"nobody\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1, "the line still reaches the sink");
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_OWNER);
+        assert_eq!(chats[0].viewers, ChatViewers::Nobody);
+        assert_eq!(chats[0].destination, Uuid::nil());
+
+        let rigged = Q365Rig::new(Uuid::nil());
+        let (started, chats) = rigged.say("default { state_entry() { llOwnerSay(\"nil\"); } }");
+        assert!(
+            matches!(started, RegionScriptOutcome::Started { .. }),
+            "the item did not start: {started:?}"
+        );
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].viewers, ChatViewers::Nobody);
+    }
+
+    /// Q365: the pin's `CapCharacters` (`LSLSystemAPI.cs` 1585-1591) counts
+    /// UTF-16 code units and backs one off when the cut would split a pair,
+    /// which is a different cut from `CapChatBytes`' 1024 UTF-8 bytes
+    /// (1570-1582) that the other four chat calls take. 1022 ASCII and one
+    /// supplementary character is 1024 code units and 1026 bytes: this cut
+    /// keeps all of it and the byte cut would keep 1022. The densest text it can
+    /// leave is wider still — 1024 code units at three UTF-8 bytes each is 3072
+    /// — and that is the width the delivered-text bound has to admit, because on
+    /// a channel that is neither 0 nor `DEBUG_CHANNEL` the listen is the whole
+    /// delivery (`ChatModule.cs` 192) and the pin copies the text with no cap
+    /// (`PhloxListenManager.cs` 751-789).
+    ///
+    /// A lone surrogate cannot reach this function in a Rust `String` at all —
+    /// `String` holds no unpaired unit, and `strict_utf8_text` converts the
+    /// engine's three-byte form before the lossy read — so the conversion's own
+    /// evidence is the recording's `regioncut` section, not this test.
+    #[test]
+    fn cap_region_say_counts_code_units_and_not_bytes() {
+        let ascii = "a".repeat(1022);
+        let paired = format!("{ascii}\u{1F600}");
+        assert_eq!(paired.encode_utf16().count(), 1024);
+        assert_eq!(paired.len(), 1026);
+        assert_eq!(
+            cap_region_say(&paired),
+            paired,
+            "1024 code units is at the cap, not over it, however many bytes"
+        );
+
+        // 1025 units with the pair whole at 1022-1023: nothing to back off.
+        let over = format!("{paired}x");
+        assert_eq!(cap_region_say(&over), paired);
+
+        // 1025 units with the pair straddling the cut: dropped whole.
+        let straddling = format!("{}\u{1F600}", "a".repeat(1023));
+        assert_eq!(straddling.encode_utf16().count(), 1025);
+        assert_eq!(cap_region_say(&straddling), "a".repeat(1023));
+
+        assert_eq!(cap_region_say(&"a".repeat(1024)), "a".repeat(1024));
+        assert_eq!(cap_region_say(&"a".repeat(1025)), "a".repeat(1024));
+        assert_eq!(cap_region_say("short"), "short");
+        assert_eq!(cap_region_say(""), "");
+
+        // The densest legal line, which is what `script.listen-text-bytes` is
+        // grounded on: 1024 code units outside the surrogate range are three
+        // UTF-8 bytes each, so the cut leaves 3072 bytes and a delivered-text
+        // bound under that drops a line the pin speaks and delivers to a listen.
+        // A supplementary character is the less dense of the two, four bytes for
+        // two units, which is why the multiplier is three and not four.
+        let dense = "\u{4E00}".repeat(REGION_SAY_CHARACTERS);
+        assert_eq!(dense.encode_utf16().count(), REGION_SAY_CHARACTERS);
+        assert_eq!(dense.len(), REGION_SAY_CHARACTERS * 3);
+        assert_eq!(
+            cap_region_say(&dense),
+            dense,
+            "1024 three-byte code units is at the cap, however many bytes"
+        );
+        let over_dense = format!("{dense}x");
+        assert_eq!(
+            cap_region_say(&over_dense).len(),
+            REGION_SAY_CHARACTERS * 3,
+            "one unit over the cap leaves the densest prefix"
+        );
     }
 
     /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed

@@ -108,6 +108,35 @@ fn start(
     (result, notes(&rx))
 }
 
+/// A denied or killed start's answer, split-tolerant.
+///
+/// The first drive is a budget of eight 2.5 ms wall-clock windows
+/// (`kRegionStartSlices` × `kRegionStartQuanta`, `executor.cpp` 11144 and
+/// 11154, the count from `ferroan_executor.h` 38), and a loaded host can
+/// end it before the probed call — at the slice cap, or on the engine's
+/// punishment sleep on a window that overruns three times its quanta
+/// (`Script.cpp` `tryYield`, `executor.cpp` 11151-11152) — with the script
+/// thread's scheduler driving the rest (`schedule_held`, `thread.rs` 2410)
+/// and the kill arriving on a later drive as the sink's last note. The pin
+/// never stalls a start on a wall clock: its slice is a count of interpreter
+/// ticks per pass (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices` at
+/// 1406), so a slow machine spans more passes with the same observable
+/// output. A first drive's answer is therefore a host-speed contract in the
+/// killed shape: the Err arm stays exact — the pin's termination reason —
+/// and the Ok arm defers to the caller's notes asserts, which carry the
+/// verdict in both shapes. The family's full record is `url_bounds.rs`'s
+/// release test and `permrestore_restore.rs`'s drain.
+fn accept_denial(result: &Result<(), ScheduleError>, terminated: &str, label: &str) {
+    match result {
+        Err(ScheduleError::Engine(text)) => assert_eq!(
+            text, terminated,
+            "{label} did not stop on the master switch the way the pin does"
+        ),
+        Ok(()) => {}
+        Err(other) => panic!("{label} did not stop on the master switch: {other:?}"),
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
@@ -300,11 +329,7 @@ fn the_denied_run_matches_the_phlox_recording() {
         .unwrap();
     let item = Uuid::from_u128(0x346_0002);
     let (result, notes) = start(&worker, item.as_u128(), asset, source);
-    assert_eq!(
-        result,
-        Err(ScheduleError::Engine(terminated.clone())),
-        "the start's answer is not the pin's termination reason"
-    );
+    accept_denial(&result, &terminated, "the denied start");
     assert_eq!(says(&notes), section.says, "the says are not the pin's");
     assert!(
         matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
@@ -408,11 +433,7 @@ fn every_gated_form_stops_on_the_switch() {
         );
         let item = Uuid::from_u128(0x346_0100 + index as u128);
         let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
-        assert_eq!(
-            result,
-            Err(ScheduleError::Engine(terminated.clone())),
-            "{name} did not stop on the master switch the way the pin does"
-        );
+        accept_denial(&result, &terminated, name);
         let spoken: Vec<Vec<u8>> = says(&notes).into_iter().map(|say| say.message).collect();
         assert!(
             !spoken.iter().any(|text| text.starts_with(b"after")),
@@ -479,14 +500,7 @@ fn the_kill_matches_the_phlox_recording() {
     let mut worker = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x346_0003);
     let (result, notes) = start(&worker, item.as_u128(), asset, source);
-    match result {
-        Err(ScheduleError::Engine(message)) => assert_eq!(
-            message, terminated,
-            "the start's answer is not the pin's termination reason"
-        ),
-        Ok(started) => panic!("the killed start returned: {started:?}"),
-        Err(other) => panic!("the killed start refused: {other}"),
-    }
+    accept_denial(&result, &terminated, "the killed start");
     assert_eq!(says(&notes), *recorded, "the notes' says are not the pin's");
     assert!(
         matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),

@@ -31,6 +31,10 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.LLLoginService/OpenSim.Services.LLLoginService.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
+    <!-- The simulation connector the launch wire cases drive for real (Q36d). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
     <!-- The assembly the region and grid servers compile against. -->
     <Reference Include="xmlrpc">
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>

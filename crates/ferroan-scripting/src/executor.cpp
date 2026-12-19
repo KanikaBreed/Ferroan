@@ -415,6 +415,11 @@ void write_cstr(char *err, size_t cap, const char *msg) {
 // on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
 
+// Defined with the region start's permission grant (P4.13d, Q250): the three
+// calls the start environment answers from the session's grant, installed
+// with the rest of the start bindings.
+void register_start_perms(lua_State *L, const char *table);
+
 // Defined with the F1.9 hash family. The same three run sites the say and
 // integer-conversion bindings install at (Q336): the default-script run, the
 // region start and the quanta sessions.
@@ -1965,6 +1970,17 @@ int pure_push_entry(lua_State *L) {
 // SlConst.DEBUG_CHANNEL, where Phlox's ShoutError speaks (LSLSystemAPI.cs
 // 658-662) and the pin's kill shout lands.
 constexpr int32_t kDebugChannel = 2147483647;
+
+// SlConst.PERMISSION_TAKE_CONTROLS, the bit the pin's llTakeControls mask
+// check names (SlConst.cs 218; the check is LSLSystemAPI.cs 3420-3429).
+constexpr int32_t kTakeControlsBit = 4;
+
+// The zero key's canonical text, `UUID.Zero.ToString()` (UUID.cs 1191): what
+// the pin's item holds as `PermsGranter` before any grant (XMRInstCtor.cs
+// 814-815) and what a document whose gates reject the grant keeps. The
+// engine's key push renders it back to the same 36 characters, which is the
+// text the restored scripts say (P4.13d's recording).
+constexpr const char kZeroKeyText[] = "00000000-0000-0000-0000-000000000000";
 
 // Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
 // the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
@@ -10419,6 +10435,18 @@ struct StartRecord : HostRecord {
     int32_t state_exit_dropped = 0;
     int32_t active_listens = 0;
 
+    // The item's permission grant (P4.13d, Q250): `PermsMask` and
+    // `PermsGranter` as the pin's reader leaves them on the document read
+    // (XMRInstCtor.cs 814-815, 1058-1080, 1107-1110). A fresh start keeps
+    // the zero key and 0 the pin's item holds before any grant; a document
+    // start takes the grant the plan holds. `llGetPermissions` and
+    // `llGetPermissionsKey` read these (LSLSystemAPI.cs 3406-3419, YEngine
+    // LSL_Api.cs 4880-4895), and `llTakeControls`'s mask check reads the
+    // mask (LSLSystemAPI.cs 3420-3429). Per-session: the grant outlives one
+    // drive, as the pin's item fields do.
+    std::string perms_granter = kZeroKeyText;
+    int32_t perms_mask = 0;
+
     // The service-call lane (P4.21). A lane host function records its request
     // here and parks the script at its own yield point; the scheduler takes
     // the request, runs the call on the lane and stores the answer, and the
@@ -11417,6 +11445,10 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    // The permission grant the session holds (P4.13d, Q250): the two getters
+    // and the take-controls check the restored and fresh scripts run.
+    register_start_perms(L, "ll");
+    register_start_perms(L, "llcompat");
     register_url(L, "ll");
     register_url(L, "llcompat");
     register_pure(L, "ll");
@@ -13524,6 +13556,116 @@ void host_yengine_error(lua_State *L, const std::string &text) {
     speak_debug_channel(record, cap_yengine_error(text));
 }
 
+// ── The region start's permission grant (P4.13d, Q250) ────────────────────
+//
+// The three calls a region session answers from the grant the pin's reader
+// leaves on the item, from Source/Phlox.ScriptEngine/LSLSystemAPI.cs and
+// Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs at Pin10
+// 7dbaf74dd6: llGetPermissionsKey reads `PermsGranter` as a key (LSLSystemAPI.cs
+// 3406-3411; LSL_Api.cs 4880-4884), llGetPermissions reads `PermsMask`
+// (3413-3419; LSL_Api.cs 4886-4895 — the pin's AutomaticLinkPermission term
+// is the region's linked-prim state, and the session reads the mask the
+// grant carries, as the P4.12 session does), and llTakeControls checks the
+// mask first (3420-3442). The P4.12 permission session further down carries
+// the grant flow P4.19h's recording runs; this is the read half the restored
+// scripts run, and the empty-mask denial P4.13d names — the call P4.12
+// defined, refused with the pin's text on DEBUG_CHANNEL (ShoutError
+// 658-662) exactly as P4.19l's recording carries it.
+
+// The region record's guard, as the start say runs it: the script, its
+// record, a record not already bad, and the owning thread. A read is not
+// stopped by the say outbox's caps, so `truncated` is not in the guard.
+StartRecord *start_perms_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return nullptr;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return nullptr;
+    }
+    return record;
+}
+
+// llGetPermissions (LSLSystemAPI.cs 3413-3419; LSL_Api.cs 4886-4895): the
+// item's PermsMask, the integer the memory functions push.
+int ll_start_get_permissions(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushnativeinteger(L, record->perms_mask);
+    return 1;
+}
+
+// llGetPermissionsKey (LSLSystemAPI.cs 3406-3411; LSL_Api.cs 4880-4884):
+// the item's PermsGranter as the engine's key. builtins.txt 182 declares
+// `key llGetPermissionsKey()`, and the push parses the canonical text into
+// the compact key form the engine interns, so a `(string)` cast renders the
+// canonical text the recording carries and a key comparison compares the
+// interned key (llsl.cpp `push_uuid_common` 1142-1188, the reading Q247's
+// key gate rides). The zero key renders back to its own 36 characters, the
+// text the empty and zerogranter sections say.
+int ll_start_get_permissions_key(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushuuidlstring(L, record->perms_granter.data(), record->perms_granter.size());
+    return 1;
+}
+
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With
+// the take-controls bit missing the pin refuses and shouts its text on
+// DEBUG_CHANNEL, and writes nothing. With the bit set the pin proceeds into
+// the scene's half — the granter's presence and child-agent check (3430-
+// 3431), the controls registration and the parcel check (3434-3441) — which
+// is the region wiring's: the session holds no presence and registers no
+// controls, and the pin's own answer when the granter is not in the scene
+// is the same silence. The arguments are validated as the P4.12 session
+// validates them, a call whose argument is not an integer marking the
+// record bad.
+int ll_start_take_controls(lua_State *L) {
+    StartRecord *record = start_perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int ok_one = 0;
+    int ok_two = 0;
+    int ok_three = 0;
+    lua_tointegerx(L, 1, &ok_one);
+    lua_tointegerx(L, 2, &ok_two);
+    lua_tointegerx(L, 3, &ok_three);
+    if (ok_one == 0 || ok_two == 0 || ok_three == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if ((record->perms_mask & kTakeControlsBit) == 0) {
+        host_shout(L, "llTakeControls: PERMISSION_TAKE_CONTROLS not granted.");
+    }
+    return 0;
+}
+
+// The three on both tables, as the start say and the P4.12 session's
+// registration do.
+void register_start_perms(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_get_permissions, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
+        lua_pushcfunction(L, ll_start_get_permissions_key, "GetPermissionsKey");
+        lua_rawsetfield(L, -2, "GetPermissionsKey");
+        lua_pushcfunction(L, ll_start_take_controls, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
 // Whether the algorithm argument `text` (len bytes) is `name` under the
 // pin's matching, `(algorithm ?? "").ToLowerInvariant()` against the six
 // names (LSLSystemAPI.cs 15949 and 16000), folded to ASCII lowercase on
@@ -14190,10 +14332,13 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 // name table resolved and the document's Running flag beside it. The entry
 // compiles, builds and instantiates as ferroan_executor_region_open does,
 // then between loadDefaultState and the drive: parses the blob, places its
-// globals with write_globals, and moves the script into the imported state
-// with importState (slua-patch/state-import.patch). The import posts no
-// state_entry — importState clears the event register — and changed posts
-// only when the Running flag is set and the imported state handles it.
+// globals with write_globals, moves the script into the imported state with
+// importState (slua-patch/state-import.patch), and takes the grant the
+// document's `<Permissions>` case left holding (P4.13d, Q250) onto the
+// session's record, where the start environment's permission calls read it.
+// The import posts no state_entry — importState clears the event register —
+// and changed posts only when the Running flag is set and the imported state
+// handles it.
 // *current_state is the engine's state register after the drive, *imported
 // is 0 when the engine refused the import (the host-bug net: the index
 // comes from the same name table the plan resolved it against), and
@@ -14207,7 +14352,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
 extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
                                                                 const uint8_t *blob,
                                                                 size_t blob_len, int state,
-                                                                int running, int32_t change,
+                                                                int running,
+                                                                const char *granter,
+                                                                size_t granter_len,
+                                                                int32_t perms_mask,
+                                                                int32_t change,
                                                                 int run, float sim_fps,
                                                                 float time_dilation,
                                                                 uint8_t *says, size_t says_cap,
@@ -14305,6 +14454,16 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         write_cstr(err, err_cap, "unknown running flag");
         return nullptr;
     }
+    if (granter == nullptr || granter_len == 0 || granter_len > FERROAN_PERMS_KEY_BYTES) {
+        // The grant key crosses as the canonical 36-character text the plan
+        // rendered (P4.13d). The session key bound is the cap applied here
+        // as contract hygiene — the document the key was read from is
+        // bounded by script.document-bytes, and a granter missing or past
+        // this is a caller bug, not outside input, so it carries no limit
+        // id of its own.
+        write_cstr(err, err_cap, "granter text is missing or past the key bound");
+        return nullptr;
+    }
     if (bridge != nullptr &&
         (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
          bridge->release == nullptr)) {
@@ -14336,6 +14495,14 @@ extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *s
         // A region session routes every say, shouts included, into the
         // drive's outbox in order, as ferroan_executor_region_open does.
         session->record.chat_sink = ChatSink::Outbox;
+        // The grant the document's reader left holding (P4.13d, Q250): what
+        // the pin assigns to the item at the end of the read
+        // (XMRInstCtor.cs 1107-1110), taken onto the session's record before
+        // the drive, so the restored script's first read is the grant. The
+        // text is the plan's canonical rendering; the engine's key push
+        // parses it into the interned key form.
+        session->record.perms_granter.assign(granter, granter_len);
+        session->record.perms_mask = perms_mask;
         session->change = change;
         if (bridge != nullptr) {
             // The struct is copied; `user` and the entries belong to the
@@ -19111,7 +19278,7 @@ int ll_request_permissions(lua_State *L) {
 const char kTakeControlsDenial[] =
     "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
 
-// llTakeControls (LSLSystemAPI.cs 3420-3443): the mask check first. With the
+// llTakeControls (LSLSystemAPI.cs 3420-3442): the mask check first. With the
 // take-controls bit missing the pin refuses and shouts its text on
 // DEBUG_CHANNEL (ShoutError 658-663, cut as chat is cut), and writes nothing.
 // With the bit set the call proceeds and writes the Control record

@@ -1,0 +1,820 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "note": "The connector\u0027s number reads: the shipped OSD package\u0027s AsString over the exponent-range table\u0027s reals and over the JSON reader\u0027s number members, and the package\u0027s AsReal beside the version branch\u0027s float.Parse under Culture.FormatProvider over every parse-table text \u2014 the value each answered, the float widened to the double it fills, or the exception it threw. Both parses run under the culture the pin\u0027s handler installs (BaseHttpServer.cs 620, Culture.SetCurrentCulture\u0027s fixed en-US), and the recording is of that culture: the package\u0027s AsReal matches the Infinity words against the current culture\u0027s positive-infinity symbol, which is the word under the invariant culture and U\u002B221E under en-US on Linux, so every Infinity word records the parse\u0027s 0 here and the scratch probe that measured them under the host\u0027s default culture recorded the artifact. The \u0060float_to_string\u0060 section measures the raw \u0060float.ToString()\u0060 and the \u0060Vector3.ToString()\u0060 compound the launch\u0027s two vector members ride in (316 and AgentCircuitData.cs 214) under the same culture, over the reachable domain \u2014 the uri branch\u0027s decimal texts, the stored rows\u0027 bits, the band boundaries and the specials. The \u0060member_reads\u0060 section measures the package\u0027s AsBoolean, AsString and AsReal over the JSON member forms the launch\u0027s answers carry \u2014 the two success reads, the carried_riders capability and the version members \u2014 so the coercion grammar the launch\u0027s read helpers rest on is the recording\u0027s on the wire\u0027s own forms, the one-member containers\u0027 content arm included.",
+  "real_string": [
+    {
+      "value": "0",
+      "spelling": "0"
+    },
+    {
+      "value": "-0",
+      "spelling": "-0"
+    },
+    {
+      "value": "1",
+      "spelling": "1"
+    },
+    {
+      "value": "-1",
+      "spelling": "-1"
+    },
+    {
+      "value": "0.5",
+      "spelling": "0.5"
+    },
+    {
+      "value": "1.5",
+      "spelling": "1.5"
+    },
+    {
+      "value": "-2.5",
+      "spelling": "-2.5"
+    },
+    {
+      "value": "0.1",
+      "spelling": "0.1"
+    },
+    {
+      "value": "0.3",
+      "spelling": "0.3"
+    },
+    {
+      "value": "0.0001",
+      "spelling": "0.0001"
+    },
+    {
+      "value": "1E-05",
+      "spelling": "1e-05"
+    },
+    {
+      "value": "1E-06",
+      "spelling": "1e-06"
+    },
+    {
+      "value": "1E-07",
+      "spelling": "1e-07"
+    },
+    {
+      "value": "1E-300",
+      "spelling": "1e-300"
+    },
+    {
+      "value": "5E-324",
+      "spelling": "5e-324"
+    },
+    {
+      "value": "100000000000000",
+      "spelling": "100000000000000"
+    },
+    {
+      "value": "1000000000000000",
+      "spelling": "1000000000000000"
+    },
+    {
+      "value": "10000000000000000",
+      "spelling": "10000000000000000"
+    },
+    {
+      "value": "1E\u002B17",
+      "spelling": "1e\u002B17"
+    },
+    {
+      "value": "1E\u002B20",
+      "spelling": "1e\u002B20"
+    },
+    {
+      "value": "1.7976931348623157E\u002B308",
+      "spelling": "1.7976931348623157e\u002B308"
+    },
+    {
+      "value": "123456789012345",
+      "spelling": "123456789012345"
+    },
+    {
+      "value": "1234567890123456",
+      "spelling": "1234567890123456"
+    },
+    {
+      "value": "12345678901234568",
+      "spelling": "12345678901234568"
+    },
+    {
+      "value": "0.30000000000000004",
+      "spelling": "0.30000000000000004"
+    },
+    {
+      "value": "9.999999999999999E-05",
+      "spelling": "9.999999999999999e-05"
+    },
+    {
+      "value": "-1E\u002B20",
+      "spelling": "-1e\u002B20"
+    },
+    {
+      "value": "1E\u002B100",
+      "spelling": "1e\u002B100"
+    },
+    {
+      "value": "1E-100",
+      "spelling": "1e-100"
+    },
+    {
+      "value": "1.5E-300",
+      "spelling": "1.5e-300"
+    },
+    {
+      "value": "-5E-324",
+      "spelling": "-5e-324"
+    },
+    {
+      "value": "12345.6789",
+      "spelling": "12345.6789"
+    }
+  ],
+  "json_reader": [
+    {
+      "text": "1e20",
+      "type": "Real",
+      "spelling": "1e\u002B20"
+    },
+    {
+      "text": "-0.0",
+      "type": "Real",
+      "spelling": "-0"
+    },
+    {
+      "text": "0.00001",
+      "type": "Real",
+      "spelling": "1e-05"
+    },
+    {
+      "text": "3",
+      "type": "Integer",
+      "spelling": "3"
+    }
+  ],
+  "number_parse": [
+    {
+      "text": " 1.5",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1.5 ",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "\t1.5\n",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "\u002B1.5",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1e20",
+      "as_real": "1E\u002B20",
+      "float_parse": "1.0000000200408773E\u002B20"
+    },
+    {
+      "text": "1E\u002B20",
+      "as_real": "1E\u002B20",
+      "float_parse": "1.0000000200408773E\u002B20"
+    },
+    {
+      "text": "1E-05",
+      "as_real": "1E-05",
+      "float_parse": "9.999999747378752E-06"
+    },
+    {
+      "text": "1,000",
+      "as_real": "1000",
+      "float_parse": "1000"
+    },
+    {
+      "text": "1,00",
+      "as_real": "100",
+      "float_parse": "100"
+    },
+    {
+      "text": "10,00",
+      "as_real": "1000",
+      "float_parse": "1000"
+    },
+    {
+      "text": "1,000,000",
+      "as_real": "1000000",
+      "float_parse": "1000000"
+    },
+    {
+      "text": "1,000.5",
+      "as_real": "1000.5",
+      "float_parse": "1000.5"
+    },
+    {
+      "text": " .5",
+      "as_real": "0.5",
+      "float_parse": "0.5"
+    },
+    {
+      "text": "5.",
+      "as_real": "5",
+      "float_parse": "5"
+    },
+    {
+      "text": "-.5",
+      "as_real": "-0.5",
+      "float_parse": "-0.5"
+    },
+    {
+      "text": "1.5e\u002B3",
+      "as_real": "1500",
+      "float_parse": "1500"
+    },
+    {
+      "text": "1.5E3",
+      "as_real": "1500",
+      "float_parse": "1500"
+    },
+    {
+      "text": "  \u002B1.5  ",
+      "as_real": "1.5",
+      "float_parse": "1.5"
+    },
+    {
+      "text": "1e40",
+      "as_real": "1E\u002B40",
+      "float_parse": "Infinity"
+    },
+    {
+      "text": "0.3",
+      "as_real": "0.3",
+      "float_parse": "0.30000001192092896"
+    },
+    {
+      "text": "5",
+      "as_real": "5",
+      "float_parse": "5"
+    },
+    {
+      "text": "",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "   ",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.5.0",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "0x10",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.5e",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": ".e5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1_000",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1 000",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "1.2.3",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "--1",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u002B\u002B1",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u00A01.5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "\u30001.5",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "iNf",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "inf",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "Infinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "NaN",
+      "as_real": "NaN",
+      "float_parse": "NaN"
+    },
+    {
+      "text": "nan",
+      "as_real": "NaN",
+      "float_parse": "NaN"
+    },
+    {
+      "text": "\u002BInfinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "-Infinity",
+      "as_real": "0",
+      "float_parse_exception": "FormatException"
+    },
+    {
+      "text": "-0",
+      "as_real": "-0",
+      "float_parse": "-0"
+    }
+  ],
+  "json_writer": [
+    {
+      "value": "0.30000001192092896",
+      "text": "0.30000001192092896"
+    },
+    {
+      "value": "0.800000011920929",
+      "text": "0.800000011920929"
+    },
+    {
+      "value": "0.550000011920929",
+      "text": "0.550000011920929"
+    },
+    {
+      "value": "1.850000023841858",
+      "text": "1.850000023841858"
+    },
+    {
+      "value": "5",
+      "text": "5.0"
+    },
+    {
+      "value": "-2.5",
+      "text": "-2.5"
+    },
+    {
+      "value": "10000000000000000",
+      "text": "10000000000000000.0"
+    },
+    {
+      "value": "0.0001",
+      "text": "0.0001"
+    },
+    {
+      "value": "9.999999747378752E-05",
+      "text": "9.999999747378752E-05"
+    },
+    {
+      "value": "9.999999999999999E-05",
+      "text": "9.999999999999999E-05"
+    },
+    {
+      "value": "1E\u002B17",
+      "text": "1E\u002B17"
+    },
+    {
+      "value": "1.0000000200408773E\u002B20",
+      "text": "1.0000000200408773E\u002B20"
+    },
+    {
+      "value": "-1E\u002B20",
+      "text": "-1E\u002B20"
+    },
+    {
+      "value": "3.4028234663852886E\u002B38",
+      "text": "3.4028234663852886E\u002B38"
+    },
+    {
+      "value": "9.999999747378752E-06",
+      "text": "9.999999747378752E-06"
+    },
+    {
+      "value": "1E\u002B39",
+      "text": "1E\u002B39"
+    },
+    {
+      "value": "Infinity",
+      "text": "Infinity.0"
+    },
+    {
+      "value": "-Infinity",
+      "text": "-Infinity.0"
+    },
+    {
+      "value": "NaN",
+      "text": "NaN.0"
+    }
+  ],
+  "float_to_string": [
+    {
+      "value": "0",
+      "spelling": "0",
+      "vector": "\u003C0, 0, 0\u003E"
+    },
+    {
+      "value": "-0",
+      "spelling": "-0",
+      "vector": "\u003C-0, 0, 0\u003E"
+    },
+    {
+      "value": "1",
+      "spelling": "1",
+      "vector": "\u003C1, 0, 0\u003E"
+    },
+    {
+      "value": "-1",
+      "spelling": "-1",
+      "vector": "\u003C-1, 0, 0\u003E"
+    },
+    {
+      "value": "0.5",
+      "spelling": "0.5",
+      "vector": "\u003C0.5, 0, 0\u003E"
+    },
+    {
+      "value": "128",
+      "spelling": "128",
+      "vector": "\u003C128, 0, 0\u003E"
+    },
+    {
+      "value": "127.5",
+      "spelling": "127.5",
+      "vector": "\u003C127.5, 0, 0\u003E"
+    },
+    {
+      "value": "129.25",
+      "spelling": "129.25",
+      "vector": "\u003C129.25, 0, 0\u003E"
+    },
+    {
+      "value": "511.5",
+      "spelling": "511.5",
+      "vector": "\u003C511.5, 0, 0\u003E"
+    },
+    {
+      "value": "0.3",
+      "spelling": "0.3",
+      "vector": "\u003C0.3, 0, 0\u003E"
+    },
+    {
+      "value": "0.8",
+      "spelling": "0.8",
+      "vector": "\u003C0.8, 0, 0\u003E"
+    },
+    {
+      "value": "1.85",
+      "spelling": "1.85",
+      "vector": "\u003C1.85, 0, 0\u003E"
+    },
+    {
+      "value": "16777216",
+      "spelling": "16777216",
+      "vector": "\u003C16777216, 0, 0\u003E"
+    },
+    {
+      "value": "16777218",
+      "spelling": "16777218",
+      "vector": "\u003C16777218, 0, 0\u003E"
+    },
+    {
+      "value": "1234567",
+      "spelling": "1234567",
+      "vector": "\u003C1234567, 0, 0\u003E"
+    },
+    {
+      "value": "0.0001",
+      "spelling": "0.0001",
+      "vector": "\u003C0.0001, 0, 0\u003E"
+    },
+    {
+      "value": "5E-05",
+      "spelling": "5E-05",
+      "vector": "\u003C5E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E-05",
+      "spelling": "1E-05",
+      "vector": "\u003C1E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E-06",
+      "spelling": "1E-06",
+      "vector": "\u003C1E-06, 0, 0\u003E"
+    },
+    {
+      "value": "1E-45",
+      "spelling": "1E-45",
+      "vector": "\u003C1E-45, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B14",
+      "spelling": "1E\u002B14",
+      "vector": "\u003C1E\u002B14, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B15",
+      "spelling": "1E\u002B15",
+      "vector": "\u003C1E\u002B15, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B16",
+      "spelling": "1E\u002B16",
+      "vector": "\u003C1E\u002B16, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B17",
+      "spelling": "1E\u002B17",
+      "vector": "\u003C1E\u002B17, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B20",
+      "spelling": "1E\u002B20",
+      "vector": "\u003C1E\u002B20, 0, 0\u003E"
+    },
+    {
+      "value": "3.4028235E\u002B38",
+      "spelling": "3.4028235E\u002B38",
+      "vector": "\u003C3.4028235E\u002B38, 0, 0\u003E"
+    },
+    {
+      "value": "-1E-05",
+      "spelling": "-1E-05",
+      "vector": "\u003C-1E-05, 0, 0\u003E"
+    },
+    {
+      "value": "-1E\u002B20",
+      "spelling": "-1E\u002B20",
+      "vector": "\u003C-1E\u002B20, 0, 0\u003E"
+    },
+    {
+      "value": "NaN",
+      "spelling": "NaN",
+      "vector": "\u003CNaN, 0, 0\u003E"
+    },
+    {
+      "value": "Infinity",
+      "spelling": "\u221E",
+      "vector": "\u003C\u221E, 0, 0\u003E"
+    },
+    {
+      "value": "-Infinity",
+      "spelling": "-\u221E",
+      "vector": "\u003C-\u221E, 0, 0\u003E"
+    },
+    {
+      "value": "1200",
+      "spelling": "1200",
+      "vector": "\u003C1200, 0, 0\u003E"
+    },
+    {
+      "value": "12340",
+      "spelling": "12340",
+      "vector": "\u003C12340, 0, 0\u003E"
+    },
+    {
+      "value": "10000000",
+      "spelling": "10000000",
+      "vector": "\u003C10000000, 0, 0\u003E"
+    },
+    {
+      "value": "100000000",
+      "spelling": "100000000",
+      "vector": "\u003C100000000, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B13",
+      "spelling": "1E\u002B13",
+      "vector": "\u003C1E\u002B13, 0, 0\u003E"
+    },
+    {
+      "value": "12345678",
+      "spelling": "12345678",
+      "vector": "\u003C12345678, 0, 0\u003E"
+    },
+    {
+      "value": "0.00012345",
+      "spelling": "0.00012345",
+      "vector": "\u003C0.00012345, 0, 0\u003E"
+    },
+    {
+      "value": "1.2345E-05",
+      "spelling": "1.2345E-05",
+      "vector": "\u003C1.2345E-05, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B09",
+      "spelling": "1E\u002B09",
+      "vector": "\u003C1E\u002B09, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B10",
+      "spelling": "1E\u002B10",
+      "vector": "\u003C1E\u002B10, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B11",
+      "spelling": "1E\u002B11",
+      "vector": "\u003C1E\u002B11, 0, 0\u003E"
+    },
+    {
+      "value": "1E\u002B12",
+      "spelling": "1E\u002B12",
+      "vector": "\u003C1E\u002B12, 0, 0\u003E"
+    },
+    {
+      "value": "120000000",
+      "spelling": "120000000",
+      "vector": "\u003C120000000, 0, 0\u003E"
+    },
+    {
+      "value": "1.2E\u002B09",
+      "spelling": "1.2E\u002B09",
+      "vector": "\u003C1.2E\u002B09, 0, 0\u003E"
+    },
+    {
+      "value": "123450000",
+      "spelling": "123450000",
+      "vector": "\u003C123450000, 0, 0\u003E"
+    }
+  ],
+  "member_reads": [
+    {
+      "text": "true",
+      "type": "Boolean",
+      "bool": true,
+      "string": "1",
+      "real": "1"
+    },
+    {
+      "text": "false",
+      "type": "Boolean",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "0",
+      "type": "Integer",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "1",
+      "type": "Integer",
+      "bool": true,
+      "string": "1",
+      "real": "1"
+    },
+    {
+      "text": "-3",
+      "type": "Integer",
+      "bool": true,
+      "string": "-3",
+      "real": "-3"
+    },
+    {
+      "text": "2.5",
+      "type": "Real",
+      "bool": true,
+      "string": "2.5",
+      "real": "2.5"
+    },
+    {
+      "text": "0.0",
+      "type": "Real",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "-0.0",
+      "type": "Real",
+      "bool": false,
+      "string": "-0",
+      "real": "-0"
+    },
+    {
+      "text": "\u0022\u0022",
+      "type": "Unknown",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "\u00220\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "0",
+      "real": "0"
+    },
+    {
+      "text": "\u0022false\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "false",
+      "real": "0"
+    },
+    {
+      "text": "\u0022FALSE\u0022",
+      "type": "String",
+      "bool": false,
+      "string": "FALSE",
+      "real": "0"
+    },
+    {
+      "text": "\u0022yes\u0022",
+      "type": "String",
+      "bool": true,
+      "string": "yes",
+      "real": "0"
+    },
+    {
+      "text": "\u0022true\u0022",
+      "type": "String",
+      "bool": true,
+      "string": "true",
+      "real": "0"
+    },
+    {
+      "text": "\u0022False \u0022",
+      "type": "String",
+      "bool": true,
+      "string": "False ",
+      "real": "0"
+    },
+    {
+      "text": "null",
+      "type": "Unknown",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "{}",
+      "type": "Map",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "{\u0022a\u0022:1}",
+      "type": "Map",
+      "bool": true,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "[]",
+      "type": "Array",
+      "bool": false,
+      "string": "",
+      "real": "0"
+    },
+    {
+      "text": "[\u0022x\u0022]",
+      "type": "Array",
+      "bool": true,
+      "string": "",
+      "real": "0"
+    }
+  ]
+}

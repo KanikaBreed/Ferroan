@@ -6530,11 +6530,21 @@ fn script_main(
                                     );
                                     match read {
                                         DocumentRead::Planned(plan) => {
+                                            // The grant the document's reader
+                                            // left holding (P4.13d, Q250): the
+                                            // key's canonical text and the
+                                            // mask, taken onto the session's
+                                            // record before the drive, as the
+                                            // pin assigns them to the item
+                                            // (XMRInstCtor.cs 1107-1110).
+                                            let granter_text = plan.perms.granter.to_string();
                                             match executor::region_open_document(
                                                 &source,
                                                 &plan.blob,
                                                 plan.state_index,
                                                 plan.running,
+                                                &granter_text,
+                                                plan.perms.mask,
                                                 change,
                                                 run,
                                                 clock,

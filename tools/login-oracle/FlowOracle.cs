@@ -3,15 +3,18 @@
 
 using System.Collections;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Services.Connectors.Simulation;
 using OpenSim.Services.Interfaces;
 using OpenSim.Services.LLLoginService;
 
@@ -37,11 +40,18 @@ using GridRegion = OpenSim.Services.Interfaces.GridRegion;
 /// — when nothing public in that assembly implements the interface. The two
 /// required keys are checked for <em>length</em> only (237-238), so a config
 /// naming a path that holds no plugin lets the constructor finish with nulls,
-/// and the six services the admission reads are then installed as
-/// <c>DispatchProxy</c> recorders, the shape <c>tools/creator-name-oracle</c>,
-/// <c>tools/parcel-props-oracle</c> and <c>tools/oar-parcels-oracle</c> use.
-/// Setting the pin's protected fields by reflection departs from the way
-/// Robust builds the service and <c>docs/found/Q36b.md</c> records it.
+/// and the services the admission and the continuation read are then
+/// installed as <c>DispatchProxy</c> recorders, the shape
+/// <c>tools/creator-name-oracle</c>, <c>tools/parcel-props-oracle</c> and
+/// <c>tools/oar-parcels-oracle</c> use. Setting the pin's protected fields by
+/// reflection departs from the way Robust builds the service and
+/// <c>docs/found/Q36b.md</c> records it.
+///
+/// Q36d added the launch: the admission cases' simulation recorder stands in
+/// for the region at the interface, and the launch cases hand the
+/// constructor the pin's real <c>SimulationServiceConnector</c> (275,
+/// 982-983) so the launch speaks its wire to a loopback sink the case
+/// scripts, and record the requests from the wire.
 ///
 /// <c>RegisterCommands</c> (289-293) dereferences <c>MainConsole.Instance</c>,
 /// a null static until something sets it (<c>MainConsole.cs</c> 30-39), so a
@@ -101,6 +111,16 @@ static class FlowOracle
 
     /// <summary>The one folder the populated skeleton answers.</summary>
     static readonly UUID FolderId = new("00000000-0000-4000-8000-000000000010");
+
+    /// <summary>
+    /// The avatar's body item and asset, the two rows the launch failure case
+    /// installs on the avatar stub. The pin's own
+    /// <c>AvatarData.ToAvatarAppearance</c> converts them
+    /// (IAvatarService.cs 297-301), and the backfill gives the skin, hair and
+    /// eyes the <c>DefaultWearables</c> entries (428-452).
+    /// </summary>
+    static readonly UUID AvatarItemId = new("00000000-0000-4000-8000-0000000000d1");
+    static readonly UUID AvatarAssetId = new("00000000-0000-4000-8000-0000000000d2");
 
     /// <summary>The region name the <c>uri:</c> cases carry.</summary>
     const string NamedRegionName = "Recorded Region";
@@ -232,6 +252,7 @@ static class FlowOracle
             StartupCases(revision, outputs);
             AdmissionCases(revision, outputs);
             DestinationCases(revision, outputs);
+            LaunchCases(revision, outputs);
         }
         finally
         {
@@ -557,6 +578,122 @@ static class FlowOracle
             rows.Add(rig.RunDestination(id, rule));
         }
         outputs["destination.json"] = Encoding.UTF8.GetBytes(Document(revision, "destination", rows));
+    }
+
+    // ------------------------------------------------------------------
+    // the launch wire (Q36d)
+    // ------------------------------------------------------------------
+
+    static void LaunchCases(string revision, SortedDictionary<string, byte[]> outputs)
+    {
+        var rows = new List<string>();
+        foreach (var (id, rule, build) in LaunchDefinitions())
+        {
+            using var rig = new Rig();
+            build(rig);
+            rows.Add(rig.RunLaunch(id, rule));
+        }
+        outputs["launch.json"] = Encoding.UTF8.GetBytes(Document(revision, "launch", rows));
+    }
+
+    /// <summary>
+    /// The three launch cases: the failure the create's answer scripts, the
+    /// retry order through the grid's fallback list, and the uri
+    /// start-location's parsed position riding both vector members at an
+    /// exponent past the fixed band. All drive the pin's real
+    /// <c>LLLoginService</c> over the pin's real connector to the failure
+    /// path at 645-651 — the success path past 654 is the reply's row
+    /// (P1.13f) — so what the recording carries is the launch's requests, in
+    /// the order and the shapes 326 and 132 send them, and the reply the
+    /// failure path answers with the launch's own reason.
+    /// </summary>
+    static IEnumerable<(string Id, string Rule, Action<Rig> Build)> LaunchDefinitions()
+    {
+        // The access question's success, the create's member failure and the
+        // bare `false` that earns the uncompressed retry (139-164).
+        const string Answered = "{\"success\": true, \"reason\": \"\"}";
+        const string Refused = "{\"success\": false, \"reason\": \"no access\"}";
+        const string Bare = "false";
+
+        yield return ("launch-failure-wire",
+            "the create's member failure is the attempt's, and the failure reply carries its reason",
+            rig =>
+            {
+                var (sink, _) = rig.WireSim(
+                    new WireAnswer(200, "application/json", Answered),
+                    new WireAnswer(200, "application/json", Refused));
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.WithAvatar(
+                    ("Serial", "42"),
+                    ("AvatarHeight", "1.85"),
+                    ("BodyItem", AvatarItemId.ToString()),
+                    ("BodyAsset", AvatarAssetId.ToString()));
+                rig.Start = "home";
+                rig.HomeAt(sink);
+            });
+
+        yield return ("launch-retry-order",
+            "the bare false earns the uncompressed retry, and the fallback relaunch carries ViaRegionID at the same circuit",
+            rig =>
+            {
+                // The primary attempt's question, its compressed create's bare
+                // `false`, the uncompressed retry's bare `false` (162-165's
+                // `error`), then the relaunch's question and its two bare
+                // `false`s — the walk ends refusing, so the reply carries the
+                // last attempt's reason.
+                var (sink, _) = rig.WireSim(
+                    new WireAnswer(200, "application/json", Answered),
+                    new WireAnswer(200, "application/json", Bare),
+                    new WireAnswer(200, "application/json", Bare),
+                    new WireAnswer(200, "application/json", Answered),
+                    new WireAnswer(200, "application/json", Bare),
+                    new WireAnswer(200, "application/json", Bare));
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.Start = "home";
+                rig.HomeAt(sink);
+                rig.FallbackSink(sink);
+            });
+
+        // The uri branch's parsed coordinates at an exponent past the fixed
+        // band in each direction: 0.00001 answers 1e-5f and the twenty-one
+        // digits answer 1e20f, both under the regex at 699 and the parse at
+        // 811-813, and both ride the question's position (316) and the
+        // create's start_pos (AgentCircuitData.cs 214) at the raw float
+        // rule's spelling — the recording's own witness for
+        // osd-numbers.json's float_to_string rows, and the wire the fold
+        // cannot mask: a component spelled by Rust's Display differs in the
+        // body's text and in the access question's byte count alike.
+        yield return ("launch-uri-position-wire",
+            "the uri start-location's parsed coordinates ride both vector members past the fixed band, spelled the raw float rule answers",
+            rig =>
+            {
+                var (sink, _) = rig.WireSim(
+                    new WireAnswer(200, "application/json", Answered),
+                    new WireAnswer(200, "application/json", Refused));
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(false);
+                rig.InventoryPopulated();
+                rig.PresenceAgents(0);
+                rig.PresenceLogin(true);
+                rig.WithAvatar(
+                    ("Serial", "42"),
+                    ("AvatarHeight", "1.85"),
+                    ("BodyItem", AvatarItemId.ToString()),
+                    ("BodyAsset", AvatarAssetId.ToString()));
+                rig.Start = "uri:Named Region&0.00001&100000000000000000000&30";
+                rig.NamedAt(sink, "Named Region", NamedRegionId);
+            });
     }
 
     /// <summary>
@@ -1496,6 +1633,17 @@ static class FlowOracle
         }
 
         /// <summary>
+        /// The region the <c>uri:</c> form names at the sink, so the launch
+        /// posts to it the way <see cref="HomeAt"/> answers the home decision
+        /// (Q36d's launch case drives the uri branch).
+        /// </summary>
+        public Rig NamedAt(Loopback sink, string name, UUID id)
+        {
+            m_recorders.Grid.AnswerByName(name, SinkRow(id, name, sink));
+            return this;
+        }
+
+        /// <summary>
         /// The case handed the constructor a simulation service, so the launch
         /// runs and the flags 627-628 left reach <c>CreateAgent</c>'s log line.
         /// </summary>
@@ -1503,6 +1651,67 @@ static class FlowOracle
         {
             m_recorders.SimInstalled = true;
             return this;
+        }
+
+        /// <summary>
+        /// The case handed the constructor the pin's real simulation
+        /// connector, so the launch speaks the connector's wire to the sink
+        /// and the recording carries the requests from the wire (Q36d). The
+        /// returned sink is the row's <c>ServerURI</c>: the connector
+        /// concatenates it directly (312, 122) and the grid store's URI
+        /// carries the trailing slash, so the root is the value as it stands.
+        /// </summary>
+        public (Loopback Sink, List<WireAnswer> Script) WireSim(params WireAnswer[] script)
+        {
+            m_recorders.WireSim = true;
+            var answers = script.ToList();
+            m_recorders.Sim.Script = answers;
+            var loop = m_ini.Listener();
+            loop.Responder = ScriptResponder(answers);
+            loop.Start();
+            return (loop, answers);
+        }
+
+        /// <summary>
+        /// The case installed the avatar service with these rows, so the
+        /// fetch at 633-636 runs and is recorded, and the circuit carries the
+        /// pin's own conversion of them (Q36d).
+        /// </summary>
+        public Rig WithAvatar(params (string Key, string Value)[] rows)
+        {
+            m_recorders.AvatarInstalled = true;
+            m_recorders.Avatar.Rows(rows);
+            return this;
+        }
+
+        /// <summary>
+        /// The record's home set and the home row pointed at the sink: the
+        /// destination the "home" start decision answers is a row the launch
+        /// posts to (Q36d).
+        /// </summary>
+        public Rig HomeAt(Loopback sink)
+        {
+            m_recorders.GridUser.AnswerHome(HomeRegionId);
+            m_recorders.Grid.Answer(SinkRow(HomeRegionId, "Home Region", sink));
+            return this;
+        }
+
+        /// <summary>
+        /// The grid's fallback list a single row pointed at the same sink, so
+        /// the relaunch at 1003 reaches it (Q36d).
+        /// </summary>
+        public Rig FallbackSink(Loopback sink)
+        {
+            m_recorders.Grid.AnswerFallback([SinkRow(FallbackRegionId, "Fallback Region", sink)]);
+            return this;
+        }
+
+        /// <summary>A recorded row whose <c>ServerURI</c> is the sink's root.</summary>
+        static GridRegion SinkRow(UUID id, string name, Loopback sink)
+        {
+            var region = Row(id, name);
+            region.ServerURI = sink.Root();
+            return region;
         }
 
         public Rig Request(UUID scope)
@@ -1662,10 +1871,11 @@ static class FlowOracle
             builder.Append("        \"account\": ").Append(m_recorders.Account.Describe()).Append(",\n");
             builder.Append("        \"auth\": ").Append(m_recorders.Auth.Describe()).Append(",\n");
             builder.Append("        \"grid_user\": ").Append(m_recorders.GridUser.Describe()).Append(",\n");
+            builder.Append("        \"avatar\": ").Append(m_recorders.Avatar.Describe(m_recorders.AvatarInstalled)).Append(",\n");
             builder.Append("        \"region\": ").Append(m_recorders.Grid.Describe()).Append(",\n");
             builder.Append("        \"presence\": ").Append(m_recorders.Presence.Describe()).Append(",\n");
             builder.Append("        \"inventory\": ").Append(m_recorders.Inventory.Describe(m_recorders.InventoryInstalled)).Append(",\n");
-            builder.Append("        \"sim\": ").Append(m_recorders.Sim.Describe(m_recorders.SimInstalled)).Append("\n");
+            builder.Append("        \"sim\": ").Append(m_recorders.Sim.Describe(m_recorders.SimInstalled, m_recorders.WireSim)).Append("\n");
             builder.Append("      },\n");
         }
 
@@ -1748,6 +1958,65 @@ static class FlowOracle
             builder.Append("      \"decision\": ").Append(decision).Append(",\n");
             builder.Append("      \"calls\": [\n");
             builder.Append(string.Join(",\n", m_recorders.Log.Lines.Select(Line))).Append("\n      ]\n");
+            builder.Append("    }");
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// One launch case (Q36d): the pin's real <c>LLLoginService</c> over
+        /// the case's config, the pin's real connector at 275 and 982-983, and
+        /// the <c>Login</c> driven to the launch. The cases script the launch
+        /// to fail on purpose: the success path past 654 is the reply's row
+        /// (P1.13f) and its construction drags the friends, gesture and
+        /// response stubs in with it, so the recording's evidence is the
+        /// failure path — the requests the sink received, in order, with the
+        /// bodies folded over the members nothing outside fixes — and the
+        /// reply 645-651 answers, with its three members.
+        /// </summary>
+        public string RunLaunch(string id, string rule)
+        {
+            var raw = m_ini.Raw();
+            var text = m_ini.Build();
+            object service;
+            try
+            {
+                service = Construct(raw, m_temps, m_recorders, m_ini.MemoryRows);
+            }
+            catch (Exception e)
+            {
+                return Thrown(id, rule, text, Describe(e));
+            }
+            var reply = ((ILoginService)service).Login(First, Last, Passwd, Start, RequestScope,
+                ClientVersion, Channel, Mac, Id0,
+                new IPEndPoint(IPAddress.Parse(CallerAddress), 50000));
+            var wire = new List<string>();
+            foreach (var received in m_ini.Drain())
+                wire.Add(WireCapture(received));
+
+            var builder = new StringBuilder();
+            builder.Append("    {\n");
+            builder.Append("      \"id\": ").Append(JsonString(id)).Append(",\n");
+            builder.Append("      \"rule\": ").Append(JsonString(rule)).Append(",\n");
+            builder.Append("      \"config\": ").Append(JsonString(text)).Append(",\n");
+            builder.Append("      \"request\": {\n");
+            builder.Append("        \"first_name\": ").Append(JsonString(First)).Append(",\n");
+            builder.Append("        \"last_name\": ").Append(JsonString(Last)).Append(",\n");
+            builder.Append("        \"passwd\": ").Append(JsonString(Passwd)).Append(",\n");
+            builder.Append("        \"start\": ").Append(JsonString(Start)).Append(",\n");
+            builder.Append("        \"scope_id\": ").Append(JsonString(RequestScope.ToString())).Append(",\n");
+            builder.Append("        \"client_version\": ").Append(JsonString(ClientVersion)).Append(",\n");
+            builder.Append("        \"channel\": ").Append(JsonString(Channel)).Append(",\n");
+            builder.Append("        \"mac\": ").Append(JsonString(Mac)).Append(",\n");
+            builder.Append("        \"id0\": ").Append(JsonString(Id0)).Append(",\n");
+            builder.Append("        \"client_ip\": ").Append(JsonString(CallerAddress + ":50000")).Append("\n");
+            builder.Append("      },\n");
+            builder.Append("      \"reply\": ").Append(JsonString(Describe(reply))).Append(",\n");
+            builder.Append("      \"reply_members\": ").Append(ReplyMembers(reply)).Append(",\n");
+            AppendStubs(builder);
+            builder.Append("      \"calls\": [\n");
+            builder.Append(string.Join(",\n", m_recorders.Log.Lines.Select(Line))).Append("\n      ],\n");
+            builder.Append("      \"wire\": [\n");
+            builder.Append(string.Join(",\n", wire)).Append("\n      ]\n");
             builder.Append("    }");
             return builder.ToString();
         }
@@ -1921,7 +2190,7 @@ static class FlowOracle
     // the stubs
     // ------------------------------------------------------------------
 
-    /// <summary>The six recorders one case's service is installed with.</summary>
+    /// <summary>The recorders one case's service is installed with.</summary>
     sealed class Recorders
     {
         public readonly CallLog Log = new();
@@ -1932,6 +2201,7 @@ static class FlowOracle
         public readonly PresenceStub Presence;
         public readonly InventoryStub Inventory;
         public readonly SimStub Sim;
+        public readonly AvatarStub Avatar;
 
         /// <summary>
         /// The case installed no inventory recorder, so the pin's
@@ -1949,6 +2219,19 @@ static class FlowOracle
         /// </summary>
         public bool SimInstalled;
 
+        /// <summary>
+        /// The case handed the constructor the pin's real
+        /// <c>SimulationServiceConnector</c> instead of the stub, so the
+        /// launch speaks the connector's wire to the case's sink (Q36d).
+        /// </summary>
+        public bool WireSim;
+
+        /// <summary>
+        /// The case installed the avatar service the continuation's fetch
+        /// reads (633-636), with the rows its <c>GetAppearance</c> converts.
+        /// </summary>
+        public bool AvatarInstalled;
+
         public Recorders()
         {
             Account = new AccountStub(Log);
@@ -1958,6 +2241,7 @@ static class FlowOracle
             Presence = new PresenceStub(Log);
             Inventory = new InventoryStub(Log);
             Sim = new SimStub(Log);
+            Avatar = new AvatarStub(Log);
         }
 
         public void Install(object service)
@@ -1969,6 +2253,8 @@ static class FlowOracle
             Set(service, "m_PresenceService", Presence.Proxy(Log));
             if (InventoryInstalled)
                 Set(service, "m_InventoryService", Inventory.Proxy(Log));
+            if (AvatarInstalled)
+                Set(service, "m_AvatarService", Avatar.Proxy(Log));
         }
     }
 
@@ -2469,29 +2755,72 @@ static class FlowOracle
     }
 
     /// <summary>
+    /// One answer a launch case's sink gives, in the order the case scripts
+    /// them: the status, the media type and the body text the connector's
+    /// reader takes. The recording carries the script and the Rust side
+    /// answers from it, so both sides run the same exchange.
+    /// </summary>
+    sealed record WireAnswer(int Status, string ContentType, string Body);
+
+    /// <summary>
+    /// The scripted responder: one programmed answer per request, in order,
+    /// and a 500 past the script — the shape a region that answers nothing
+    /// leaves, which <c>EnsureSuccessStatusCode</c> (652) turns into the
+    /// connector's caught path.
+    /// </summary>
+    static Func<Loopback.Received, Loopback.Reply> ScriptResponder(List<WireAnswer> script)
+    {
+        var index = 0;
+        return _ =>
+        {
+            if (index < script.Count)
+            {
+                var answer = script[index++];
+                return new Loopback.Reply(answer.Status, answer.ContentType,
+                    Encoding.UTF8.GetBytes(answer.Body));
+            }
+            return new Loopback.Reply(500, "text/plain", Array.Empty<byte>());
+        };
+    }
+
+    /// <summary>
     /// The simulation service the launch reads (982-994). Q36c's boundary is
     /// the Godlike join at 627-628, and the join's product is observable in
     /// exactly one place: the <c>flags</c> argument 994 hands
     /// <c>LaunchAgentDirectly</c>, which carries it to <c>CreateAgent</c> at
     /// 1161. A case that installs this stub and drives <c>Login</c> therefore
     /// records the flags the decision left the launch with — the only reading
-    /// of the join the pin offers short of re-implementing it.
+    /// of the join the pin offers short of re-implementing it. Q36d's wire
+    /// cases replace the stub with the pin's real connector and script the
+    /// sink instead; the stub then only carries the script for the recording.
     /// </summary>
     sealed class SimStub : Stub
     {
         public bool QueryAccessResult = true;
         public bool CreateAgentResult;
+        public List<WireAnswer> Script = [];
 
         public SimStub(CallLog log) : base(log, "ISimulationService") { }
 
         /// <summary>
         /// What the case configured this stub to answer, beside whether it
-        /// handed the constructor one at all.
+        /// handed the constructor one at all — or, for the wire cases, the
+        /// script the real connector's sink answers from.
         /// </summary>
-        public string Describe(bool installed) => JsonObj(
-            ("installed", installed ? "true" : "false"),
-            ("query_access", QueryAccessResult ? "true" : "false"),
-            ("create_agent", CreateAgentResult ? "true" : "false"));
+        public string Describe(bool installed, bool wireSim) => wireSim
+            ? JsonObj(
+                ("installed", "false"),
+                ("wire", "true"),
+                ("script", ScriptJson()))
+            : JsonObj(
+                ("installed", installed ? "true" : "false"),
+                ("query_access", QueryAccessResult ? "true" : "false"),
+                ("create_agent", CreateAgentResult ? "true" : "false"));
+
+        string ScriptJson() => "[" + string.Join(", ", Script.Select(answer =>
+            "{ \"status\": " + answer.Status.ToString(CultureInfo.InvariantCulture)
+            + ", \"content_type\": " + JsonString(answer.ContentType)
+            + ", \"body\": " + JsonString(answer.Body) + " }")) + "]";
 
         public override object Proxy(CallLog log) => Recorder.For<ISimulationService>(log, this);
 
@@ -2519,6 +2848,53 @@ static class FlowOracle
                 "out reason="));
             reason = string.Empty;
             return CreateAgentResult;
+        }
+    }
+
+    /// <summary>
+    /// The avatar service the continuation's fetch reads (633-636): the line
+    /// is recorded like the other services', and the answer is the pin's real
+    /// <c>AvatarData.ToAvatarAppearance</c> (IAvatarService.cs 274-460) over
+    /// the rows the case configured, so what the circuit's packed appearance
+    /// carries is the pin's own conversion and not a transcription of it.
+    /// </summary>
+    sealed class AvatarStub : Stub
+    {
+        readonly List<(string Key, string Value)> m_rows = [];
+
+        public AvatarStub(CallLog log) : base(log, "IAvatarService") { }
+
+        public AvatarStub Rows(params (string Key, string Value)[] rows)
+        {
+            m_rows.AddRange(rows);
+            return this;
+        }
+
+        /// <summary>
+        /// What the case configured this stub to answer: whether the service
+        /// was installed at all, and the rows its <c>GetAppearance</c>
+        /// converts.
+        /// </summary>
+        public string Describe(bool installed) => JsonObj(
+            ("installed", installed ? "true" : "false"),
+            ("rows", RowsJson()));
+
+        string RowsJson() => "[" + string.Join(", ", m_rows.Select(row =>
+            "{ \"key\": " + JsonString(row.Key)
+            + ", \"value\": " + JsonString(row.Value) + " }")) + "]";
+
+        public override object Proxy(CallLog log) => Recorder.For<IAvatarService>(log, this);
+
+        public AvatarAppearance GetAppearance(UUID userID)
+        {
+            Log.Add(Sig("GetAppearance", Render(userID)));
+            // The default constructor leaves Data null (157-159) and the
+            // pin's conversion reads Data.Count first, so the stub builds the
+            // dictionary the way the store's read does.
+            var data = new AvatarData { Data = new Dictionary<string, string>() };
+            foreach (var (key, value) in m_rows)
+                data.Data[key] = value;
+            return data.ToAvatarAppearance();
         }
     }
 
@@ -2661,9 +3037,20 @@ static class FlowOracle
         /// the request's own <c>Content-Type</c>, or null when it carried none;
         /// the writer that set it is the pinned <c>xmlrpc.dll</c>, which is a
         /// binary in <c>Library/</c> and not source in the tree, so the header
-        /// is recorded rather than read.
+        /// is recorded rather than read. <see cref="Headers"/> carries the rest
+        /// as received, keyed case-insensitively: the launch wire cases read
+        /// the encoding and connection headers off it.
         /// </summary>
-        public sealed record Received(string Method, string Target, byte[] Body, string ContentType);
+        public sealed record Received(
+            string Method,
+            string Target,
+            byte[] Body,
+            string ContentType,
+            IReadOnlyDictionary<string, string> Headers)
+        {
+            public string Header(string name) =>
+                Headers.TryGetValue(name, out var value) ? value : null;
+        }
         public sealed record Reply(int Status, string ContentType, byte[] Body);
 
         static readonly List<Loopback> All = [];
@@ -2746,11 +3133,15 @@ static class FlowOracle
                     context.Request.InputStream.CopyTo(buffer);
                     body = buffer.ToArray();
                 }
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string name in context.Request.Headers)
+                    headers[name] = context.Request.Headers[name] ?? string.Empty;
                 var received = new Received(
                     context.Request.HttpMethod,
                     context.Request.Url?.ToString(),
                     body,
-                    context.Request.ContentType);
+                    context.Request.ContentType,
+                    headers);
                 lock (Requests)
                     Requests.Add(received);
                 var reply = Responder?.Invoke(received) ?? new Reply(200, "text/plain", Array.Empty<byte>());
@@ -2829,10 +3220,16 @@ static class FlowOracle
         // (275: `m_LocalSimulationService = simService`), the way a standalone
         // hands it over, and only when the case installed one: the launch at
         // 982-985 reads it before the remote one, and a case without it stops
-        // at the null return there.
-        ISimulationService sim = recorders is { SimInstalled: true }
-            ? (ISimulationService)recorders.Sim.Proxy(recorders.Log)
-            : null;
+        // at the null return there. Q36d's wire cases hand the constructor the
+        // pin's real connector instead of the stub — its parameterless
+        // constructor (SimulationServiceConnector.cs 51-53) holds nothing the
+        // wire reads, and the region rows' `ServerURI` points the two posts at
+        // the case's sink.
+        ISimulationService sim = recorders is { WireSim: true }
+            ? new SimulationServiceConnector()
+            : recorders is { SimInstalled: true }
+                ? (ISimulationService)recorders.Sim.Proxy(recorders.Log)
+                : null;
         var service = new LLLoginService(source, sim, null);
         recorders?.Install(service);
         return service;
@@ -3131,11 +3528,12 @@ static class FlowOracle
         builder.Append("service OpenSim.Services.LLLoginService.LLLoginService\n");
         builder.Append("\n");
         builder.Append("The constructor's plugin loads are pointed at this tool's own assembly, which\n");
-        builder.Append("holds no public type implementing any of the six service interfaces, so\n");
+        builder.Append("holds no public type implementing any of the service interfaces, so\n");
         builder.Append("ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)\n");
         builder.Append("and the constructor completes; the two required keys are checked for length\n");
-        builder.Append("only (LLLoginService.cs 237-238). The six services the admission reads are\n");
-        builder.Append("then installed as DispatchProxy recorders over the pin's protected fields.\n");
+        builder.Append("only (LLLoginService.cs 237-238). The seven services the admission and the\n");
+        builder.Append("launch read are then installed as DispatchProxy recorders over the pin's\n");
+        builder.Append("protected fields.\n");
         builder.Append("That departs from the way Robust builds the service.\n");
         builder.Append("\n");
         builder.Append("MainConsole.Instance is installed before every construction and the static\n");
@@ -3205,6 +3603,30 @@ static class FlowOracle
         builder.Append("the launch. The endpoint keeps the stub robust to that line; it is not a\n");
         builder.Append("recorded member.\n");
         builder.Append("\n");
+        builder.Append("launch.json is the launch's wire (Q36d): the pin's real\n");
+        builder.Append("SimulationServiceConnector installed as the local simulation service (275,\n");
+        builder.Append("982-983) over a loopback sink the case scripts, and the Login driven to the\n");
+        builder.Append("failure path at 645-651 on purpose — the success path past 654 is the reply's\n");
+        builder.Append("row (P1.13f). Each wire row carries the method, the masked target, the four\n");
+        builder.Append("headers the connector's shape turns on (Content-Type, X-Content-Encoding,\n");
+        builder.Append("Keep-Alive, Connection), the body gunzipped when the send compressed it and\n");
+        builder.Append("folded over the three members nothing outside fixes: the random circuit code\n");
+        builder.Append("(990), the random caps path (CapsUtil.cs 53-57) and the random session (367),\n");
+        builder.Append("each to its shape marker (the two UUID members fold their canonical 8-4-4-4-12\n");
+        builder.Append("runs, so a compound value's separators survive the fold and a value that is not\n");
+        builder.Append("UUID-shaped keeps its own text), and the body's byte count where the body carries\n");
+        builder.Append("no random member — the access questions' own count, byte for byte; the create\n");
+        builder.Append("posts' counts answer null, because the random members' digit counts leak into\n");
+        builder.Append("every raw length and the fold replaces the values but not the bytes, and\n");
+        builder.Append("their folded bodies carry the comparison. The secure session, the service\n");
+        builder.Append("session id, the scripted versions and positions and the appearance conversion\n");
+        builder.Append("are the case's own and recorded as they came. The pin also carries\n");
+        builder.Append("opensim-request-id (WebUtil.cs 649), the per-process diagnostic counter at\n");
+        builder.Append("105-113 that no reader branches on; Ferroan omits it, docs/found/Q36d.md\n");
+        builder.Append("names the departure and the recording does not carry it. Member order folds\n");
+        builder.Append("away — the serializer's order fidelity is the region simulation client's byte\n");
+        builder.Append("comparison's job.\n");
+        builder.Append("\n");
         builder.Append("A loopback port is replaced by the token <port> wherever one appears. The\n");
         builder.Append("operating system hands the listener its port out and it differs on every run,\n");
         builder.Append("so it is host-local metadata in a byte-compared fixture the way\n");
@@ -3241,6 +3663,142 @@ static class FlowOracle
                 bodies["god-kill-request.xml"] = Encoding.UTF8.GetBytes(normalized);
         }
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// One launch request as the sink received it (Q36d): the method, the
+    /// masked target, the headers the connector's shape turns on, the
+    /// compressed body's byte count and the decompressed body, folded over
+    /// the members nothing outside fixes. The pin also carries an
+    /// <c>opensim-request-id</c> header (WebUtil.cs 649) — the per-process
+    /// diagnostic counter at 105-113, which no reader branches on — and
+    /// Ferroan omits it; the recording does not carry it and
+    /// <c>docs/found/Q36d.md</c> names the departure.
+    /// </summary>
+    static string WireCapture(Loopback.Received received)
+    {
+        var gzip = received.Header("X-Content-Encoding") == "gzip";
+        var body = gzip ? Gunzip(received.Body) : received.Body;
+        // The byte count is recorded only for a body that carries no random
+        // member: the circuit code's decimal text (990), the caps path
+        // (CapsUtil.cs 53-57) and the session (367) are redrawn on every
+        // run and their digit counts leak into every raw length, which the
+        // fold replaces in the values but not in the bytes. The access
+        // questions carry none of them and their count is the pin's own,
+        // byte for byte; the create posts' counts answer null and their
+        // folded bodies carry the comparison.
+        var text = Encoding.UTF8.GetString(body);
+        var random = text.Contains("\"circuit_code\"")
+            || text.Contains("\"caps_path\"")
+            || text.Contains("\"session_id\"");
+        var builder = new StringBuilder();
+        builder.Append("        {\n");
+        builder.Append("          \"method\": ").Append(JsonString(received.Method)).Append(",\n");
+        builder.Append("          \"target\": ")
+            .Append(JsonString(MaskPort(received.Target ?? string.Empty))).Append(",\n");
+        builder.Append("          \"content_type\": ")
+            .Append(JsonString(received.ContentType ?? string.Empty)).Append(",\n");
+        builder.Append("          \"gzip\": ").Append(gzip ? "true" : "false").Append(",\n");
+        builder.Append("          \"keep_alive\": ")
+            .Append(JsonString(received.Header("Keep-Alive") ?? string.Empty)).Append(",\n");
+        builder.Append("          \"connection\": ")
+            .Append(JsonString(received.Header("Connection") ?? string.Empty)).Append(",\n");
+        builder.Append("          \"compressed_bytes\": ")
+            .Append(random ? "null" : received.Body.Length.ToString(CultureInfo.InvariantCulture))
+            .Append(",\n");
+        builder.Append("          \"body\": ").Append(FoldBody(body)).Append("\n");
+        builder.Append("        }");
+        return builder.ToString();
+    }
+
+    static byte[] Gunzip(byte[] body)
+    {
+        using var compressed = new GZipStream(new MemoryStream(body), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        compressed.CopyTo(plain);
+        return plain.ToArray();
+    }
+
+    /// <summary>
+    /// A body as JSON with the members nothing outside fixes folded to their
+    /// shape: the random circuit code (990), the random caps path
+    /// (CapsUtil.cs 53-57) and the random session (367) — the circuit code
+    /// to its class marker, the two UUIDs run by run at the canonical
+    /// 8-4-4-4-12 shape, so a compound value's separators survive the fold,
+    /// the bare random UUID answers the marker it always did and a value
+    /// that is not UUID-shaped keeps its own text. The secure session
+    /// (487-489's token parse), the service session id (96-107's rotation),
+    /// the versions and positions the answers script and everything the
+    /// appearance conversion produced are the case's own and are recorded as
+    /// they came. The member order folds away — the Rust side parses both
+    /// bodies into sorted maps — because the serializer's order fidelity is
+    /// the region simulation client's byte comparison's job, not this file's.
+    /// </summary>
+    static string FoldBody(byte[] body)
+    {
+        using var document = JsonDocument.Parse(Encoding.UTF8.GetString(body));
+        return FoldToken(document.RootElement, null);
+    }
+
+    static string FoldToken(JsonElement element, string member)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var parts = element.EnumerateObject()
+                    .Select(property => JsonString(property.Name) + ": "
+                        + FoldToken(property.Value, property.Name));
+                return "{" + string.Join(", ", parts) + "}";
+            }
+            case JsonValueKind.Array:
+                return "[" + string.Join(", ", element.EnumerateArray()
+                    .Select(item => FoldToken(item, member))) + "]";
+            case JsonValueKind.String when member == "circuit_code":
+                return "\"<uint32>\"";
+            case JsonValueKind.String when member is "caps_path" or "session_id":
+                // The UUID text folds run by run at the canonical UUID
+                // shape, so the value's own shape survives: the bare random
+                // UUID (CapsUtil.cs 53-57, 367 — UUID.Random().ToString(),
+                // the canonical 8-4-4-4-12 form) answers "<uuid>" exactly
+                // as the whole-value marker did, and a compound path would
+                // answer "<uuid>/<uuid>" rather than the bare marker. The
+                // pattern is the canonical shape and not any 36 characters
+                // of hex and dashes, so a dash run or an undashed hex run
+                // keeps its own text: a value the wire does not carry as a
+                // UUID fails the comparison instead of folding to the
+                // marker the recording carries.
+                return JsonString(
+                    Regex.Replace(
+                        element.GetString() ?? string.Empty,
+                        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                        "<uuid>"
+                    )
+                );
+            default:
+                return element.GetRawText();
+        }
+    }
+
+    /// <summary>
+    /// The failed reply's three members (47-49, rendered at 96-114): the
+    /// general constructor at 649 fills them from the launch's reason and the
+    /// reply's own <c>"false"</c>, and the recording reads them off the
+    /// object the pin answered rather than off its name. A reply that is not
+    /// a failed login answers <c>null</c>; the launch cases script failures.
+    /// </summary>
+    static string ReplyMembers(object reply)
+    {
+        if (reply is not LLFailedLoginResponse failed)
+            return "null";
+        var type = typeof(LLFailedLoginResponse);
+        string Member(string name) =>
+            (string)type.GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(failed)!;
+        return JsonObj(
+            ("key", JsonString(Member("m_key"))),
+            ("value", JsonString(Member("m_value"))),
+            ("login", JsonString(Member("m_login"))));
     }
 
     /// <summary>

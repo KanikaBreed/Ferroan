@@ -2016,7 +2016,10 @@ pub(crate) struct DocumentRestore {
 /// applied (P4.13a, Q247).
 ///
 /// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
-/// the index its plan resolved and `running` the document's flag; everything
+/// the index its plan resolved, `running` the document's flag and
+/// `granter`/`perms_mask` the grant the document's `<Permissions>` case
+/// left the reader holding (P4.13d, Q250) — the granter its canonical text,
+/// which the shim bounds at [`PERMS_KEY_BYTES`] as contract hygiene; everything
 /// else is [`region_open`]'s. The blob parse's budget and depth crossings
 /// report through their snapshot limit ids, as the snapshot path's do, and
 /// the script thread answers them with the fresh default start the pin's
@@ -2034,6 +2037,8 @@ pub(crate) fn region_open_document(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2041,7 +2046,9 @@ pub(crate) fn region_open_document(
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, DocumentRestore), RegionFault> {
     set_drive_facts(facts);
-    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    let result = region_open_document_inner(
+        source, blob, state, running, granter, perms_mask, change, run, clock, url,
+    );
     set_drive_facts(None);
     result
 }
@@ -2052,6 +2059,8 @@ fn region_open_document_inner(
     blob: &[u8],
     state: i32,
     running: bool,
+    granter: &str,
+    perms_mask: i32,
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
@@ -2131,21 +2140,23 @@ fn region_open_document_inner(
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
     // nothing else frees it. The bridge box belongs to the returned
     // `RegionSession`, which frees it after the handle closes; a refused
-    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
-    // for the call: the shim compiles and copies what it reads.
+    // open frees it here. `source`, `blob`, `granter`, `says` and `err` are
+    // borrowed for the call: the shim compiles and copies what it reads.
     // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
     // `parse_fault`, `parse_observed` and the integer outs for the call
-    // only, and the record keeps a copy of the bridge struct; the struct's
-    // `user` points at the box, which outlives the handle. The record's
-    // host context points into the session itself, never into anything the
-    // caller owns.
+    // only, and the record keeps copies of the bridge struct and the grant
+    // text; the struct's `user` points at the box, which outlives the
+    // handle. The record's host context points into the session itself,
+    // never into anything the caller owns.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
     // A say callback and the bridge entries run on this same thread, and
     // the shim flags a say from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `blob.len()` is at most
-    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // `SNAPSHOT_BYTES`, checked above. `granter` is the plan's canonical key
+    // text and its length the shim bounds at `PERMS_KEY_BYTES`, refusing the
+    // open past it. `says.len()` is `SAYS_BUFFER`, the
     // outbox cap the shim packs into. `err.len()` is the capacity the shim
     // writes. `ran_codes` is the ran-event array, and its length crosses
     // the boundary as the fill capacity (`ran_count`), the way `says_cap`
@@ -2162,6 +2173,9 @@ fn region_open_document_inner(
             blob.len(),
             c_int::from(state),
             c_int::from(running),
+            granter.as_ptr().cast::<c_char>(),
+            granter.len(),
+            perms_mask,
             change,
             c_int::from(run),
             clock.sim_fps,
@@ -5309,6 +5323,9 @@ unsafe extern "C" {
         blob_len: usize,
         state: c_int,
         running: c_int,
+        granter: *const c_char,
+        granter_len: usize,
+        perms_mask: i32,
         change: i32,
         run: c_int,
         sim_fps: f32,

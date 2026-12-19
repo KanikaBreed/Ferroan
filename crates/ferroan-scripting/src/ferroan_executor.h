@@ -478,15 +478,22 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * The document was read on the Rust side; the globals it places arrive as
  * the blob ferroan_executor_run_snapshot_script parses, `state` is the state
  * index the script's own name table resolved the document's state name to,
- * and `running` is the document's Running flag. The entry parses the blob,
- * places its globals, and moves the script into the imported state with the
- * engine's importState: both state registers move together, the handler set
- * follows the state, and nothing is left pending, so the import posts no
- * state_entry — *queued_state_entry is always 0. The region-start changed
- * posts only when `running` is set and the imported state handles changed,
- * so *queued_changed is that conjunction, and `run == 0` or `running == 0`
- * leaves the script unrun with its session kept, as region_open's `run == 0`
- * does for a parcel-paused start.
+ * and `running` is the document's Running flag. The grant the document's
+ * `<Permissions>` case left the reader holding arrives as `granter` — the
+ * key's canonical text, present and at most FERROAN_PERMS_KEY_BYTES — and
+ * `perms_mask` (P4.13d, Q250): the entry takes both onto the session's
+ * record before the drive, where `llGetPermissions` and
+ * `llGetPermissionsKey` read them and `llTakeControls` checks the mask
+ * (LSLSystemAPI.cs 3406-3442). A fresh start — ferroan_executor_region_open
+ * — keeps the zero key and 0 the pin's item holds before any grant. The
+ * entry parses the blob, places its globals, and moves the script into the
+ * imported state with the engine's importState: both state registers move
+ * together, the handler set follows the state, and nothing is left pending,
+ * so the import posts no state_entry — *queued_state_entry is always 0. The
+ * region-start changed posts only when `running` is set and the imported
+ * state handles changed, so *queued_changed is that conjunction, and `run
+ * == 0` or `running == 0` leaves the script unrun with its session kept, as
+ * region_open's `run == 0` does for a parcel-paused start.
  *
  * *current_state is the engine's state register after the drive, *imported
  * is 0 when the engine refused the import — the host-bug net, the index
@@ -519,7 +526,9 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  */
 FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
                                                      const uint8_t *blob, size_t blob_len,
-                                                     int state, int running, int32_t change,
+                                                     int state, int running,
+                                                     const char *granter, size_t granter_len,
+                                                     int32_t perms_mask, int32_t change,
                                                      int run, float sim_fps, float time_dilation,
                                                      uint8_t *says, size_t says_cap,
                                                      size_t *says_len, int *truncated,

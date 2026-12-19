@@ -48,6 +48,7 @@ pub mod bitmap;
 pub mod colour;
 pub mod draw;
 pub mod dynamic_texture;
+pub mod map_assets;
 pub mod map_tile;
 pub mod noise;
 pub mod prim_pass;
@@ -56,6 +57,11 @@ pub mod textured;
 
 pub use bitmap::Bitmap;
 pub use colour::{Hsv, Rgba, html_to_rgba};
+pub use map_assets::{
+    AssetDelete, AssetFailure, AssetOperation, AssetStore, GeneratedTiles, MapTileFailure,
+    OverlayFailure, StoredAsset, StoredTileIds, TerrainFailure, TileRegion, encode_jpeg,
+    generate_map_tile, generate_overlay,
+};
 pub use map_tile::{Fetch, MapColours, Terrain, TileFailure, create_map_tile};
 pub use prim_pass::Prim;
 pub use textured::Renderer as TexturedRenderer;
