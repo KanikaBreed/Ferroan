@@ -3903,7 +3903,7 @@ mod step_oracle {
     //! System.Numerics in `.scratch/snturn.cs`.
 
     use super::{DriverView, VehicleController, params};
-    use crate::jolt_config::VehicleBehaviour;
+    use crate::jolt_config::{VehicleBehaviour, VehiclePresetSet};
     use crate::vehicle_body::{MotorRunningState, VehicleBody};
     use crate::vehicle_laws::VehicleSettings;
     use crate::vehicle_math::{self as om, Quat, Vec3};
@@ -3945,6 +3945,7 @@ mod step_oracle {
     const TYPE_CAR: i32 = 2;
     const TYPE_BOAT: i32 = 3;
     const TYPE_AIRPLANE: i32 = 4;
+    const TYPE_BALLOON: i32 = 5;
     const FLAG_LIMIT_ROLL_ONLY: i32 = 2;
     // The four hover flags the row names, at the script-level numbers
     // VehicleConstants.cs' VehicleFlag gives them, 163-170 (Q163).
@@ -6789,6 +6790,74 @@ mod step_oracle {
         )
     }
 
+    /// Q164 (P3.21b): the vertical attractor's two perturbations over the stock
+    /// recording's own window. The harness's `attract-roll` and `attract-pitch`
+    /// scenarios (`Harness.cs` 1031-1046) tilt a balloon box 30 degrees at 2 s
+    /// (`SetupAttract` 1718-1727, `Tilt` 1613-1620, `AttractTilt` 1607) and let
+    /// the attractor alone right it; the stock recording runs them under the
+    /// shipped section — InWorldz with the legacy preset set, whose balloon
+    /// carries the attractor at 4 s / 0.5 and buoyancy 1. Each case is that
+    /// perturbation on the controller channel: the balloon rig on the legacy
+    /// preset set with the scenario's effective values restored through the
+    /// controller's own processors, the scenario's own 30 degrees on its own
+    /// axis, and the recording's own 30 s as the channel's 1350 Updates. The
+    /// access log is the exact corrective commands and the trace the bounded
+    /// integrated return's steps; the two behaviours are the switch, the same
+    /// tilt and the same effective parameters under Halcyon's law (InWorldz)
+    /// and the documented spring (Second Life).
+    fn attract_perturbation(behaviour: VehicleBehaviour, roll: f64, pitch: f64) -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour,
+                presets: VehiclePresetSet::Legacy,
+                ..Default::default()
+            },
+            TYPE_BALLOON,
+            false,
+        );
+        // The rig's constructor holds the attractor off and the buoyancy at
+        // zero, the values every earlier case ran on; the scenario's balloon
+        // carries the legacy preset's, so the case restores the scenario's
+        // effective three through the processors the scenario's calls went
+        // through.
+        rig.car
+            .process_float_param(P_ATTRACTION_TIMESCALE, 4.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_ATTRACTION_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car.process_float_param(P_BUOYANCY, 1.0, &mut rig.body);
+        rig.tilt(roll, pitch);
+        rig.body.log_on = true;
+        for _ in 0..1350 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        let up = om::mul_quat(om::UNIT_Z, rig.body.orientation);
+        let mut shows = vec![
+            ("final_up_z".to_string(), fx(up[2])),
+            ("final_angular_x".to_string(), fx(rig.body.angular[0])),
+            ("final_angular_y".to_string(), fx(rig.body.angular[1])),
+            ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            (
+                "final_angular_length".to_string(),
+                fx(om::len(rig.body.angular)),
+            ),
+            (
+                "final_linear_length".to_string(),
+                fx(om::len(rig.body.linear)),
+            ),
+        ];
+        if behaviour == VehicleBehaviour::InWorldz {
+            // Halcyon's law carries its own state between steps: the strength
+            // factor's escalation, the dormancy clock and the tilt the
+            // dormancy compares with.
+            let d = &rig.car.dynamics;
+            shows.push(("escalation".to_string(), fx(d.vertical_force_adjust)));
+            shows.push(("quiet_time".to_string(), fx(d.attractor_quiet_time)));
+            shows.push(("last_vertical_angle".to_string(), fx(d.last_vertical_angle)));
+        }
+        logging_result(&rig.body, shows)
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -6919,6 +6988,21 @@ mod step_oracle {
         results.push(rollonly_pitch_tenth_inworldz());
         results.push(banking_zero_and_off_inworldz());
         results.push(angular_banking_param_clamps());
+        // Q164 (P3.21b): the attractor's two perturbations, the mode the row
+        // proves first (roll, then pitch, InWorldz), then the switch's other
+        // side (Second Life) on the same tilt and parameters.
+        results.push(attract_perturbation(VehicleBehaviour::InWorldz, 30.0, 0.0));
+        results.push(attract_perturbation(VehicleBehaviour::InWorldz, 0.0, 30.0));
+        results.push(attract_perturbation(
+            VehicleBehaviour::SecondLife,
+            30.0,
+            0.0,
+        ));
+        results.push(attract_perturbation(
+            VehicleBehaviour::SecondLife,
+            0.0,
+            30.0,
+        ));
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();

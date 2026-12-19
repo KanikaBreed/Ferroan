@@ -1083,7 +1083,7 @@ pub(crate) fn kind_of(code: i32) -> Kind {
     }
 }
 
-fn code_of(kind: Kind) -> i32 {
+pub(crate) fn code_of(kind: Kind) -> i32 {
     match kind {
         Kind::None => 0,
         Kind::Sled => 1,

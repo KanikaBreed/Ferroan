@@ -74,6 +74,9 @@
     <!-- The carturn recorder (Q162). Same reason: it runs the harness's carturn
          scenario and reads the run's Summary. -->
     <Compile Remove="CarTurnOracle.cs" />
+    <!-- The attract recorders (Q164). Same reason: they run the harness's
+         attract scenarios and read the run's Summary. -->
+    <Compile Remove="AttractOracle.cs" />
     <Compile Remove="CastRayTerrainOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />

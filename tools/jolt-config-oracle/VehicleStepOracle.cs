@@ -1717,6 +1717,82 @@ static class VehicleStepOracle
                 });
         }
 
+        // ---- 41-44. Q164 / P3.21b: the vertical attractor's two perturbations
+        // over the stock recording's own window. The harness's attract-roll and
+        // attract-pitch scenarios (Harness.cs 1031-1046) tilt a balloon box 30
+        // degrees at 2 s and let the attractor alone right it; the stock recording
+        // runs them under the shipped section (InWorldz, the legacy preset set,
+        // whose balloon carries the attractor at 4 s / 0.5 and buoyancy 1). Each
+        // case here is that perturbation on the controller channel: the balloon
+        // rig with the scenario's effective values restored through the
+        // controller's own processors, the 30 degree tilt of the scenario's own
+        // axis, and the recording's own 30 s at the channel's Update - the exact
+        // corrective commands are the access log, the bounded integrated return's
+        // steps are the trace. Cases 41-42 are the mode the row proves (InWorldz,
+        // Halcyon's law: the push, the damping share, the strength and its
+        // escalation, the dormancy and the let-go); cases 43-44 are the switch's
+        // other side (Second Life, the documented spring), the same tilt and the
+        // same effective parameters, so the two access logs differ by the law
+        // alone. ----
+        foreach ((string suffix, VehicleBehaviour behaviour, bool inworldz) in new[]
+        {
+            ("inworldz", VehicleBehaviour.InWorldz, true),
+            ("secondlife", VehicleBehaviour.SecondLife, false),
+        })
+        {
+            foreach ((string axis, double roll, double pitch) in new[]
+            {
+                ("roll", 30.0, 0.0),
+                ("pitch", 0.0, 30.0),
+            })
+            {
+                var rig = new Rig(
+                    new VehicleSettings { Behaviour = behaviour, Presets = VehiclePresetSet.Legacy },
+                    Vehicle.TYPE_BALLOON,
+                    gravity: false);
+                // The rig's constructor holds the attractor off and the buoyancy
+                // at zero, which are the values every earlier case ran on; the
+                // scenario's balloon carries the legacy preset's, so the case
+                // restores the scenario's effective three through the same
+                // processors the scenario's own calls went through.
+                rig.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 4f);
+                rig.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.5f);
+                rig.Car.ProcessFloatVehicleParam(Vehicle.BUOYANCY, 1f);
+                rig.Tilt(roll, pitch);
+                rig.Body.Log = true;
+                for (int i = 0; i < 1350; i++)
+                    rig.StepUpdate(Update, 1);
+                rig.Body.Log = false;
+                var shows = new System.Collections.Generic.List<string>
+                {
+                    "final_up_z " + Fx((Vector3.UnitZ * rig.Body.ViewOrientation).Z),
+                    "final_angular_x " + Fx(rig.Body.ViewAngularVelocity.X),
+                    "final_angular_y " + Fx(rig.Body.ViewAngularVelocity.Y),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                    "final_linear_length " + Fx(rig.Body.ViewLinearVelocity.Length()),
+                };
+                if (inworldz)
+                {
+                    // Halcyon's law carries its own state between steps: the
+                    // strength factor's escalation, the dormancy clock and the
+                    // tilt the dormancy compares with.
+                    VehicleDynamicsState d = Dynamics(rig.Car);
+                    shows.Add("escalation " + Fx(d.VerticalForceAdjust));
+                    shows.Add("quiet_time " + Fx(d.AttractorQuietTime));
+                    shows.Add("last_vertical_angle " + Fx(d.LastVerticalAngle));
+                }
+                Case(
+                    "attract-" + axis + "-" + suffix,
+                    "rig balloon " + suffix + " legacy presets gravity=false; VERTICAL_ATTRACTION_TIMESCALE=4; "
+                        + "VERTICAL_ATTRACTION_EFFICIENCY=0.5; BUOYANCY=1; Tilt(" + roll.ToString(CultureInfo.InvariantCulture) + ","
+                        + pitch.ToString(CultureInfo.InvariantCulture) + "); 1350x StepUpdate(Update,1)",
+                    rig.Body.Logs,
+                    Final12(rig.Body),
+                    shows);
+            }
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }

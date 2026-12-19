@@ -92,4 +92,6 @@ avatar-position
 boat
 script-force
 carturn
+attract-roll
+attract-pitch
 cast-ray-terrain
