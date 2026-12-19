@@ -74,6 +74,16 @@
 //! empty-remainder `break` in the delink re-link, the deduped double-merge and
 //! the unread region-info capacity override are recorded in
 //! docs/found/Q71.md.
+//!
+//! The script-side plans of Q507 — [`plan_create_link`], [`plan_lsl_break_part`],
+//! [`plan_lsl_break_root`] and [`plan_lsl_break_all`] — port the three
+//! `ll` link calls' bodies, which reach `LinkToGroup` and `DelinkFromGroup`
+//! directly rather than through the viewer path's gates. They still move no
+//! physics actors and run no scripts; the `LINK` events the pin fires inside
+//! those bodies come back as [`LslDelinkPlan::changed`] and
+//! [`CreateLinkPlan::changed`], for the frame to post over Q432d's changed
+//! channel. The viewer path's own `LINK` events and every `OWNER` event stay
+//! deferred.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -388,7 +398,7 @@ fn link_merge(
             refused.push(child);
             continue;
         }
-        merge_one(&mut parent, child, sched);
+        merge_one(&mut parent, child, sched, false);
     }
     // The finally block runs whatever merged: the child-mask adjust and the
     // group's anim update.
@@ -423,8 +433,17 @@ fn effective_capacity(capacity: u32) -> u64 {
 }
 
 /// `LinkPartsToGroup`: absorb one collected child group into the merged list,
-/// root first. The capacity check ran before the call.
-fn merge_one(merged: &mut Vec<ObjectPart>, mut child: Vec<ObjectPart>, sched: &mut Sched) {
+/// root first. The capacity check ran before the call. `insert` is the call's
+/// second argument: the script path (`CreateLinkCore`, Q507) passes true and
+/// the absorbed group's prims take link 2 with the parent's own children
+/// moving up after them; the viewer path (`SceneGraph.LinkObjects`) passes
+/// false and appends at the end.
+fn merge_one(
+    merged: &mut Vec<ObjectPart>,
+    mut child: Vec<ObjectPart>,
+    sched: &mut Sched,
+    insert: bool,
+) {
     let parent_pos = merged[0].group_position;
     let parent_rot = merged[0].rotation;
     // The physics flags the merged group carries into the absorbed parts.
@@ -448,12 +467,29 @@ fn merge_one(merged: &mut Vec<ObjectPart>, mut child: Vec<ObjectPart>, sched: &m
     absorbed.group_position = parent_pos;
     absorbed.rotation = quat_mul(conj(parent_rot), old_root_rotation);
 
-    // A solo root numbers 1 once its group holds more than one part. The
-    // `insert` branch of `LinkPartsToGroup` is not this path.
+    // A solo root numbers 1 once its group holds more than one part.
     if merged[0].link_num == 0 {
         merged[0].link_num = 1;
     }
-    let mut link_num = merged.len() as i32 + 1;
+    // The `insert` branch of `LinkPartsToGroup` (SceneObjectGroup.cs
+    // 4404-4413 at Pin10): the absorbed group's prims are inserted from link
+    // 2 and the parent's own children move up after them, as the SL wiki's
+    // llCreateLink documents and `CreateLinkOrderTests` pins
+    // ("A1 P2", then "A1 P3 P2"). The parent's parts at this point are the
+    // ones the merged list holds — the absorbed parts join it below, as
+    // `m_parts.Add` does after the shift.
+    let mut link_num;
+    if insert {
+        let insert_size = child.len() as i32;
+        for part in merged.iter_mut().skip(1) {
+            if part.link_num > 1 {
+                part.link_num += insert_size;
+            }
+        }
+        link_num = 2;
+    } else {
+        link_num = merged.len() as i32 + 1;
+    }
     absorbed.link_num = link_num;
     link_num += 1;
     merged.push(absorbed);
@@ -799,6 +835,391 @@ fn delink_part(group: &mut Vec<ObjectPart>, part_id: u32, sched: &mut Sched) -> 
     // `AddNewSceneObject(newGroup, true)`: the new group's update schedule.
     sched.schedule_group_update(std::slice::from_ref(&new_part));
     Some(new_part)
+}
+
+/// The `changed` mask one of Q507's link or unlink fires carries, by the pin's
+/// own name for it (`Changed`, `SceneObjectPart.cs` 47-65): the LINK event the
+/// fires in these bodies carry, and the POSITION event the merge's
+/// repositioning rides. `LinkPartsToGroup` sets the absorbed root's
+/// `OffsetPosition` property (`SceneObjectGroup.cs` 4392) and each absorbed
+/// non-root through `LinkNonRootPart` (4842), and that setter fires POSITION
+/// on every assignment, an unchanged value included
+/// (`SceneObjectPart.cs` 969) — so a merge posts a POSITION per absorbed part,
+/// root first, before the LINK event the body fires on the merged group. A
+/// delink posts none: `DelinkFromGroup` repositions through the plain setters
+/// (4625-4627).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LslFire {
+    /// `Changed.LINK` (32).
+    Link,
+    /// `Changed.POSITION` (32768).
+    Position,
+}
+
+/// One part an LSL link operation posts a `changed` event to, in the order the
+/// pin posts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LslPost {
+    /// The posted part's local id.
+    pub part: u32,
+    /// The mask the post carries.
+    pub fire: LslFire,
+}
+
+impl LslPost {
+    /// A LINK post — the fire the link and unlink bodies' own events carry.
+    pub const fn link(part: u32) -> Self {
+        Self {
+            part,
+            fire: LslFire::Link,
+        }
+    }
+
+    /// A POSITION post — the merge's repositioning fire on one absorbed part.
+    pub const fn position(part: u32) -> Self {
+        Self {
+            part,
+            fire: LslFire::Position,
+        }
+    }
+}
+
+/// What `CreateLinkCore`'s `LinkToGroup(group2, insert: true)` leaves behind
+/// (Q507): the surviving group with its schedules, and the posts the merge and
+/// the body's event make. `CreateLinkCore` runs the same tail whatever the merge did
+/// — `LinkPartsToGroup`'s capacity refusal is a logged debug line at the pin,
+/// not an error the caller sees, and the refusal reports through the
+/// diagnostics bound inside this plan — so the plan carries no refusal flag
+/// for the handler to branch on: it posts, commits, offers and answers from
+/// the group and the changed list either way.
+#[derive(Clone, Debug)]
+pub struct CreateLinkPlan {
+    /// The surviving group: root first, in the group's storage order with the
+    /// absorbed group's parts appended root-first, and the schedules the merge
+    /// and the group-level full update leave on each part. The C# group object
+    /// survives with its inventory metadata either way. When the capacity
+    /// bound refused the link, this is the untouched parent with the full
+    /// update's schedules alone.
+    pub group: GroupPlan,
+    /// The posts `CreateLinkCore`'s link makes, in post order: a POSITION per
+    /// absorbed part as the merge repositions it (root first, the absorbed
+    /// group's own order after), then the surviving group's LINK events — the
+    /// parent's own first, the absorbed group's appended root-first. When the
+    /// capacity bound refused the merge no part repositions and no POSITION
+    /// posts; `CreateLinkCore` fires the LINK event whatever `LinkToGroup`
+    /// did, refusal included, because the bound is a logged debug line inside
+    /// `LinkPartsToGroup`, not an error the caller sees.
+    pub changed: Vec<LslPost>,
+}
+
+/// `llCreateLink`'s link (Q507): `CreateLinkCore`'s
+/// `group1.LinkToGroup(group2, true)` — the absorbed group's prims inserted
+/// from link 2, the parent's own children moving up after them — with
+/// `LinkPartsToGroup`'s capacity bound and nothing else of the viewer path's:
+/// the deeded refusal, the sale reset, the keyframe stop and the anim-update
+/// finally belong to `SceneGraph.LinkObjects`, which this call bypasses. The
+/// child-mask adjust inside `LinkPartsToGroup` runs, and the group-level
+/// `ScheduleGroupForFullUpdate` `CreateLinkCore` runs after the link runs
+/// whether the merge did or not.
+pub fn plan_create_link(
+    parent: Vec<ObjectPart>,
+    child: Vec<ObjectPart>,
+    capacity: u32,
+    clients: bool,
+) -> CreateLinkPlan {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let mut merged = parent;
+    // The absorbed parts' ids, in the order the merge repositions them: the
+    // absorbed root first (`LinkPartsToGroup`'s own `OffsetPosition` set) and
+    // the absorbed group's other parts after, as `LinkNonRootPart` walks them.
+    let mut absorbed: Vec<u32> = Vec::new();
+    if merged.is_empty() || child.is_empty() {
+        // The handler resolves both groups before it calls; an empty side
+        // never merges.
+    } else {
+        let cap = effective_capacity(capacity);
+        let would_be = (merged.len() + child.len()) as u64;
+        if would_be > cap {
+            // The bound is the pin's logged debug line inside
+            // `LinkPartsToGroup`: the merge does not run, and `CreateLinkCore`
+            // runs its tail — the event, the full update, the second — on the
+            // untouched parent all the same.
+            refuse(
+                REGION_LINKSET_PRIMS,
+                Kind::Hard,
+                cap,
+                would_be,
+                "create-link",
+            );
+        } else {
+            absorbed = child.iter().map(|part| part.local_id).collect();
+            merge_one(&mut merged, child, &mut sched, true);
+        }
+    }
+    // `CreateLinkCore`'s group-level full update, on the surviving group.
+    sched.schedule_group_full(&merged);
+    // The merge's repositioning fires first — a POSITION per absorbed part —
+    // then the surviving group's LINK event on all of it, refusal included, as
+    // `CreateLinkCore` fires whatever `LinkToGroup` did. A refused merge
+    // repositions nothing, so it posts no POSITION.
+    let changed: Vec<LslPost> = absorbed
+        .iter()
+        .map(|part| LslPost::position(*part))
+        .chain(merged.iter().map(|part| LslPost::link(part.local_id)))
+        .collect();
+    let group = GroupPlan {
+        schedules: sched.plans(&merged),
+        parts: merged,
+        // The surviving C# group object keeps its inventory metadata.
+        carries_meta: true,
+    };
+    CreateLinkPlan { group, changed }
+}
+
+/// One LSL unlink operation's outcome (Q507): the groups it leaves behind, in
+/// the pin's commit order, and the parts it fired `TriggerScriptChangedEvent(
+/// Changed.LINK)` on, in post order. The frame commits each group and posts
+/// each part in this order; a part the operation delinked and then re-linked
+/// is posted twice, once per firing, as the pin posts it twice. The answer and
+/// any sleep are the bodies' own — `BreakLinkCore` and `BreakAllLinksCore`
+/// sleep only on the permission-refusal paths, and those never reach a plan.
+#[derive(Clone, Debug)]
+pub struct LslDelinkPlan {
+    /// The groups the operation leaves behind: each delinked part's new solo
+    /// group, in delink order, then the re-linked group the `LINK_ROOT` path
+    /// makes when more than one child left, then the untouched remainder of
+    /// the broken group (root first). A delinked part's group is new and
+    /// starts without inventory metadata; the remainder keeps the broken
+    /// group's.
+    pub groups: Vec<GroupPlan>,
+    /// The posts the operation's fires make, in post order. The single-part
+    /// path fires each delinked part as it leaves (`DelinkFromGroup`'s
+    /// `sendEvents`), then the broken group's own event on the parts it holds
+    /// after; the `LINK_ROOT` path adds the re-link merges' POSITION per
+    /// absorbed part and the re-linked group's parts on its event;
+    /// `llBreakAllLinks` fires once per child — the leaving part, then the
+    /// broken group's still-held parts — so a part can appear here more than
+    /// once, as the pin delivers it more than once. Every post here is a LINK
+    /// but the re-link's POSITIONs: a delink repositions through the plain
+    /// setters and fires none.
+    pub changed: Vec<LslPost>,
+}
+
+/// `llBreakLink` on one non-root part (Q507): `BreakLinkCore`'s default and
+/// `LINK_THIS` paths — `parentGroup.DelinkFromGroup(childPrim, true)` and the
+/// broken group's own `TriggerScriptChangedEvent(Changed.LINK)` on what it
+/// holds after the part leaves. The LSL path runs the delink and the event
+/// directly, not through `SceneGraph.DelinkObjects`: no permission gate, no
+/// affected-group loop, no full-update schedule and no anim update on the
+/// remainder — those are the viewer path's (Q71). The remainder keeps the
+/// broken group's parts with the gap closed and takes no schedule of its own.
+pub fn plan_lsl_break_part(group: Vec<ObjectPart>, part_id: u32, clients: bool) -> LslDelinkPlan {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let mut working = group;
+    let Some(new_part) = delink_part(&mut working, part_id, &mut sched) else {
+        return LslDelinkPlan {
+            groups: Vec::new(),
+            changed: Vec::new(),
+        };
+    };
+    // The delinked part's own event first, then the broken group's own on the
+    // parts it holds now. A delink repositions through the plain setters, so
+    // every post here is the LINK the fires carry.
+    let mut changed = vec![LslPost::link(new_part.local_id)];
+    changed.extend(working.iter().map(|part| LslPost::link(part.local_id)));
+    let solo_schedules = sched.plans(std::slice::from_ref(&new_part));
+    let remainder_schedules = sched.plans(&working);
+    LslDelinkPlan {
+        groups: vec![
+            GroupPlan {
+                parts: vec![new_part],
+                schedules: solo_schedules,
+                // The new group around the delinked part starts without any.
+                carries_meta: false,
+            },
+            GroupPlan {
+                parts: working,
+                schedules: remainder_schedules,
+                // The remainder keeps the broken group's.
+                carries_meta: true,
+            },
+        ],
+        changed,
+    }
+}
+
+/// `llBreakLink(LINK_ROOT)` (Q507): `BreakLinkCore`'s root path — every child
+/// delinks in link-number order, the broken group's own LINK event fires on
+/// the root that remains, and when more than one child left the first of them
+/// becomes the new root and the rest link into it, `LinkToGroup`'s
+/// single-argument form appending rather than inserting. The re-linked group's
+/// LINK event fires on all of it and the group-level full update schedules.
+/// The children sort by link number before the delinks run, as the pin's
+/// `parts.Sort` does; each re-link merge carries `LinkPartsToGroup`'s capacity
+/// bound, and a group the bound refuses stays a solo of its own while the
+/// event still fires on what merged. A group whose root has no children
+/// returns the empty plan: the pin's `parts.Count == 0` return runs before
+/// any delink or event.
+pub fn plan_lsl_break_root(group: Vec<ObjectPart>, capacity: u32, clients: bool) -> LslDelinkPlan {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let mut working = group;
+    if working.len() < 2 {
+        return LslDelinkPlan {
+            groups: Vec::new(),
+            changed: Vec::new(),
+        };
+    }
+    // The children's ids in link-number order, as the pin's `parts.Sort`
+    // fixes them before the delinks run. `working` still holds every one:
+    // each leaves it as its own `DelinkFromGroup` runs, renumbering the rest.
+    let mut child_ids: Vec<(i32, u32)> = working[1..]
+        .iter()
+        .map(|part| (part.link_num, part.local_id))
+        .collect();
+    child_ids.sort_by_key(|(link_num, _)| *link_num);
+    let mut solos: Vec<ObjectPart> = Vec::new();
+    let mut changed: Vec<LslPost> = Vec::new();
+    for (_, child_id) in &child_ids {
+        if let Some(new_part) = delink_part(&mut working, *child_id, &mut sched) {
+            // The leaving part's own event, as it leaves.
+            changed.push(LslPost::link(new_part.local_id));
+            solos.push(new_part);
+        }
+    }
+    // The broken group's own event, on the root that remains.
+    changed.extend(working.iter().map(|part| LslPost::link(part.local_id)));
+    let remainder = GroupPlan {
+        schedules: sched.plans(&working),
+        parts: working,
+        carries_meta: true,
+    };
+    if solos.len() <= 1 {
+        // The two-prim set: the child's solo stands on its own and the re-link
+        // never runs.
+        let groups = solos
+            .into_iter()
+            .map(|part| solo_group(part, &sched))
+            .chain(std::iter::once(remainder))
+            .collect();
+        return LslDelinkPlan { groups, changed };
+    }
+    // The re-link: the first delinked child is the new root and the rest link
+    // into it one `LinkToGroup` at a time, each past the capacity bound.
+    let mut merged: Vec<ObjectPart> = vec![solos[0].clone()];
+    let mut unmerged: Vec<ObjectPart> = Vec::new();
+    for solo in &solos[1..] {
+        let cap = effective_capacity(capacity);
+        let would_be = (merged.len() + 1) as u64;
+        if would_be > cap {
+            refuse(
+                REGION_LINKSET_PRIMS,
+                Kind::Hard,
+                cap,
+                would_be,
+                "break-root",
+            );
+            unmerged.push(solo.clone());
+            continue;
+        }
+        // The merge repositions the solo it absorbs — its `OffsetPosition` set
+        // fires POSITION on it — and the refused merge above repositions
+        // nothing, as the capacity bound stops the merge before that set.
+        changed.push(LslPost::position(solo.local_id));
+        merge_one(&mut merged, vec![solo.clone()], &mut sched, false);
+    }
+    // The re-linked group's own event, on all of it, then the group-level
+    // full update.
+    changed.extend(merged.iter().map(|part| LslPost::link(part.local_id)));
+    sched.schedule_group_full(&merged);
+    let mut groups = Vec::new();
+    groups.push(GroupPlan {
+        schedules: sched.plans(&merged),
+        parts: merged,
+        // The re-linked group grew out of the first delinked part's new group
+        // object, which started without any.
+        carries_meta: false,
+    });
+    for solo in unmerged {
+        groups.push(solo_group(solo, &sched));
+    }
+    groups.push(remainder);
+    LslDelinkPlan { groups, changed }
+}
+
+/// `llBreakAllLinks` (Q507): `BreakAllLinksCore` — every child of a group of
+/// two or more delinks in the group's own order (`parentGroup.Parts` minus the
+/// root, as the pin walks the array). Each round delinks one child — whose own
+/// scripts take the LINK event from `DelinkFromGroup`'s `sendEvents` — and
+/// then fires the broken group's own LINK event on the parts it still holds:
+/// the root, then the children that have not left yet, in the group's order.
+/// The pin runs both fires once per child, so the root fires once per child,
+/// and a child that leaves late fires once from every earlier round's group
+/// event plus once from its own delink. No group-level full update runs on
+/// any part here, unlike the `LINK_ROOT` path: the delinks' own new-group
+/// schedules are all the operation leaves.
+pub fn plan_lsl_break_all(group: Vec<ObjectPart>, clients: bool) -> LslDelinkPlan {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let mut working = group;
+    if working.len() < 2 {
+        return LslDelinkPlan {
+            groups: Vec::new(),
+            changed: Vec::new(),
+        };
+    }
+    let root_id = working[0].local_id;
+    // The children's ids in the group's own order, as the pin walks
+    // `parentGroup.Parts` minus the root. `working` still holds every one:
+    // each leaves it as its own `DelinkFromGroup` runs, renumbering the rest.
+    let child_ids: Vec<u32> = working[1..].iter().map(|part| part.local_id).collect();
+    let mut solos: Vec<ObjectPart> = Vec::new();
+    let mut changed: Vec<LslPost> = Vec::new();
+    for (index, child_id) in child_ids.iter().enumerate() {
+        let Some(new_part) = delink_part(&mut working, *child_id, &mut sched) else {
+            continue;
+        };
+        // `DelinkFromGroup`'s own event on the part as it leaves...
+        changed.push(LslPost::link(new_part.local_id));
+        // ...then the broken group's own event on the parts it holds now:
+        // the root and the children that have not left yet.
+        changed.push(LslPost::link(root_id));
+        changed.extend(child_ids[index + 1..].iter().map(|id| LslPost::link(*id)));
+        solos.push(new_part);
+    }
+    let mut groups: Vec<GroupPlan> = solos
+        .into_iter()
+        .map(|part| solo_group(part, &sched))
+        .collect();
+    groups.push(GroupPlan {
+        schedules: sched.plans(&working),
+        parts: working,
+        carries_meta: true,
+    });
+    LslDelinkPlan { groups, changed }
+}
+
+/// One delinked part as the group the operation leaves around it: the new
+/// group object `DelinkFromGroup`'s `AddNewSceneObject` stood up, with the
+/// schedules accumulated on the part so far.
+fn solo_group(part: ObjectPart, sched: &Sched) -> GroupPlan {
+    let schedules = sched.plans(std::slice::from_ref(&part));
+    GroupPlan {
+        parts: vec![part],
+        schedules,
+        // A new group around a delinked part starts without any.
+        carries_meta: false,
+    }
 }
 
 /// What duplicating one source group leaves behind, as `Scene.DuplicateObject`
@@ -1848,5 +2269,301 @@ mod tests {
         assert_eq!(parent.entries.as_ref().map(Vec::len), Some(1));
         assert_eq!(parent.bytes_used, 8);
         assert!(child.as_ref().expect("child").entries.is_none());
+    }
+
+    // ── Q507's script-side link and unlink plans ───────────────────────────
+
+    #[test]
+    fn the_lsl_link_inserts_the_absorbed_group_at_link_two() {
+        // `CreateLinkOrderTests.TheWikisExampleGivesA1B1B2B3A2A3`'s shape with
+        // one absorbed prim: the parent's own child moves up after it.
+        let parent = group(&[1, 2], owner());
+        let child = group(&[3], owner());
+        let plan = plan_create_link(parent, child, 0, true);
+        // The absorbed part joins at the end of the parent's parts, as
+        // `m_parts.Add` appends it, and takes link 2 while the parent's own
+        // child moves up after it to link 3.
+        let nums: Vec<i32> = plan.group.parts.iter().map(|part| part.link_num).collect();
+        let ids: Vec<u32> = plan.group.parts.iter().map(|part| part.local_id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(nums, vec![1, 3, 2]);
+        // The merge repositions the absorbed part first — its POSITION — and
+        // then the LINK event fires on the whole merged group, in storage
+        // order.
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::position(3),
+                LslPost::link(1),
+                LslPost::link(2),
+                LslPost::link(3),
+            ]
+        );
+        // The absorbed part takes the parent's frame and keeps its world pose.
+        let root = &plan.group.parts[0];
+        let absorbed = plan
+            .group
+            .parts
+            .iter()
+            .find(|part| part.local_id == 3)
+            .expect("the absorbed part");
+        assert_eq!(absorbed.parent_id, 1);
+        assert_eq!(absorbed.link_num, 2);
+        assert_eq!(world_position(absorbed, root), [0.0; 3]);
+        // The group-level full update ran on every part (clients connected).
+        assert!(plan.group.schedules.iter().all(|scheduled| scheduled.sent));
+    }
+
+    #[test]
+    fn the_lsl_link_inserts_a_multi_part_absorbed_group_from_link_two() {
+        // `CreateLinkOrderTests.TheWikisExampleGivesA1B1B2B3A2A3` whole, at
+        // Pin10 — the example the insert branch's comment cites: a
+        // three-prim parent (ids 1-3, A1-A3) absorbs a three-prim group
+        // (ids 4-6, B1-B3) and the pin's own assertion is the link order
+        // "A1 B1 B2 B3 A2 A3". Two figures of the insert branch are
+        // multi-part only and this test pins them: the parent's own children
+        // shift by the absorbed group's prim count — `insert_size` is three
+        // here, so A2 and A3 move to 5 and 6 — and the absorbed group's own
+        // parts number up from 3 after its root takes 2. A solo absorbed
+        // child exercises neither: its shift is one whatever the expression
+        // reads and it has no other parts, so the solo-child tests pass
+        // with both figures wrong.
+        let parent = group(&[1, 2, 3], owner());
+        let child = group(&[4, 5, 6], owner());
+        let plan = plan_create_link(parent, child, 0, true);
+        // The absorbed parts join the merged list root first and then in the
+        // absorbed group's own link order, as `m_parts.Add` and
+        // `LinkNonRootPart`'s sorted walk append them.
+        let ids: Vec<u32> = plan.group.parts.iter().map(|part| part.local_id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6]);
+        let nums: Vec<i32> = plan.group.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(nums, vec![1, 5, 6, 2, 3, 4]);
+        // Read by link number the same list is the pin's own order: A1 (1),
+        // B1 (2), B2 (3), B3 (4), A2 (5), A3 (6).
+        let mut by_link: Vec<(i32, u32)> = plan
+            .group
+            .parts
+            .iter()
+            .map(|part| (part.link_num, part.local_id))
+            .collect();
+        by_link.sort();
+        assert_eq!(
+            by_link.iter().map(|(_, id)| *id).collect::<Vec<u32>>(),
+            vec![1, 4, 5, 6, 2, 3]
+        );
+        // Every absorbed part re-parents under the surviving root, as
+        // `LinkNonRootPart` gives it.
+        for part in plan.group.parts.iter().filter(|part| part.local_id >= 4) {
+            assert_eq!(part.parent_id, 1);
+        }
+        // The merge repositions the absorbed parts root first and then in
+        // their own link order — a POSITION each — and the LINK event fires
+        // on the whole merged group afterwards, in storage order.
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::position(4),
+                LslPost::position(5),
+                LslPost::position(6),
+                LslPost::link(1),
+                LslPost::link(2),
+                LslPost::link(3),
+                LslPost::link(4),
+                LslPost::link(5),
+                LslPost::link(6),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lsl_link_of_a_solo_parent_numbers_the_absorbed_root_two() {
+        let parent = group(&[1], owner());
+        let child = group(&[2], owner());
+        let plan = plan_create_link(parent, child, 0, true);
+        let nums: Vec<i32> = plan.group.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(nums, vec![1, 2]);
+    }
+
+    #[test]
+    fn the_lsl_link_refuses_past_the_capacity_and_keeps_the_parent() {
+        // `LinkPartsToGroup`'s bound: the merge does not run, and the plan
+        // carries the untouched parent with the group-level full update the
+        // body runs whatever the merge did.
+        let parent = group(&[1, 2], owner());
+        let before = parent.clone();
+        let child = group(&[3], owner());
+        let plan = plan_create_link(parent, child, 2, true);
+        assert_eq!(plan.group.parts.len(), before.len());
+        for (part, original) in plan.group.parts.iter().zip(&before) {
+            assert_eq!(part.link_num, original.link_num);
+            assert_eq!(part.local_id, original.local_id);
+        }
+        assert!(plan.group.schedules.iter().all(|scheduled| scheduled.sent));
+        // The refusal is a logged debug line inside `LinkPartsToGroup`, so
+        // `CreateLinkCore` still fires the event — on the untouched parent —
+        // and no part repositions, so no POSITION posts.
+        assert_eq!(plan.changed, vec![LslPost::link(1), LslPost::link(2)]);
+    }
+
+    #[test]
+    fn the_lsl_link_runs_neither_the_sale_reset_nor_the_deeded_refusal() {
+        // The viewer path's extras belong to `SceneGraph.LinkObjects`, which
+        // `CreateLinkCore` bypasses: a deeded parent merges, and the absorbed
+        // root keeps its sale.
+        let mut parent = group(&[1], owner());
+        parent[0].owner_id = owner();
+        parent[0].group_id = owner();
+        let mut child = group(&[2], owner());
+        child[0].sale_type = 2;
+        child[0].sale_price = 77;
+        let plan = plan_create_link(parent, child, 0, true);
+        assert_eq!(plan.group.parts.len(), 2);
+        let absorbed = &plan.group.parts[1];
+        assert_eq!(absorbed.sale_type, 2);
+        assert_eq!(absorbed.sale_price, 77);
+    }
+
+    #[test]
+    fn the_lsl_break_part_posts_the_child_then_the_remainder() {
+        let shared = group(&[1, 2], owner());
+        let plan = plan_lsl_break_part(shared, 2, true);
+        assert_eq!(plan.changed, vec![LslPost::link(2), LslPost::link(1)]);
+        assert_eq!(plan.groups.len(), 2);
+        let solo = &plan.groups[0];
+        assert_eq!(solo.parts.len(), 1);
+        assert_eq!(solo.parts[0].local_id, 2);
+        assert_eq!(solo.parts[0].link_num, 0);
+        assert!(!solo.carries_meta);
+        let remainder = &plan.groups[1];
+        assert_eq!(remainder.parts[0].local_id, 1);
+        assert_eq!(remainder.parts[0].link_num, 0);
+        assert!(remainder.carries_meta);
+        // The LSL path schedules no update on the remainder.
+        assert!(!remainder.schedules.iter().any(|scheduled| scheduled.sent));
+    }
+
+    #[test]
+    fn the_lsl_break_root_delinks_every_child_and_relinks_under_the_first() {
+        // `LinksetNameNumberBreakTests.BreakingTheRootLeavesTheOtherPrimsLinked`
+        // with the event order beside it: the children delink in link order,
+        // the root's group fires on the root, the re-link's merge repositions
+        // the absorbed child, and the re-linked group fires on all of it — the
+        // first child posted twice, the absorbed child twice plus its
+        // repositioning, the root once.
+        let shared = group(&[1, 2, 3], owner());
+        let plan = plan_lsl_break_root(shared, 0, true);
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::link(2),
+                LslPost::link(3),
+                LslPost::link(1),
+                LslPost::position(3),
+                LslPost::link(2),
+                LslPost::link(3),
+            ]
+        );
+        assert_eq!(plan.groups.len(), 2);
+        let merged = &plan.groups[0];
+        let ids: Vec<u32> = merged.parts.iter().map(|part| part.local_id).collect();
+        let nums: Vec<i32> = merged.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(ids, vec![2, 3]);
+        assert_eq!(nums, vec![1, 2]);
+        assert!(!merged.carries_meta);
+        assert!(merged.schedules.iter().all(|scheduled| scheduled.sent));
+        let remainder = &plan.groups[1];
+        assert_eq!(remainder.parts[0].local_id, 1);
+        assert_eq!(remainder.parts[0].link_num, 0);
+        assert!(remainder.carries_meta);
+    }
+
+    #[test]
+    fn the_lsl_break_root_of_a_two_prim_set_leaves_two_solos() {
+        // `BreakingTheRootOfATwoPrimSetLeavesTwoSinglePrims`: no re-link, and
+        // the root posted once, the child once — no repositioning, the re-link
+        // never running.
+        let shared = group(&[1, 2], owner());
+        let plan = plan_lsl_break_root(shared, 0, true);
+        assert_eq!(plan.changed, vec![LslPost::link(2), LslPost::link(1)]);
+        assert_eq!(plan.groups.len(), 2);
+        assert_eq!(plan.groups[0].parts[0].local_id, 2);
+        assert_eq!(plan.groups[1].parts[0].local_id, 1);
+    }
+
+    #[test]
+    fn the_lsl_break_root_of_a_solo_is_nothing() {
+        let solo = group(&[1], owner());
+        let plan = plan_lsl_break_root(solo, 0, true);
+        assert!(plan.groups.is_empty());
+        assert!(plan.changed.is_empty());
+    }
+
+    #[test]
+    fn the_lsl_break_all_fires_each_round_on_the_parts_it_still_holds() {
+        // `BreakAllLinksCore` runs the delink and the group event once per
+        // child: the first round delinks 2 (its own event), then fires the
+        // group's event on what it holds — 1 and 3; the second round delinks
+        // 3, then fires on 1 alone. The root fires once per child, and the
+        // late-leaving child 3 fires twice. Nothing schedules on the root.
+        let shared = group(&[1, 2, 3], owner());
+        let plan = plan_lsl_break_all(shared, true);
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::link(2),
+                LslPost::link(1),
+                LslPost::link(3),
+                LslPost::link(3),
+                LslPost::link(1),
+            ]
+        );
+        assert_eq!(plan.groups.len(), 3);
+        assert_eq!(plan.groups[0].parts[0].local_id, 2);
+        assert_eq!(plan.groups[1].parts[0].local_id, 3);
+        let remainder = &plan.groups[2];
+        assert_eq!(remainder.parts[0].local_id, 1);
+        assert_eq!(remainder.parts[0].link_num, 0);
+        assert!(remainder.carries_meta);
+        assert!(!remainder.schedules.iter().any(|scheduled| scheduled.sent));
+    }
+
+    #[test]
+    fn the_lsl_break_all_of_a_solo_is_nothing() {
+        let solo = group(&[1], owner());
+        let plan = plan_lsl_break_all(solo, true);
+        assert!(plan.groups.is_empty());
+        assert!(plan.changed.is_empty());
+    }
+
+    #[test]
+    fn the_lsl_operations_with_no_clients_leave_the_words_clear() {
+        // The group-level schedules skip with no client connected; the LSL
+        // paths run no part-level schedule of their own on the parts that
+        // merge or remain, so nothing is sent.
+        let shared = group(&[1, 2, 3], owner());
+        let plan = plan_lsl_break_root(shared, 0, false);
+        assert!(
+            plan.groups[0]
+                .schedules
+                .iter()
+                .all(|scheduled| !scheduled.sent)
+        );
+        let shared = group(&[1, 2], owner());
+        let plan = plan_create_link(shared, group(&[3], owner()), 0, false);
+        // A normal merge — the zero capacity is the hard cap's stand-in, and
+        // three prims pass it — with no client connected: the group-level full
+        // update schedules nothing to send, and the posts still carry the
+        // merge's repositioning fire beside the event.
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::position(3),
+                LslPost::link(1),
+                LslPost::link(2),
+                LslPost::link(3),
+            ]
+        );
+        assert_eq!(plan.group.parts.len(), 3);
+        assert!(plan.group.schedules.iter().all(|scheduled| !scheduled.sent));
     }
 }
