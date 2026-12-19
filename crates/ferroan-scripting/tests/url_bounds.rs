@@ -631,10 +631,16 @@ fn a_sleeping_url_handler_finishes_after_its_post_was_popped() {
 }
 
 /// A posted URL event whose handler exhausts the drive's slice cap: eight
-/// slices of 2.5 ms end the drive with the handler still in flight and the
+/// slices of interpreter work — the engine's work clock, not charged wall
+/// time since Q630a — end the drive with the handler still in flight and the
 /// post already popped, and a later drive resumes it. The pin records the same
 /// cap continuation for `state_entry` at `fixtures/region-trace/trace.txt`
 /// 38-42: a 200,000-iteration loop traced as `done` with `finished yes`.
+///
+/// This test holds the cap's ceiling, that a loop this heavy is cut, and
+/// `tests/region_start_work_bound.rs` brackets the budget around it from
+/// both sides, so neither the windows nor the slice count can move far in
+/// either direction without a red.
 ///
 /// The first drive's own answer is what makes this non-vacuous. `finished`
 /// false together with `sleep` 0.0 is a handler in flight that nothing parked,
@@ -642,6 +648,24 @@ fn a_sleeping_url_handler_finishes_after_its_post_was_popped() {
 /// finish inside the first drive the assertion below fails, so the test cannot
 /// pass by never reaching the cap. The second say can then only arrive through
 /// a resume of a handler whose queue entry is already gone.
+///
+/// Nor can this loop draw the engine's slowness punishment, which bounds
+/// what the test proves: `tryYield` (slua `Script.cpp`) punishes only above
+/// three times `punish_quanta`, and a window cuts this handler at the first
+/// safepoint past its 8,192 work units, so the charged time at any yield is
+/// the window's own and never three windows'. The drive's slice-top drop of
+/// an unmarked sleep therefore has its committed test elsewhere: the
+/// test-only injection seam (`ScriptThread::inject_unmarked_sleep`,
+/// `tests/region_injected_sleep.rs`) sets a sleep the host did not write
+/// between drives, and the mutation that deletes the discrimination
+/// reddens it at once. The drive-end backstop is the residual the seam
+/// cannot reach — an unmarked sleep at the end of the loop was written
+/// inside a slice, where no between-drives surface writes — and deleting
+/// only that site leaves the seam's test green, measured; both are
+/// recorded in `docs/found/Q630a.md`. It is the inverse error the suite
+/// catches: the build that marked only three of the ten sleep writers
+/// reddened 7 of 7 `remote_data_replay` tests and 26 of 894 frame tests on
+/// exactly their park assertions.
 #[test]
 fn a_url_handler_cut_by_the_slice_cap_resumes_on_a_later_drive() {
     let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"entry\");\n        llRequestURL();\n    }\n    http_request(key id, string method, string body)\n    {\n        integer i;\n        integer n;\n        for (i = 0; i < 2000000; i++)\n        {\n            n += i;\n        }\n        llSay(0, \"after-cap\");\n    }\n}\n";

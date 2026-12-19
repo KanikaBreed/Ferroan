@@ -129,8 +129,10 @@ impl SceneBridge for PlainBridge {
 /// before its reply, so the notes of a drain are all in the channel when
 /// the drain returns — as in the timer recording run's harness. The
 /// exception is the start's own first drive, which [`Run::settle`] waits
-/// out: a host slower than its timed windows leaves the start mid-handler
-/// and the script thread's scheduler loop drives the rest on its own.
+/// out: a drive is bounded by interpreter work (`script.region-start-slices`,
+/// work-bounded since Q630a), and a start whose work outruns the drive's
+/// budget leaves the handler mid-flight and the script thread's scheduler
+/// loop drives the rest on its own.
 struct Run {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
@@ -228,13 +230,13 @@ impl Run {
 
     /// The bounded wait for the start's first-drive outcome, the shape
     /// `url_bounds.rs` and `region_trace.rs` give their own starts. The
-    /// first drive runs at most `REGION_START_SLICES` timed windows
-    /// (`executor.rs`), and a host slower than the window — or a loaded one
-    /// — can leave the start mid-handler; the rest then goes back on the run
-    /// queue for the script thread's own scheduler loop to drive
-    /// (`thread.rs`'s module doc), and that loop hands the later drives'
-    /// notes over on its own thread. A single `try_recv` pass reads the
-    /// channel before they land, which is the loaded-host red this wait
+    /// first drive runs at most `REGION_START_SLICES` windows of interpreter
+    /// work (`executor.rs`, work-bounded since Q630a), and a start whose work
+    /// outruns that budget can leave the handler mid-flight; the rest then
+    /// goes back on the run queue for the script thread's own scheduler loop
+    /// to drive (`thread.rs`'s module doc), and that loop hands the later
+    /// drives' notes over on its own thread. A single `try_recv` pass reads
+    /// the channel before they land, which is the loaded-host red this wait
     /// removes. Settled reads the held record the way those waits read it:
     /// the start finished, or a sleep or a park holds it — what the first
     /// drive's answer leaves either way. The completing drive hands its

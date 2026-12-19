@@ -191,11 +191,15 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 pub const START_SAYS: usize = 128;
 pub const START_SAY_BYTES: usize = 131_072;
 
-/// Slices one drive of a held region-start session runs, each a 2.5 ms
-/// engine window, before the rest of the start goes back to the run queue.
-/// The pin's scheduler gives each script `SCRIPT_TIMESLICE` (8) interpreter
-/// ticks a pass (`PhloxExecutionScheduler.cs` 66-68, `DoTimeslices`); the
-/// SLua engine's windows are timed instead. A drive that stops here is
+/// Slices one drive of a held region-start session runs, each a window of
+/// interpreter work on the engine's work clock, before the rest of the
+/// start goes back to the run queue. The pin's scheduler gives each script
+/// `SCRIPT_TIMESLICE` (8) interpreter ticks a pass
+/// (`PhloxExecutionScheduler.cs` 66-69, `DoTimeslices`), and since Q630a
+/// the SLua engine's windows are bounded the same way — by safepoint reads
+/// of a clock that advances per read (`kRegionStartWorkQuanta` in
+/// `executor.cpp`) — instead of by charged wall time, so a drive's answer
+/// no longer depends on how slow the host is. A drive that stops here is
 /// reported as the `script.region-start-slices` delay. The same count is
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
@@ -3169,6 +3173,52 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
     }
 }
 
+/// Test-only injection seam (Q630a): write `seconds` as the session's
+/// engine sleep without the host-glue mark, the shape the engine's
+/// slowness punishment has at the engine's `getSleep()`. Under the drive's
+/// work clock nothing natural writes an unmarked sleep
+/// (`docs/found/Q630a.md`), so this is the only surface that can feed the
+/// drive's discrimination a sleep it must drop: the committed test sets it
+/// between drives, and the next drive that does not clear the sleep first
+/// (the posted-event entry) meets it at the top of its first slice and must
+/// drop it there, never reporting or serving it as the script's own park.
+/// Production never calls this; the script thread is the caller and the
+/// command loop runs only between execute calls, which the shim's own
+/// executing guard backs. A refusal (a null handle, a duration that is not
+/// finite and positive, a session that holds no script, or a session inside
+/// an execute call) changes nothing.
+pub(crate) fn region_inject_unmarked_sleep(
+    session: &RegionSession,
+    seconds: f32,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. `seconds` crosses
+    // by value and `err` is ours and lives past the call.
+    // Lifetime: the shim writes the sleep into the session's script and the
+    // refusal text for the call only; nothing it writes outlives the call.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and no drive runs while this command is taken up, so the
+    // write lands between drives.
+    // Bounds: the call reads no buffer; `err.len()` is the capacity the
+    // shim writes, and the duration is one float the shim bounds to finite
+    // and positive before it writes it.
+    let code = unsafe {
+        ferroan_executor_region_inject_unmarked_sleep(
+            session.raw,
+            seconds,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
 /// Serialize one kept region-start session's thread into `buf`.
 ///
 /// The engine's `serializeState` writes the executor state only: sleep,
@@ -5414,6 +5464,12 @@ unsafe extern "C" {
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
     fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
+    fn ferroan_executor_region_inject_unmarked_sleep(
+        region: *mut FerroanRegion,
+        seconds: f32,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
@@ -5871,11 +5927,16 @@ fn hash_scopes_in_flight() -> u64 {
 /// # Safety
 ///
 /// `func` is a known id, `args` points at a filled `FerroanPureArgs`
-/// whose string pointers and lengths the shim has bounds-checked, and
+/// whose string pointers and lengths the shim has bounds-checked and whose
+/// integer and float slots the id's declared counts fill, and
 /// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
 /// valid for writing per the contract. The shim calls this on the script
 /// thread; the functions hold no shared state, so the call is reentrant
-/// and thread-safe regardless.
+/// and thread-safe regardless. A string-status answer hands the shim a
+/// block it frees with [`ferroan_pure_free_string`]: the shim copies the
+/// answer into a Lua string inside a protected call and frees the block
+/// once the copy owns it, or on a refused push frees the block and
+/// re-raises the VM's own error (`pure_invoke` in `executor.cpp`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_pure_call(
     func: c_int,
@@ -5892,8 +5953,9 @@ pub unsafe extern "C" fn ferroan_pure_call(
         return PURE_INTERNAL;
     }
     // SAFETY: the caller guarantees `args` points at a filled block that
-    // outlives the call, and the string slots it declares hold the bytes
-    // the shim read off the Lua stack.
+    // outlives the call, the string slots it declares hold the bytes the
+    // shim read off the Lua stack, and the integer and float slots hold the
+    // counts and values the id reads.
     let args = unsafe { &*args };
     let checked = |want_strs: c_int,
                    want_ints: c_int,
@@ -6055,6 +6117,376 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
+}
+
+/// A bridge text argument as `&str` (Q354). Every grammar the entries read is
+/// ASCII — the `CastToInt` and `CastToFloat` arms, the tuple split and the
+/// UUID hex — and a byte at or above 0x80 matches no arm of any of them, so
+/// a lossy read of a non-UTF-8 Lua string answers exactly what the raw bytes
+/// answer: U+FFFD stops each scan where the invalid byte stopped it, and no
+/// arm's output depends on the bytes past it. The LSL strings an LSL script
+/// builds are UTF-8 already; the read is the defense for a SLua one that is
+/// not. The equivalence is measured on both sides, not argued alone: on a
+/// battery of invalid and multibyte byte strings the arms answer identically
+/// on the lossy read and on the bytes stopped at the first byte at or above
+/// 0x80, and the full-match grammars answer none for every non-UTF-8 shape
+/// (`the_lossy_reading_answers_what_the_raw_bytes_answer` holds the
+/// differential); the pin's own bodies, run verbatim on .NET 10, answer the
+/// port the same on the lossy, the stopped and the per-byte readings of the
+/// battery — docs/found/Q354.md records the reading, the boundary the
+/// per-byte reading crosses included.
+fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
+}
+
+// ── The P4.F2.1 list accessors' value conversions (Q354) ───────────────────
+//
+// The eight named entries `executor.cpp`'s list-accessor handlers call. Each
+// is the D123 boundary for one conversion the pin runs on a list element:
+// the handler reads the element off the VM's table, and an entry answers the
+// pin's `Encoding` and `LSLList` bodies over it through the ports of
+// `functions/net.rs` and `functions/omv.rs`, so one implementation answers
+// every caller. They are named entries and not ids in `ferroan_pure_call`'s
+// generated dispatch because the pure grammar has no slot for what these
+// answer — a float's bits, a parsed tuple's components, a string a handler
+// pushes in its LSL value's own shape — and the Q432b rule's marker layout
+// governs bindings the generator can express. A missing symbol is a link
+// error, so the two mirrors cannot drift the way an id table can.
+//
+// The statuses are the pure call's own (`PURE_OK_INT`, `PURE_OK_STR`,
+// `PURE_THROW`, `PURE_INTERNAL`), a string answer is a block
+// `ferroan_pure_free_string` frees like the pure call's, and the text a
+// throw carries is the pin's exception wording the shim raises.
+
+/// The string block the three text entries answer: the bytes as one `Vec<u8>`
+/// the shim frees with [`ferroan_pure_free_string`], the length and capacity
+/// this writes, and the in-flight count the free returns.
+///
+/// # Safety
+/// `out`, `out_len` and `out_cap` are valid for writing per the contract in
+/// `executor.cpp`, and the shim calls this on the script thread.
+unsafe fn list_text_block(
+    text: String,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_err(err, err_cap, "list access without a string result");
+        return PURE_INTERNAL;
+    }
+    let mut value = std::mem::ManuallyDrop::new(text.into_bytes());
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for
+    // a string-status return, and frees the block with
+    // `ferroan_pure_free_string` using the length and capacity this writes.
+    unsafe {
+        *out = value.as_mut_ptr();
+        *out_len = value.len();
+        *out_cap = value.capacity();
+    }
+    PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    PURE_OK_STR
+}
+
+/// The element text one handler hands an entry: the shim's borrowed bytes
+/// (the VM's own string, or the handler's dashed-key buffer), which outlive
+/// the call, read as the slice they came from.
+///
+/// # Safety
+/// `text` points at `text_len` bytes the handler read off the VM's table or
+/// wrote into its own frame buffer, and both outlive the call.
+unsafe fn list_text_arg<'a>(text: *const u8, text_len: usize) -> &'a [u8] {
+    // SAFETY: the caller guarantees the pointer, length and liveness above;
+    // the length bounds the read exactly.
+    unsafe { std::slice::from_raw_parts(text, text_len) }
+}
+
+/// `Encoding.CastToInt` (`Encoding.cs` 45-83) over one element's text — the
+/// string-shaped element's answer of `llList2Integer`. [`PURE_OK_INT`] with
+/// the integer in `int_result`, or [`PURE_THROW`] with the pin's uncaught
+/// `FormatException` text in `err` — the same wording `IwParseError::
+/// CastToIntFormat` carries for the parse path; the shim raises it, and the
+/// script stops the way the pin's tick catch stops it
+/// (`PhloxExecutionScheduler.cs` 1441-1452).
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract, and
+/// `int_result`, `err` and `err_cap` are valid for writing per the contract
+/// in `executor.cpp`. The shim calls this on the script thread; the function
+/// holds no shared state, so the call is reentrant and thread-safe
+/// regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_cast_to_int(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::cast_to_int;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    match cast_to_int(&bridge_text(bytes)) {
+        Ok(value) => {
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            PURE_OK_INT
+        }
+        Err(parsed) => {
+            write_err(
+                err,
+                err_cap,
+                &format!("The input string '{parsed}' was not in a correct format."),
+            );
+            PURE_THROW
+        }
+    }
+}
+
+/// `Encoding.CastToFloat` (`Encoding.cs` 85-118) over one element's text —
+/// the string-shaped element's answer of `llList2Float`. The answer is the
+/// `f32`'s IEEE-754 bits in `int_result`: the protocol carries an integer,
+/// and the handler memcpy's the bits into the float its LSL function pushes.
+/// The function is total — the grammar's words and over-large mantissas
+/// answer 0.0 and the infinity — so the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_cast_to_int`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_cast_to_float(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::cast_to_float;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable `int_result` for an
+    // integer-status return.
+    unsafe { *int_result = cast_to_float(&bridge_text(bytes)).to_bits() as i32 };
+    PURE_OK_INT
+}
+
+/// The pin's `UUID.TryParse(sv, out _)` test (`LSLSystemAPI.cs` 16128) over
+/// one element's text — `llGetListEntryType`'s string-shaped element, which
+/// the handler maps to TYPE_KEY (1) or TYPE_STRING (0) here. Total, and the
+/// status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_cast_to_int`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_is_uuid_text(
+    text: *const u8,
+    text_len: usize,
+    int_result: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::uuid_try_parse;
+    if text.is_null() || int_result.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable `int_result` for an
+    // integer-status return.
+    unsafe { *int_result = i32::from(uuid_try_parse(&bridge_text(bytes)).is_some()) };
+    PURE_OK_INT
+}
+
+/// `Encoding.Fixed`'s float form (`Encoding.cs` 128-138, 162-165) — one
+/// float element's six-digit text of `llList2String`: the value widened to
+/// double first, six fractional digits under the invariant culture, the sign
+/// dropped from a value that rounds to all zeros. The answer is a string
+/// block [`ferroan_pure_free_string`] frees.
+///
+/// # Safety
+/// `out`, `out_len` and `out_cap` are valid for writing per the contract in
+/// `executor.cpp`, and the shim calls this on the script thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_fixed_six(
+    value: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the value is the
+    // shim's own float and the error buffer is writable per the contract.
+    unsafe { list_text_block(fixed_six(value), out, out_len, out_cap, err, err_cap) }
+}
+
+/// `Encoding.Vector3ToStringWith6FractionalDigits` (`Encoding.cs` 151-155)
+/// — one vector element's `<x, y, z>` text of `llList2String`, each
+/// component by the same fixed-six rule.
+///
+/// # Safety
+/// As [`ferroan_list_fixed_six`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_vector_text(
+    x: f32,
+    y: f32,
+    z: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::vector_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
+    unsafe {
+        list_text_block(
+            vector_fixed_six([x, y, z]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
+    }
+}
+
+/// `Encoding.QuaternionToStringWith6FractionalDigits` (`Encoding.cs`
+/// 157-161) — one rotation element's `<x, y, z, w>` text of `llList2String`.
+///
+/// # Safety
+/// As [`ferroan_list_fixed_six`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_quaternion_text(
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::quaternion_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
+    unsafe {
+        list_text_block(
+            quaternion_fixed_six([x, y, z, w]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
+    }
+}
+
+/// `Encoding.TryParseLslVector` (`Encoding.cs` 172-206) — a string element
+/// of `llList2Vector`: the flag in `parsed` (1 the text parses, 0 the
+/// handler answers `Vector3.Zero` the way `GetVector3Item`
+/// (`LSLList.cs` 345-366) does) and the three components as the platform's
+/// own floats. Total, and the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract,
+/// `parsed` is a writable flag and `components` three writable `f32` slots,
+/// all per the contract in `executor.cpp`; the shim calls this on the script
+/// thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_parse_vector(
+    text: *const u8,
+    text_len: usize,
+    parsed: *mut c_int,
+    components: *mut f32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::try_parse_lsl_vector;
+    if text.is_null() || parsed.is_null() || components.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable flag and three writable `f32`
+    // slots; the write stays inside them.
+    unsafe {
+        std::slice::from_raw_parts_mut(components, 3).fill(0.0);
+        *parsed = 0;
+        if let Some(v) = try_parse_lsl_vector(&bridge_text(bytes)) {
+            *parsed = 1;
+            for (k, component) in v.iter().enumerate() {
+                *components.add(k) = *component;
+            }
+        }
+    }
+    PURE_OK_INT
+}
+
+/// `Encoding.TryParseLslRotation` (`Encoding.cs` 184-206) — a string
+/// element of `llList2Rot`: the same flag and the four components, the
+/// failure answer `Quaternion.Identity` the handler pushes
+/// (`LSLList.cs` 368-389). Total, and the status is always [`PURE_OK_INT`].
+///
+/// # Safety
+/// As [`ferroan_list_parse_vector`]'s, with four writable `f32` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_parse_rotation(
+    text: *const u8,
+    text_len: usize,
+    parsed: *mut c_int,
+    components: *mut f32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::try_parse_lsl_rotation;
+    if text.is_null() || parsed.is_null() || components.is_null() {
+        write_err(err, err_cap, "list access without a text argument");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    // SAFETY: the caller passes a writable flag and four writable `f32`
+    // slots; the write stays inside them.
+    unsafe {
+        std::slice::from_raw_parts_mut(components, 4).fill(0.0);
+        *parsed = 0;
+        if let Some(q) = try_parse_lsl_rotation(&bridge_text(bytes)) {
+            *parsed = 1;
+            for (k, component) in q.iter().enumerate() {
+                *components.add(k) = *component;
+            }
+        }
+    }
+    PURE_OK_INT
 }
 
 // ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
@@ -9717,6 +10149,135 @@ mod tests {
 
     use super::*;
     use crate::ScriptThread;
+
+    /// The first-pass probe's differential for [`bridge_text`]: the lossy
+    /// reading of a byte string answers what the raw bytes answer — the
+    /// partial-match arms on the bytes stopped at the first byte at or above
+    /// 0x80, the full-match grammars none for every non-UTF-8 shape — with
+    /// the two ignored-position tuples the golden and the controls beside
+    /// them. The battery's classes and the pin-side run are recorded in
+    /// docs/found/Q354.md.
+    #[test]
+    fn the_lossy_reading_answers_what_the_raw_bytes_answer() {
+        use crate::functions::{
+            cast_to_float, cast_to_int, try_parse_lsl_rotation, try_parse_lsl_vector,
+            uuid_try_parse,
+        };
+
+        // ASCII controls, the valid multibyte shapes and the invalid UTF-8
+        // shapes: stray continuation and lead bytes, truncated sequences, an
+        // overlong lead, a surrogate encoding, an out-of-range lead, and the
+        // bytes at the start, the middle and the end, inside and outside the
+        // tuple parts.
+        let battery: &[&str] = &[
+            "31",           // "1"
+            "312E35",       // "1.5"
+            "2D326533",     // "-2e3"
+            "202031322020", // "  12  "
+            "2030783146",   // " 0x1F"
+            "4E614E",       // "NaN"
+            "C3A9",         // "é"
+            "C3A931",       // "é1"
+            "C2A031",       // nbsp "1"
+            "E285A0",       // Roman numeral one
+            "31E285A0",     // "1Ⅰ"
+            "F09D908035",   // "𝐀5"
+            "D6A1",         // Arabic-Indic digit one
+            "E2889E",       // the infinity symbol
+            "EFBFBD31",     // U+FFFD "1"
+            "FF",
+            "80",
+            "C2",
+            "C3",
+            "A0",
+            "C328",           // an overlong lead and a non-continuation
+            "E08080",         // a three-byte lead with null continuations
+            "E282",           // a truncated three-byte sequence
+            "F09F98",         // a truncated four-byte sequence
+            "EDA080",         // a surrogate encoding
+            "F5808080",       // an out-of-range lead
+            "31FF",           // "1" then an invalid byte
+            "FF31",           // an invalid byte then "1"
+            "A031",           // a stray nbsp byte then "1"
+            "20A031",         // space, stray nbsp byte, "1"
+            "C231",           // a truncated lead then "1"
+            "C2A0FF",         // a valid nbsp then an invalid byte
+            "31C2A0FF",       // "1", a valid nbsp, an invalid byte
+            "312CFF32",       // "1", invalid, "2"
+            "307831FF36",     // "0x1", invalid, "6"
+            "3C312C322CFF3E", // "<1,2," invalid ">"
+            // 31 hex digits then an invalid byte: 32 characters once the
+            // lossy read replaces it, so the UUID path reaches the hex
+            // check with the replacement character inside the window.
+            "30303030303030303030303030303030303030303030303030303030303030FF",
+        ];
+        for hex in battery {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect();
+            let lossy = bridge_text(&bytes);
+            // The stopped reading: the bytes up to the first at or above
+            // 0x80, which is ASCII by construction.
+            let cut = bytes.iter().position(|b| *b >= 0x80).unwrap_or(bytes.len());
+            let stopped = std::str::from_utf8(&bytes[..cut]).expect("an ASCII prefix");
+            // The partial-match arms answer on the stopped prefix: the arm
+            // consumes the same ASCII bytes under both readings and stops at
+            // the same byte, so no answer depends on the bytes past it.
+            assert_eq!(
+                cast_to_int(&lossy),
+                cast_to_int(stopped),
+                "cast_to_int of {hex}"
+            );
+            assert_eq!(
+                cast_to_float(&lossy),
+                cast_to_float(stopped),
+                "cast_to_float of {hex}"
+            );
+            if std::str::from_utf8(&bytes).is_err() {
+                // The full-match grammars answer none for every non-UTF-8
+                // shape: the U+FFFD or the multibyte character fails the arm
+                // the way the invalid byte stops the raw scan, and the UUID
+                // hex check takes nothing but ASCII nibbles, spaces and
+                // dashes (the pin's HexNibble, UtilsConversions.cs
+                // 2574-2597).
+                assert!(uuid_try_parse(&lossy).is_none(), "uuid of {hex}");
+                assert!(try_parse_lsl_vector(&lossy).is_none(), "vector of {hex}");
+                assert!(
+                    try_parse_lsl_rotation(&lossy).is_none(),
+                    "rotation of {hex}"
+                );
+            }
+        }
+        // The two ignored-position tuples: the vector reads the first three
+        // parts and the rotation's w the fourth (Encoding.cs 172-202), so an
+        // invalid byte past them changes nothing — the golden the pin's body
+        // rule states, the parts' parses measured in the part battery.
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert!(try_parse_lsl_rotation(&bridge_text(b"<1,2,3,\xEF\xBF\xBD>")).is_none());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_rotation(&bridge_text(b"<1,2,3,4,\xEF\xBF\xBD>")),
+            Some([1.0, 2.0, 3.0, 4.0])
+        );
+        // The controls: the recorded key text and the plain tuple still
+        // answer, and a valid multibyte whitespace trims as the pin's Trim
+        // does (measured true on the pin, docs/found/Q354.md).
+        assert!(uuid_try_parse(&bridge_text(b"00000000-0000-0000-0000-000000000001")).is_some());
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text(b"<1,2,3>")),
+            Some([1.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            try_parse_lsl_vector(&bridge_text("<\u{A0}1, 2, 3>".as_bytes())),
+            Some([1.0, 2.0, 3.0])
+        );
+    }
 
     /// A kind the pin's lists cannot hold — the shim's `FERROAN_LIST_OTHER`, 5 —
     /// is refused rather than compared. The shim will not hand one over, so the

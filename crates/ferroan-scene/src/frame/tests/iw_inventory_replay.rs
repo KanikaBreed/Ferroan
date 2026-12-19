@@ -447,10 +447,10 @@ fn start_li_script(
     };
     // Every drive hands its says to the sink, so this is the run's whole say
     // sequence whether the first drive ran `state_entry` to the end or a
-    // resume drive did after the engine parked the first one: the scene call
-    // inside `state_entry` sets the slowness punishment's sleep, and a loaded
-    // host parks the drive on it, leaving the first drive's own readout
-    // `ran_state_entry`/`finished` false for a run that did happen.
+    // resume drive did after the engine parked the first one: the eight
+    // slices of work the drive budgets (Q630a) can leave it parked, leaving
+    // the first drive's own readout `ran_state_entry`/`finished` false for a
+    // run that did happen.
     let notes = match rx.recv_timeout(LI_WAIT) {
         Ok(RegionNote::Says(says)) => says,
         Ok(other) => panic!("the sink got {other:?}"),

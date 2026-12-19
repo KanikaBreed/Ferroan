@@ -827,6 +827,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q628 | P5.41: Create and delete an NPC | DONE (#662) |
 | Q629 | P5.42: Move, sit and stand | READY after Q628 |
 | Q630 | P5.43: NPC say, shout, whisper and broadcast | READY after Q241 and Q628 |
+| Q630a | P5.43a: the region-start drive bound — interpreter work, not charged time — fixes the Windows region-start flake | READY (priority) |
 | Q631 | P5.45: Bot session in memory | READY after Q628 |
 | Q632 | P5.45a: Bot persistence file, schema and caps | READY after Q631 |
 | Q633 | P5.45b: Bot respawn, cleanup, position save and console | READY after Q632 |

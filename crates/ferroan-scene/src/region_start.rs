@@ -244,13 +244,18 @@ pub enum RegionScriptOutcome {
     /// arrival change and the state has `changed()`. `says` are
     /// the `llSay` calls the start's first drive made, in order, stopped
     /// after `ferroan_scripting::START_SAYS` says with `says_truncated`;
-    /// the sink the caller passed was handed the same says, and is handed
+    /// the first drive is bounded by interpreter work —
+    /// `ferroan_scripting::REGION_START_SLICES` slices of safepoint reads
+    /// on the engine's work clock, `script.region-start-slices` (Q630a) —
+    /// so how far it gets is a fact of the script's work and not of the
+    /// host's speed, on any host the drive reaches the same point. The
+    /// sink the caller passed was handed the same says, and is handed
     /// every later drive's. The instance stays held on the script thread by
     /// the item id, as the pin keeps the interpreter in `m_AllScripts`.
-    /// `sleep` is the seconds the engine holds the script for when a sleep
-    /// parked it, and `finished` says the start sequence ran to its end; a
-    /// start that is not finished is driven on by the script thread's own
-    /// scheduler loop.
+    /// `sleep` is the seconds the engine holds the script for when the
+    /// script's own sleep parked it, and `finished` says the start sequence
+    /// ran to its end; a start that is not finished is driven on by the
+    /// script thread's own scheduler loop.
     Started {
         ran_state_entry: bool,
         ran_changed: bool,
@@ -261,10 +266,17 @@ pub enum RegionScriptOutcome {
         says: Vec<HostSay>,
         says_truncated: bool,
         /// The seconds the engine holds the script for: a sleep the start
-        /// left parks it until the scheduler serves the wake. `0.0` is not
-        /// parked.
+        /// left parks it until the scheduler serves the wake. The sleep is
+        /// the script's own — one the host glue wrote (llSleep, a module
+        /// trampoline's pause) — and the engine's slowness punishment is
+        /// dropped where the drive reads the sleep, never reported or
+        /// served here (Q630a). `0.0` is not parked.
         sleep: f32,
-        /// The start sequence ran to its end.
+        /// The start sequence ran to its end. The first drive stops at its
+        /// work bound — `script.region-start-slices` slices of safepoint
+        /// reads, interpreter work and not wall time (Q630a) — so a start
+        /// unfinished here is unfinished independent of the host's speed,
+        /// and the scheduler's own loop drives it on.
         finished: bool,
     },
     /// The parcel does not allow the script here. The script is paused,

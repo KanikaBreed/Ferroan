@@ -499,15 +499,18 @@ fn ta_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 /// The region start answers **one drive, not the whole sequence**
 /// (`RegionStart`'s `ran_state_entry`/`finished` are that drive's readout,
 /// and the script thread's scheduler drives the rest). A drive the engine
-/// parks — the slowness punishment's sleep the scene call's frame handoff
-/// sets when the host is loaded, or the eight-slice cap — leaves
-/// `state_entry` unrun in *that* drive; the scheduler resumes the held
-/// session at its wake and the resume drive runs the rest, handing its say
-/// to the sink. So every drive's says reach the sink, and this helper waits
-/// the section's say on the sink rather than racing the first drive's
-/// window: asserting the first drive's `ran_state_entry`/`finished` reddens
-/// on a loaded host even when the run is correct (the region-start-window
-/// flake family, whose member this file's range edge joined). A normal
+/// parks — the eight slices of work budgeting it out, or a sleep the run
+/// itself asked for — leaves `state_entry` unrun in *that* drive; since
+/// Q630a the cap is interpreter work on the engine's work clock, and the
+/// drive drops the engine's slowness punishment instead of serving it as
+/// the script's park, so a loaded host no longer splits a drive by itself.
+/// The scheduler resumes the held session at its wake and the resume drive
+/// runs the rest, handing its say to the sink. So every drive's says reach
+/// the sink, and this helper waits the section's say on the sink rather
+/// than racing the first drive's outcome: asserting the first drive's
+/// `ran_state_entry`/`finished` reddens on a split run (the
+/// region-start-window flake family, whose member this file's range edge
+/// joined). A normal
 /// one-drive run is unchanged — it finished, so the first drive and the
 /// sink carry the same says — and a parked run is judged on the say the
 /// resume drive made and the bytes the scene call stored, which is what the

@@ -16,7 +16,10 @@
 // MIT-licensed work.
 //
 // Ported to Rust for Ferroan from
-//   Source/InWorldz.Phlox/Util/Encoding.cs 45-83 (CastToInt), 128-138 (Fixed)
+//   Source/InWorldz.Phlox/Util/Encoding.cs 45-83 (CastToInt), 85-118
+//     (CastToFloat), 128-164 (Fixed and the five- and six-digit float,
+//     vector and rotation forms), 172-227 (SplitLslTuple, TryParseLslVector,
+//     TryParseLslRotation, TryParseFrameworkSingle)
 //   Source/InWorldz.Phlox/Util/LslConvert.cs 20-28 (FloatToInteger)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The .NET 10 rules below the ported code — the culture-aware IndexOf, the
@@ -26,12 +29,15 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The .NET rules [`super::iw_parse_string2_list`] leans on: the
-//! culture-aware `string.IndexOf` the delimiter search makes
+//! The .NET rules [`super::iw_parse_string2_list`] leans on, and the value
+//! conversions the P4.F2.1 list accessors (Q354) read through the D123
+//! bridge: the culture-aware `string.IndexOf` the delimiter search makes
 //! (`LSLSystemAPI.cs` 16530), the `F6` text `llList2String` and the element
 //! display read (`Encoding.Fixed`), the `int.TryParse` and `float.TryParse`
-//! inside `AutoCastString`, the regex `Encoding.CastToInt` reads through, and
-//! `LslConvert.FloatToInteger` under `GetLSLIntegerItem`.
+//! inside `AutoCastString`, the regex `Encoding.CastToInt` reads through,
+//! `LslConvert.FloatToInteger` under `GetLSLIntegerItem`, and the
+//! `Encoding.CastToFloat`, tuple-split and `TryParseFrameworkSingle` grammars
+//! the getters' string elements answer through (`LSLList.cs` 391-463).
 //!
 //! Every rule here was probed against .NET 10 under the en-US culture the
 //! recording's harness sets for this row — the culture the pin region runs
@@ -299,9 +305,10 @@ pub fn to_lower_is(text: &str, target: &str) -> bool {
 /// Rust's `{:.6}` rounds the same way, ties to even included (probe1:
 /// 0.0078125 -> "0.007812", 123456.7890625 -> "123456.789062").
 ///
-/// Test-gated for now: the recording comparison renders elements with it,
-/// and the engine row that wires `llList2String` lifts the gate.
-#[cfg(test)]
+/// The gate this comment named is lifted: the P4.F2.1 accessors (Q354) are
+/// the engine row that wires `llList2String`, and its bridge answers the
+/// float, vector and rotation texts with this function and the joins built
+/// on it ([`vector_fixed_six`] and [`quaternion_fixed_six`]).
 pub fn fixed_six(f: f32) -> String {
     let d = f64::from(f);
     let s = if d.is_nan() {
@@ -842,6 +849,298 @@ pub fn float_to_integer(f: f32) -> i32 {
         return i32::MIN;
     }
     d as i32
+}
+
+/// The `CastToFloat` regex arm: `^ *(\+|-)?([0-9]+\.?[0-9]*|\.[0-9]+)([eE](\+|-)?[0-9]+)?`
+/// at the start. The digit-first alternative wins when it matches, the
+/// dot-first one otherwise, and the exponent group participates only when
+/// its sign and at least one digit follow, so "1e" matches "1" alone and
+/// "1.2.3" matches "1.2" — the .NET regex's own answers, which the walk
+/// below reads as its `Groups[0]`.
+fn float_arm(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] == b' ' {
+        i += 1;
+    }
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    // The digit-first alternative `[0-9]+\.?[0-9]*`: it needs the leading
+    // digit, and once it starts it takes every digit, one optional dot and
+    // the digits after it.
+    if i < b.len() && b[i].is_ascii_digit() {
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j < b.len() && b[j] == b'.' {
+            j += 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+        }
+        i = j;
+    } else if i < b.len() && b[i] == b'.' {
+        // The dot-first alternative `\.[0-9]+`: a digit must follow the dot,
+        // or this alternative fails and, the sign having nothing to match,
+        // so does the whole regex.
+        let mut j = i + 1;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == i + 1 {
+            return None;
+        }
+        i = j;
+    } else {
+        // No digit and no dot-digit: neither alternative matches, and the
+        // optional sign has nothing to carry.
+        return None;
+    }
+    // The optional exponent `([eE](\+|-)?[0-9]+)?`: it participates only
+    // when it fully matches, so a bare "e" or an "e" with no digit leaves
+    // the match at the mantissa.
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        let exp = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > exp {
+            i = j;
+        }
+    }
+    Some(&s[..i])
+}
+
+/// The two dot shapes Rust's float parse refuses but the C# parser takes: a
+/// '.' with no digit before it, and a mantissa '.' with no digit after it
+/// before the exponent or the end. The zero is inserted after the sign (or
+/// after the dot), which changes no value.
+fn normalize_float_text(text: &str) -> String {
+    let (sign, rest) = match text.as_bytes().first() {
+        Some(b'+') | Some(b'-') => (&text[..1], &text[1..]),
+        _ => ("", text),
+    };
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(sign);
+    if rest.starts_with('.') {
+        out.push('0');
+        out.push_str(rest);
+        return out;
+    }
+    if let Some(dot) = rest.find('.') {
+        let end = rest.find(['e', 'E']).unwrap_or(rest.len());
+        if dot + 1 == end {
+            out.push_str(&rest[..=dot]);
+            out.push('0');
+            out.push_str(&rest[end..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `Encoding.CastToFloat` (85-118): the `CastToInt` leading-`+` strip, then
+/// the regex [`float_arm`] states and no match reads as `0.0` (the empty
+/// `Groups[0]` becomes "0.0"). The match is trimmed; a text with neither '.'
+/// nor 'e' gains ".0" and one ending '.' gains "0" (the C#'s own appends at
+/// 103-109), and the result parses under `NumberStyles.Float` and the en-US
+/// culture `_cultureInfo` is (19) — the adjusted text carries only the
+/// grammar's ASCII characters, so the culture reads no symbol. On .NET 10
+/// `float.Parse` answers the infinity on overflow instead of throwing, so
+/// the `catch (OverflowException)` at 111-116 that stores `+infinity` does
+/// not run: "1e39" is +infinity and "-1e39" is -infinity
+/// (PHASE4-FUNCTIONS-PURE.md section 1), and Rust's `f32` parse answers the
+/// same two infinities. `GetLSLFloatItem` (LSLList.cs 405-408) reads a
+/// string element through this.
+pub fn cast_to_float(text: &str) -> f32 {
+    let s = text.strip_prefix('+').unwrap_or(text);
+    let Some(v) = float_arm(s) else {
+        // No match: the C# reads the empty Groups[0] as "0.0" (99-100).
+        return 0.0;
+    };
+    let v = v.trim();
+    let mut adjusted = String::with_capacity(v.len() + 2);
+    if v.is_empty() {
+        adjusted.push_str("0.0");
+    } else {
+        adjusted.push_str(v);
+        // The C# lowercases under the current culture (105); the text is the
+        // grammar's own ASCII, so the ASCII fold is the same map.
+        if !adjusted.contains('.') && !adjusted.to_ascii_lowercase().contains('e') {
+            adjusted.push_str(".0");
+        } else if adjusted.ends_with('.') {
+            adjusted.push('0');
+        }
+    }
+    let normalized = normalize_float_text(&adjusted);
+    // Unreachable for the grammar's texts: the arm emits digits, at most
+    // one dot, one sign and a complete exponent, and the appends and the
+    // zero insertions above leave that shape. The zero answers in every
+    // profile — this path carries script-supplied text, so it takes no
+    // debug-only panic that would give the same input two answers — and
+    // keeps the port total: `unwrap_or` is the total combinator, not the
+    // forbidden `unwrap`.
+    normalized.parse::<f32>().unwrap_or(0.0)
+}
+
+/// `Encoding.Vector3ToStringWith6FractionalDigits` (151-154): the
+/// components' [`fixed_six`] texts joined "<x, y, z>", the form
+/// `GetLSLStringItem` (LSLList.cs 447-451) and `llList2CSV` read a vector
+/// element in.
+pub fn vector_fixed_six(v: [f32; 3]) -> String {
+    format!(
+        "<{}, {}, {}>",
+        fixed_six(v[0]),
+        fixed_six(v[1]),
+        fixed_six(v[2])
+    )
+}
+
+/// `Encoding.QuaternionToStringWith6FractionalDigits` (156-159): the same
+/// join over four components, "<x, y, z, w>" (LSLList.cs 452-456).
+pub fn quaternion_fixed_six(q: [f32; 4]) -> String {
+    format!(
+        "<{}, {}, {}, {}>",
+        fixed_six(q[0]),
+        fixed_six(q[1]),
+        fixed_six(q[2]),
+        fixed_six(q[3])
+    )
+}
+
+/// `Encoding.SplitLslTuple` (204-205): every '<' and '>' removed and the
+/// text split on ','. The split always yields at least one part, an empty
+/// text included, and a part can carry no ',' — the split removed every
+/// one, which is why [`try_parse_framework_single`]'s `AllowThousands` arm
+/// never reads a grouping. The sanitized text is the caller's, so the parts
+/// borrow it.
+fn split_lsl_tuple(sanitized: &str) -> Vec<&str> {
+    sanitized.split(',').collect()
+}
+
+/// `Encoding.TryParseFrameworkSingle` (213-227): .NET Framework's
+/// `Single.Parse(s, en-US)` as a Try, with the .NET 10 differences kept out
+/// as the doc comment states. The exact-case words "Infinity", "-Infinity"
+/// and "NaN" answer first; then any letter but 'e'/'E' fails (which is what
+/// keeps "0x10", "1inf" and the ∞ symbol out — .NET 10 would take the last
+/// two through `TryParse`, the Framework did not); then the parse runs under
+/// `NumberStyles.Float | AllowThousands` and the invariant culture, as a
+/// double widened down to the Single — the two roundings the C# runs, kept
+/// in that order — and a value too large for a float fails (Framework threw
+/// `OverflowException`; .NET Core 3.0+ answers the infinity and the
+/// `float.IsInfinity` check at 224 rejects it). A tuple part carries no ','
+/// (the split above), so the thousands arm is unreachable and the grammar
+/// checked is the plain decimal one [`normalize_float_text`] states. The
+/// measurement confirms the unreachability and bounds what it would cost:
+/// run verbatim on .NET 10 the pin answers 1234.0 for "1,234" and 1234567.0
+/// for "12,34,567" (its `AllowThousands` reads no grouping placement) where
+/// the port answers none, and no caller can hand it a comma — the split
+/// above is the only way in (docs/found/Q354.md records the reading).
+fn try_parse_framework_single(part: &str) -> Option<f32> {
+    let t = part.trim();
+    if t == "Infinity" {
+        return Some(f32::INFINITY);
+    }
+    if t == "-Infinity" {
+        return Some(f32::NEG_INFINITY);
+    }
+    if t == "NaN" {
+        return Some(f32::NAN);
+    }
+    for c in t.chars() {
+        // The pin's loop indexes UTF-16 code units and rejects
+        // `char.IsLetter` but 'e'/'E'. `is_alphabetic` is the Unicode
+        // Alphabetic property, which is **not** the same set: measured over
+        // the whole runtime on .NET 10, 970 BMP code points are alphabetic
+        // but not letters — the Nl letter numbers (U+2160-2182, U+2185-2188)
+        // and the Other_Alphabetic points (the combining marks U+0345,
+        // U+05B0-05BD, U+064B-0657, …, U+FB1E) — and the pin's loop never
+        // rejects an astral code point at all, its two units being surrogates
+        // which are never letters, where Rust's does. The answers agree
+        // anyway, and that is what was measured: every one of the divergent
+        // code points fails the pin's `double.TryParse` where the pin's loop
+        // passes it, and this loop stops it here — all of them in six shapes,
+        // zero answer differences (docs/found/Q354.md records the reading;
+        // the table is `the_divergent_alphabetic_shapes_answer_as_the_pin_does`).
+        if c.is_alphabetic() && c != 'e' && c != 'E' {
+            return None;
+        }
+    }
+    if t.is_empty() {
+        return None;
+    }
+    // The pin's parse requires a digit in the mantissa — the text before the
+    // first 'e'/'E': measured on its own methods at the pin, ".", "-.", "+.",
+    // ".e5", ".E5", "-.e5", "e5" and the Unicode-digit forms all fail
+    // `double.TryParse`, while ".5", "5." and "5.e5" carry a digit there. A
+    // digit in the exponent alone does not do: ".e5" carries the '5' and
+    // still fails, and [`normalize_float_text`]'s zero insertion would read
+    // it as "0.e5" and answer 0 where the pin keeps its failure value (the
+    // zero vector or the identity). Rust's parse reads no digit but an ASCII
+    // one, so the ASCII test states the pin's requirement.
+    let end = t.find(['e', 'E']).unwrap_or(t.len());
+    if !t[..end].bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let normalized = normalize_float_text(t);
+    let d = normalized.parse::<f64>().ok()?;
+    let f = d as f32;
+    if f.is_infinite() {
+        return None;
+    }
+    Some(f)
+}
+
+/// `Encoding.TryParseLslVector` (178-190): the tuple split, at least three
+/// parts, and the first three parse — a vector takes the first three parts
+/// of any longer list, as the comment at 172-177 states. `GetVector3Item`
+/// (LSLList.cs 345-366) reads a string element through this and keeps
+/// `Vector3.Zero` on the failure; the bridge answers the failure as `None`
+/// and the handler the zero.
+pub fn try_parse_lsl_vector(text: &str) -> Option<[f32; 3]> {
+    let sanitized = text.replace(['<', '>'], "");
+    let split = split_lsl_tuple(&sanitized);
+    if split.len() < 3 {
+        return None;
+    }
+    let x = try_parse_framework_single(split[0])?;
+    let y = try_parse_framework_single(split[1])?;
+    let z = try_parse_framework_single(split[2])?;
+    Some([x, y, z])
+}
+
+/// `Encoding.TryParseLslRotation` (192-202): the same split and first three,
+/// and then either the fourth part or the constructor's W. Exactly three
+/// parts answer `Quaternion(x, y, z)` the way the body writes it: W is
+/// `sqrt(1 - x*x - y*y - z*z)` when that sum is above zero and 0 at or below
+/// it, the arithmetic float end to end as the C# runs it. The threshold is
+/// zero here — the libomv three-component constructor's 1e-6
+/// ([`super::omv::quaternion_try_parse`]) is the autocast path's, not this
+/// body's. Four or more parts read the fourth; `GetQuaternionItem`
+/// (LSLList.cs 368-389) keeps `Quaternion.Identity` on the failure.
+pub fn try_parse_lsl_rotation(text: &str) -> Option<[f32; 4]> {
+    let sanitized = text.replace(['<', '>'], "");
+    let split = split_lsl_tuple(&sanitized);
+    if split.len() < 3 {
+        return None;
+    }
+    let x = try_parse_framework_single(split[0])?;
+    let y = try_parse_framework_single(split[1])?;
+    let z = try_parse_framework_single(split[2])?;
+    if split.len() == 3 {
+        let xyzsum = 1.0f32 - x * x - y * y - z * z;
+        let w = if xyzsum > 0.0 { xyzsum.sqrt() } else { 0.0 };
+        return Some([x, y, z, w]);
+    }
+    let w = try_parse_framework_single(split[3])?;
+    Some([x, y, z, w])
 }
 
 #[cfg(test)]
@@ -1419,5 +1718,304 @@ mod tests {
                 "the two ports of one .NET call part company at {value:?}"
             );
         }
+    }
+    /// `Encoding.CastToFloat` (85-118) from the source and the plan's section
+    /// 1: the regex arms, the appends, the en-US parse and the .NET 10
+    /// overflow answer. The rows the row's own grammar decides — hex is not
+    /// the grammar's, the words are not either, and "1e39" is the infinity
+    /// the catch at 111-116 would have stored.
+    #[test]
+    fn the_cast_to_float_arms_answer() {
+        let cases: &[(&str, f32)] = &[
+            ("3.5", 3.5),
+            ("+5", 5.0),
+            ("-7", -7.0),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("1e5", 100000.0),
+            ("1E+5", 100000.0),
+            ("1e-5", 0.00001),
+            // The exponent group needs its digits: "1e" matches "1" alone.
+            ("1e", 1.0),
+            ("1e+", 1.0),
+            // The .NET 10 overflow answers, as the plan's section 1 states.
+            ("1e39", f32::INFINITY),
+            ("-1e39", f32::NEG_INFINITY),
+            ("1e999", f32::INFINITY),
+            // The overflow without an exponent: the 41-digit text is 1e40,
+            // past the Single's greatest magnitude (3.4e38). The 24-nines
+            // text is 1e24 and inside the range, as the first probe showed.
+            ("999999999999999999999999", 1e24),
+            ("10000000000000000000000000000000000000000", f32::INFINITY),
+            // The regex arms stop where the grammar does.
+            ("0x1F", 0.0),
+            ("abc", 0.0),
+            ("", 0.0),
+            ("  12", 12.0),
+            ("- 5", 0.0),
+            // The leading '+' strip happens before the regex, so "+ 5" is
+            // " 5" to it and answers 5.
+            ("+ 5", 5.0),
+            ("1,000", 1.0),
+            ("inf", 0.0),
+            ("nan", 0.0),
+            ("1.2.3", 1.2),
+            ("  +.5", 0.5),
+            ("++5", 5.0),
+            ("1.5e", 1.5),
+            ("-", 0.0),
+            ("+.", 0.0),
+            ("0.0", 0.0),
+        ];
+        for (text, want) in cases {
+            let got = cast_to_float(text);
+            assert!(
+                got.to_bits() == want.to_bits(),
+                "text {text:?}: Ferroan {got:?}, the C# grammar says {want:?}"
+            );
+        }
+        // The negative zero keeps its sign: float.Parse("-0.0") answers it,
+        // and the text that reaches the parse carries the sign.
+        assert!(cast_to_float("-0").is_sign_negative());
+        assert!(cast_to_float("-0.4").is_sign_negative());
+    }
+
+    /// `Encoding.TryParseLslVector` (178-190): the tuple split, the first
+    /// three of any longer list, and the Framework single parse inside — the
+    /// overflow rejection at 224 is the row that tells this parser apart
+    /// from `CastToFloat`, which answers the infinity.
+    #[test]
+    fn the_lsl_vector_parse_answers() {
+        assert_eq!(try_parse_lsl_vector("<1, 2, 3>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(try_parse_lsl_vector("1, 2, 3"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(try_parse_lsl_vector("<1,2,3>"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(
+            try_parse_lsl_vector("<1.5, -2.25, 3e2>"),
+            Some([1.5, -2.25, 300.0])
+        );
+        // A vector takes the first three parts of any longer list.
+        assert_eq!(try_parse_lsl_vector("<1, 2, 3, 4>"), Some([1.0, 2.0, 3.0]));
+        // The parts trim.
+        assert_eq!(
+            try_parse_lsl_vector(" < 1 , 2 , 3 > "),
+            Some([1.0, 2.0, 3.0])
+        );
+        // Too few parts, a bad part, an empty part.
+        assert_eq!(try_parse_lsl_vector("<1, 2>"), None);
+        assert_eq!(try_parse_lsl_vector("<a, 2, 3>"), None);
+        assert_eq!(try_parse_lsl_vector(""), None);
+        assert_eq!(try_parse_lsl_vector(",, "), None);
+        assert_eq!(try_parse_lsl_vector("<<1>>,,2,,3"), None);
+        // The parts the pin's parse fails for a mantissa with no digit in it
+        // (measured on its own methods): the bare dot and the dot before an
+        // exponent. The zero insertion the normalizer does would have
+        // answered 0 for them without the digit guard.
+        assert_eq!(try_parse_lsl_vector("<., 2, 3>"), None);
+        assert_eq!(try_parse_lsl_vector("<-, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_vector("<.e5, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_vector("<-.e5, 0, 0>"), None);
+        // The dot shapes the pin does take carry a digit and still parse.
+        assert_eq!(try_parse_lsl_vector("<.5, 2, 3>"), Some([0.5, 2.0, 3.0]));
+        assert_eq!(try_parse_lsl_vector("<5., 0, 0>"), Some([5.0, 0.0, 0.0]));
+        assert_eq!(
+            try_parse_lsl_vector("<5.e5, 0, 0>"),
+            Some([500000.0, 0.0, 0.0])
+        );
+        // The letters the Framework parse refuses, hex included.
+        assert_eq!(try_parse_lsl_vector("<0x10, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_vector("<1inf, 0, 0>"), None);
+        // The overflow rejection: the same text CastToFloat answers the
+        // infinity for, this parser fails (TryParseFrameworkSingle 224).
+        assert_eq!(try_parse_lsl_vector("<1e39, 0, 0>"), None);
+        // The exact-case words the body reads first.
+        let nan = try_parse_lsl_vector("<NaN, 0, 0>").expect("NaN part");
+        assert!(nan[0].is_nan());
+        assert_eq!(
+            try_parse_lsl_vector("<Infinity, 0, 0>"),
+            Some([f32::INFINITY, 0.0, 0.0])
+        );
+        assert_eq!(
+            try_parse_lsl_vector("<-Infinity, 0, 0>"),
+            Some([f32::NEG_INFINITY, 0.0, 0.0])
+        );
+        // The ∞ symbol .NET 10 takes and Framework did not: the widened
+        // value is the infinity the IsInfinity check rejects.
+        assert_eq!(try_parse_lsl_vector("<\u{221E}, 0, 0>"), None);
+    }
+
+    /// `Encoding.TryParseLslRotation` (192-202): the same first three, then
+    /// the body's own W — sqrt of 1-x²-y²-z² above zero, 0 at or below — and
+    /// the fourth part when there is one. The threshold is zero here, not
+    /// the libomv constructor's 1e-6.
+    #[test]
+    fn the_lsl_rotation_parse_answers() {
+        assert_eq!(
+            try_parse_lsl_rotation("<0, 0, 0>"),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
+        // xyzsum is exactly 0: W is 0, not sqrt(0) through another path.
+        assert_eq!(
+            try_parse_lsl_rotation("<1, 0, 0>"),
+            Some([1.0, 0.0, 0.0, 0.0])
+        );
+        // xyzsum is below zero: W is 0.
+        assert_eq!(
+            try_parse_lsl_rotation("<2, 0, 0>"),
+            Some([2.0, 0.0, 0.0, 0.0])
+        );
+        // xyzsum is 0.25: W is sqrt(0.25) = 0.5.
+        assert_eq!(
+            try_parse_lsl_rotation("<0.5, 0.5, 0.5>"),
+            Some([0.5, 0.5, 0.5, 0.5])
+        );
+        assert_eq!(
+            try_parse_lsl_rotation("<0, 0, 0, 1>"),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
+        assert_eq!(
+            try_parse_lsl_rotation("<1, 2, 3, 4>"),
+            Some([1.0, 2.0, 3.0, 4.0])
+        );
+        // Four or more parts read the fourth and drop the rest.
+        assert_eq!(
+            try_parse_lsl_rotation("<1, 2, 3, 4, 5>"),
+            Some([1.0, 2.0, 3.0, 4.0])
+        );
+        assert_eq!(try_parse_lsl_rotation("<1, 2>"), None);
+        assert_eq!(try_parse_lsl_rotation("<1, 2, 3, >"), None);
+        assert_eq!(try_parse_lsl_rotation("<1, 2, 3, x>"), None);
+        assert_eq!(try_parse_lsl_rotation("<1e39, 0, 0, 0>"), None);
+        // The mantissa-less parts fail the same way as in the vector parse,
+        // and a fourth part with none fails where the third would not be read.
+        assert_eq!(try_parse_lsl_rotation("<., 0, 0>"), None);
+        assert_eq!(try_parse_lsl_rotation("<.e5, 0, 0>"), None);
+        assert_eq!(try_parse_lsl_rotation("<0, 0, 0, .>"), None);
+    }
+
+    /// The six-digit joins `GetLSLStringItem` reads (LSLList.cs 447-456):
+    /// the components' `Fixed(f, "F6")` texts, the -0 rule and the invariant
+    /// specials inside the join.
+    #[test]
+    fn the_six_digit_joins_answer() {
+        assert_eq!(
+            vector_fixed_six([1.5, -2.25, 3.0]),
+            "<1.500000, -2.250000, 3.000000>"
+        );
+        assert_eq!(
+            vector_fixed_six([0.0, -0.0, 5.0]),
+            "<0.000000, 0.000000, 5.000000>"
+        );
+        assert_eq!(
+            vector_fixed_six([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
+            "<NaN, Infinity, -Infinity>"
+        );
+        assert_eq!(
+            quaternion_fixed_six([0.0, 0.0, 0.0, 1.0]),
+            "<0.000000, 0.000000, 0.000000, 1.000000>"
+        );
+        assert_eq!(
+            quaternion_fixed_six([-1.0, 2.0, -3.0, 0.25]),
+            "<-1.000000, 2.000000, -3.000000, 0.250000>"
+        );
+    }
+
+    /// The first-pass probe's table: the pin's part parse run verbatim on
+    /// .NET 10 answers every row here, and so must the port (docs/found/Q354.md
+    /// records the battery — the whole-runtime set scan and all 1,634 divergent
+    /// and control code points in six shapes, plus the byte battery). The rows
+    /// are the code points the two predicates diverge on — the letter numbers
+    /// and the Other_Alphabetic points of the BMP, and the astral letters the
+    /// pin's code-unit loop never sees — beside the letters both reject, the
+    /// whitespace both trims, the ASCII grammar controls and the exact-case
+    /// words.
+    #[test]
+    fn the_divergent_alphabetic_shapes_answer_as_the_pin_does() {
+        let cases: &[(&str, Option<f32>)] = &[
+            // The divergent BMP points: alphabetic but not letters, so the
+            // pin's loop passes them and its parse refuses; this loop stops
+            // them. None in every shape.
+            ("\u{345}", None), // COMBINING GREEK YPOGEGRAMMENI
+            ("1\u{345}5", None),
+            ("1\u{5B0}", None),  // HEBREW POINT SHEVA
+            ("1\u{64B}", None),  // ARABIC FATHATAN
+            ("1\u{2188}", None), // ROMAN NUMERAL ONE HUNDRED THOUSAND
+            ("1\u{FB1E}", None), // HEBREW POINT JUDEO-SPANISH VARIKA
+            // The letter numbers, every shape: the pin's parse refuses the
+            // Roman numeral even beside a digit ("1Ⅰ" measured false).
+            ("\u{2160}", None), // ROMAN NUMERAL ONE
+            ("1\u{2160}", None),
+            ("1\u{2160}5", None),
+            ("1.\u{2160}", None),
+            ("\u{2160}1", None),
+            ("1e\u{2160}", None),
+            // The astral letters: the pin's loop indexes code units and
+            // surrogates are never letters, so the pin answers through its
+            // parse; this loop stops the code point. The astral non-letters
+            // and the astral digit answer none on both sides for the same
+            // reason — nothing parses them.
+            ("1\u{10000}", None),  // LINEAR B SYLLABLE B008 A
+            ("1\u{10400}", None),  // DESERET CAPITAL LETTER LONG I
+            ("1\u{1D400}5", None), // MATHEMATICAL BOLD CAPITAL A
+            ("\u{1D300}", None),   // MONOGRAM FOR EARTH, astral non-letter
+            ("\u{1F600}", None),   // GRINNING FACE, astral non-letter
+            ("1\u{1D7CE}", None),  // MATHEMATICAL BOLD DIGIT ZERO, astral Nd
+            // The letters both predicates reject, and the Unicode forms the
+            // pin's parse refuses (the Arabic-Indic digit is the form the
+            // bare-dot measurement recorded; ∞ is the symbol .NET 10 takes
+            // and the Framework's exact-case words did not).
+            ("é", None),
+            ("1é5", None),
+            ("1ß", None),
+            ("İ", None),
+            ("µ1", None),
+            ("١", None), // ARABIC-INDIC DIGIT ONE
+            ("1١", None),
+            ("1∞", None),        // INFINITY SYMBOL
+            ("1\u{FFFD}", None), // the replacement character itself
+            // The whitespace both trims takes: measured true on the pin, so
+            // the port answers the value.
+            ("1\u{A0}", Some(1.0)), // NO-BREAK SPACE
+            ("\u{A0}1", Some(1.0)),
+            ("1.\u{A0}", Some(1.0)),
+            ("1\u{2000}", Some(1.0)), // EN QUAD
+            ("\u{2000}1", Some(1.0)),
+            ("1.\u{2000}", Some(1.0)),
+            ("1\u{2007}", Some(1.0)), // FIGURE SPACE
+            ("\u{A0}", None),         // nothing but the space trims away
+            // The ASCII grammar controls: the recording's shapes and the
+            // bare-dot family the digit guard states.
+            ("", None),
+            ("1", Some(1.0)),
+            ("1.5", Some(1.5)),
+            (".5", Some(0.5)),
+            ("5.", Some(5.0)),
+            ("5.e5", Some(500000.0)),
+            ("-2e3", Some(-2000.0)),
+            ("  12  ", Some(12.0)),
+            ("e5", None),
+            ("0x10", None),
+            ("1inf", None),
+            ("abc", None),
+            ("hello", None),
+            ("1e39", None), // the value too large for a float fails
+            (".", None),
+            ("1e", None),
+            // The exact-case words the Framework answers before the loop.
+            ("Infinity", Some(f32::INFINITY)),
+            ("-Infinity", Some(f32::NEG_INFINITY)),
+            // The port's answer for a comma text, which no caller can produce
+            // (the split removes every comma): the pin's thousands arm
+            // answers 1234.0 here and 1234567.0 for "12,34,567", measured —
+            // the port's parse refuses both, the gap the doc comment bounds.
+            ("1,234", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(&try_parse_framework_single(text), want, "text {text:?}");
+        }
+        // The NaN word: the pin answers true with float.NaN's payload
+        // (FFC00000), the port with f32::NAN's (7FC00000) — both the quiet
+        // NaN, and the payload never reaches a text the engine formats
+        // (docs/found/Q354.md records the reading).
+        assert!(try_parse_framework_single("NaN").is_some_and(|v| v.is_nan()));
     }
 }

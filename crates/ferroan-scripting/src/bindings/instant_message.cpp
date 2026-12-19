@@ -73,6 +73,11 @@ int ll_instant_message(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script != nullptr) {
         script->setSleep(script->getSleep() + 2.0f);
+        // The trampoline's sleep is one the host glue wrote for
+        // the script: the drive marks it and serves it as the
+        // script's park, and drops an unmarked sleep as the
+        // engine's (Q630a).
+        mark_host_sleep(script);
     }
     return 0;
 }

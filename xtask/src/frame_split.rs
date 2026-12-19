@@ -40,10 +40,37 @@
 //! commit's counts, and the merged images hold 150 variants and 149 arms,
 //! so a later commit would report failures that mean nothing.
 //!
-//! None of the three is part of `cargo xtask check`; the record names the
+//! `split <area>` performs Q795b's move: it reads the working tree's
+//! `crates/ferroan-scene/src/frame.rs`, cuts the top-level items each area
+//! names out of it, widens every one that was private to `pub(super)`, the
+//! visibility a private item of `crate::frame` had, being the frame module and
+//! its descendants, and writes the child modules beside it, so the move is a
+//! re-runnable command and not a hand edit. The re-run works only while the
+//! branch carrying the move is unmerged, against a main whose `frame.rs`
+//! still holds the items: a merge round is then take origin/main's `frame.rs`,
+//! re-run `split`, commit. The command refuses a `frame.rs` that already
+//! declares one of the areas' modules, because such a file is the split image
+//! and holds nothing left to cut, and once the move has landed origin/main's
+//! `frame.rs` is exactly that, so a later round does not re-run the command:
+//! it resolves a merge in the child module that owns the changed item, or
+//! restores the `frame.rs` from before the declarations landed -- the merge
+//! base's, still holding every item -- carries main's changes into it and
+//! re-runs `split all`. A base written for the old depth carries file-relative
+//! paths -- a doc link, an include -- that the move rebases one directory
+//! deeper; the run warns naming every moved line that carries a `../`, and the
+//! round gives those paths one more `../` level in the child, where the tree
+//! already carries the Q608 link's fix. The formatter runs over the written
+//! files and only
+//! those, and any failure after the pre-run images are captured -- a write or
+//! the formatter -- puts every file back exactly as the run found it, so a
+//! failed run leaves no half-split tree. `--list` prints every top-level item
+//! with its range, which is how a new area's rows are chosen.
+//!
+//! None of the four is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -1822,6 +1849,1255 @@ fn one_item<'a>(
     }
 }
 
+// --------------------------------------------------------------------------
+// the Q795b split: the areas, the move and its fidelity proof
+// --------------------------------------------------------------------------
+
+/// The visibility the move gives an item `crate::frame` held privately: the
+/// frame module and its descendants, which is what `pub(super)` reads from a
+/// child of the frame. An item that already carries a `pub` keeps the one it
+/// has, so nothing outside the frame subtree gains a name.
+const WIDEN: &str = "pub(super) ";
+
+/// One child module of `crate::frame` and the top-level items of `frame.rs`
+/// that move into it. An item is named by the `(kind, label)` the scan gives
+/// it: a `struct` or an `enum` is kind `type`, and an `impl`'s label is its
+/// rest. A merge that adds an item to an area adds a row here, and the command
+/// finds it wherever the file now holds it.
+struct Area {
+    /// The command's argument and the child module's name.
+    name: &'static str,
+    /// The child module's path beside `frame.rs`.
+    file: &'static str,
+    /// The child file's module doc, one line per entry without its `//!`.
+    doc: &'static [&'static str],
+    /// Every top-level item that moves into this module.
+    items: &'static [(&'static str, &'static str)],
+}
+
+/// Q795b's three areas, in the order the move map of
+/// [docs/found/Q795.md](../../../docs/found/Q795.md) lists them. The map's
+/// `impl Scene` feature-method row belongs to Q795b and Q795c between them and
+/// its `main.rs` rows to Q795d, so neither is here.
+const AREAS: [Area; 3] = [
+    Area {
+        name: "inbound",
+        file: "crates/ferroan-scene/src/frame/inbound.rs",
+        doc: &[
+            "The inbound queue and its application: the posts the region's",
+            "workers and its circuits queue, the match that applies one to the",
+            "scene, a presence's attachment list and the avatar body state the",
+            "frame steps.",
+            "",
+            "Q795b moved these out of `crate::frame` and edited no body, so a",
+            "feature that edits one of them lands here and not in `frame.rs`,",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
+            "`pub(super)`, which is the visibility a private item of",
+            "`crate::frame` had before the move: the frame module and its",
+            "descendants, and no one else. The measurement behind the split and",
+            "the rest of the map are in",
+            "[docs/found/Q795.md](../../../../docs/found/Q795.md).",
+        ],
+        items: &[
+            ("type", "Inbound"),
+            ("type", "Interest"),
+            ("type", "AttachmentList"),
+            ("impl", "AttachmentList"),
+            ("type", "Avatar"),
+            ("fn", "apply"),
+            ("fn", "apply_inbound"),
+            ("impl", "Avatar"),
+        ],
+    },
+    Area {
+        name: "scene_state",
+        file: "crates/ferroan-scene/src/frame/scene_state.rs",
+        doc: &[
+            "The scene's own state: `Scene` and its fields, the queue slots",
+            "that bound the region's worker doors, the script frame's clock and",
+            "the bridge the script thread's scene calls ride.",
+            "",
+            "Q795b moved these out of `crate::frame` and edited no body, so a",
+            "feature that edits one of them lands here and not in `frame.rs`,",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
+            "`pub(super)`, which is the visibility a private item of",
+            "`crate::frame` had before the move: the frame module and its",
+            "descendants, and no one else. For a struct that is the field's own",
+            "scope too, so `Scene`'s fields read from here exactly as they read",
+            "from `frame.rs`. The measurement behind the split and the rest of",
+            "the map are in",
+            "[docs/found/Q795.md](../../../../docs/found/Q795.md).",
+        ],
+        items: &[
+            ("type", "Scene"),
+            ("type", "AppearanceTiming"),
+            ("type", "RezTicket"),
+            ("impl", "RezTicket"),
+            ("impl", "Drop for RezTicket"),
+            ("type", "TakeSlot"),
+            ("impl", "TakeSlot"),
+            ("impl", "Drop for TakeSlot"),
+            ("type", "BuySlot"),
+            ("impl", "BuySlot"),
+            ("impl", "Drop for BuySlot"),
+            ("type", "NotecardSlot"),
+            ("impl", "NotecardSlot"),
+            ("impl", "Drop for NotecardSlot"),
+            ("type", "FrameScriptClock"),
+            ("impl", "FrameScriptClock"),
+            ("type", "FrameBridge"),
+            ("impl", "SceneBridge for FrameBridge"),
+            ("const", "NO_RUNTIME_MARK"),
+            ("impl", "FrameBridge"),
+        ],
+    },
+    Area {
+        name: "run",
+        file: "crates/ferroan-scene/src/frame/run.rs",
+        doc: &[
+            "The frame loop itself: the thread's `run`, the tick it drives, the",
+            "wake it waits for, and the two physics hand-offs it makes.",
+            "",
+            "Q795b moved these out of `crate::frame` and edited no body, so a",
+            "feature that edits one of them lands here and not in `frame.rs`,",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
+            "`pub(super)`, which is the visibility a private item of",
+            "`crate::frame` had before the move: the frame module and its",
+            "descendants, and no one else. The measurement behind the split and",
+            "the rest of the map are in",
+            "[docs/found/Q795.md](../../../../docs/found/Q795.md).",
+        ],
+        items: &[
+            ("fn", "next_tick"),
+            ("fn", "sync_prim_bodies"),
+            ("fn", "hand_to_physics"),
+            ("fn", "run"),
+            ("fn", "tick"),
+            ("fn", "may_wait_for"),
+        ],
+    },
+];
+
+/// The line the Q795b declarations go after, which is Q795a's child module.
+const DECL_ANCHOR: &str = "mod scene_open;";
+
+/// The comment the Q795b declarations carry, one line per entry.
+const DECL_DOC: [&str; 12] = [
+    "// Q795b: the areas that moved out of this file, one child module per area.",
+    "// Every item a move took out is `pub(super)` in its own, which is the",
+    "// visibility a private item of `crate::frame` had, and each is re-bound",
+    "// below so the frame's own code, the region's scene-open run and this",
+    "// file's tests reach it by the name it had; a name only the tests reach is",
+    "// gated, so a non-test build warns of nothing. The move is re-runnable",
+    "// only while the branch carrying it is unmerged: `cargo xtask frame-split",
+    "// split <area>` reads an unsplit `frame.rs` and rewrites the child modules",
+    "// from it, and refuses a file that already declares the areas' modules,",
+    "// as this file does once the move has run; a later round resolves in the",
+    "// child modules or restores the unsplit base and re-runs. The rest of the",
+    "// map is in docs/found/Q795.md.",
+];
+
+/// One `use` the frame's own code, the region's scene-open run or the frame's
+/// tests need for an item a child module now holds.
+struct Binding {
+    module: &'static str,
+    name: String,
+    /// Set when only test code reaches the name, so a non-test build sees no
+    /// import and warns of none.
+    cfg_test: bool,
+}
+
+/// One `use` a child module needs for an item a *sibling* child module holds,
+/// which the frame's own bindings do not cover in a production build.
+struct Sibling {
+    area: usize,
+    module: &'static str,
+    name: String,
+    cfg_test: bool,
+}
+
+pub(crate) fn split(args: &[&str]) -> ExitCode {
+    let mut list = false;
+    let mut want: Vec<&'static str> = Vec::new();
+    for arg in args {
+        match *arg {
+            "--list" => list = true,
+            "all" => {
+                for area in AREAS.iter().map(|a| a.name) {
+                    if !want.contains(&area) {
+                        want.push(area);
+                    }
+                }
+            }
+            other => match AREAS.iter().find(|a| a.name == other) {
+                Some(area) => {
+                    if !want.contains(&area.name) {
+                        want.push(area.name);
+                    }
+                }
+                None => return split_usage(&format!("unknown area {other}")),
+            },
+        }
+    }
+    if !list && want.is_empty() {
+        return split_usage("split needs at least one area: inbound, scene_state, run or all");
+    }
+    let root = repo_root();
+    match compute_split(&root, &want, list) {
+        Ok(plan) => {
+            for line in &plan.report {
+                println!("{line}");
+            }
+            for warning in &plan.warnings {
+                println!("{warning}");
+            }
+            if list {
+                return ExitCode::SUCCESS;
+            }
+            // The formatter's edition is read before anything is written, so a
+            // manifest this command cannot read fails the run with the tree
+            // untouched.
+            let edition = match workspace_edition(&root) {
+                Ok(edition) => edition,
+                Err(problem) => {
+                    eprintln!("frame-split split: {problem}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let frame = root.join(FRAME);
+            // The pre-run image of every file this command is about to write,
+            // so a formatter failure can put the tree back exactly as the run
+            // found it. `frame.rs` exists -- the plan was computed from it --
+            // and a child module the tree does not hold yet is recorded as
+            // absent, which the restore removes again.
+            let original_frame = match std::fs::read_to_string(&frame) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!(
+                        "frame-split split: cannot read {} for the restore image: {error}",
+                        frame.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
+            for &(path, _) in &plan.children {
+                let target = root.join(path);
+                match std::fs::read_to_string(&target) {
+                    Ok(text) => original_children.push((path, Some(text))),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        original_children.push((path, None));
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "frame-split split: cannot read {} for the restore image: {error}",
+                            target.display()
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let rustfmt = env::var_os("RUSTFMT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("rustfmt"));
+            write_and_format(
+                &root,
+                &frame,
+                &plan,
+                &original_frame,
+                &original_children,
+                &edition,
+                &rustfmt,
+            )
+        }
+        Err(text) => {
+            eprintln!("frame-split split: {text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn split_usage(problem: &str) -> ExitCode {
+    eprintln!("frame-split split: {problem}");
+    eprintln!("usage: cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...");
+    ExitCode::from(2)
+}
+
+/// The workspace's Rust edition, read from the root manifest's
+/// `[workspace.package]` table. The formatter must parse the written files
+/// under the crate's own edition: `rustfmt` defaults to 2015, under which the
+/// frame's `async` is not a keyword and the files would not parse, and a
+/// hardcoded edition in this command would go stale the day the workspace
+/// moves.
+fn workspace_edition(root: &Path) -> Result<String, String> {
+    let path = root.join("Cargo.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut in_table = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_table = trimmed == "[workspace.package]";
+            continue;
+        }
+        if !in_table || !trimmed.starts_with("edition") {
+            continue;
+        }
+        let rest = &trimmed["edition".len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value = rest.trim();
+        let Some(value) = value.strip_prefix('=').map(str::trim) else {
+            return Err(format!(
+                "{}: the edition line is not `edition = \"...\"`",
+                path.display()
+            ));
+        };
+        let Some(value) = value.strip_prefix('"') else {
+            return Err(format!(
+                "{}: the edition is not a quoted string",
+                path.display()
+            ));
+        };
+        let Some((value, _)) = value.rsplit_once('"') else {
+            return Err(format!(
+                "{}: the edition string is not closed",
+                path.display()
+            ));
+        };
+        if value.is_empty() {
+            return Err(format!("{}: the edition is empty", path.display()));
+        }
+        return Ok(value.to_string());
+    }
+    Err(format!(
+        "{} holds no edition under [workspace.package]",
+        path.display()
+    ))
+}
+
+/// Put every file the run wrote back exactly as the run found it, so a failed
+/// formatter does not leave a half-split tree that the command's own refusal
+/// will not accept on the next run. A child module the run created and the
+/// tree did not hold before is removed again. The returned list names every
+/// file the restore itself could not write or remove.
+fn restore_tree(
+    root: &Path,
+    frame: &Path,
+    original_frame: &str,
+    children: &[(&'static str, Option<String>)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if let Err(error) = std::fs::write(frame, original_frame) {
+        failures.push(format!("{}: {error}", frame.display()));
+    }
+    for (path, before) in children {
+        let target = root.join(path);
+        let result = match before {
+            Some(text) => std::fs::write(&target, text),
+            None => match std::fs::remove_file(&target) {
+                Ok(()) => Ok(()),
+                // The run never created it, so there is nothing to remove.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = result {
+            failures.push(format!("{path}: {error}"));
+        }
+    }
+    failures
+}
+
+/// Report a failed run and put the tree back: every failure after the pre-run
+/// images are captured -- a write that failed half way or outright, a formatter
+/// that failed or was missing -- returns the tree to its pre-run state, and
+/// names every file the restore itself could not write or remove.
+fn fail_restored(
+    root: &Path,
+    frame: &Path,
+    original_frame: &str,
+    children: &[(&'static str, Option<String>)],
+    problem: &str,
+) -> ExitCode {
+    eprintln!("frame-split split: {problem}");
+    let failures = restore_tree(root, frame, original_frame, children);
+    if failures.is_empty() {
+        eprintln!("frame-split split: every file is back as the run found it");
+    } else {
+        eprintln!("frame-split split: the restore failed for:");
+        for failure in &failures {
+            eprintln!("  {failure}");
+        }
+    }
+    ExitCode::FAILURE
+}
+
+/// Write the plan's files, format what was written and nothing else, and
+/// report what the formatter re-wrote. Every failure after the pre-run
+/// images are captured -- a write that failed half way or outright, a
+/// formatter that exited badly or could not run -- folds into the one
+/// `problem` and restores the tree through the one `fail_restored` call
+/// below, so the restore wiring is a single path and the committed
+/// formatter-failure test reddens if that call is dropped. The returned
+/// exit code is the command's own: FAILURE on the shared path, SUCCESS
+/// otherwise.
+fn write_and_format(
+    root: &Path,
+    frame: &Path,
+    plan: &Plan,
+    original_frame: &str,
+    original_children: &[(&'static str, Option<String>)],
+    edition: &str,
+    rustfmt: &Path,
+) -> ExitCode {
+    let mut problem: Option<String> = None;
+    if let Err(error) = std::fs::write(frame, &plan.frame_out) {
+        problem = Some(format!("cannot write {}: {error}", frame.display()));
+    }
+    if problem.is_none() {
+        for (path, text) in &plan.children {
+            if let Err(error) = std::fs::write(root.join(path), text) {
+                problem = Some(format!("cannot write {path}: {error}"));
+                break;
+            }
+        }
+    }
+    let mut written: Vec<(String, String)> = Vec::new();
+    if problem.is_none() {
+        println!(
+            "wrote {} and {}",
+            frame.display(),
+            plan.children
+                .iter()
+                .map(|(p, _)| *p)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        // Then the formatter, over the files this command wrote and no
+        // others, so the report below is complete by construction:
+        // `rustfmt` on the written paths with `skip_children`, which stops
+        // it following a `mod` declaration into `scene_open.rs`, the test
+        // files or anything else the command did not write, and the
+        // workspace edition read from the root manifest, since rustfmt's
+        // 2015 default does not parse this crate's `async`. rustfmt
+        // formats each file on its own text, the edition and the config it
+        // is given, and the repository holds no rustfmt.toml, so the wrap
+        // is the one `cargo fmt -p ferroan-scene` would leave on these
+        // files and the result is what `cargo xtask check`'s `fmt --check`
+        // accepts. A widened field line can cross the width limit, and the
+        // wrap of it is rustfmt's and not this command's: the command
+        // reports the lines it changed rather than guessing them.
+        written.push((
+            FRAME.to_string(),
+            std::fs::read_to_string(frame).unwrap_or_default(),
+        ));
+        for (path, _) in &plan.children {
+            written.push((
+                (*path).to_string(),
+                std::fs::read_to_string(root.join(path)).unwrap_or_default(),
+            ));
+        }
+        let status = Command::new(rustfmt)
+            .arg("--edition")
+            .arg(edition)
+            .arg("--config")
+            .arg("skip_children=true")
+            .args(written.iter().map(|(path, _)| path.as_str()))
+            .current_dir(root)
+            .status();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => problem = Some(format!("rustfmt exited with {status}")),
+            Err(error) => problem = Some(format!("could not run rustfmt: {error}")),
+        }
+    }
+    if let Some(problem) = problem {
+        return fail_restored(root, frame, original_frame, original_children, &problem);
+    }
+    let mut changed = 0usize;
+    for (path, before) in &written {
+        let after = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        // A multiset difference, not a positional one: the formatter
+        // splits a line into two, which moves every line below it and
+        // would read as a change to all of them.
+        let mut want: BTreeMap<&str, usize> = BTreeMap::new();
+        for line in after.lines() {
+            *want.entry(line).or_default() += 1;
+        }
+        let mut diffs = 0usize;
+        for line in before.lines() {
+            match want.get_mut(line) {
+                Some(0) | None => diffs += 1,
+                Some(n) => *n -= 1,
+            }
+        }
+        if diffs > 0 {
+            println!("  rustfmt re-wrote {diffs} line(s) of {path}");
+            changed += diffs;
+        }
+    }
+    println!("rustfmt changed {changed} line(s) in total");
+    ExitCode::SUCCESS
+}
+
+/// One located item: the area it moves to and its range in `frame.rs`.
+struct Placed {
+    area: usize,
+    kind: &'static str,
+    label: String,
+    start: usize,
+    end: usize,
+}
+
+/// Everything the split computed. Writing is the caller's, so nothing reaches
+/// the tree until every line is known and proven.
+struct Plan {
+    frame_out: String,
+    children: Vec<(&'static str, String)>,
+    report: Vec<String>,
+    /// Lines the run names for the round to check after it: a child module
+    /// sits one directory deeper than `frame.rs`, so a file-relative path
+    /// the moved text carries -- a doc link, an include -- re-bases there.
+    warnings: Vec<String>,
+}
+
+fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String> {
+    let path = root.join(FRAME);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if !text.ends_with('\n') {
+        return Err(format!("{FRAME} does not end with a newline"));
+    }
+    let scanned = scan(&text)?;
+    let orig: Vec<&str> = text.split('\n').collect();
+    let nlines = orig.len() - 1;
+    let top: Vec<&Item> = scanned
+        .items
+        .iter()
+        .filter(|it| it.path.is_empty())
+        .collect();
+    // A file that already declares one of the areas' modules is the split
+    // image: this branch's own `frame.rs` once the move has run, and
+    // origin/main's once the move has landed. The command regenerates all four
+    // files from an unsplit base, and inserting the declarations a second time
+    // would leave the earlier block behind, so refuse instead -- and name a
+    // recovery that can run, which a landed main's current `frame.rs` is not.
+    for area in AREAS.iter().filter(|a| want.contains(&a.name)) {
+        let decl = format!("mod {};", area.name);
+        if orig.contains(&decl.as_str()) {
+            return Err(format!(
+                "{FRAME} already declares `{decl}`, so this is the split image and holds none \
+                 of the items left to cut: the command regenerates the child modules from an \
+                 unsplit base, so restore the `frame.rs` from before the declarations landed \
+                 -- the merge base's, for instance -- and run `split all`, or edit the child \
+                 modules directly."
+            ));
+        }
+    }
+    if list {
+        let mut report = vec![format!("the {} top-level items of {FRAME}:", top.len())];
+        for it in &top {
+            report.push(format!(
+                "{:>6}-{:<6} {:<6} {} ({} lines)",
+                it.start,
+                it.end,
+                it.kind,
+                it.label,
+                it.end - it.start + 1
+            ));
+        }
+        return Ok(Plan {
+            frame_out: String::new(),
+            children: Vec::new(),
+            report,
+            warnings: Vec::new(),
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // locate the areas' items
+    // ------------------------------------------------------------------
+    let mut placed: Vec<Placed> = Vec::new();
+    for (ai, area) in AREAS.iter().enumerate() {
+        if !want.contains(&area.name) {
+            continue;
+        }
+        for (kind, label) in area.items {
+            let hits: Vec<&&Item> = top
+                .iter()
+                .filter(|it| it.kind == *kind && it.label == *label)
+                .collect();
+            match hits.len() {
+                1 => placed.push(Placed {
+                    area: ai,
+                    kind,
+                    label: (*label).to_string(),
+                    start: hits[0].start,
+                    end: hits[0].end,
+                }),
+                0 => {
+                    return Err(format!(
+                        "the `{}` area names a top-level `{kind}` `{label}` this file does not \
+                         hold: the file is already split, or the area's row is stale. \
+                         `split --list` prints every top-level item.",
+                        area.name
+                    ));
+                }
+                n => {
+                    return Err(format!(
+                        "the `{}` area's `{kind}` `{label}` matches {n} top-level items; the \
+                         split needs exactly one",
+                        area.name
+                    ));
+                }
+            }
+        }
+    }
+    placed.sort_by_key(|p| p.start);
+    for pair in placed.windows(2) {
+        if pair[1].start <= pair[0].end {
+            return Err(format!(
+                "moved ranges overlap: {}-{} and {}-{}",
+                pair[0].start, pair[0].end, pair[1].start, pair[1].end
+            ));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // classify every line: test code, an enum's body, a child module's
+    // ------------------------------------------------------------------
+    let mut is_test = vec![false; nlines + 2];
+    let mut in_enum = vec![false; nlines + 2];
+    for it in &top {
+        let stop = it.end.min(nlines + 1);
+        if gated_test(&orig, it) {
+            for slot in is_test.iter_mut().take(stop + 1).skip(it.start) {
+                *slot = true;
+            }
+        }
+        if decl_is(&orig, it, "enum") {
+            for slot in in_enum.iter_mut().take(stop + 1).skip(it.start) {
+                *slot = true;
+            }
+        }
+    }
+    let mut area_of = vec![None; nlines + 2];
+    for p in &placed {
+        let stop = p.end.min(nlines + 1);
+        for slot in area_of.iter_mut().take(stop + 1).skip(p.start) {
+            *slot = Some(p.area);
+        }
+    }
+
+    // The names the move takes out of `crate::frame`: every moved type,
+    // function and constant. An `impl` adds no name of its own.
+    let mut names: Vec<(String, usize)> = Vec::new();
+    for p in &placed {
+        if matches!(p.kind, "type" | "fn" | "const" | "macro") {
+            names.push((p.label.clone(), p.area));
+        }
+    }
+    names.sort();
+    names.dedup();
+
+    // ------------------------------------------------------------------
+    // who reads each name: the frame's own code, the scene-open run Q795a
+    // moved out (production), the test module and its files (test code)
+    // ------------------------------------------------------------------
+    let frame_code = neutralised_lines(&text)?;
+    let src = root
+        .join(FRAME)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| format!("{FRAME} has no parent directory"))?;
+    let open_text = std::fs::read_to_string(src.join("frame").join("scene_open.rs"))
+        .map_err(|error| format!("cannot read frame/scene_open.rs: {error}"))?;
+    let open_code = neutralised_lines(&open_text)?;
+    let mut test_code: Vec<Vec<String>> = Vec::new();
+    let tests_dir = src.join("frame").join("tests");
+    let mut test_files: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&tests_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "rs")
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            {
+                test_files.push(name.to_string());
+            }
+        }
+    }
+    test_files.sort();
+    for name in &test_files {
+        let text = std::fs::read_to_string(tests_dir.join(name))
+            .map_err(|error| format!("cannot read frame/tests/{name}: {error}"))?;
+        test_code.push(neutralised_lines(&text)?);
+    }
+
+    let mut bindings: Vec<Binding> = Vec::new();
+    for (name, area) in &names {
+        let own = placed.iter().find(|p| {
+            p.area == *area
+                && p.label == *name
+                && matches!(p.kind, "type" | "fn" | "const" | "macro")
+        });
+        let (own_start, own_end) = own.map(|p| (p.start, p.end)).unwrap_or((0, 0));
+        let mut prod = 0usize;
+        let mut test = 0usize;
+        for ln in 1..=nlines {
+            if area_of[ln].is_some() || in_enum[ln] {
+                continue;
+            }
+            if own_start <= ln && ln <= own_end {
+                continue;
+            }
+            let c = count_refs(&frame_code[ln - 1], name);
+            if c == 0 {
+                continue;
+            }
+            if is_test[ln] {
+                test += c;
+            } else {
+                prod += c;
+            }
+        }
+        let open: usize = open_code.iter().map(|l| count_refs(l, name)).sum();
+        let in_tests: usize = test_code
+            .iter()
+            .flat_map(|lines| lines.iter())
+            .map(|l| count_refs(l, name))
+            .sum();
+        if prod > 0 || open > 0 {
+            bindings.push(Binding {
+                module: AREAS[*area].name,
+                name: name.clone(),
+                cfg_test: false,
+            });
+        } else if test > 0 || in_tests > 0 {
+            bindings.push(Binding {
+                module: AREAS[*area].name,
+                name: name.clone(),
+                cfg_test: true,
+            });
+        }
+    }
+
+    // A child module binds a sibling's item itself when the frame does not bind
+    // it plainly: the frame's `#[cfg(test)]` binding is not there in a
+    // production build, and the child's own reference may be.
+    let mut siblings: Vec<Sibling> = Vec::new();
+    for (name, owner) in &names {
+        if bindings.iter().any(|b| b.name == *name && !b.cfg_test) {
+            continue;
+        }
+        for (ci, area) in AREAS.iter().enumerate() {
+            if ci == *owner || !want.contains(&area.name) {
+                continue;
+            }
+            let mut hits = 0usize;
+            let mut test_only = true;
+            for p in placed.iter().filter(|p| p.area == ci) {
+                if p.label == *name {
+                    continue;
+                }
+                for ln in p.start..=p.end.min(nlines + 1) {
+                    if in_enum[ln] {
+                        continue;
+                    }
+                    let c = count_refs(&frame_code[ln - 1], name);
+                    if c > 0 {
+                        hits += c;
+                        if !is_test[ln] {
+                            test_only = false;
+                        }
+                    }
+                }
+            }
+            if hits > 0 {
+                siblings.push(Sibling {
+                    area: ci,
+                    module: AREAS[*owner].name,
+                    name: name.clone(),
+                    cfg_test: test_only,
+                });
+            }
+        }
+    }
+    siblings.sort_by(|a, b| (&a.area, &a.name).cmp(&(&b.area, &b.name)));
+
+    // ------------------------------------------------------------------
+    // the child files: the moved items in file order, widened, with the
+    // blank line between them the source holds
+    // ------------------------------------------------------------------
+    let mut children: Vec<(&'static str, String)> = Vec::new();
+    let mut report: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut moved_lines = 0usize;
+    let mut widened = 0usize;
+    let mut proven = 0usize;
+    for (ai, area) in AREAS.iter().enumerate() {
+        if !want.contains(&area.name) {
+            continue;
+        }
+        let mine: Vec<&Placed> = placed.iter().filter(|p| p.area == ai).collect();
+        let mut out = String::new();
+        out.push_str("// Copyright (c) 2026 Ferroan contributors\n");
+        out.push_str("// SPDX-License-Identifier: MIT\n");
+        out.push('\n');
+        for line in area.doc {
+            if line.is_empty() {
+                out.push_str("//!\n");
+            } else {
+                out.push_str("//! ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+        // The siblings' own uses go before the glob, which is the order
+        // `cargo fmt` leaves them in.
+        for sib in siblings.iter().filter(|s| s.area == ai) {
+            if sib.cfg_test {
+                out.push_str("#[cfg(test)]\n");
+            }
+            out.push_str(&format!("use super::{}::{};\n", sib.module, sib.name));
+        }
+        out.push_str("use super::*;\n");
+        out.push('\n');
+        let mut area_lines = 0usize;
+        let mut area_widened = 0usize;
+        for (i, p) in mine.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let (block, n, ok) = moved_and_widened(&orig, p)?;
+            if !ok {
+                return Err(format!(
+                    "the {}-{} item changed by more than the inserted `{WIDEN}`",
+                    p.start, p.end
+                ));
+            }
+            // A file-relative path in the moved text -- a doc link, an
+            // `include_str!` -- resolves against the file that holds it, and
+            // the child sits one directory deeper than `frame.rs`. The move
+            // copies the item verbatim, so the run cannot tell which relative
+            // paths mean to re-base and which are resolved at runtime against
+            // the working directory; it names every moved line that carries
+            // one and leaves the check to the round.
+            for (i, line) in block.iter().enumerate() {
+                if line.contains("../") {
+                    warnings.push(format!(
+                        "  warning: {} `{}` `{}` carries `{}` at frame line {}; a child \
+                         module sits one directory deeper than {FRAME}, so a file-relative \
+                         path there -- a doc link, an include -- needs one more `../` level; \
+                         check {} after the run",
+                        area.name,
+                        p.kind,
+                        p.label,
+                        line.trim(),
+                        p.start + i,
+                        area.file
+                    ));
+                }
+            }
+            area_lines += p.end - p.start + 1;
+            area_widened += n;
+            widened += n;
+            proven += 1;
+            for line in &block {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        moved_lines += area_lines;
+        children.push((area.file, out));
+        report.push(format!(
+            "  {}: {} items, {} lines, {} widened",
+            area.name,
+            mine.len(),
+            area_lines,
+            area_widened
+        ));
+    }
+
+    // ------------------------------------------------------------------
+    // the frame's own file: the moved runs out, each with the blank line the
+    // cut leaves behind, and the declarations in Q795a's place
+    // ------------------------------------------------------------------
+    let anchor = orig.iter().position(|l| *l == DECL_ANCHOR).ok_or_else(|| {
+        format!("{FRAME} holds no `{DECL_ANCHOR}` line to declare the modules after")
+    })?;
+    let mut drop_line = vec![false; nlines + 2];
+    for p in &placed {
+        let stop = p.end.min(nlines + 1);
+        for slot in drop_line.iter_mut().take(stop + 1).skip(p.start) {
+            *slot = true;
+        }
+        // The blank line the cut leaves behind goes with the run, so two
+        // neighbours keep the one blank between them.
+        let after = p.end + 1;
+        if after <= nlines && orig[after - 1].trim().is_empty() {
+            drop_line[after] = true;
+        }
+    }
+    let mut frame_out = String::new();
+    for (i, line) in orig.iter().enumerate().take(nlines) {
+        let ln = i + 1;
+        if drop_line[ln] {
+            continue;
+        }
+        frame_out.push_str(line);
+        frame_out.push('\n');
+        if ln == anchor + 1 {
+            // A blank line and this comment keep Q795a's declaration and Q795b's
+            // two runs, so `cargo fmt` sorts each on its own and Q795a's comment
+            // still names only its own module.
+            frame_out.push('\n');
+            for line in DECL_DOC {
+                frame_out.push_str(line);
+                frame_out.push('\n');
+            }
+            let mut mods: Vec<&str> = AREAS
+                .iter()
+                .filter(|a| want.contains(&a.name))
+                .map(|a| a.name)
+                .collect();
+            mods.sort_unstable();
+            for name in mods {
+                frame_out.push_str(&format!("mod {name};\n"));
+            }
+            frame_out.push('\n');
+            // One `use` per line in path order, which is the order
+            // `cargo fmt` leaves them in: with the default
+            // `imports_granularity = "Preserve"` it neither merges nor splits
+            // these, and each stays inside the line width.
+            let mut sorted: Vec<&Binding> = bindings.iter().collect();
+            sorted.sort_by(|a, b| (a.module, &a.name).cmp(&(b.module, &b.name)));
+            for b in sorted {
+                if b.cfg_test {
+                    frame_out.push_str("#[cfg(test)]\n");
+                }
+                frame_out.push_str(&format!("use {}::{};\n", b.module, b.name));
+            }
+        }
+    }
+    let dropped: usize = drop_line.iter().filter(|&&d| d).count();
+    report.push(format!(
+        "  {FRAME}: {} lines moved out, {} dropped with them, {} lines widened across \
+         {proven} items, {} frame bindings ({} gated), {} sibling bindings",
+        moved_lines,
+        dropped - moved_lines,
+        widened,
+        bindings.len(),
+        bindings.iter().filter(|b| b.cfg_test).count(),
+        siblings.len()
+    ));
+    for b in &bindings {
+        report.push(format!(
+            "  binding{}: use {}::{};",
+            if b.cfg_test { " (test only)" } else { "" },
+            b.module,
+            b.name
+        ));
+    }
+    for s in &siblings {
+        report.push(format!(
+            "  sibling in {}{}: use super::{}::{};",
+            AREAS[s.area].name,
+            if s.cfg_test { " (test only)" } else { "" },
+            s.module,
+            s.name
+        ));
+    }
+    Ok(Plan {
+        frame_out,
+        children,
+        report,
+        warnings,
+    })
+}
+
+/// The item's text as the file holds it, widened, and whether every widened
+/// line is the original with `WIDEN` inserted after its indent and nothing
+/// else touched.
+fn moved_and_widened(orig: &[&str], p: &Placed) -> Result<(Vec<String>, usize, bool), String> {
+    if p.end >= orig.len() {
+        return Err(format!(
+            "the item at {}-{} runs past the file's {} lines",
+            p.start,
+            p.end,
+            orig.len()
+        ));
+    }
+    let source: Vec<String> = orig[p.start - 1..p.end]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mut block = source.clone();
+    let n = widen_block(&mut block, p.kind)?;
+    let mut ok = true;
+    for (before, after) in source.iter().zip(block.iter()) {
+        if before == after {
+            continue;
+        }
+        if *after != widen_line(before) {
+            ok = false;
+        }
+    }
+    if block.len() != source.len() {
+        ok = false;
+    }
+    Ok((block, n, ok))
+}
+
+/// Give an item the visibility it had in `crate::frame`, and return how many
+/// lines changed. A trait `impl` keeps the trait's own visibility on its
+/// methods, so only an inherent `impl`'s are widened.
+fn widen_block(block: &mut [String], kind: &str) -> Result<usize, String> {
+    let Some(di) = block.iter().position(|l| decl_keyword(l).is_some()) else {
+        return Err("the moved item holds no declaration line".to_string());
+    };
+    let mut n = 0usize;
+    let keyword = decl_keyword(&block[di]).unwrap_or("");
+    match kind {
+        "impl" => {
+            let header = block[di].trim_start();
+            let rest = header.strip_prefix("impl").unwrap_or("");
+            let trait_impl = rest
+                .split(|c: char| c.is_whitespace() || c == '{' || c == '<')
+                .any(|w| w == "for");
+            if !trait_impl {
+                for slot in block.iter_mut().skip(di + 1) {
+                    let line = slot.as_str();
+                    if !line.starts_with("    ") || line.starts_with("     ") {
+                        continue;
+                    }
+                    let tail = &line[4..];
+                    if has_pub(tail) || !fn_after_qualifiers(tail) {
+                        continue;
+                    }
+                    let widened = widen_line(line);
+                    *slot = widened;
+                    n += 1;
+                }
+            }
+        }
+        "type" => {
+            if !has_pub(&block[di]) {
+                block[di] = widen_line(&block[di]);
+                n += 1;
+            }
+            if keyword == "struct" {
+                for slot in block.iter_mut().skip(di + 1) {
+                    let line = slot.as_str();
+                    if !line.starts_with("    ") || line.starts_with("     ") {
+                        continue;
+                    }
+                    let tail = &line[4..];
+                    if has_pub(tail) || !field_line(tail) {
+                        continue;
+                    }
+                    let widened = widen_line(line);
+                    *slot = widened;
+                    n += 1;
+                }
+            }
+        }
+        _ => {
+            if !has_pub(&block[di]) {
+                block[di] = widen_line(&block[di]);
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// The keyword that declares a line, read off the text after an optional `pub`
+/// and its scope, or `None` when the line declares nothing the walk knows.
+fn decl_keyword(line: &str) -> Option<&'static str> {
+    let mut t = line.trim_start();
+    if let Some(rest) = t.strip_prefix("pub") {
+        if let Some(r) = rest.strip_prefix('(') {
+            let close = r.find(')')?;
+            t = r[close + 1..].trim_start();
+        } else if rest.starts_with(|c: char| c.is_whitespace()) {
+            t = rest.trim_start();
+        } else {
+            return None;
+        }
+    }
+    for kw in [
+        "fn",
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "mod",
+        "type",
+        "impl",
+        "const",
+        "static",
+        "macro_rules!",
+    ] {
+        if let Some(rest) = t.strip_prefix(kw) {
+            let ok = rest.is_empty()
+                || rest.starts_with(|c: char| c.is_whitespace())
+                || rest.starts_with('(')
+                || rest.starts_with('!')
+                || rest.starts_with('<');
+            if ok {
+                return Some(kw);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the item's own declaration line carries `keyword`.
+fn decl_is(orig: &[&str], it: &Item, keyword: &str) -> bool {
+    let stop = if it.brace_line > 0 {
+        it.brace_line
+    } else {
+        it.end
+    };
+    for ln in it.start..=stop.min(orig.len().saturating_sub(1)) {
+        if decl_keyword(orig[ln - 1]) == Some(keyword) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a top-level item is test code: its own header or attributes carry a
+/// `cfg` that reads `test`. `#[cfg(not(test))]` is production code.
+fn gated_test(orig: &[&str], it: &Item) -> bool {
+    let stop = if it.brace_line > 0 {
+        it.brace_line
+    } else {
+        it.end
+    };
+    for ln in it.start..=stop.min(orig.len().saturating_sub(1)) {
+        let t = orig[ln - 1].trim_start();
+        if let Some(rest) = t.strip_prefix("#[cfg(")
+            && rest.contains("test")
+            && !t.starts_with("#[cfg(not(")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// A line whose first token after the qualifiers is `fn`.
+fn fn_after_qualifiers(t: &str) -> bool {
+    let mut rest = t;
+    loop {
+        let mut matched = false;
+        for q in ["default ", "unsafe ", "async ", "const "] {
+            if let Some(r) = rest.strip_prefix(q) {
+                rest = r.trim_start();
+                matched = true;
+                break;
+            }
+        }
+        if !matched && let Some(r) = rest.strip_prefix("extern ") {
+            rest = r.trim_start();
+            if let Some(r) = rest.strip_prefix('"')
+                && let Some(close) = r.find('"')
+            {
+                rest = r[close + 1..].trim_start();
+            }
+            matched = true;
+        }
+        if !matched {
+            break;
+        }
+    }
+    match rest.strip_prefix("fn") {
+        Some(r) => r.is_empty() || r.starts_with(|c: char| c.is_whitespace()) || r.starts_with('<'),
+        None => false,
+    }
+}
+
+/// A field declaration line: a lowercase name, then a colon that is not `::`.
+fn field_line(t: &str) -> bool {
+    let mut chars = t.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first != '_' && !first.is_ascii_lowercase() {
+        return false;
+    }
+    let mut len = first.len_utf8();
+    for c in chars.by_ref() {
+        if c.is_alphanumeric() || c == '_' {
+            len += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let after = t[len..].trim_start();
+    after.starts_with(':') && !after.starts_with("::")
+}
+
+/// Whether a line's first token is a `pub`.
+fn has_pub(t: &str) -> bool {
+    let t = t.trim_start();
+    t == "pub" || t.starts_with("pub ") || t.starts_with("pub(")
+}
+
+/// The line with `WIDEN` inserted after its indent.
+fn widen_line(line: &str) -> String {
+    let indent = line.len() - line.trim_start().len();
+    format!("{}{}{}", &line[..indent], WIDEN, &line[indent..])
+}
+
+/// The neutralised code of a file, one entry per line.
+fn neutralised_lines(text: &str) -> Result<Vec<String>, String> {
+    let code = neutralise(text.as_bytes());
+    String::from_utf8(code)
+        .map(|text| text.split('\n').map(str::to_string).collect())
+        .map_err(|_| "neutralised code is not valid UTF-8".to_string())
+}
+
+/// How many times a line names `name` as a path of its own: not as a field or
+/// a method after a `.`, and not after a `::`, which is a variant or another
+/// item's member.
+fn count_refs(line: &str, name: &str) -> usize {
+    let b = line.as_bytes();
+    let nb = name.as_bytes();
+    let mut count = 0usize;
+    let mut from = 0usize;
+    while let Some(rel) = find_at(b, from, nb) {
+        let before_ok = rel == 0 || !is_word_byte(b[rel - 1]);
+        let after = rel + nb.len();
+        let after_ok = after >= b.len() || !is_word_byte(b[after]);
+        let dotted = rel > 0
+            && (b[rel - 1] == b'.' || (rel > 1 && b[rel - 1] == b':' && b[rel - 2] == b':'));
+        if before_ok && after_ok && !dotted {
+            count += 1;
+        }
+        from = rel + 1;
+    }
+    count
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2201,5 +3477,893 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         drop(guard);
         assert!(!dir.exists(), "the guard left the scratch directory behind");
+    }
+
+    // ------------------------------------------------------------------
+    // the Q795b split
+    // ------------------------------------------------------------------
+
+    /// A fixture tree for `compute_split`: a root holding a small `frame.rs`,
+    /// `frame/scene_open.rs` and one file under `frame/tests/`, which is the
+    /// shape the command reads. The fixture is text for the scanner and not a
+    /// crate that compiles — the command reads braces, comments and attributes
+    /// and no more — so what these prove is the command's own arithmetic: what
+    /// it locates, what it cuts, what it widens, what it binds and what it
+    /// refuses. The real image is the one the record names.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(tag: &str) -> Fixture {
+            let dir =
+                std::env::temp_dir().join(format!("q795b-split-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            // `FRAME` is a repository-relative path, so the fixture's root is
+            // the directory it joins onto and `src` is what it lands in.
+            let frame = dir.join(FRAME);
+            let src = frame.parent().expect("the fixture frame has a directory");
+            std::fs::create_dir_all(src.join("frame").join("tests")).expect("the fixture tree");
+            std::fs::write(&frame, FIXTURE_FRAME).expect("the fixture frame");
+            std::fs::write(src.join("frame").join("scene_open.rs"), FIXTURE_OPEN)
+                .expect("the fixture scene_open");
+            std::fs::write(src.join("frame").join("tests").join("one.rs"), FIXTURE_TEST)
+                .expect("the fixture test file");
+            Fixture(dir)
+        }
+
+        fn root(&self) -> &Path {
+            &self.0
+        }
+
+        fn read_frame(&self) -> String {
+            std::fs::read_to_string(self.0.join(FRAME)).expect("the fixture frame")
+        }
+
+        fn write_frame(&self, text: &str) {
+            std::fs::write(self.0.join(FRAME), text).expect("the fixture frame");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The command's refusal. `expect_err` would need `Plan: Debug`, and a test
+    /// does not widen a production type to read one error string.
+    fn refusal(plan: Result<Plan, String>) -> String {
+        match plan {
+            Ok(_) => panic!("the command was expected to refuse"),
+            Err(text) => text,
+        }
+    }
+
+    /// The fixture's `frame.rs`. It holds Q795a's declaration line, two kept
+    /// functions and one gated one that read the moved names in the two ways a
+    /// reader can, the eight `inbound` items and the six `run` items, and one
+    /// type — `Scene` — no area names, which is what stays. `AttachmentList` is
+    /// named by no kept line, no gated line and no `scene_open` line and by
+    /// `fn run` alone, which is the shape that makes a child module bind a
+    /// sibling itself. `apply` carries the `#[cfg(test)]` gate on its own line,
+    /// which is the shape that proves an attribute moves with its item.
+    const FIXTURE_FRAME: &str = r#"// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+mod scene_open;
+
+fn kept_plain(post: Inbound) -> u64 {
+    apply_inbound(post, 0)
+}
+
+#[cfg(test)]
+fn kept_tests() -> u64 {
+    apply(Inbound::Ping, 0) + tick(0)
+}
+
+/// The queue's posts.
+enum Inbound {
+    /// A ping.
+    Ping,
+}
+
+/// One viewer's interest state.
+struct Interest {
+    busy: bool,
+}
+
+/// One presence's attachments.
+struct AttachmentList {
+    inner: u32,
+}
+
+impl AttachmentList {
+    fn lock(&self) -> u32 {
+        self.inner
+    }
+}
+
+/// One presence's avatar.
+struct Avatar {
+    pose: u32,
+}
+
+#[cfg(test)]
+fn apply(post: Inbound, count: u64) -> u64 {
+    count
+}
+
+fn apply_inbound(post: Inbound, count: u64) -> u64 {
+    count
+}
+
+impl Avatar {
+    fn new() -> Self {
+        Avatar { pose: 0 }
+    }
+}
+
+fn next_tick(due: u64) -> u64 {
+    due
+}
+
+fn sync_prim_bodies(count: u64) -> u64 {
+    count
+}
+
+fn hand_to_physics(count: u64) -> u64 {
+    count
+}
+
+fn run(scene: Scene, list: AttachmentList) -> u64 {
+    tick(scene.frame_count)
+}
+
+fn tick(count: u64) -> u64 {
+    count
+}
+
+fn may_wait_for(count: u64) -> u64 {
+    count
+}
+
+struct Scene {
+    frame_count: u64,
+}
+"#;
+
+    /// What `scene_open.rs` holds: production code of the frame's subtree, so a
+    /// name it reads is bound in `frame.rs` without a gate.
+    const FIXTURE_OPEN: &str = r#"// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+fn open(scene: Scene) -> u64 {
+    run(scene, 0)
+}
+"#;
+
+    /// One of the test module's files, which reach `frame.rs`'s namespace
+    /// through a glob and are test code for a binding's purpose.
+    const FIXTURE_TEST: &str = r#"use super::*;
+
+fn one() -> u32 {
+    Avatar::new().pose
+}
+"#;
+
+    #[test]
+    fn the_split_moves_an_area_and_widens_what_it_moved() {
+        let fx = Fixture::new("moves");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let frame = &plan.frame_out;
+        // The declarations land after Q795a's, in one sorted run.
+        assert!(frame.contains("mod scene_open;\n"), "{frame}");
+        assert!(frame.contains("mod inbound;\nmod run;\n"), "{frame}");
+        // The moved items are out of the frame's file.
+        assert!(!frame.contains("enum Inbound {"), "{frame}");
+        assert!(!frame.contains("fn apply_inbound("), "{frame}");
+        assert!(!frame.contains("fn next_tick("), "{frame}");
+        // What stays is what the file held besides them, and the cut takes the
+        // blank line the run leaves behind with it.
+        assert!(
+            frame
+                .contains("fn kept_plain(post: Inbound) -> u64 {\n    apply_inbound(post, 0)\n}\n"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("struct Scene {\n    frame_count: u64,\n}\n"),
+            "{frame}"
+        );
+
+        let inbound = &plan.children[0].1;
+        assert!(
+            inbound.starts_with(
+                "// Copyright (c) 2026 Ferroan contributors\n// SPDX-License-Identifier: MIT\n"
+            ),
+            "{inbound}"
+        );
+        // The module doc is the area's own, and the glob comes after the
+        // siblings' uses, which is the order `cargo fmt` leaves.
+        assert!(
+            inbound.contains("//! The inbound queue and its application:"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("use super::*;\n\n/// The queue's posts.\npub(super) enum Inbound {"),
+            "{inbound}"
+        );
+        // The doc comment and the gate move with their item, and so does the
+        // `pub(super)` the move needs.
+        assert!(
+            inbound.contains("/// The queue's posts.\npub(super) enum Inbound {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound
+                .contains("#[cfg(test)]\npub(super) fn apply(post: Inbound, count: u64) -> u64 {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("pub(super) struct AttachmentList {\n    pub(super) inner: u32,\n}"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("impl AttachmentList {\n    pub(super) fn lock(&self) -> u32 {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("pub(super) fn apply_inbound("),
+            "{inbound}"
+        );
+        // An enum's variants carry no visibility of their own, so they are not
+        // widened, and a `pub` item keeps the one it had.
+        assert!(inbound.contains("    /// A ping.\n    Ping,"), "{inbound}");
+
+        let run = &plan.children[1].1;
+        assert!(
+            run.contains("pub(super) fn run(scene: Scene, list: AttachmentList) -> u64 {\n    tick(scene.frame_count)\n}"),
+            "{run}"
+        );
+        // `run` names a sibling's item the frame binds only under `cfg(test)`,
+        // which is not there in a production build, so the child binds it
+        // itself, before the glob.
+        assert!(
+            run.contains("use super::inbound::AttachmentList;\nuse super::*;\n"),
+            "{run}"
+        );
+        // The frame binds `Inbound`, `apply_inbound` and `run` plainly, so a
+        // child needs no use for them; `AttachmentList` is the only sibling,
+        // and the glob is the only other `use super::` the file holds.
+        assert_eq!(run.matches("use super::inbound::").count(), 1, "{run}");
+        assert_eq!(run.matches("use super::").count(), 2, "{run}");
+    }
+
+    #[test]
+    fn the_split_binds_a_plain_name_and_gates_a_test_only_one() {
+        let fx = Fixture::new("binds");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let frame = &plan.frame_out;
+        // Read by kept production code, and by `scene_open.rs`: plain.
+        assert!(frame.contains("use inbound::Inbound;\n"), "{frame}");
+        assert!(frame.contains("use inbound::apply_inbound;\n"), "{frame}");
+        assert!(frame.contains("use run::run;\n"), "{frame}");
+        // Read by gated code and by the test module's file: gated, so a
+        // non-test build sees no import and warns of none.
+        assert!(
+            frame.contains("#[cfg(test)]\nuse inbound::Avatar;\n"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("#[cfg(test)]\nuse inbound::apply;\n"),
+            "{frame}"
+        );
+        assert!(frame.contains("#[cfg(test)]\nuse run::tick;\n"), "{frame}");
+        // Named by no production, no gated and no test line: no binding at all.
+        assert!(!frame.contains("Interest"), "{frame}");
+        assert!(!frame.contains("may_wait_for"), "{frame}");
+        assert!(!frame.contains("next_tick"), "{frame}");
+        // `AttachmentList` is bound by the child, not by the frame.
+        assert!(!frame.contains("AttachmentList"), "{frame}");
+        // One `use` per line in path order, which is what `cargo fmt` leaves,
+        // and every gated `use` in the file is one of these: a gate above a
+        // `use` is a binding, and the fixture's own `#[cfg(test)] fn kept_tests`
+        // is an attribute on an item that stays.
+        let lines: Vec<&str> = frame.lines().collect();
+        let mut uses: Vec<&str> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with("use ") {
+                continue;
+            }
+            if i > 0 && lines[i - 1] == "#[cfg(test)]" {
+                uses.push("#[cfg(test)]");
+            }
+            uses.push(line);
+        }
+        assert!(
+            frame.contains("#[cfg(test)]\nfn kept_tests() -> u64 {"),
+            "{frame}"
+        );
+        assert_eq!(
+            uses,
+            vec![
+                "#[cfg(test)]",
+                "use inbound::Avatar;",
+                "use inbound::Inbound;",
+                "#[cfg(test)]",
+                "use inbound::apply;",
+                "use inbound::apply_inbound;",
+                "use run::run;",
+                "#[cfg(test)]",
+                "use run::tick;",
+            ],
+            "{frame}"
+        );
+    }
+
+    #[test]
+    fn the_split_reports_what_it_moved_and_what_it_bound() {
+        let fx = Fixture::new("reports");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let text = plan.report.join("\n");
+        assert!(text.contains("  inbound: 8 items, "), "{text}");
+        assert!(text.contains("  run: 6 items, "), "{text}");
+        assert!(
+            text.contains("14 items, "),
+            "every located item is counted once: {text}"
+        );
+        assert!(
+            text.contains("6 frame bindings (3 gated), 1 sibling bindings"),
+            "{text}"
+        );
+        assert!(text.contains("  binding: use inbound::Inbound;"), "{text}");
+        assert!(
+            text.contains("  binding (test only): use inbound::apply;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  sibling in run: use super::inbound::AttachmentList;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_split_refuses_an_area_the_file_no_longer_holds() {
+        let fx = Fixture::new("stale");
+        // Take `enum Inbound` out, which is what a file that was already split
+        // looks like to this area, and what a stale row in the table looks
+        // like to any file.
+        let text = fx.read_frame();
+        let cut = text.replacen(
+            "/// The queue's posts.\nenum Inbound {\n    /// A ping.\n    Ping,\n}\n\n",
+            "",
+            1,
+        );
+        assert_ne!(cut, text, "the fixture's enum is where the test expects it");
+        fx.write_frame(&cut);
+        let problem = refusal(compute_split(fx.root(), &["inbound"], false));
+        assert!(
+            problem.contains(
+                "the `inbound` area names a top-level `type` `Inbound` this file does not hold"
+            ),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("`split --list` prints every top-level item"),
+            "{problem}"
+        );
+        // One area's stale row does not block another's split, and the anchor
+        // is still there: `run` is whole whatever happened to `inbound`.
+        let plan = compute_split(fx.root(), &["run"], false)
+            .expect("a run-only split is not blocked by another area");
+        assert!(plan.frame_out.contains("mod run;\n"), "{}", plan.frame_out);
+    }
+
+    #[test]
+    fn the_split_refuses_a_file_that_already_declares_the_module() {
+        let fx = Fixture::new("declared");
+        let before = fx.read_frame();
+        let text = before.replacen("mod scene_open;\n", "mod scene_open;\nmod inbound;\n", 1);
+        assert_ne!(
+            text, before,
+            "the fixture's anchor is where the test expects it"
+        );
+        fx.write_frame(&text);
+        let problem = refusal(compute_split(fx.root(), &["inbound"], false));
+        assert!(
+            problem.contains("already declares `mod inbound;`"),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("regenerates the child modules from an unsplit base"),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("restore the `frame.rs` from before the declarations landed"),
+            "{problem}"
+        );
+        assert!(
+            !problem.contains("take origin/main's"),
+            "the refusal must not name the recovery a landed main cannot run: {problem}"
+        );
+        // Only the asked-for area is checked, so a file that already declares a
+        // *different* area's module still splits: that is how an area is added
+        // one at a time, and the refusal names the whole-file command for the
+        // shape that would leave an earlier block behind.
+        let plan = compute_split(fx.root(), &["run"], false)
+            .expect("another area's declaration does not block this one");
+        assert_eq!(
+            plan.frame_out.matches("mod inbound;").count(),
+            1,
+            "{}",
+            plan.frame_out
+        );
+        assert_eq!(
+            plan.frame_out.matches("mod run;").count(),
+            1,
+            "{}",
+            plan.frame_out
+        );
+    }
+
+    #[test]
+    fn the_workspace_edition_is_read_from_the_root_manifest() {
+        let dir = std::env::temp_dir().join(format!("q795b-edition-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the fixture dir");
+        // The table is not the first one, and a commented-out edition and an
+        // `edition2`-shaped key sit before the real line, which the scan must
+        // skip rather than mistake for it.
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"other\"\n\n[workspace.package]\nversion = \"0.1.0\"\n#edition = \"1999\"\nedition2 = \"x\"\nedition = \"2024\"\nlicense = \"MIT\"\n",
+        )
+        .expect("the fixture manifest");
+        assert_eq!(
+            workspace_edition(&dir).expect("the edition"),
+            "2024",
+            "the scan reads the workspace edition and skips the lookalikes"
+        );
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nedition = \"2021\"\n",
+        )
+        .expect("the fixture manifest");
+        assert_eq!(
+            workspace_edition(&dir).expect("the edition"),
+            "2021",
+            "the scan reads the table wherever it sits"
+        );
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n")
+            .expect("the fixture manifest");
+        let problem = match workspace_edition(&dir) {
+            Ok(_) => panic!("a manifest without the table is refused"),
+            Err(text) => text,
+        };
+        assert!(problem.contains("[workspace.package]"), "{problem}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_restore_puts_every_file_back_as_the_run_found_it() {
+        let dir = std::env::temp_dir().join(format!("q795b-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let frame_dir = dir.join("crates").join("ferroan-scene").join("src");
+        std::fs::create_dir_all(frame_dir.join("frame")).expect("the fixture tree");
+        let frame = frame_dir.join("frame.rs");
+        std::fs::write(&frame, "the original frame\n").expect("the fixture frame");
+        std::fs::write(
+            frame_dir.join("frame").join("inbound.rs"),
+            "the stale child\n",
+        )
+        .expect("the fixture child");
+        // The run overwrote both and created one the tree did not hold.
+        std::fs::write(&frame, "the split frame\n").expect("the fixture frame");
+        std::fs::write(frame_dir.join("frame").join("run.rs"), "the new child\n")
+            .expect("the fixture child");
+        let children = [
+            (
+                "crates/ferroan-scene/src/frame/inbound.rs",
+                Some("the stale child\n".to_string()),
+            ),
+            ("crates/ferroan-scene/src/frame/run.rs", None),
+            // A child the run never created and the tree never held: the
+            // restore has nothing to remove, and its absence is not a failure.
+            ("crates/ferroan-scene/src/frame/scene_state.rs", None),
+        ];
+        let failures = restore_tree(&dir, &frame, "the original frame\n", &children);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            std::fs::read_to_string(&frame).expect("the fixture frame"),
+            "the original frame\n",
+            "the frame is back as the run found it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(frame_dir.join("frame").join("inbound.rs"))
+                .expect("the fixture child"),
+            "the stale child\n",
+            "the stale child is back as the run found it"
+        );
+        assert!(
+            !frame_dir.join("frame").join("run.rs").exists(),
+            "the child the run created is removed again"
+        );
+        assert!(
+            !frame_dir.join("frame").join("scene_state.rs").exists(),
+            "the child the run never created is untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_failed_formatter_puts_the_tree_back_through_the_write_path() {
+        // The restore's wiring is one shared path: every failure after the
+        // pre-run images -- a write that failed, a formatter that exited
+        // badly or could not run -- folds into the one `fail_restored` call
+        // inside `write_and_format`. This drives that path end to end, which
+        // the helper-level restore test cannot: the plan is written over a
+        // stale child and an absent one, the formatter cannot run, and every
+        // file the run wrote is back exactly as the run found it. A
+        // formatter that is missing is the failure every platform can force
+        // without a script, so the test runs the same everywhere.
+        let fx = Fixture::new("fmt-fail");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        // A stale child for one of the plan's children, so the restore's
+        // overwrite-back branch is exercised beside the remove branch; the
+        // other child the tree does not hold comes back as absent.
+        let stale_path = fx.root().join(plan.children[0].0);
+        std::fs::write(&stale_path, "the stale child\n").expect("the stale child");
+        let frame = fx.root().join(FRAME);
+        let original_frame = std::fs::read_to_string(&frame).expect("the fixture frame");
+        let mut original_children: Vec<(&'static str, Option<String>)> = Vec::new();
+        for &(path, _) in &plan.children {
+            let target = fx.root().join(path);
+            match std::fs::read_to_string(&target) {
+                Ok(text) => original_children.push((path, Some(text))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    original_children.push((path, None))
+                }
+                Err(error) => {
+                    panic!(
+                        "cannot read {} for the restore image: {error}",
+                        target.display()
+                    )
+                }
+            }
+        }
+        assert!(
+            original_children.iter().any(|(_, before)| before.is_some())
+                && original_children.iter().any(|(_, before)| before.is_none()),
+            "the fixture holds one stale child and one absent: {original_children:?}"
+        );
+        let missing = fx.root().join("no-such-formatter");
+        let code = write_and_format(
+            fx.root(),
+            &frame,
+            &plan,
+            &original_frame,
+            &original_children,
+            "2021",
+            &missing,
+        );
+        assert_eq!(
+            code,
+            ExitCode::FAILURE,
+            "the formatter failure fails the run"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&frame).expect("the frame"),
+            original_frame,
+            "the frame is back as the run found it"
+        );
+        for (path, before) in &original_children {
+            let target = fx.root().join(path);
+            match before {
+                Some(text) => assert_eq!(
+                    std::fs::read_to_string(&target).expect("the child"),
+                    *text,
+                    "{path} is back as the run found it"
+                ),
+                None => assert!(
+                    !target.exists(),
+                    "the child the run created is removed again: {path}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn the_run_warns_on_a_relative_path_the_move_carries_deeper() {
+        // The fixture frame with a doc link written for `src/frame.rs`'s own
+        // depth inside one of the moved items. The move copies the item
+        // verbatim, and the path the child module needs is one `../` level
+        // deeper, so the run cannot fix it and must name it.
+        let fx = Fixture::new("warn");
+        let frame = FIXTURE_FRAME.replace(
+            "/// The queue's posts.\nenum Inbound {",
+            "/// The queue's posts, as [docs/found/Q608.md]: \
+             ../../../docs/found/Q608.md records.\nenum Inbound {",
+        );
+        assert_ne!(frame, FIXTURE_FRAME, "the anchor is the fixture's own");
+        fx.write_frame(&frame);
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let joined = plan.warnings.join("\n");
+        assert!(
+            joined.contains("Inbound") && joined.contains("../../../docs/found/Q608.md"),
+            "the warning names the item and the path it carries: {joined}"
+        );
+        // The control: the same fixture without the relative path warns of
+        // nothing, so what fired was the path and not the run.
+        let control = Fixture::new("warn-control");
+        let plain =
+            compute_split(control.root(), &["inbound", "run"], false).expect("the control split");
+        assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
+    }
+
+    #[test]
+    fn the_split_lists_the_top_level_items_it_names() {
+        let fx = Fixture::new("lists");
+        let plan = compute_split(fx.root(), &["inbound"], true).expect("the list");
+        let text = plan.report.join("\n");
+        assert!(
+            text.starts_with("the 18 top-level items of crates/ferroan-scene/src/frame.rs:"),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 19, "{text}");
+        assert!(text.contains("type   Inbound ("), "{text}");
+        assert!(text.contains("type   Scene ("), "{text}");
+        assert!(text.contains("type   AttachmentList ("), "{text}");
+        assert!(text.contains("impl   AttachmentList ("), "{text}");
+        assert!(text.contains("fn     run ("), "{text}");
+        assert!(text.contains("mod    scene_open ("), "{text}");
+        // A listing reads and writes nothing.
+        assert!(plan.frame_out.is_empty());
+        assert!(plan.children.is_empty());
+        assert_eq!(
+            fx.read_frame(),
+            FIXTURE_FRAME,
+            "a listing leaves the file alone"
+        );
+    }
+
+    #[test]
+    fn a_moved_item_is_proven_to_differ_by_the_inserted_prefix_only() {
+        // A file's lines plus the empty one a trailing newline leaves, which is
+        // what `split('\n')` gives and what `moved_and_widened` bounds against.
+        let orig: Vec<&str> = vec![
+            "/// The scene.",
+            "struct Scene {",
+            "    frame_count: u64,",
+            "}",
+            "",
+        ];
+        let p = Placed {
+            area: 0,
+            kind: "type",
+            label: "Scene".to_string(),
+            start: 2,
+            end: 4,
+        };
+        let (block, n, ok) = moved_and_widened(&orig, &p).expect("the move");
+        // The doc comment is not the item's first line here, so the cut starts
+        // at the declaration and the comment stays in the frame's file.
+        assert_eq!(n, 2, "{block:?}");
+        assert_eq!(
+            block,
+            vec![
+                "pub(super) struct Scene {".to_string(),
+                "    pub(super) frame_count: u64,".to_string(),
+                "}".to_string()
+            ]
+        );
+        // The flag is a proof and not a check that can fail on this code: every
+        // line `widen_block` changes is the original with `WIDEN` inserted, so
+        // a move that edited a body could not pass it. It is here so a future
+        // `widen_block` that rewrites text is refused rather than written.
+        assert!(ok, "{block:?}");
+
+        // An item that runs past the file is refused.
+        let past = Placed {
+            area: 0,
+            kind: "type",
+            label: "Scene".to_string(),
+            start: 3,
+            end: 9,
+        };
+        assert!(moved_and_widened(&orig, &past).is_err());
+        // An item with no declaration line is refused.
+        let bare: Vec<&str> = vec!["    body()", "}", ""];
+        let nop = Placed {
+            area: 0,
+            kind: "fn",
+            label: "body".to_string(),
+            start: 1,
+            end: 2,
+        };
+        assert!(moved_and_widened(&bare, &nop).is_err());
+    }
+
+    #[test]
+    fn widening_inserts_the_prefix_and_touches_nothing_else() {
+        // A struct: the declaration and every private field.
+        let mut block: Vec<String> = [
+            "struct Scene {",
+            "    /// A field.",
+            "    frame_count: u64,",
+            "    pub already: u64,",
+            "    const_like: u64,",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let n = widen_block(&mut block, "type").expect("the struct widens");
+        assert_eq!(n, 3, "{block:?}");
+        assert_eq!(block[0], "pub(super) struct Scene {");
+        assert_eq!(block[1], "    /// A field.");
+        assert_eq!(block[2], "    pub(super) frame_count: u64,");
+        assert_eq!(block[3], "    pub already: u64,");
+        assert_eq!(block[4], "    pub(super) const_like: u64,");
+
+        // An enum: its variants carry no visibility of their own.
+        let mut block: Vec<String> = ["enum Inbound {", "    /// A ping.", "    Ping,", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let n = widen_block(&mut block, "type").expect("the enum widens");
+        assert_eq!(n, 1, "{block:?}");
+        assert_eq!(block[0], "pub(super) enum Inbound {");
+        assert_eq!(block[2], "    Ping,");
+
+        // An inherent impl widens its methods.
+        let mut block: Vec<String> = [
+            "impl Avatar {",
+            "    /// A constructor.",
+            "    fn new() -> Self {",
+            "        Avatar",
+            "    }",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let n = widen_block(&mut block, "impl").expect("the impl widens");
+        assert_eq!(n, 1, "{block:?}");
+        assert_eq!(block[0], "impl Avatar {");
+        assert_eq!(block[1], "    /// A constructor.");
+        assert_eq!(block[2], "    pub(super) fn new() -> Self {");
+
+        // A trait impl keeps the trait's own visibility on its methods.
+        let mut block: Vec<String> = ["impl Drop for Avatar {", "    fn drop(&mut self) {}", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let n = widen_block(&mut block, "impl").expect("the trait impl widens nothing");
+        assert_eq!(n, 0, "{block:?}");
+        assert_eq!(block[1], "    fn drop(&mut self) {}");
+
+        // A free function, a constant and a gated one.
+        let mut block = ["fn run(scene: Scene) -> u64 { 0 }"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        widen_block(&mut block, "fn").expect("the fn widens");
+        assert_eq!(block[0], "pub(super) fn run(scene: Scene) -> u64 { 0 }");
+        let mut block = ["const NO_RUNTIME_MARK: u32 = 1;"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        widen_block(&mut block, "const").expect("the const widens");
+        assert_eq!(block[0], "pub(super) const NO_RUNTIME_MARK: u32 = 1;");
+        let mut block = ["pub(crate) fn kept() {}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let n = widen_block(&mut block, "fn").expect("a pub item keeps its pub");
+        assert_eq!(n, 0, "{block:?}");
+        assert_eq!(block[0], "pub(crate) fn kept() {}");
+
+        // An item with no declaration line is refused rather than widened.
+        let mut block = ["    body()", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        assert!(widen_block(&mut block, "fn").is_err());
+    }
+
+    #[test]
+    fn the_widened_line_is_the_original_with_the_prefix_inserted() {
+        for line in [
+            "struct Scene {",
+            "    frame_count: u64,",
+            "        deep: u64,",
+            "fn run(scene: Scene) -> u64 {",
+            "\t fn tabbed() {}",
+        ] {
+            let widened = widen_line(line);
+            let indent = line.len() - line.trim_start().len();
+            assert_eq!(
+                widened,
+                format!("{}{WIDEN}{}", &line[..indent], &line[indent..]),
+                "{widened}"
+            );
+            // The invariant `moved_and_widened` refuses a move on: strip the
+            // prefix once and the child's line is the file's own.
+            assert_eq!(widened.replacen(WIDEN, "", 1), line, "{widened}");
+            assert_eq!(
+                widened,
+                widen_line(&widened.replacen(WIDEN, "", 1)),
+                "{widened}"
+            );
+        }
+        // What `widen_block` skips is what `has_pub` reads.
+        assert!(!has_pub("    frame_count: u64,"));
+        assert!(has_pub("    pub frame_count: u64,"));
+        assert!(has_pub("    pub(crate) frame_count: u64,"));
+        assert!(has_pub("pub"));
+        assert!(!has_pub("puberty: u32,"));
+    }
+
+    #[test]
+    fn a_reference_is_a_path_of_its_own() {
+        // A field or a method after a `.`, and a member after a `::`, are
+        // another item's, not a path to the moved name.
+        assert_eq!(count_refs("let x = write.apply(&mut scene);", "apply"), 0);
+        assert_eq!(count_refs("Request::Interest { settings }", "Interest"), 0);
+        assert_eq!(count_refs("crate::frame::Scene::default()", "Scene"), 0);
+        assert_eq!(count_refs("scene: &mut Scene,", "Scene"), 1);
+        assert_eq!(count_refs("Avatar::new(agent, pose),", "Avatar"), 1);
+        assert_eq!(count_refs("Interest { busy: false }", "Interest"), 1);
+        // A word boundary: a longer name that starts or ends with it is not a
+        // hit, which is what keeps `apply` from counting `apply_inbound`.
+        assert_eq!(count_refs("InterestGate { busy }", "Interest"), 0);
+        assert_eq!(count_refs("my_apply(x)", "apply"), 0);
+        assert_eq!(count_refs("apply_inbound(post, 0)", "apply"), 0);
+        assert_eq!(count_refs("apply(x) + apply(y)", "apply"), 2);
+    }
+
+    #[test]
+    fn the_declaration_keywords_and_field_shapes_are_read_off_the_text() {
+        assert_eq!(decl_keyword("struct Scene {"), Some("struct"));
+        assert_eq!(decl_keyword("pub(crate) enum Request {"), Some("enum"));
+        assert_eq!(decl_keyword("pub fn kept() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub const fn both() {}"), Some("const"));
+        assert_eq!(decl_keyword("    fn inner() {}"), Some("fn"));
+        assert_eq!(decl_keyword("impl Drop for Avatar {"), Some("impl"));
+        assert_eq!(decl_keyword("macro_rules! make {"), Some("macro_rules!"));
+        assert_eq!(decl_keyword("static COUNT: u32 = 1;"), Some("static"));
+        assert_eq!(decl_keyword("type Alias = u64;"), Some("type"));
+        // An attribute, a comment and a longer word that starts with a keyword
+        // declare nothing.
+        assert_eq!(decl_keyword("#[cfg(test)]"), None);
+        assert_eq!(decl_keyword("/// A doc comment."), None);
+        assert_eq!(decl_keyword("constANT: u32 = 1;"), None);
+        assert_eq!(decl_keyword("puberty: u32,"), None);
+        assert_eq!(decl_keyword("function_like: u32,"), None);
+
+        // A field: a lowercase or underscore name, then a colon that is not
+        // `::`, and not a `const` declaration.
+        assert!(field_line("frame_count: u64,"));
+        assert!(field_line("_hold: Option<u32>,"));
+        assert!(field_line("x: u64,"));
+        assert!(!field_line("a::b"));
+        assert!(!field_line("Frame: u64,"));
+        assert!(!field_line("fn lock(&self) {"));
+        assert!(!field_line("::colon"));
+        assert!(!field_line("const FOO: u32 = 1;"));
+        assert!(!field_line(""));
+
+        // The qualifiers an impl's method can carry before its `fn`.
+        assert!(fn_after_qualifiers("fn run() {}"));
+        assert!(fn_after_qualifiers("fn<'a>() {}"));
+        assert!(fn_after_qualifiers("async fn run() {}"));
+        assert!(fn_after_qualifiers("const fn run() {}"));
+        assert!(fn_after_qualifiers("unsafe fn run() {}"));
+        assert!(fn_after_qualifiers("default fn run() {}"));
+        assert!(fn_after_qualifiers("extern \"C\" fn run() {}"));
+        assert!(fn_after_qualifiers("async unsafe fn run() {}"));
+        assert!(!fn_after_qualifiers("pub(super) fn run() {}"));
+        assert!(!fn_after_qualifiers("function_like: u32,"));
+        assert!(!fn_after_qualifiers(""));
     }
 }

@@ -272,12 +272,12 @@ fn the_scale_write_section_matches_the_phlox_recording() {
         .unwrap()
         .blocking_wait()
         .unwrap();
-    // The first drive's own readout, bound and not asserted here: the scene
-    // call inside `state_entry` sets the slowness punishment's sleep, and a
-    // loaded host parks the drive on it, so `ran_state_entry` is false for a
-    // run that did happen. The run is judged on the whole say stream below,
-    // which every drive hands to the sink — the accommodation
-    // `start_ta_script` and `start_li_script` make for the same window.
+    // The first drive's own readout, bound and not asserted here: the eight
+    // slices of work the drive budgets (Q630a) can leave it parked, so
+    // `ran_state_entry` is false for a run that did happen. The run is
+    // judged on the whole say stream below, which every drive hands to the
+    // sink — the accommodation `start_ta_script` and `start_li_script` make
+    // for the same budget.
     let ran_state_entry = match outcome {
         RegionScriptOutcome::Started {
             ran_state_entry, ..

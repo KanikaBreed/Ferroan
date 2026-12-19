@@ -1013,13 +1013,13 @@ fn the_stamps_section_matches_the_phlox_recording() {
     let (outcome, notes) = start_creation(&frame, section.asset_key(), source);
     // The variant and the drained says, the shape the no-stamps test below
     // already asserts. `ran_state_entry` and `finished` are one drive's
-    // readouts of a timed window — a start the scheduler has not finished is
-    // driven on by the scheduler loop (`executor.rs` 357-358, `region_start.rs`
-    // 159-161) — and `outcome.says` is that same drive's outbox, so neither is
-    // a property of the start. The sink is handed every drive's says
-    // (`region_start.rs` 155-157) and the drain waits `CREATION_WAIT` for the
-    // first note, so what it carries holds whatever the drives did between
-    // them.
+    // readouts of a work-bounded window (Q630a) — a start the scheduler has
+    // not finished is driven on by the scheduler loop (`executor.rs`
+    // 497-498, `region_start.rs` 257-258) — and `outcome.says` is that same
+    // drive's outbox, so neither is a property of the start. The sink is
+    // handed every drive's says (`region_start.rs` 252-253) and the drain
+    // waits `CREATION_WAIT` for the first note, so what it carries holds
+    // whatever the drives did between them.
     assert!(
         matches!(outcome, RegionScriptOutcome::Started { .. }),
         "the stamps section did not start: {outcome:?}"
@@ -1376,12 +1376,12 @@ fn the_wallclock_is_ungated_where_the_stamps_are_refused() {
         "the ungated call was stopped: {notes:?}"
     );
     // The variant, as the no-stamps test asserts it: `ran_state_entry` and
-    // `finished` are one drive's readouts of a timed window, and a start the
-    // scheduler has not finished is driven on by the scheduler loop
-    // (`executor.rs` 357-358, `region_start.rs` 159-161), so neither says the
-    // start happened. The `pst ` line this test compares is read from the drain
-    // below rather than from that drive's outbox, which is why the reading is
-    // the recording's counterpart and not the drive's.
+    // `finished` are one drive's readouts of a work-bounded window (Q630a),
+    // and a start the scheduler has not finished is driven on by the
+    // scheduler loop (`executor.rs` 497-498, `region_start.rs` 257-258), so
+    // neither says the start happened. The `pst ` line this test compares is
+    // read from the drain below rather than from that drive's outbox, which
+    // is why the reading is the recording's counterpart and not the drive's.
     assert!(
         matches!(outcome, RegionScriptOutcome::Started { .. }),
         "the wall-clock section did not start: {outcome:?}"

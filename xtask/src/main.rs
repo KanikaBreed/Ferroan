@@ -304,6 +304,18 @@
 //! `verify`. No step names this command, and the module's unit tests over the
 //! comparison's logic are the only part of it any gate runs.
 //!
+//! `llraw generate` and `verify` rebuild the LLRAW oracle at the pin
+//! (P5.18o, Q731). It calls the pinned `LLRAW.LoadStream` and `SaveStream`
+//! over the committed bodies and maps, `TerrainModule.LoadFromStream` and
+//! `SaveToStream` over a real scene, and reads the pin's own lookup table back
+//! through reflection: the arrangement `Array.Sort` leaves it in, and the index
+//! every outcome class of the save's binary search picks. The four files under
+//! `fixtures/llraw/` that are inputs are committed and read in both modes, so
+//! a fixture cannot be regenerated against bytes the run invented. The clone
+//! it builds against has to carry history far enough back for
+//! Nerdbank.GitVersioning, which `tools/llraw-oracle/README.md` says how to
+//! arrange. It does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -464,6 +476,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
+       cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...   (Q795b's move: cut the areas' items out of frame.rs, widen them to pub(super), rewrite the child modules; re-runnable against an unsplit frame.rs -- while the branch is unmerged a merge round is take main's frame.rs, re-run, commit; once the move has landed the command refuses main's split image and a later round resolves in the child modules or restores the unsplit base)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -594,6 +607,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
+       cargo xtask llraw generate|verify   (the terrain LLRAW loader, Q731)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -713,6 +727,7 @@ fn main() -> ExitCode {
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
+        ["frame-split", "split", ..] => frame_split::split(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -1269,6 +1284,8 @@ fn main() -> ExitCode {
         ["terrain-terragen", "verify"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", false)
         }
+        ["llraw", "generate"] => access_oracle::run("llraw", "LlrawOracle", true),
+        ["llraw", "verify"] => access_oracle::run("llraw", "LlrawOracle", false),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),

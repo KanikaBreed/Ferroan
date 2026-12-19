@@ -645,8 +645,9 @@ pub struct RegionPump {
     /// The scheduler passes the drain ran.
     pub passes: u64,
     /// The drives the drain ran: one per runnable session per pass, each
-    /// worth up to [`REGION_START_SLICES`] × 2.5 ms. This is the work the
-    /// passes cost, and [`REGION_PUMP_DRIVES`] the bound on it.
+    /// worth up to [`REGION_START_SLICES`] slices of interpreter work
+    /// (`script.region-start-slices`, work-bounded since Q630a). This is
+    /// the work the passes cost, and [`REGION_PUMP_DRIVES`] the bound on it.
     pub drives: u64,
     /// The drain stopped at [`REGION_PUMP_PASSES`] or at
     /// [`REGION_PUMP_DRIVES`] with sessions still runnable; the readout of
@@ -769,6 +770,15 @@ enum Command {
     RegionPost {
         item: Uuid,
         event: RegionEvent,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// Test-only injection seam (Q630a): write `seconds` as the held
+    /// session's engine sleep without the host-glue mark, between drives.
+    /// The command loop runs only between execute calls, so the write
+    /// lands where no drive is in flight.
+    InjectUnmarkedSleep {
+        item: Uuid,
+        seconds: f32,
         reply: Sender<Result<(), ScheduleError>>,
     },
     /// The minimum event delay state of the region-start session `item`
@@ -1873,17 +1883,18 @@ pub const REGION_PUMP_PASSES: u64 = 256;
 
 /// The drives one frozen-clock drain runs before it stops and reports
 /// (`script.region-pump-drives`). One drive is one scheduler pass's work for
-/// one session, worth up to [`REGION_START_SLICES`] × 2.5 ms
-/// (`script.region-start-slices`), so this is the drain's wall-time bound:
-/// the pass count alone scales with the runnable sessions, and at
-/// [`REGION_HELD`] busy ones 256 passes are 16,384 drives — about five
-/// minutes of the script thread inside a single `set_region_clock` command,
-/// with `region_start`, `post_listen`, `derez` and `stop` queued behind it.
+/// one session, worth up to [`REGION_START_SLICES`] slices of interpreter
+/// work (`script.region-start-slices`, work-bounded since Q630a), so this
+/// is the drain's work bound — its wall time is the host's: the pass count
+/// alone scales with the runnable sessions, and at [`REGION_HELD`] busy ones
+/// 256 passes are 16,384 drives, each able to spend its slice budget inside
+/// a single `set_region_clock` command, with `region_start`, `post_listen`,
+/// `derez` and `stop` queued behind it.
 ///
 /// The value keeps the pass bound reachable for the drain the boundary test
 /// builds: one session runs one drive per pass, so the 256-pass stop spends
 /// 256 drives, and twice that leaves the pass cap firing first there while
-/// capping a many-session drain at about ten seconds of script time. The
+/// capping a many-session drain at 4,096 slice-windows of interpreter work. The
 /// pin has no counterpart to either bound — its master loop goes round again
 /// at once (`PhloxMasterScheduler.cs` `WorkLoop`) — and its own harness
 /// pumps one `DoWork` per iteration from outside, under a wall-time cap
@@ -2954,6 +2965,28 @@ fn sync_delay_from(
     // itself — and the drops it hands over — runs at each drive site before
     // the completions hand over, so the trace keeps the pin's order; this
     // only folds the floor and deadline.
+}
+
+/// The test-only injection seam's thread half (Q630a): write the held
+/// session `item`'s engine sleep without the host-glue mark, between this
+/// command and the next. The command loop runs only between execute calls,
+/// so no drive is in flight here; the sleep stands until the next drive
+/// that does not clear it first — the posted-event entry — meets it at the
+/// top of its first slice, where the drive's discrimination drops it as
+/// the engine's and never reports or serves it as the script's own park.
+/// An item the thread does not hold is an error, as every held-session
+/// command's is.
+fn inject_unmarked_sleep(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    item: Uuid,
+    seconds: f32,
+) -> Result<(), ScheduleError> {
+    let Some(held) = started.get_mut(&item) else {
+        return Err(ScheduleError::Engine(
+            "the item is not held on the script thread".to_owned(),
+        ));
+    };
+    executor::region_inject_unmarked_sleep(&held.session, seconds).map_err(from_exec)
 }
 
 /// Deliver one held event through the session's own post entry (P4.10):
@@ -4820,6 +4853,29 @@ impl ScriptThread {
     pub fn region_post(&self, item: Uuid, event: RegionEvent) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::RegionPost { item, event, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Test-only injection seam (Q630a): write `seconds` as the held
+    /// session's engine sleep without the host-glue mark — the shape the
+    /// engine's slowness punishment has at the engine's `getSleep()`.
+    /// Under the drive's work clock nothing natural writes an unmarked
+    /// sleep (`docs/found/Q630a.md`), so this is the seam the committed
+    /// test feeds the drive's drop path with: the command runs between
+    /// drives, and the next drive that does not clear the sleep first
+    /// (the posted-event entry) must drop it at the top of its first
+    /// slice, never reporting or serving it as the script's own park.
+    /// Production never calls this; it exists so the discrimination has a
+    /// test that fails when the gate is deleted. A duration that is not
+    /// finite and positive, or an item the thread does not hold, is an
+    /// error and changes nothing.
+    pub fn inject_unmarked_sleep(&self, item: Uuid, seconds: f32) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::InjectUnmarkedSleep {
+            item,
+            seconds,
+            reply,
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -6822,6 +6878,18 @@ fn script_main(
                     event,
                     &runtime,
                 ));
+            }
+            Command::InjectUnmarkedSleep {
+                item,
+                seconds,
+                reply,
+            } => {
+                // The test-only injection seam (Q630a): the command loop
+                // runs only between execute calls, so the write lands with
+                // no drive in flight — between the session's drives, the
+                // one place a sleep the host did not write can stand until
+                // the next drive that does not clear it first meets it.
+                let _ = reply.send(inject_unmarked_sleep(&mut started, item, seconds));
             }
             Command::RegionDelayState { item, reply } => {
                 let _ = reply.send(region_delay_state(&started, &region_host, item));
@@ -11919,12 +11987,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// The script's start never finishes: every state's `state_entry` asks for
     /// another state, so a state change is still pending when each drive's
     /// slices run out and the session goes back on the run queue. An endless
-    /// loop holds the session the same way, but it burns the whole 8 × 2.5 ms
-    /// slice budget on each of the 256 passes — about five seconds of the
-    /// script thread per run — and a window that overruns three times its
-    /// quanta earns the engine's punishment sleep (slua `Script.cpp`
-    /// `tryYield`), which parks the session and ends the drain short of the
-    /// bound.
+    /// loop holds the session the same way, but since Q630a it costs the host
+    /// only the interpreter work of the slice budget: the work clock advances
+    /// on safepoint reads, so a window overrun breaks the handler at the
+    /// first safepoint past the window — the engine's own yield — and the
+    /// slowness punishment's three-times charge (slua `Script.cpp` `tryYield`)
+    /// is one no ordinary script draws under a read-stepped clock. The state
+    /// ping-pong's handlers are tiny, so every pass stays cheap on any host.
     #[test]
     fn a_frozen_drain_stops_at_the_pass_cap() {
         let mut thread = ScriptThread::start().unwrap();

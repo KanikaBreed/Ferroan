@@ -641,23 +641,36 @@ fn assert_throttle_section(recorded: &Section, outcome: &IwFormatOutcome, over_l
 /// literals ([`over_limit_source`]): 33 `{0}` holes against one 1023-unit
 /// value, the same 33 x 1023 = 33,759 units past the pin's 32,768 check
 /// (`LSLSystemAPI.cs` 15751-15754) and the same three says, at a fraction of
-/// the work. The fixture's own script cannot carry the observation on a
-/// loaded host. Its 1023 concatenations and 33 list copies
-/// (`formatstrings-iw-over.lsl` 6-15) all precede the call, so when the
-/// region start's slice cap (`REGION_START_SLICES`, 8 windows of 2.5 ms,
-/// `src/executor.rs` 181) ends a drive the binding has written nothing yet
-/// and the engine reports its own slowness punishment in its place — strictly
-/// over 10 x 0.0025 = 25 ms, `Script.cpp` 1042-1047 multiplying the overrun
-/// by 5 and 1071-1076 raising it only above 3 x quanta. That park reads the
-/// same for a binding that read the switch and one that did not, so no
-/// assertion shape separates them on a heavy drive: an inequality admits any
-/// larger sleep a wrong binding left, and driving the parked session to its
-/// end answers a wrong binding's finished record too. A light drive finishes
-/// inside one window, so the park it reports is the binding's and both
-/// halves' exact assertions stand. The recorded script keeps its own replay
-/// in `the_over_limit_section_matches_the_recording`, and
+/// the work. The fixture's own script cannot carry the observation. Its
+/// 1023 concatenations and 33 list copies (`formatstrings-iw-over.lsl` 6-15)
+/// all precede the call, so a drive that ends before the binding's write
+/// answers something other than the park the switch chose, and nothing in
+/// that answer separates a binding that read the switch from one that did
+/// not: an inequality admits any larger sleep a wrong binding left, and
+/// driving the parked session to its end answers a wrong binding's finished
+/// record too.
+///
+/// The drive's bound is interpreter work, not charged time:
+/// `REGION_START_SLICES` 8 slices (`src/executor.rs`), each a window of
+/// `kRegionStartWorkQuanta` 8,192 reads of the engine's work clock
+/// (`src/executor.cpp`), sized and measured in
+/// `docs/limits/script.region-start-slices.md` and bracketed from both sides
+/// by `tests/region_start_work_bound.rs`. The engine's slowness punishment —
+/// `Script.cpp` 1042-1047 multiplying the overrun by 5 and 1071-1076 raising
+/// it only above 3 x quanta, a figure in the clock's own units that the
+/// engine adds to a sleep measured in seconds — is dropped where the drive
+/// reads it, never reported or served as the script's park. A drive that
+/// outruns the budget therefore answers no sleep at all and the
+/// `script.region-start-slices` delay, so the engine's readout can no longer
+/// stand in for the binding's. Both scripts sit inside the budget: measured
+/// with the chat throttle off, the fixture's own bytes finish one drive with
+/// all three says and no delay hit (`docs/found/Q630a.md`), and the literals
+/// reach the call at a fraction of that work. The park the test asserts is
+/// therefore the binding's, and both halves' exact assertions stand. The
+/// recorded script keeps its own replay in
+/// `the_over_limit_section_matches_the_recording`, and
 /// `docs/found/Q348.md` carries the two required-gate runs that went red on
-/// the heavy one.
+/// the heavy one under the wall-clock window this replaced.
 #[test]
 fn the_engine_throttle_switch_reaches_the_binding() {
     let recording = recording();

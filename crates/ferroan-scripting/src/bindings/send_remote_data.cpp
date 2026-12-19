@@ -121,6 +121,11 @@ int ll_send_remote_data(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script != nullptr) {
         script->setSleep(script->getSleep() + sleep_seconds);
+        // The trampoline's sleep is one the host glue wrote for
+        // the script: the drive marks it and serves it as the
+        // script's park, and drops an unmarked sleep as the
+        // engine's (Q630a).
+        mark_host_sleep(script);
     }
     // The pushed key answer is the trampoline's return: the request id's
     // text, the all-zeros text the module's filter refusal answered, or the

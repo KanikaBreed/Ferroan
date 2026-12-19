@@ -275,13 +275,16 @@ fn the_recorded_list_cases_match_the_recording() {
 fn the_engine_renders_a_large_float_element_at_seven_digits() {
     // j06 of the recording: the pin said "j06 n1 2:12345679395506094080.000000",
     // the full expansion of the f32 its GetSingle parsed. The element here is
-    // that same f32 — the crate's unit tests hold its bits — but the engine's
-    // own llList2String renders a float past seven significant digits at
-    // those digits, "12345680000000000000.000000". A bare LSL literal shows
-    // the same rendering (llList2String([12345678901234567890.0], 0)), so the
-    // divergence is the engine's float-to-string cast, not the getter's
-    // element, and llList2String is an engine builtin this item does not
-    // replace. docs/found/Q360.md records it.
+    // that same f32 — the crate's unit tests hold its bits. This test was
+    // written while llList2String was the engine's builtin, which rendered a
+    // float past seven significant digits at those digits,
+    // "12345680000000000000.000000" — the engine float-to-string divergence
+    // docs/found/Q360.md records against the pin's answer, and the test name
+    // keeps that history. Q354's row replaced llList2String with the
+    // pin-faithful shim — the pending row for this function the Q360 entry
+    // names — so the assertion follows the row: the merged tree answers the
+    // recording's own text, and the seven-digit rendering went with the
+    // builtin it described.
     let source = r#"string show(list v)
 {
     integer n = llGetListLength(v);
@@ -304,7 +307,7 @@ default
     let mut thread = ScriptThread::start().unwrap();
     let (say, _) = thread.run_script(source.as_bytes(), true).unwrap();
     thread.stop().unwrap();
-    assert_eq!(say.message, b"j06 n1 2:12345680000000000000.000000");
+    assert_eq!(say.message, b"j06 n1 2:12345679395506094080.000000");
 }
 
 #[test]

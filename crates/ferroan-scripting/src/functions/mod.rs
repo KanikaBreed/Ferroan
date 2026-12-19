@@ -239,6 +239,17 @@ pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 pub use list_sort::{
     ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
 };
+
+// The .NET value conversions the P4.F2.1 list accessors (Q354) read through
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
+pub(crate) use net::{
+    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
+    try_parse_lsl_vector, vector_fixed_six,
+};
 use std::collections::HashSet;
 
 use ferroan_diag::{
