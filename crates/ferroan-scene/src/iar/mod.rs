@@ -142,6 +142,14 @@ pub(super) const FOLDER_TYPE_OUTFIT: i16 = 47;
 pub(super) const FOLDER_TYPE_MY_OUTFITS: i16 = 48;
 /// `AssetType.Link`, the item type `LoadItem` defers.
 pub(super) const ASSET_TYPE_LINK: i32 = 24;
+/// `AssetType.Object`, the one asset type `LoadAsset` rewrites before it
+/// stores (`InventoryArchiveReadRequest.cs` 531). `EXTENSION_TO_ASSET_TYPE`
+/// spells it an `sbyte`, and `AssetBase.Type` carries it, so the stored type
+/// is an `i8` here and not the item type's `i32`.
+pub(super) const ASSET_TYPE_OBJECT: i8 = 6;
+/// The `_object.xml` extension, the one key of `EXTENSION_TO_ASSET_TYPE` whose
+/// value is `AssetType.Object` and the only member whose body the load parses.
+pub(super) const OBJECT_EXTENSION: &str = "_object.xml";
 
 /// The tar reader's bounds, the same values as the OAR walk under the `iar`
 /// ids. One row each in `docs/LIMITS.md`.
@@ -162,6 +170,21 @@ pub(super) const MAX_LOAD_ITEMS: u64 = 65_536;
 /// decoded and parsed. One row each in `docs/LIMITS.md`.
 pub(super) const MAX_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
 pub(super) const MAX_ITEM_BYTES: u64 = 1024 * 1024;
+
+/// One `_object.xml` asset member's body: the member the load decodes, parses
+/// into a scene-object tree, rewrites and keeps, so it carries the same class
+/// cap the OAR walk puts on an `objects/` member. One row in
+/// `docs/LIMITS.md`.
+pub(super) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The route the shared object-asset reader reports the IAR load's refusals
+/// under. One feature reports one route: the OAR load's object assets report
+/// `oar.xml-depth` under `oar`, and this load's `_object.xml` members report
+/// `iar.xml-depth` under `iar` through the same reader.
+pub(crate) const IAR_XML_ROUTE: crate::oar::assets::XmlRoute = crate::oar::assets::XmlRoute {
+    depth_id: ferroan_diag::IAR_XML_DEPTH,
+    route: "iar",
+};
 
 /// The deferred-link buffer's retained-bytes cap for one load: the text the
 /// walk keeps of its link members until `LoadInventoryLinks` runs. The
@@ -355,6 +378,42 @@ pub trait IarAccounts {
     fn authenticate(&mut self, id: Uuid, encpass: &str) -> Result<String, String>;
 }
 
+/// One asset `LoadAsset` hands `IAssetService.Store` (`InventoryArchiveReadRequest.cs`
+/// 558–564). The pin builds `new AssetBase(assetId, "From IAR", assetType,
+/// UUID.Zero.ToString())` and sets `Data`; the fourth constructor argument is
+/// the **creator id**, not a local id and not the owner, and `AssetBase.cs`
+/// 106–124 keeps it as `AssetMetadata.CreatorID`. Only an `AssetType.Object`
+/// member reaches the store rewritten, and only that type is stored by this
+/// row: the pin stores the other twenty-one known extensions' bodies
+/// unchanged, and a row that owns them is not this one's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IarStoredAsset {
+    /// `asset.FullID`, the id parsed out of the member's path.
+    pub id: Uuid,
+    /// `"From IAR"`, the constructor's second argument.
+    pub name: String,
+    /// `asset.Type`, the `sbyte` `EXTENSION_TO_ASSET_TYPE` maps the extension to.
+    pub type_code: i8,
+    /// `asset.CreatorID`, the constructor's fourth argument: the zero id's
+    /// spelling, for every asset this load stores.
+    pub creator_id: String,
+    /// `asset.Data`: the rewritten object XML plus the trailing NUL
+    /// `Utils.StringToBytes` appends, for an object; the member's own bytes
+    /// for every other type this row stores.
+    pub data: Vec<u8>,
+}
+
+/// The asset service the load stores through, as `IAssetService` answers
+/// `Store`. Synchronous, as [`IarInventory`] is: the pin's `Store` returns the
+/// asset's id and nothing the load reads, and the region's asset client is
+/// async, so a wiring row awaits it outside this call. The implementer keeps
+/// what it stores; the load neither inspects the answer nor fails on it, as
+/// the pin's does not.
+pub trait IarAssetStore {
+    /// `Store(asset)`.
+    fn store(&mut self, asset: &IarStoredAsset);
+}
+
 /// One entry of `Execute`'s `m_loadedNodes` dictionary, in insertion order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadedNode {
@@ -467,6 +526,7 @@ pub fn load_iar(
     inv_path: &str,
     inventory: &mut impl IarInventory,
     accounts: &mut impl IarAccounts,
+    assets: &mut impl IarAssetStore,
 ) -> IarReport {
     let mut notices = Vec::new();
     let mut state = load::State::new(merge, user.clone());
@@ -478,6 +538,7 @@ pub fn load_iar(
         &mut state,
         inventory,
         accounts,
+        assets,
         &mut notices,
     );
     IarReport {
@@ -499,6 +560,7 @@ pub fn load_iar_command(
     bytes: &[u8],
     inventory: &mut impl IarInventory,
     accounts: &mut impl IarAccounts,
+    assets: &mut impl IarAssetStore,
 ) -> IarReport {
     let mut notices = Vec::new();
     let (command, user) = match handler_prefix(args, accounts, &mut notices) {
@@ -507,7 +569,7 @@ pub fn load_iar_command(
         // the handler returns, and the notices vector it took is empty.
         Err(report) => return *report,
     };
-    run_command_load(notices, &command, user, bytes, inventory, accounts)
+    run_command_load(notices, &command, user, bytes, inventory, accounts, assets)
 }
 
 /// The same command with the load path resolved as `GetStream` resolves it
@@ -525,6 +587,7 @@ pub fn load_iar_command_source(
     inventory: &mut impl IarInventory,
     accounts: &mut impl IarAccounts,
     fetch: &mut impl IarFetch,
+    assets: &mut impl IarAssetStore,
 ) -> IarReport {
     let mut notices = Vec::new();
     let (command, user) = match handler_prefix(args, accounts, &mut notices) {
@@ -543,7 +606,7 @@ pub fn load_iar_command_source(
             };
         }
     };
-    run_command_load(notices, &command, user, &bytes, inventory, accounts)
+    run_command_load(notices, &command, user, &bytes, inventory, accounts, assets)
 }
 
 /// The report the handler returns when the line or the lookup ended it: no
@@ -613,6 +676,7 @@ fn run_command_load(
     bytes: &[u8],
     inventory: &mut impl IarInventory,
     accounts: &mut impl IarAccounts,
+    assets: &mut impl IarAssetStore,
 ) -> IarReport {
     let mut notices = notices;
     let mut state = load::State::new(command.merge, user);
@@ -622,6 +686,7 @@ fn run_command_load(
         &mut state,
         inventory,
         accounts,
+        assets,
         &mut notices,
     );
     let loaded_nodes = std::mem::take(&mut state.loaded_nodes);
@@ -793,7 +858,8 @@ mod tests {
         let mut inventory = super::testrig::MemoryInventory::new();
         inventory.seed_folder(root_folder_of(&user));
         let mut accounts = CaseInsensitiveAccounts(vec![user.clone()]);
-        let report = load_iar_command(&argv, &empty_gz, &mut inventory, &mut accounts);
+        let mut assets = super::testrig::RecordingAssets::new();
+        let report = load_iar_command(&argv, &empty_gz, &mut inventory, &mut accounts, &mut assets);
         let outcome = report.outcome.expect("the run fired no event");
         assert!(outcome.succeeded && outcome.load_count == 0, "{outcome:?}");
         let loading = report
@@ -831,7 +897,14 @@ mod tests {
         let mut inventory = super::testrig::MemoryInventory::new();
         inventory.seed_folder(root_folder_of(&user));
         let mut accounts = CaseInsensitiveAccounts(vec![user]);
-        let report = load_iar_command(&argv, b"not a gzip stream", &mut inventory, &mut accounts);
+        let mut assets = super::testrig::RecordingAssets::new();
+        let report = load_iar_command(
+            &argv,
+            b"not a gzip stream",
+            &mut inventory,
+            &mut accounts,
+            &mut assets,
+        );
         let outcome = report.outcome.expect("the run fired no event");
         assert!(!outcome.succeeded, "{outcome:?}");
         let done = report

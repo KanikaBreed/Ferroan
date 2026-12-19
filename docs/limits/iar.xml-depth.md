@@ -1,0 +1,5 @@
+# `iar.xml-depth`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `iar.xml-depth` | 64 elements | `crates/ferroan-scene/src/oar/assets.rs` | hard | no | Pin10's `XmlReader` has no depth cap. An IAR load's `_object.xml` member reaches the same tail classifier the OAR load's object assets reach, because the pin calls the same `SceneObjectSerializer.ModifySerializedObject` from both reads (`InventoryArchiveReadRequest.cs` 536 and `ArchiveReadRequest.cs` 1151), so one element nested past 64 in the bytes after the root fails the read and nothing is stored. The figure is `oar.xml-depth`'s; the id and the route are the IAR load's, because one feature reports one route. The member body is already bounded by `iar.object-bytes`, which does not bound nesting. Those tables stay inside the member already read under that cap. |

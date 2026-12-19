@@ -32,6 +32,8 @@
 //      `UploadCovered`/`AmountCovered` 788–795, `doMoneyTransfer` 314–317,
 //      the `OnRequestPayPrice` subscription 302, `LocateSceneClientIn`
 //      615–627, `requestPayPrice` 667–680, `ObjectBuy`'s two gates 799–813,
+//      `ValidateLandBuy`/`processLandBuy` 708–728 and the `OnValidateLandBuy`
+//      and `OnLandBuy` subscriptions 168–169,
 //      the `AddRegion` registration of the two currency paths and the four
 //      method names 130–171, `RegionLoaded` 177–190, `processPHP` 192–195,
 //      `quote_func` 468–496, `buy_func` 498–509, `preflightBuyLandPrep_func`
@@ -66,21 +68,52 @@
 // gates (799–813) are Q711's, ported as [`MoneyModule::object_buy`]; the rest
 // of `ObjectBuy` (815–862, the scene lookup and the `BuyObject` walk) is the
 // frame's buy path. The currency endpoints and `RegionLoaded` 176–190 are
-// P5.39, ported by this row; `ValidateLandBuy`/`processLandBuy` 708–728 and
-// `MoneyTransferAction` 736–738 belong to P5.10 and P5.38 and are not
-// ported; `requestPayPrice` 667–680 is P5.36b, ported as
+// P5.39; `ValidateLandBuy`/`processLandBuy` 708–728 are P5.38 (Q713), ported
+// as [`MoneyModule::validate_land_buy`] and [`MoneyModule::process_land_buy`],
+// which the frame subscribes to the two events behind the same `if (m_enabled)`
+// guard (132); `requestPayPrice` 667–680 is P5.36b, ported as
 // [`MoneyModule::request_pay_price`].
+// `MoneyTransferAction` 736–738 is P5.38's too and its body is empty at the
+// pin, so a pay-avatar and a pay-object change nothing: no debit, no balance
+// reply and no `OnObjectPaid` (107 declares the event and nothing raises it).
+// Ferroan reaches the same outcome without a handler to leave empty — the
+// circuit decodes no `MoneyTransferRequest`, the crate holds no `OnObjectPaid`
+// event, and the module's give answer is [`MoneyModule::do_money_transfer`]'s
+// true over [`MoneyModule::get_balance`]'s 0 — so the empty body is recorded
+// here and in the oracle rather than ported as a method with no caller.
 // `BalanceUpdate`/`ObjectGiveMoney` 212–222 and 396–413 wait on the give
-// row (P5.47a); `doMoneyTransfer` is the `true` those rows call, kept here
-// as [`MoneyModule::do_money_transfer`].
+// row (P5.47a), whose callers are `NPCAvatar.GiveMoney` 163–166 (Q637) and the
+// LSL `llGiveMoney` (Q486, blocked); `doMoneyTransfer` is the `true` those rows
+// call, kept here as [`MoneyModule::do_money_transfer`].
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The region's money module: which one a stock region registers, the
 //! economy data it advertises, the balance reply it sends (Q614), the pay
 //! price reply it answers with (Q615), the two gates every `ObjectBuy`
-//! block passes through before the frame buys (Q711) and the two currency
-//! endpoints it registers and the feature key it publishes (Q709).
+//! block passes through before the frame buys (Q711), the two currency
+//! endpoints it registers and the feature key it publishes (Q709), and the
+//! two land-buy handlers that answer the validate and buy phases of a
+//! `ParcelBuy` (Q713).
+//!
+//! The land buy's money half is [`MoneyModule::validate_land_buy`] and
+//! [`MoneyModule::process_land_buy`] (`SampleMoneyModule.cs` 708–728), the two
+//! handlers `AddRegion` subscribes at 168–169 and the only writers of
+//! `economyValidated` and `amountDebited`. The frame installs them as the
+//! region's two listener lists when it installs the module, behind the same
+//! `if (m_enabled)` guard (132): a region that names another module subscribes
+//! neither, the flags keep their initial values and no buy transfers, price 0
+//! included. `SellEnabled` is the switch [`MoneyModule::object_buy`] gates on
+//! too, and the two paths do not agree about a price of 0 — TB220.
+//!
+//! A pay-avatar and a pay-object change nothing. `MoneyTransferAction`
+//! (736–738), subscribed at 164, has an empty body, and `ObjectGiveMoney`
+//! (212–222) returns `doMoneyTransfer`'s `true` (314–317) over a balance of 0
+//! (`GetFundsForAgentID` 579–584, `GetBalance` 780–783) without raising
+//! `OnObjectPaid` (107). Ferroan holds no `MoneyTransferRequest` handler and no
+//! `OnObjectPaid` event, so the same three outcomes need no empty method here;
+//! the module's halves are [`MoneyModule::do_money_transfer`] and
+//! [`MoneyModule::get_balance`].
 //!
 //! Tranquillity ships [`NAME`] (`SampleMoneyModule`): a module that keeps no
 //! money. It is registered when the `[Economy]` section names it or names
@@ -112,6 +145,7 @@
 use uuid::Uuid;
 
 use crate::features::SimulatorFeatures;
+use crate::parcels::buy::LandBuyArgs;
 use ferroan_protocol::msgs::{
     EconomyData, MoneyBalanceReply, PayPriceReply, economy_data, money_balance_reply,
     pay_price_reply,
@@ -448,6 +482,54 @@ impl MoneyModule {
             return BuyAction::BlueBox(BUY_PRICE_NOT_IMPLEMENTED);
         }
         BuyAction::Proceed
+    }
+
+    /// `SampleMoneyModule.ValidateLandBuy` (708–718), the `OnValidateLandBuy`
+    /// handler `AddRegion` subscribes at 168: the money half of the land buy's
+    /// validate phase, and the only handler that writes `economyValidated`.
+    ///
+    /// The guard is `!m_sellEnabled && e.parcelPrice > 0` (711), so `SellEnabled`
+    /// off refuses a buy with a price **above** zero and leaves the flag false,
+    /// and every other price — zero included — validates. The comment at 710
+    /// claims the object path does the same; it does not. `ObjectBuy` under the
+    /// same switch refuses every price, 0 with it (803–807), which is TB220's
+    /// false parity, and the ini comment at `RegionServerDefaults.ini`
+    /// 2375–2376 says the key enables selling for 0. Both land outcomes stand
+    /// if the comment is corrected later, and so does the row's: a priced buy
+    /// stays unvalidated with the switch off, and price 0 is still validated.
+    ///
+    /// The handler reads the price and writes the flag, and looks at neither the
+    /// parcel nor the buyer: it runs whatever the land half answered, and it
+    /// runs for a parcel the land module could not find, because the lookup is
+    /// the land handler's own (1831–1836) and this one has none. A module named
+    /// elsewhere never subscribed it (`AddRegion`'s `if (m_enabled)` guard, 132),
+    /// so the flag stays at its initial false and nothing transfers.
+    pub fn validate_land_buy(&self, args: &mut LandBuyArgs) {
+        if !self.config.sell_enabled && args.parcel_price > 0 {
+            return;
+        }
+        args.economy_validated = true;
+    }
+
+    /// `SampleMoneyModule.processLandBuy` (720–729), the `OnLandBuy` handler
+    /// `AddRegion` subscribes at 169. `TriggerLandBuy` (EventManager.cs
+    /// 2317–2337) runs every `OnLandBuy` handler before every
+    /// `OnLandBuyTransfer` handler, so the debit is recorded by the time the
+    /// land module's transfer gate (1806–1820) reads it, whatever order the two
+    /// modules were added in.
+    ///
+    /// The module keeps no money, so a buy it validated is paid in full:
+    /// `amountDebited` becomes the parcel price and no ledger moves
+    /// (`doMoneyTransfer` 314–317 returns true and stores nothing). A buy it did
+    /// not validate leaves the field at what it was, which in production is the
+    /// initial 0 — and the gate's coverage term (`parcelPrice <= 0 ||
+    /// amountDebited >= parcelPrice`, 1808) then refuses a priced buy while
+    /// still admitting a free one, which is why TB220's price-0 outcome needs
+    /// the validate handler above and not this one.
+    pub fn process_land_buy(&self, args: &mut LandBuyArgs) {
+        if args.economy_validated {
+            args.amount_debited = args.parcel_price;
+        }
     }
 }
 
@@ -1381,5 +1463,107 @@ mod tests {
             ),
             ("confirm", CurrencyValue::Text(QUOTE_CONFIRM)),
         ])
+    }
+    /// `ValidateLandBuy` (708–718): `SellEnabled` off refuses a price above
+    /// zero and leaves `economyValidated` false; every other price — zero and
+    /// negative included — validates. TB220's land half, and the guard's shape
+    /// is the whole of it: `!m_sellEnabled && e.parcelPrice > 0` (711).
+    #[test]
+    fn the_land_buy_validate_handler_reads_the_price_and_the_switch() {
+        let on = MoneyModule::default();
+        for price in [0, 500, -1] {
+            let mut args = LandBuyArgs {
+                parcel_price: price,
+                ..Default::default()
+            };
+            on.validate_land_buy(&mut args);
+            assert!(
+                args.economy_validated,
+                "price {price} validates with the switch on"
+            );
+            assert_eq!(
+                args.amount_debited, 0,
+                "the validate handler writes no debit"
+            );
+        }
+
+        let off = MoneyModule::new(MoneyModuleConfig {
+            sell_enabled: false,
+            ..Default::default()
+        });
+        let mut priced = LandBuyArgs {
+            parcel_price: 500,
+            ..Default::default()
+        };
+        off.validate_land_buy(&mut priced);
+        assert!(
+            !priced.economy_validated,
+            "a priced buy stays unvalidated with the switch off (711)"
+        );
+
+        let mut free = LandBuyArgs::default();
+        off.validate_land_buy(&mut free);
+        assert!(
+            free.economy_validated,
+            "price 0 is still validated with the switch off (TB220)"
+        );
+
+        let mut negative = LandBuyArgs {
+            parcel_price: -1,
+            ..Default::default()
+        };
+        off.validate_land_buy(&mut negative);
+        assert!(
+            negative.economy_validated,
+            "the guard is `> 0`, so a negative price passes too (711)"
+        );
+    }
+
+    /// `processLandBuy` (720–729): the module keeps no money, so a buy it
+    /// validated is paid in full and one it did not validate leaves the debit
+    /// where it was. The gate's coverage term (1808) then reads 0 for the
+    /// refused buy and the price for the admitted one.
+    #[test]
+    fn the_land_buy_process_handler_debits_what_it_validated() {
+        let module = MoneyModule::default();
+
+        let mut validated = LandBuyArgs {
+            parcel_price: 500,
+            economy_validated: true,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut validated);
+        assert_eq!(
+            validated.amount_debited, 500,
+            "a validated buy is paid in full"
+        );
+
+        let mut refused = LandBuyArgs {
+            parcel_price: 500,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut refused);
+        assert_eq!(
+            refused.amount_debited, 0,
+            "an unvalidated buy records no debit"
+        );
+
+        let mut kept = LandBuyArgs {
+            parcel_price: 500,
+            amount_debited: 700,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut kept);
+        assert_eq!(
+            kept.amount_debited, 700,
+            "the handler writes nothing when it did not validate"
+        );
+
+        let mut free = LandBuyArgs {
+            economy_validated: true,
+            ..Default::default()
+        };
+        module.process_land_buy(&mut free);
+        assert_eq!(free.amount_debited, 0, "a free buy debits nothing");
     }
 }

@@ -146,7 +146,8 @@ pub use xml_read::{blank_item, blank_part};
 #[path = "coalesced.rs"]
 mod coalesced;
 pub use coalesced::{
-    first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
+    CoalescedRead, first_stored_group, from_coalesced_xml, from_coalesced_xml_data, read_coalesced,
+    to_coalesced_xml,
 };
 
 pub(crate) use coalesced::check_prim_count;

@@ -29,8 +29,8 @@
 //     1827-1864, CanResell 1870-1874, HasGroupPowers 1878-1882, and the two
 //     subscriptions AddRegion makes at 171-172)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs
-//     (UpdateLandSold 748-770; SellLandObjects 1872-1900 and the prim-count
-//     trigger at 769 are P5.38's and Q656's, and are not ported here)
+//     (UpdateLandSold 748-770, SellLandObjects 1872-1900; the prim-count
+//     trigger at 769 is Q656's and is not ported here)
 //   Source/OpenSim.Region.Framework/Scenes/EventManager.cs
 //     (LandBuyArgs 1115-1146, the OnLandBuy and OnLandBuyTransfer events
 //     1148-1159, TriggerLandBuy 2317-2337, TriggerValidateLandBuy
@@ -41,9 +41,9 @@
 //     (HandleParcelBuyRequest 8958-8966)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The money module's two handlers, SampleMoneyModule.ValidateLandBuy and
-// processLandBuy (SampleMoneyModule.cs 708-728), are P5.38's: this file
-// carries the events they subscribe and the flags they write, and the
-// listener list is the slot they join.
+// processLandBuy (SampleMoneyModule.cs 708-728), are P5.38's and live in
+// crate::money: this file carries the two events they subscribe and the flags
+// they write, and the two listener lists are the slots they join.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -61,16 +61,23 @@
 //! transfer handler reads it (1802-1804).
 //!
 //! The shipped money module's `ValidateLandBuy` and `processLandBuy`
-//! (`SampleMoneyModule.cs` 708-728) subscribe the validate and buy events
-//! with P5.38; until then [`LandBuyListener`] is the empty list production
-//! keeps, and with no callback `economyValidated` and `amountDebited` stay at
-//! their initial values, so nothing transfers, price 0 included. The transfer
-//! handler's sends (1818-1819) and `SellLandObjects` (768) are P5.38's too,
-//! so a stored parcel goes out with no packet from this row.
+//! (`SampleMoneyModule.cs` 708-728) subscribe the validate and buy events, and
+//! P5.38 (Q713) installs them as the frame's two listener lists behind
+//! `AddRegion`'s `if (m_enabled)` guard (132). A region that registers no
+//! module leaves both empty, and with no callback `economyValidated` and
+//! `amountDebited` stay at their initial values, so nothing transfers, price 0
+//! included. The transfer handler's sends (1818-1819) are P5.38's too: the
+//! overlay to every client and [`send_land_update_to_avatars`]'s walk, which
+//! sends sequence 0 with the snap flag to every root over the parcel and
+//! sequence -10000 to every other root and child. `SellLandObjects` (768) is
+//! [`sell_land_objects`], and it moves objects only when the parcel's new owner
+//! is in the scene and an `IBuySellModule` is registered.
 //!
 //! The observations behind each branch are in
 //! [fixtures/land-buy](../../../../fixtures/land-buy/README.md), recorded
 //! by `tools/land-buy-oracle` from the pinned handlers.
+
+use std::sync::Arc;
 
 use uuid::Uuid;
 
@@ -216,11 +223,12 @@ pub fn transfer_admitted(args: &LandBuyArgs) -> bool {
 /// owner and group, the claim fields, and the four sale and directory bits
 /// cleared. `now` is `Util.UnixTimeSinceEpoch()` (757) for the claim date.
 ///
-/// The pin's `SellLandObjects` (768, the body at 1872-1900) and the
-/// prim-count trigger (769) are not here: the object move is P5.38's, and no
-/// prim-count module is registered yet (Q656). The `AuctionID` parameter's
-/// one write is commented out (755) and the `area` parameter is unread, so
-/// neither stores, and `previousOwner` (766) exists only for the object move.
+/// The data change only: the pin's `SellLandObjects` (768, the body at
+/// 1872-1900) is [`sell_land_objects`], which P5.38 (Q713) ports, and the
+/// prim-count trigger (769) is not here because no prim-count module is
+/// registered yet (Q656). The `AuctionID` parameter's one write is commented
+/// out (755) and the `area` parameter is unread, so neither stores, and
+/// `previousOwner` (764) exists only for the object move.
 pub fn land_sold(current: &Parcel, args: &LandBuyArgs, now: i32) -> Parcel {
     let mut next = current.clone();
     // Land bought for a group belongs to the group, as land deeded to it
@@ -243,10 +251,114 @@ pub fn land_sold(current: &Parcel, args: &LandBuyArgs, now: i32) -> Parcel {
     next
 }
 
-/// One `OnLandBuy` handler. The shipped money module's `processLandBuy`
-/// (SampleMoneyModule.cs 720-728) joins this list with P5.38, and the tests
-/// stand in for it; a handler only writes the args' flags.
-pub type LandBuyListener = Box<dyn Fn(&mut LandBuyArgs) + Send>;
+/// `SellLandObjects`' two refusal logs, verbatim (LandObject.cs 1883 and
+/// 1889). The frame writes them through `tracing::error!`; the fixture records
+/// the pin's own, and `the_sale_carries_the_previous_owner_box_to_the_buyer`
+/// compares these two strings against it.
+pub const SELL_NO_BUY_SELL_MODULE: &str = "[LAND OBJECT]: BuySellModule not found";
+/// The second refusal (1889): the buyer is not in the scene, so nothing moves.
+pub const SELL_BUYER_ABSENT: &str = "[LAND OBJECT]: New owner is not present in scene";
+
+/// `LandObject.UpdateLandSold`'s object-move decision (762-763): whether this
+/// sale carries the parcel's objects with it. The bit is read from the parcel
+/// **before** `UpdateLandObject` (LandManagementModule.cs 252-275) replaced it
+/// at 766, so `LandData.Flags` and `LandData.IsGroupOwned` here are the old
+/// parcel's, and the third term is the packet's: a sale for a group moves no
+/// object even when the parcel was personal and carried the bit.
+///
+/// The bit alone is not a sale — [`validate_land_buy`] says why at 1842-1845 —
+/// so this decides only what a sale that was admitted carries.
+pub fn sell_objects_with_land(current: &Parcel, args: &LandBuyArgs) -> bool {
+    (current.flags & flags::SELL_PARCEL_OBJECTS) != 0 && !current.group_owned && !args.group_owned
+}
+
+/// The region's answers to `SellLandObjects`' three questions.
+pub struct SellObjectsContext<'a> {
+    /// `RequestModuleInterface<IBuySellModule>()` (1880): whether the region
+    /// registered one. `SellLandObjects` is the only caller of `BuyObject` that
+    /// does not go through `SampleMoneyModule.ObjectBuy`, so the module's two
+    /// gates (799-813) are not part of this path.
+    pub buy_sell_module: bool,
+    /// `TryGetScenePresence(LandData.OwnerID, out sp)` (1887): whether the
+    /// parcel's **new** owner holds a presence here. `UpdateLandObject` (766)
+    /// ran before this (768), so `LandData.OwnerID` is the buyer, or the group
+    /// the buy was for — the row's "the buyer is in the scene".
+    pub buyer_present: bool,
+    /// `primsOverMe` (1893-1895) in the pin's table order: the parcel's root
+    /// objects, each paired with the `CanSellObject(previousOwner, obj,
+    /// SaleType.Original)` answer (1897) the caller folds for the old owner.
+    pub objects: &'a [(u32, bool)],
+}
+
+/// What `LandObject.SellLandObjects` (1872-1900) did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SellObjects {
+    /// 1877-1878: the parcel is group-owned after the sale, so no object moves
+    /// and nothing is logged.
+    GroupOwned,
+    /// 1880-1885: no `IBuySellModule` is registered. The pin logs
+    /// `[LAND OBJECT]: BuySellModule not found` and returns; nothing moves.
+    NoBuySellModule,
+    /// 1887-1891: the new owner holds no presence, so `BuyObject` (1898) would
+    /// have no client to sell to. The pin logs
+    /// `[LAND OBJECT]: New owner is not present in scene` and returns.
+    BuyerNotInScene,
+    /// 1893-1900: the walk ran. The list is the parcel's objects in
+    /// `primsOverMe` order whose `CanSellObject` answer allowed, in the
+    /// pin's own order, each to be bought for `buyer` at sale type Original
+    /// and price 0 (1898). An empty list means the walk ran and nothing was
+    /// transferable by the old owner.
+    Move { buyer: Uuid, local_ids: Vec<u32> },
+}
+
+/// `LandObject.SellLandObjects` (1872-1900), called from `UpdateLandSold` at
+/// 768.
+///
+/// The three returns are in the pin's order, and each is a quiet refusal except
+/// the last two, which log. The walk holds `primsOverMe` (1893) and asks
+/// `CanSellObject` about the **previous** owner (1897) — not the buyer, who is
+/// the new owner and the one receiving — then calls `BuyObject` on the buyer's
+/// client (1898).
+///
+/// The pin's `previousOwner` parameter is not taken here: its one use is the
+/// `CanSellObject` actor at 1897, which the caller folds into
+/// [`SellObjectsContext::objects`] because the permissions answer is the
+/// region's, not the land object's. What this function decides is the three
+/// returns and which of the folded objects the walk passes on.
+pub fn sell_land_objects(sold: &Parcel, ctx: &SellObjectsContext<'_>) -> SellObjects {
+    // 1877-1878: `LandData` is the parcel as 766 stored it, so this is the
+    // packet's group-owned answer, not the old parcel's.
+    if sold.group_owned {
+        return SellObjects::GroupOwned;
+    }
+    if !ctx.buy_sell_module {
+        return SellObjects::NoBuySellModule;
+    }
+    if !ctx.buyer_present {
+        return SellObjects::BuyerNotInScene;
+    }
+    let local_ids = ctx
+        .objects
+        .iter()
+        .filter(|(_, may_sell)| *may_sell)
+        .map(|(local_id, _)| *local_id)
+        .collect();
+    SellObjects::Move {
+        buyer: sold.owner,
+        local_ids,
+    }
+}
+
+/// One handler of the land buy's two events. The shipped money module's
+/// [`crate::money::MoneyModule::validate_land_buy`] and
+/// [`crate::money::MoneyModule::process_land_buy`] (SampleMoneyModule.cs
+/// 708-728) join the validate and buy lists with P5.38 (Q713); a handler only
+/// writes the args' flags.
+///
+/// `Arc` and not `Box` because the frame builds the module's two handlers per
+/// buy and extends them with the handlers the region appended, so both halves
+/// are cloned rather than moved ([`Self::apply_parcel_buy`]).
+pub type LandBuyListener = Arc<dyn Fn(&mut LandBuyArgs) + Send + Sync>;
 
 /// What one buy recorded: the args after each phase and what the transfer
 /// handler stored.
@@ -276,10 +388,27 @@ pub struct BuyOutcome {
 ///
 /// `find` answers `m_landList.TryGetValue` (1831-1836, 1810-1815); the
 /// handler's false branch returns without answering, so each phase looks the
-/// parcel up again. `listeners` is the `OnLandBuy` delegate list
-/// (EventManager.cs 1152), empty until P5.38 subscribes the money module.
+/// parcel up again. `validate_listeners` is the `OnValidateLandBuy` delegate
+/// list (EventManager.cs 1141) and `listeners` the `OnLandBuy` one (1152);
+/// production fills both with the shipped money module's two handlers
+/// (`SampleMoneyModule.ValidateLandBuy`/`processLandBuy`, 708-728, subscribed
+/// at 168-169), and a region that registers no module leaves both empty.
 /// `now` is the frame's `Util.UnixTimeSinceEpoch` (rez::unix_seconds) for
 /// `UpdateLandSold`'s claim date.
+///
+/// The two lists run after the land module's own handler in each phase, which
+/// is the order the pin's invocation lists take when the land module is added
+/// first (`LandManagementModule.AddRegion` 171-172 before the money module's
+/// `AddRegion` 168-169). The order is not observable: the land handler writes
+/// `landValidated` and `parcelOwnerID` and reads the price, the money handler
+/// writes `economyValidated` and reads the price, and neither reads what the
+/// other writes.
+///
+/// The validate listeners run whether or not `find` answered, because the
+/// parcel lookup is the land handler's own (1831-1836) and the money module's
+/// handler has none: a buy for a parcel the land module cannot find still
+/// validates on the money side and is then refused on `landValidated`
+/// (`buy-missing-parcel` records that split).
 ///
 /// The pin's per-handler try/catch (2325-2334) has no Rust counterpart: a
 /// handler here is a total function, so there is no exception to isolate.
@@ -287,15 +416,19 @@ pub fn process_parcel_buy(
     find: &dyn Fn(i32) -> Option<Parcel>,
     args: LandBuyArgs,
     ctx: &BuyContext<'_>,
+    validate_listeners: &[LandBuyListener],
     listeners: &[LandBuyListener],
     now: i32,
 ) -> BuyOutcome {
     let mut args = args;
-    // TriggerValidateLandBuy (2339-2359): the land module's validator, the
-    // only OnValidateLandBuy handler until P5.38 adds the money module's
-    // ValidateLandBuy (SampleMoneyModule.cs 708-718) to the same event.
+    // TriggerValidateLandBuy (2339-2359): the land module's validator first,
+    // then every other OnValidateLandBuy handler — the money module's
+    // ValidateLandBuy (SampleMoneyModule.cs 708-718) among them.
     if let Some(current) = find(args.parcel_local_id) {
         validate_land_buy(&current, &mut args, ctx);
+    }
+    for listener in validate_listeners {
+        listener(&mut args);
     }
     let after_validate = args.clone();
     // TriggerLandBuy (2317-2337): every OnLandBuy handler first, so a money
@@ -327,6 +460,7 @@ pub fn process_parcel_buy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::money::{MoneyModule, MoneyModuleConfig};
     use crate::parcels::{LandAccess, test_parcel_cover};
     use serde::Deserialize;
     use std::path::Path;
@@ -639,7 +773,7 @@ mod tests {
         let find = |local_id: i32| (local_id == 1).then(|| free.clone());
         let memberships = memberships_for(None);
         let ctx = open_context(&memberships);
-        let outcome = process_parcel_buy(&find, args_for(0), &ctx, &[], 42);
+        let outcome = process_parcel_buy(&find, args_for(0), &ctx, &[], &[], 42);
         assert!(
             outcome.after_validate.land_validated,
             "the land half answers"
@@ -653,11 +787,11 @@ mod tests {
         // priced buy transfers.
         let sold = parcel_for_sale();
         let find = |local_id: i32| (local_id == 1).then(|| sold.clone());
-        let listeners: Vec<LandBuyListener> = vec![Box::new(|args: &mut LandBuyArgs| {
+        let listeners: Vec<LandBuyListener> = vec![Arc::new(|args: &mut LandBuyArgs| {
             args.economy_validated = true;
             args.amount_debited = args.parcel_price;
         })];
-        let outcome = process_parcel_buy(&find, args_for(500), &ctx, &listeners, 42);
+        let outcome = process_parcel_buy(&find, args_for(500), &ctx, &[], &listeners, 42);
         assert!(outcome.admitted);
         let stored = outcome.stored.expect("the transfer stores");
         assert_eq!(stored.owner, buyer());
@@ -670,10 +804,10 @@ mod tests {
         // leaves the priced buy untransferred.
         let priced = parcel_for_sale();
         let find = |local_id: i32| (local_id == 1).then(|| priced.clone());
-        let listeners: Vec<LandBuyListener> = vec![Box::new(|args: &mut LandBuyArgs| {
+        let listeners: Vec<LandBuyListener> = vec![Arc::new(|args: &mut LandBuyArgs| {
             args.economy_validated = true
         })];
-        let outcome = process_parcel_buy(&find, args_for(500), &ctx, &listeners, 42);
+        let outcome = process_parcel_buy(&find, args_for(500), &ctx, &[], &listeners, 42);
         assert!(!outcome.admitted, "validated but not paid");
         assert!(outcome.stored.is_none());
     }
@@ -685,11 +819,11 @@ mod tests {
         let memberships = memberships_for(None);
         let ctx = open_context(&memberships);
         let find = |_local_id: i32| None::<Parcel>;
-        let listeners: Vec<LandBuyListener> = vec![Box::new(|args: &mut LandBuyArgs| {
+        let listeners: Vec<LandBuyListener> = vec![Arc::new(|args: &mut LandBuyArgs| {
             args.economy_validated = true;
             args.amount_debited = args.parcel_price;
         })];
-        let outcome = process_parcel_buy(&find, args_for(0), &ctx, &listeners, 42);
+        let outcome = process_parcel_buy(&find, args_for(0), &ctx, &[], &listeners, 42);
         assert!(!outcome.after_validate.land_validated);
         assert!(outcome.after_buy.economy_validated, "the money phase runs");
         assert!(
@@ -1045,7 +1179,7 @@ mod tests {
     /// it. P5.38 subscribes the module; the production list is empty until
     /// then.
     fn debiting_listener(debit: i32) -> LandBuyListener {
-        Box::new(move |args: &mut LandBuyArgs| {
+        Arc::new(move |args: &mut LandBuyArgs| {
             args.amount_debited = debit;
         })
     }
@@ -1131,7 +1265,7 @@ mod tests {
         let find = move |local_id: i32| -> Option<Parcel> {
             (local_id == found.local_id).then(|| found.clone())
         };
-        let outcome = process_parcel_buy(&find, args, &ctx, &listeners, now);
+        let outcome = process_parcel_buy(&find, args, &ctx, &[], &listeners, now);
 
         assert_phase(
             &outcome.after_validate,
@@ -1305,5 +1439,322 @@ mod tests {
             assert_eq!(got.flags, expected.flags, "{case}: access flags");
             assert_eq!(got.expires, expected.expires, "{case}: access expires");
         }
+    }
+    /// The money half of one recorded case: which shape the case subscribed and,
+    /// for the shipped module, its `[Economy] SellEnabled`.
+    #[derive(Deserialize)]
+    struct MoneyCase {
+        id: String,
+        price: i32,
+        #[serde(rename = "moneyModule")]
+        money_module: bool,
+        #[serde(rename = "sellEnabled")]
+        sell_enabled: bool,
+        /// The stand-in's recorded pair, or JSON `null`. Serde reads `null`
+        /// as `None`, which is how a case that subscribes the shipped module
+        /// or no handler at all tells itself from a stand-in case.
+        money: Option<StandIn>,
+    }
+
+    /// The stand-in's recorded outputs (`money.economyValidated`,
+    /// `money.amountDebited`): what a case that subscribes a callback instead
+    /// of the module reports at the two phases.
+    #[derive(Deserialize)]
+    struct StandIn {
+        #[serde(rename = "economyValidated")]
+        economy_validated: bool,
+        #[serde(rename = "amountDebited")]
+        amount_debited: i32,
+    }
+
+    #[derive(Deserialize)]
+    struct MoneyFixture {
+        cases: Vec<MoneyRow>,
+    }
+
+    #[derive(Deserialize)]
+    struct MoneyRow {
+        input: MoneyCase,
+        observed: Observed,
+    }
+
+    /// The ported money handlers answer what the pin recorded, for every case
+    /// that subscribed the shipped module.
+    ///
+    /// Q659's replay enters the money half as the recorded callback flags — "the
+    /// callback's flags are the inputs" — because until P5.38 there was no
+    /// module to call. This closes the other half: [`MoneyModule::validate_land_buy`]
+    /// and [`MoneyModule::process_land_buy`], ported from
+    /// `SampleMoneyModule.cs` 708–728, reproduce `economyValidated` and
+    /// `amountDebited` at both recorded phases for every one of those cases,
+    /// including TB220's two `SellEnabled` outcomes and the negative price. A
+    /// The other two buckets are read rather than skipped over: a stand-in
+    /// case must carry the pair the pin recorded at the validate phase, and a
+    /// no-handler case must leave `economyValidated` false with nothing
+    /// debited. Every case lands in exactly one bucket and each bucket has a
+    /// floor, so a case that silently stopped carrying the module cannot make
+    /// this pass.
+    #[test]
+    fn the_ported_money_handlers_answer_every_recorded_case() {
+        let text = std::fs::read_to_string(fixture_path()).expect("the fixture reads");
+        let fixture: MoneyFixture = serde_json::from_str(&text).expect("the fixture parses");
+        let mut checked = 0;
+        let mut stand_ins = 0;
+        let mut no_handler = 0;
+        for row in &fixture.cases {
+            let input = &row.input;
+            if !input.money_module {
+                match &input.money {
+                    Some(stand_in) => {
+                        // The rig splits the pair the same way the module
+                        // does (Program.cs 773-782): the validated flag at
+                        // `OnValidateLandBuy`, the debit at `OnLandBuy`.
+                        assert_eq!(
+                            row.observed.after_validate.economy_validated,
+                            stand_in.economy_validated,
+                            "{}: the rig's callback, not the module, set this",
+                            input.id
+                        );
+                        assert_eq!(
+                            row.observed.after_validate.amount_debited, 0,
+                            "{}: the validate handler writes no debit",
+                            input.id
+                        );
+                        assert_eq!(
+                            row.observed.after_buy.amount_debited, stand_in.amount_debited,
+                            "{}: the rig's callback, not the module, set this",
+                            input.id
+                        );
+                        stand_ins += 1;
+                    }
+                    None => {
+                        assert!(
+                            !row.observed.after_validate.economy_validated
+                                && row.observed.after_validate.amount_debited == 0,
+                            "{}: a case with no money handler validates nothing",
+                            input.id
+                        );
+                        no_handler += 1;
+                    }
+                }
+                continue;
+            }
+            let module = MoneyModule::new(MoneyModuleConfig {
+                sell_enabled: input.sell_enabled,
+                ..Default::default()
+            });
+            let mut args = LandBuyArgs {
+                parcel_price: input.price,
+                ..Default::default()
+            };
+            module.validate_land_buy(&mut args);
+            assert_eq!(
+                args.economy_validated, row.observed.after_validate.economy_validated,
+                "{}: ValidateLandBuy (708-718) at the pin's SellEnabled {}",
+                input.id, input.sell_enabled
+            );
+            assert_eq!(
+                args.amount_debited, row.observed.after_validate.amount_debited,
+                "{}: the validate handler writes no debit",
+                input.id
+            );
+            module.process_land_buy(&mut args);
+            assert_eq!(
+                args.amount_debited, row.observed.after_buy.amount_debited,
+                "{}: processLandBuy (720-729) debits what the pin recorded",
+                input.id
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 20,
+            "the shipped module's cases are the bulk of the fixture, got {checked} of {}",
+            fixture.cases.len()
+        );
+        assert!(stand_ins >= 3, "the stand-in cases, got {stand_ins}");
+        assert!(no_handler >= 2, "the no-handler cases, got {no_handler}");
+        assert_eq!(
+            checked + stand_ins + no_handler,
+            fixture.cases.len(),
+            "every recorded case lands in one bucket"
+        );
+    }
+
+    /// `UpdateLandSold`'s object-move decision (762–763): the `SellParcelObjects`
+    /// bit on the parcel **before** 766 replaced it, and neither the old parcel
+    /// nor the packet group-owned. The bit alone is not a sale —
+    /// `sell_parcel_objects_alone_does_not_validate` is that half — so this
+    /// decides only what an admitted sale carries.
+    #[test]
+    fn the_object_move_reads_the_old_bit_and_neither_group() {
+        let args = LandBuyArgs {
+            agent_id: buyer(),
+            ..Default::default()
+        };
+        let mut group_buy = args.clone();
+        group_buy.group_owned = true;
+        group_buy.group_id = group();
+
+        let bit = flags::SELL_PARCEL_OBJECTS;
+        assert!(
+            !sell_objects_with_land(&parcel_with(0), &args),
+            "no bit, no move"
+        );
+        assert!(
+            sell_objects_with_land(&parcel_with(bit), &args),
+            "the bit on a personal parcel moves the objects"
+        );
+        assert!(
+            !sell_objects_with_land(&parcel_with(bit), &group_buy),
+            "a sale for a group moves nothing (763)"
+        );
+        let mut group_parcel = parcel_with(bit);
+        group_parcel.group_owned = true;
+        assert!(
+            !sell_objects_with_land(&group_parcel, &args),
+            "a group-owned parcel moves nothing (763)"
+        );
+        // The other two bits of the family are not this decision.
+        assert!(
+            !sell_objects_with_land(&parcel_with(flags::FOR_SALE), &args),
+            "ForSale alone is not the object bit"
+        );
+        assert!(
+            !sell_objects_with_land(&parcel_with(flags::FOR_SALE_OBJECTS), &args),
+            "ForSaleObjects alone is not the object bit"
+        );
+    }
+
+    /// `SellLandObjects` (1872–1900): the three returns in the pin's order and
+    /// then the walk. The order matters — a group-owned parcel with no module
+    /// answers `GroupOwned`, not `NoBuySellModule`, because 1877 runs first —
+    /// and the walk asks `CanSellObject` about the **previous** owner and hands
+    /// `BuyObject` the **new** one.
+    #[test]
+    fn the_object_sale_refuses_in_the_pins_order() {
+        let mut sold = parcel_with(flags::SELL_PARCEL_OBJECTS);
+        sold.owner = buyer();
+        let objects = [(7u32, true), (8u32, false), (9u32, true)];
+
+        let ctx = SellObjectsContext {
+            buy_sell_module: true,
+            buyer_present: true,
+            objects: &objects,
+        };
+        assert_eq!(
+            sell_land_objects(&sold, &ctx),
+            SellObjects::Move {
+                buyer: buyer(),
+                local_ids: vec![7, 9],
+            },
+            "the walk keeps the order and drops what the old owner may not sell"
+        );
+
+        let none = SellObjectsContext {
+            objects: &[],
+            ..ctx
+        };
+        assert_eq!(
+            sell_land_objects(&sold, &none),
+            SellObjects::Move {
+                buyer: buyer(),
+                local_ids: vec![],
+            },
+            "a walk with nothing over it moves nothing"
+        );
+
+        let absent = SellObjectsContext {
+            buyer_present: false,
+            ..ctx
+        };
+        assert_eq!(
+            sell_land_objects(&sold, &absent),
+            SellObjects::BuyerNotInScene,
+            "1887: the new owner holds no presence"
+        );
+
+        let no_module = SellObjectsContext {
+            buy_sell_module: false,
+            ..ctx
+        };
+        assert_eq!(
+            sell_land_objects(&sold, &no_module),
+            SellObjects::NoBuySellModule,
+            "1880: no IBuySellModule is registered"
+        );
+
+        // 1877 runs before 1880, so a group sale answers group-owned whatever
+        // the module and the presence are.
+        sold.group_owned = true;
+        assert_eq!(
+            sell_land_objects(
+                &sold,
+                &SellObjectsContext {
+                    buy_sell_module: false,
+                    buyer_present: false,
+                    objects: &objects,
+                }
+            ),
+            SellObjects::GroupOwned
+        );
+    }
+
+    /// The validate listeners run whether or not the parcel was found: the
+    /// lookup is the land handler's own (1831–1836) and the money module's
+    /// `ValidateLandBuy` (708–718) has none. `buy-missing-parcel` records that
+    /// split — the money half validates, the land half refuses, and the gate
+    /// (1808) then turns the buy away on `landValidated`.
+    #[test]
+    fn the_validate_listeners_run_for_a_missing_parcel() {
+        let memberships = memberships_for(None);
+        let ctx = context(true, false, true, &memberships);
+        // The parcel the buy names is not in the map: 1831-1836's lookup fails
+        // and the land handler returns without answering.
+        let find = |local_id: i32| -> Option<Parcel> { (local_id == 99).then(parcel_for_sale) };
+        // `Arc<AtomicUsize>` and not a captured counter: a listener is `Send +
+        // Sync`, so the count has to be too.
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&seen);
+        let listeners: Vec<LandBuyListener> = vec![Arc::new(move |args: &mut LandBuyArgs| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if args.parcel_price >= 0 {
+                args.economy_validated = true;
+            }
+        })];
+
+        let outcome = process_parcel_buy(&find, args_for(500), &ctx, &listeners, &[], 42);
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the money handler ran once"
+        );
+        assert!(outcome.after_validate.economy_validated, "it validated");
+        assert!(
+            !outcome.after_validate.land_validated,
+            "the land half found nothing"
+        );
+        assert!(!outcome.admitted, "so the gate refused");
+        assert!(outcome.stored.is_none());
+
+        // The same listener with the parcel in the map: both halves answer and
+        // the gate admits.
+        let stored = |local_id: i32| -> Option<Parcel> { (local_id == 1).then(parcel_for_sale) };
+        // The module's other handler, on the buy phase: the debit it records.
+        let debit: Vec<LandBuyListener> = vec![Arc::new(|args: &mut LandBuyArgs| {
+            if args.economy_validated {
+                args.amount_debited = args.parcel_price;
+            }
+        })];
+        let found = process_parcel_buy(&stored, args_for(500), &ctx, &listeners, &debit, 42);
+        assert!(found.after_validate.economy_validated, "the money half");
+        assert!(found.after_validate.land_validated, "and the land half");
+        assert_eq!(found.after_buy.amount_debited, 500, "the buy phase charged");
+        assert!(found.admitted, "so the gate admits");
+        assert!(found.stored.is_some(), "and the parcel changed hands");
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the validate listener ran once per buy"
+        );
     }
 }

@@ -20,8 +20,8 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
-    FOLDER_TYPE_NONE, IarAccounts, IarContent, IarFolder, IarInventory, IarItem, IarSaveInventory,
-    IarUser, Notice, md5_hex,
+    FOLDER_TYPE_NONE, IarAccounts, IarAssetStore, IarContent, IarFolder, IarInventory, IarItem,
+    IarSaveInventory, IarStoredAsset, IarUser, Notice, md5_hex,
 };
 
 /// The root folder name `GetRootFolder` looks for.
@@ -351,6 +351,26 @@ impl IarInventory for RecordingInventory {
             return false;
         }
         self.inner.add_item(item, notices)
+    }
+}
+
+/// The asset-service stand-in: it records every `Store` argument in call order,
+/// as the oracle's `IAssetService` stub does. The pin discards `Store`'s answer
+/// (`InventoryArchiveReadRequest.cs` 564), so this records and keeps nothing.
+#[derive(Default)]
+pub(super) struct RecordingAssets {
+    pub stores: Vec<IarStoredAsset>,
+}
+
+impl RecordingAssets {
+    pub fn new() -> RecordingAssets {
+        RecordingAssets::default()
+    }
+}
+
+impl IarAssetStore for RecordingAssets {
+    fn store(&mut self, asset: &IarStoredAsset) {
+        self.stores.push(asset.clone());
     }
 }
 

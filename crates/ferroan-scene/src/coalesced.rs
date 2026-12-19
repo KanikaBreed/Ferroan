@@ -223,12 +223,59 @@ pub fn first_stored_group(xml: &str) -> Option<ObjectGroup> {
 /// The rez path additionally requires valid wrapper sizes and offsets to place each
 /// linkset. Its caller needs those values as well as the members.
 pub fn from_coalesced_xml(xml: &str) -> Option<Vec<ObjectGroup>> {
-    bounded(xml.len())?;
-    let root = ferroan_llsd::xml::parse_document(xml.as_bytes()).ok()?;
-    if root.name != "CoalescedObject" || root.attr("xmlns").is_some_and(|ns| !ns.is_empty()) {
-        return None;
+    match read_coalesced(xml) {
+        CoalescedRead::Groups(groups) => Some(groups),
+        CoalescedRead::Unparseable
+        | CoalescedRead::NoCoalescedRoot
+        | CoalescedRead::TooManyParts
+        | CoalescedRead::TooLarge => None,
     }
-    read_members(&root, MAX_REGION_OBJECTS)
+}
+
+/// [`from_coalesced_xml`] with the reason for its `None` answer split out.
+///
+/// The IAR load logs `[COALESCED SCENE OBJECTS SERIALIZER]`'s pair exactly
+/// when `TryFromXml`'s own reader threw, and of the four refusals only one
+/// is that: a document that will not parse is `LoadXml` throwing inside the
+/// try at 125 (143–144), whose catch at 173–178 logs. A root that is not a
+/// plain `CoalescedObject` answers false silently — at the reader's
+/// root-name check (133–140) or, for a namespaced root, at the
+/// `SelectSingleNode("/CoalescedObject")` null (145–147) — and the two
+/// limits report themselves under their own ids.
+pub enum CoalescedRead {
+    /// The document parsed, its root is a plain `CoalescedObject` and its
+    /// members are within the region's part limit. The vector may be empty:
+    /// `TryFromXml` answers true with zero components and the caller's
+    /// zero-component abort (392–396) is the pin's.
+    Groups(Vec<ObjectGroup>),
+    /// The document will not parse: `LoadXml` throws inside `TryFromXml`'s
+    /// try (143–144) and its catch (173–178) logs the pair.
+    Unparseable,
+    /// The parsed root is not a plain `CoalescedObject`, which `TryFromXml`
+    /// answers false to without logging (133–140, 145–147).
+    NoCoalescedRoot,
+    /// The part count passed `MAX_REGION_OBJECTS`, which reported itself.
+    TooManyParts,
+    /// The text passed the shared reader's `object.xml-bytes`, which
+    /// reported itself.
+    TooLarge,
+}
+
+pub fn read_coalesced(xml: &str) -> CoalescedRead {
+    if bounded(xml.len()).is_none() {
+        return CoalescedRead::TooLarge;
+    }
+    let root = match ferroan_llsd::xml::parse_document(xml.as_bytes()) {
+        Ok(root) => root,
+        Err(_) => return CoalescedRead::Unparseable,
+    };
+    if root.name != "CoalescedObject" || root.attr("xmlns").is_some_and(|ns| !ns.is_empty()) {
+        return CoalescedRead::NoCoalescedRoot;
+    }
+    match read_members(&root, MAX_REGION_OBJECTS) {
+        Some(groups) => CoalescedRead::Groups(groups),
+        None => CoalescedRead::TooManyParts,
+    }
 }
 
 fn read_members(root: &ferroan_llsd::xml::Element, limit: u64) -> Option<Vec<ObjectGroup>> {

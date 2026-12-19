@@ -124,6 +124,11 @@ pub const IAR_OSPA_NOTICE_BYTES: &str = "iar.ospa-notice-bytes";
 pub const IAR_CONTROL_BYTES: &str = "iar.control-bytes";
 /// One `inventory/` member of an IAR load.
 pub const IAR_ITEM_BYTES: &str = "iar.item-bytes";
+/// One `_object.xml` asset member of an IAR load, the member whose body the
+/// load parses, rewrites and stores.
+pub const IAR_OBJECT_BYTES: &str = "iar.object-bytes";
+/// Elements in one trailing fragment of an IAR object asset's XML.
+pub const IAR_XML_DEPTH: &str = "iar.xml-depth";
 /// The deferred-link buffer one IAR load retains.
 pub const IAR_LINK_BYTES: &str = "iar.link-bytes";
 /// The bytes one `http` or `https` fetch of an IAR load path retains.
@@ -712,6 +717,7 @@ pub const YENGINE_STATE_DETECTS: &str = "yengine.state-detects";
 pub const YENGINE_STATE_PARAMS: &str = "yengine.state-params";
 pub const YENGINE_STATE_PLUGINS: &str = "yengine.state-plugins";
 pub const YENGINE_STATE_VALUES: &str = "yengine.state-values";
+pub const YENGINE_STATE_LIST_DEPTH: &str = "yengine.state-list-depth";
 pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";

@@ -11,7 +11,11 @@
 // dump of the case user's inventory. Part B runs InventoryArchiveReadRequest
 // directly over the same bytes against recording stubs: the AddFolder and
 // AddItem arguments in call order, the notices, the returned loaded nodes and
-// the asset stores (empty: Q682's boundary and the case design).
+// the asset stores. A store row is recorded for an `_object.xml` member and
+// for no other: the pin's `LoadAsset` stores every asset that passes the
+// analysis (564), while this port keeps only the member it rewrote, so the
+// cases whose archives carry a non-object member leave Part B off (Q686's
+// recorded boundary, `tools/iar-oracle/README.md`).
 //
 // The ids the load mints are random, so the fixture folds them: a seeded id
 // (an account or a seed folder) stays literal and a minted id reads
@@ -59,6 +63,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
 using NDesk.Options;
 using Nini.Config;
@@ -70,6 +75,7 @@ using OpenSim.Region.ClientStack.LindenCaps;
 using OpenSim.Region.CoreModules.Avatar.Inventory.Archiver;
 using OpenSim.Region.CoreModules.World.Archiver;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
 
@@ -997,16 +1003,139 @@ sealed class Oracle
         if (method == nameof(IAssetService.Store))
         {
             var asset = (AssetBase)args[0];
-            state.Stores.Add(new JsonObject
+            byte[] data = asset.Data ?? [];
+            var row = new JsonObject
             {
                 ["asset_id"] = asset.FullID.ToString(),
                 ["name"] = asset.Name,
                 ["type"] = asset.Type,
-                ["data_length"] = asset.Data?.Length ?? -1,
-            });
-            return true;
+                // The constructor's fourth argument is the creator id, not a
+                // local id: `AssetBase.cs` 106-124 keeps it as the metadata's
+                // `CreatorID`, and `LoadAsset` 561 passes `UUID.Zero.ToString()`.
+                ["creator_id"] = asset.CreatorID ?? "",
+                ["data_length"] = data.Length,
+                // Q686: the rewritten bytes are the row's evidence, so the row
+                // carries their digest the way `oar-assets-oracle` does.
+                ["data_sha256"] = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant(),
+            };
+            // An object member's stored bytes are the document the pin's writer
+            // emitted after the rewrite, so the row also names the fields the
+            // row's evidence is about: every part's and every task item's owner,
+            // creator and group, and whether the document still carries the
+            // script state the archive's member brought (TB164).
+            if (asset.Type == (sbyte)AssetType.Object)
+                row["object"] = DecodeObject(data);
+            state.Stores.Add(row);
+            // `IAssetService.Store` answers the asset's id, or `string.Empty`
+            // when it failed (IAssetService.cs 90-96), and the load discards it
+            // (564). Returning anything else makes the dispatch proxy's cast to
+            // the declared type throw, and `Execute` swallows that: the store is
+            // recorded and the run stops before its summary line.
+            return asset.FullID.ToString();
         }
         throw new NotSupportedException($"the asset stub was asked for {method}");
+    }
+
+    /// The stored document read back with the same model the port's reader
+    /// fills, field for field in the same order: `SceneObjectPart` elements in
+    /// document order, each with its task inventory's items. The two counts at
+    /// the end are text counts, not parses: `SaveScriptedState` writes the
+    /// wrapper only when the live engines answer something, and a deserialized
+    /// group's engines never do, so the drop TB164 describes shows here as a
+    /// zero count over a member that carried the block. A coalesced member
+    /// adds the flag, and its parts are every group's under
+    /// `<CoalescedObject>`, in document order: the wrapper elements carry the
+    /// geometry and their inner `SceneObjectGroup` child is each group's own
+    /// XML, which is the slice the port's coalesced reader hands its model.
+    static JsonObject DecodeObject(byte[] data)
+    {
+        string text = Encoding.UTF8.GetString(data);
+        if (text.EndsWith('\0'))
+            text = text[..^1];
+        var row = new JsonObject();
+        bool coalesced = text.Contains("<CoalescedObject", StringComparison.Ordinal);
+        if (coalesced)
+            row["coalesced"] = true;
+        XDocument doc;
+        try
+        {
+            doc = XDocument.Parse(text);
+        }
+        catch (Exception)
+        {
+            // A member the pin stored must parse; the key says otherwise.
+            row["unreadable"] = true;
+            return row;
+        }
+        var parts = new JsonArray();
+        if (coalesced)
+        {
+            foreach (XElement wrapper in doc.Root!.Elements("SceneObjectGroup"))
+                AddParts(parts, wrapper.Element("SceneObjectGroup") ?? wrapper);
+        }
+        else
+        {
+            AddParts(parts, doc);
+        }
+        row["parts"] = parts;
+        row["group_script_states"] = Count(text, "<GroupScriptStates");
+        row["saved_script_states"] = Count(text, "<SavedScriptState");
+        return row;
+    }
+
+    /// The parts in `scope`, in document order, each with its task inventory's
+    /// items — the fields the port's reader fills and the rewrite moves. The
+    /// scope is the whole document for a single-group member and one group's
+    /// wrapper for a coalesced one, so it takes the common container type.
+    static void AddParts(JsonArray parts, XContainer scope)
+    {
+        foreach (XElement part in scope.Descendants("SceneObjectPart"))
+        {
+            var items = new JsonArray();
+            XElement inventory = part.Element("TaskInventory");
+            if (inventory != null)
+            {
+                foreach (XElement item in inventory.Elements("TaskInventoryItem"))
+                {
+                    items.Add(new JsonObject
+                    {
+                        ["asset_id"] = Element(item, "AssetID"),
+                        ["owner_id"] = Element(item, "OwnerID"),
+                        ["creator_id"] = Element(item, "CreatorID"),
+                        ["creator_data"] = Element(item, "CreatorData"),
+                        ["group_id"] = Element(item, "GroupID"),
+                    });
+                }
+            }
+            parts.Add(new JsonObject
+            {
+                ["uuid"] = Element(part, "UUID"),
+                ["owner_id"] = Element(part, "OwnerID"),
+                ["creator_id"] = Element(part, "CreatorID"),
+                ["creator_data"] = Element(part, "CreatorData"),
+                ["group_id"] = Element(part, "GroupID"),
+                ["last_owner_id"] = Element(part, "LastOwnerID"),
+                ["items"] = items,
+            });
+        }
+    }
+
+    /// An element's text, or the empty string when it is absent or empty — the
+    /// same reading `string.IsNullOrEmpty` gives the C# property and the same
+    /// reading the port's reader gives its `Option`.
+    static string Element(XElement parent, string name) =>
+        parent.Element(name)?.Value ?? "";
+
+    static int Count(string text, string needle)
+    {
+        int count = 0;
+        int at = 0;
+        while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            at += needle.Length;
+        }
+        return count;
     }
 
     object AccountCall(string method, object[] args, List<UserAccount> accounts)
@@ -1959,9 +2088,10 @@ static class CaseList
         }
 
         // 21. valid-assets-50: fifty assets that pass analysis, so the
-        // counter's debug line fires at the multiple of fifty. Part B would
-        // record the stores the pin makes, which Q682 does not, so only
-        // Part A runs.
+        // counter's debug line fires at the multiple of fifty. None of the
+        // fifty is an `_object.xml` member, so the pin's Part B would record
+        // fifty stores and the port — which keeps only the member it rewrote —
+        // would record none: Part B stays off and Part A alone pins the tally.
         {
             int c = n++;
             UUID user = Ids.Account(c);
@@ -2503,10 +2633,11 @@ static class CaseList
 
         // 58. asset-extensions: one assets/ member per extension the pin's
         // table knows, except _object.xml, whose member data the pin
-        // deserializes and rewrites before storing (TB164's territory, Q686);
-        // Q682 stores no asset body and never parses one. Part B would record
-        // the stores the pin makes, which Q682 does not, so only Part A runs:
-        // the tally line pins that every listed extension is recognised, and a
+        // deserializes, rewrites and stores (TB164's territory, Q686). None of
+        // the twenty-one is an object member, so the pin's Part B would record
+        // twenty-one stores and the port — which keeps only the member it
+        // rewrote — would record none: Part B stays off and Part A alone pins
+        // the tally line, that every listed extension is recognised, and a
         // dropped or mistyped key in the port's table would turn one member
         // into an unknown-extension error and change the tally.
         {
@@ -2751,7 +2882,447 @@ static class CaseList
             });
         }
 
+        // ---- Q686: the object-asset rewrite (P5.69, TB164) ----
+        //
+        // Each case carries one `_object.xml` member and the inventory items
+        // that fill `m_creatorIdForAssetId` (482). The part's owner, creator,
+        // group and last owner are four different ids and its task item carries
+        // an asset id of its own, so a rewrite that took the wrong key, rewrote
+        // the group, touched the last owner or called a user-management service
+        // cannot hide behind an equal default. The last shape's member is a
+        // coalesced document — two groups through the pin's own coalesced
+        // serializer — which is the IAR path's coalesced branch measured end
+        // to end: the modifier must visit every group, and the stored document
+        // is `ModifySerializedObject`'s `ToXml(coa)` re-serialization (422-428,
+        // the coalesced branch at 425) rather than one group's original form.
+        foreach (ObjectShape shape in ObjectShapes())
+        {
+            string name = shape.Label;
+            int c = n++;
+            UUID user = Ids.Account(c);
+            UUID root = Ids.Folder(c, 0);
+            UUID loot = Ids.SourceFolder(c, 0);
+            UUID objectAsset = Ids.Asset(c, 1);
+            UUID taskAsset = Ids.Asset(c, 2);
+            UUID partId = Ids.OldItem(c, 3);
+            UUID itemId = Ids.OldItem(c, 9);
+            // The ids the archived document carries: a stranger who is neither
+            // the loading user nor the creator the map would supply.
+            UUID stranger = Ids.Account(c, 5);
+            UUID lastOwner = Ids.Account(c, 6);
+            UUID group = Ids.Account(c, 7);
+            // The account the map supplies for an OSPA creator text. The value
+            // the rewrite assigns has to be neither the loading user nor the
+            // document's own stranger, or "creator = owner" would pass.
+            UUID mapped = Ids.Account(c, 8);
+            byte[] archive = Archive.Gzip(w =>
+            {
+                w.WriteFile("archive.xml", Archive.Control());
+                w.WriteDir(Archive.Dir("Loot", loot));
+                foreach ((string itemName, UUID assetId, string creator) in shape.Items(objectAsset, taskAsset, user, shape.CreatorText))
+                {
+                    w.WriteFile(
+                        Archive.ItemFile(Archive.Dir("Loot", loot), itemName, Ids.OldItem(c, shape.Slot)),
+                        Archive.ItemXml(Ids.OldItem(c, shape.Slot), itemName, assetId, creator, shape.ItemExtra));
+                }
+                string xml = shape.MemberText
+                    ?? (shape.Coalesced
+                        ? CoalescedXml(c, partId, itemId, taskAsset, stranger, lastOwner, group, shape)
+                        : ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape));
+                if (shape.ScriptState)
+                    xml = WithScriptStates(xml, itemId);
+                w.WriteFile(
+                    Archive.AssetMember(objectAsset, "_object.xml"),
+                    shape.Malformed ? "not-xml"u8.ToArray() : OpenMetaverse.Utils.StringToBytes(xml));
+            });
+            cases.Add(new CaseSpec
+            {
+                Name = name,
+                User = user,
+                Accounts =
+                [
+                    new AccountSpec { Id = user, First = "Percy", Last = "Shelley", Password = Pw },
+                    // Resolved by the five shapes whose creator text is an OSPA;
+                    // `object-zero-creator` carries a creator text that is not
+                    // one and a CreatorData of its own, so the resolver answers
+                    // the zero id and the load keeps it (445-461).
+                    new AccountSpec { Id = mapped, First = "Mapped", Last = "Creator", Password = Pw },
+                ],
+                Folders = { new FolderSpec { Id = root, Owner = user, Name = "My Inventory", Type = (short)FolderType.None } },
+                Command = ["load", "iar", "Percy", "Shelley", "", Pw, Oracle.ArchiveName],
+                InvPath = "",
+                BuildArchive = (_, _) => archive,
+            });
+        }
+
         return cases;
+    }
+
+    // The OSPA text the five resolvable shapes carry. `ResolveOspa` (110-141)
+    // needs the `ospa:` prefix and an `n=` tuple, and `ResolveOspaName`
+    // (162-186) answers the seeded account's PrincipalID, so the value the
+    // load records for the asset id (482) is that account and not the user
+    // loading the archive.
+    const string CreatorOspa = "ospa:n=Mapped Creator";
+
+    /// One object-asset shape: the inventory items that fill the creator map,
+    /// and the flags that decide what the member's document carries.
+    ///
+    /// `CreatorText` is the inventory item's `<CreatorUUID>` and `ItemExtra`
+    /// its remaining elements; together they decide what `m_creatorIdForAssetId`
+    /// holds, which is the value the rewrite at 542 and 548 assigns.
+    sealed record ObjectShape(
+        string Label,
+        int Slot,
+        bool Malformed,
+        bool ScriptState,
+        bool PartCreatorData,
+        bool ItemCreatorData,
+        string CreatorText,
+        string ItemExtra,
+        Func<UUID, UUID, UUID, string, (string, UUID, string)[]> Items,
+        // The member text for the shapes whose member is not a document the
+        // pin's writer produces, and null for the ones that are.
+        string MemberText = null,
+        // The member is a coalesced document — two groups through the pin's
+        // own `CoalescedSceneObjectsSerializer.ToXml` — rather than one
+        // group's `ToOriginalXmlFormat` document.
+        bool Coalesced = false);
+
+    static List<ObjectShape> ObjectShapes()
+    {
+        return
+        [
+            // The object's own asset id is in the map and no CreatorData is
+            // carried: the part's owner takes the loading user and its creator
+            // takes the map's value, two different ids, and the task item's
+            // asset id is a different one the map does not hold.
+            new("object-rewrite", 1, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ]),
+            // The object's own asset id is NOT in the map but the task item's
+            // is. This is the case that tells the two guards apart: 542 tests
+            // the hoisted `doCreatorID` for the part's asset id and 548 tests
+            // each item's own, so a rewrite that used one key for both would
+            // change the part's creator here or leave the item's alone.
+            new("object-item-key", 2, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", taskAsset, creator),
+                ]),
+            // Both keys are in the map and the document carries a CreatorData
+            // on the part and on the item: `IsNullOrEmpty` is false at 542 and
+            // 548, so neither creator is rewritten and both owners are.
+            new("object-creator-data", 3, false, false, true, true, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                    ("Script", taskAsset, creator),
+                ]),
+            // The creator text is not an OSPA and not a UUID, and the item
+            // carries a CreatorData, so 458's `else if` is false and the text
+            // survives into `CreatorIdAsUuid`, whose `TryParse` fails and
+            // leaves the zero id (InventoryItemBase 95-103). The map therefore
+            // holds the zero id: the guard at 542 and 548 is a key test and not
+            // a value test, so the rewrite assigns the zero id and a port that
+            // skipped a zero value would leave the stranger's.
+            new("object-zero-creator", 4, false, false, false, false, "not-a-uuid",
+                "<CreatorData>url</CreatorData>",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ]),
+            // The member's document carries the `GroupScriptStates` block a
+            // save from a live scene writes. `GetScriptStates` answers nothing
+            // for a group whose `ParentGroup.Scene` is null (1952-1953), so
+            // `SaveScriptedState` writes no wrapper and the stored document has
+            // none: TB164's drop.
+            new("object-script-state", 5, false, true, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ]),
+            // A member that will not parse: `FromOriginalXmlFormat` catches,
+            // logs its two lines and answers null, `ModifySerializedObject`
+            // logs the abort, and the member counts as a failed restore with
+            // nothing stored.
+            new("object-malformed", 6, true, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ]),
+            // The same failure with a member past `Util.LogFailedXML`'s cut, so
+            // the recorded line pins the length the pin quotes and the text it
+            // shows. `object-malformed`'s seven bytes take the other branch of
+            // `length > 250` and never reach the ellipsis.
+            new("object-failed-xml", 7, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: CutProbeMember()),
+            // A well-formed document whose root is not a scene object, which is
+            // the one refusal the two recorded failures above do not reach: here
+            // `TryFromXml` answers false at its root-name check (133–140) and
+            // logs nothing, and `FromOriginalXmlFormat`'s reader throws inside
+            // `Xml2ToSOP`'s `ReadStartElement("SceneObjectPart")` (2052) rather
+            // than at a syntax error, so the catch at 67–72 is what logs. The
+            // three lines and the empty store are the measurement of that, and
+            // they are the lines the port answers `ObjectRead::Unreadable` with.
+            new("object-wrong-root", 10, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<NotASceneObject><Child>text</Child></NotASceneObject>"),
+            // A root the reader has closed with elements after it, which is not
+            // a well-formed document, and one element nested past the port's
+            // 64-element tail depth so the port refuses it under `iar.xml-depth`
+            // and not under a syntax error. The pin has no depth cap and throws
+            // on the same bytes, so this is the case that shows the bound
+            // Ferroan adds over Pin10 changes no observable the recording
+            // carries. 65 is `MAX_TAIL_DEPTH + 1` as
+            // `the_iar_route_reports_the_depth_cap_under_the_iar_id` builds it;
+            // the count is written here and not imported, so a change to the
+            // Rust constant moves the bound's witness and leaves this case
+            // recording what the pin logs for the bytes it carries.
+            new("object-after-root", 11, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: AfterRootMember()),
+            // The IAR path's coalesced branch, measured end to end. The member
+            // is two groups through the pin's own coalesced serializer, and
+            // the stored row is the pin's `ToXml(coa)` re-serialization of the
+            // rewritten coalescence. The two groups' parts and items start from
+            // two different strangers, so a modifier that visited only the
+            // first group leaves the second one's owners behind and the stored
+            // row shows it; the map holds the object's own asset id and the
+            // first group's item asset id, so the hoisted part guard (542)
+            // rewrites both groups' part creators, the per-item guard (548)
+            // rewrites the first group's item creator, and the second group's
+            // item creator survives as its stranger's — the two guards and the
+            // two groups cannot hide behind one value. The groups sit at
+            // different positions and the second part carries a non-zero scale,
+            // so the stored document's `<CoalescedObject>` size and each
+            // wrapper's offset attributes are computed geometry rather than
+            // the zeros a single centered group gives.
+            new("object-coalesced", 8, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                    ("Script", taskAsset, creator),
+                ],
+                Coalesced: true),
+            // The binary branch of `Util.LogFailedXML`, the one part of the
+            // failure line no recording carried. `object-failed-xml` places
+            // its U+0001 past the cut, so the pin shows text there; this
+            // member puts U+0001 at unit 0 and has no root for either reader
+            // to finish, so the cut at 4577-4578 runs first, the
+            // control-character test at 4580-4587 finds the character inside
+            // the shown text, and the pin logs its replacement on both pairs:
+            // `Failed XML (260 bytes) = Unprintable binary data`, with the
+            // whole text's length beside it — a line that quoted the shown
+            // text's 253 characters would be a mutant's, not the pin's.
+            new("object-binary-data", 12, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: BinaryProbeMember()),
+            // TryFromXml's reader throwing on a readable coalesced root's
+            // body: `LoadXml` (143–144) sits inside the try at 125, so its
+            // catch (173–178) logs the [COALESCED SCENE OBJECTS SERIALIZER]
+            // pair beside the [SERIALIZER] one and the member records five
+            // rewrite lines. The body is an attribute without its `=` — a
+            // well-formedness error .NET refuses and the port's parser
+            // refuses — inside a properly closed root, so the root end is
+            // readable and the tail empty and the pair's presence is the
+            // reader's answer and not the text's. `object-coalesced`'s
+            // zero-component sibling records the warning-only abort; this
+            // records the pair.
+            new("object-coalesced-malformed", 13, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<CoalescedObject x=\"0\" y=\"0\" z=\"0\"><a b></a></CoalescedObject>"),
+            // The namespaced root, which is TryFromXml's other silent false:
+            // its reader's root-name check passes, `LoadXml` accepts the
+            // document, and `SelectSingleNode("/CoalescedObject")` answers
+            // null (145–147), so the pin logs no coalesced pair and records
+            // three lines. The port has to tell this shape from the
+            // body-refused one above, and the two recordings are what tell
+            // them apart.
+            new("object-coalesced-namespaced", 14, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                MemberText: "<CoalescedObject xmlns=\"urn:ferroan:coalesced\" x=\"0\" y=\"0\" z=\"0\"></CoalescedObject>"),
+        ];
+    }
+
+    /// The member `object-after-root` carries: a closed root and 65 elements
+    /// after it.
+    static string AfterRootMember()
+    {
+        var builder = new StringBuilder("<SceneObjectGroup></SceneObjectGroup>");
+        for (int i = 0; i < 65; i++)
+            builder.Append("<a>");
+        for (int i = 0; i < 65; i++)
+            builder.Append("</a>");
+        return builder.ToString();
+    }
+
+    /// The member `object-failed-xml` carries: text that will not parse and is
+    /// past `Util.LogFailedXML`'s cut, so the line the pin records pins both the
+    /// length it quotes and the text it shows.
+    ///
+    /// 248 `a`, one character outside the BMP, `b`, U+0001 and 60 `c` are 312
+    /// UTF-16 code units, 311 scalar values and 314 UTF-8 bytes, so a port that
+    /// counted scalar values quoted 311 and one that cut at 250 of them showed
+    /// one character more. The cut falls after the emoji's second unit, which
+    /// puts both the `b` and the control character past it: that is the shape
+    /// which tells 4577-4587's "cut, then test for a control character" apart
+    /// from "test, then cut", and the control character never reaches the line.
+    static string CutProbeMember()
+    {
+        return new string('a', 248) + "\U0001F642" + "b" + "\u0001" + new string('c', 60);
+    }
+
+    /// The member `object-binary-data` carries: U+0001 and 259 `a`s, 260
+    /// UTF-16 code units with no root for either reader to finish. The control
+    /// character sits at unit 0, so when `Util.LogFailedXML`'s cut at
+    /// 4577-4578 has trimmed the text to 250 units and the ellipsis, the
+    /// control-character test at 4580-4587 finds it inside the shown text and
+    /// the pin logs `Unprintable binary data` in its place — the branch
+    /// `object-failed-xml`'s past-the-cut control character never reaches.
+    static string BinaryProbeMember()
+    {
+        return "\u0001" + new string('a', 259);
+    }
+
+    /// One archived object document, written by the pin's own serializer so the
+    /// member is a document the pin's writer produces and the port's reader
+    /// already round trips.
+    static string ObjectXml(
+        UUID partId, UUID itemId, UUID taskAsset, UUID stranger, UUID lastOwner, UUID group,
+        ObjectShape shape)
+    {
+        var sog = ArchivedGroup(
+            partId, itemId, taskAsset, stranger, lastOwner, group, shape,
+            new Vector3(64, 64, 22), Vector3.Zero, "archived", "carried");
+        return SceneObjectSerializer.ToOriginalXmlFormat(sog);
+    }
+
+    /// The member `object-coalesced` carries: two groups through the pin's own
+    /// coalesced serializer, so the member is a document
+    /// `CoalescedSceneObjectsSerializer.ToXml` produces and the stored document
+    /// is the pin's re-serialization of the rewritten `coa`
+    /// (`ModifySerializedObject` 422-428, the coalesced branch at 425). The
+    /// second group's ids take the case's free slots, its part sits at a
+    /// different position and carries a non-zero scale, so the wrapper offsets
+    /// and the `<CoalescedObject>` size are computed geometry rather than the
+    /// zeros a single centered group gives: with the first group a zero-extent
+    /// point at (64, 64, 22) and the second a (2, 4, 6) box at (66, 64, 22),
+    /// `GetSizeAndOffsets` writes size (3, 4, 6) and offsets (0, 2, 3) and
+    /// (2, 2, 3), which is what the port's `to_coalesced_xml` has to recompute
+    /// to the same bytes.
+    static string CoalescedXml(
+        int c, UUID partId, UUID itemId, UUID taskAsset,
+        UUID stranger, UUID lastOwner, UUID group, ObjectShape shape)
+    {
+        var first = ArchivedGroup(
+            partId, itemId, taskAsset, stranger, lastOwner, group, shape,
+            new Vector3(64, 64, 22), Vector3.Zero, "archived", "carried");
+        var second = ArchivedGroup(
+            Ids.OldItem(c, 12), Ids.OldItem(c, 13), Ids.Asset(c, 12),
+            Ids.Account(c, 15), Ids.Account(c, 16), Ids.Account(c, 17), shape,
+            new Vector3(66, 64, 22), new Vector3(2, 4, 6), "archived-two", "carried-two");
+        var coa = new CoalescedSceneObjects(UUID.Zero);
+        coa.Add(first);
+        coa.Add(second);
+        return CoalescedSceneObjectsSerializer.ToXml(coa);
+    }
+
+    /// One archived group: a part and its task inventory item, built the way
+    /// the pin's own deserializer hands them over. The group is built before
+    /// the item goes in, because the part's parent group is what
+    /// `SceneObjectPartInventory` reaches for: `AddInventoryItem` writes
+    /// `m_part.ParentGroup.HasGroupChanged` (1107) and a standalone part has
+    /// none. `RestoreInventoryItems` (1119-1142) is the collection the
+    /// deserializer hands the part's inventory — the items already carry every
+    /// field — and it touches `ParentGroup` only through the null-conditional
+    /// `AggregateInnerPerms`, so it needs no scene. The item's own asset id is
+    /// the key the per-item guard (548) tests: `object-rewrite` puts
+    /// `objectAsset` in the map and this id is not in it, `object-item-key`
+    /// puts this id in it and `objectAsset` is not.
+    static SceneObjectGroup ArchivedGroup(
+        UUID partId, UUID itemId, UUID taskAsset,
+        UUID owner, UUID lastOwner, UUID group, ObjectShape shape,
+        Vector3 position, Vector3 scale, string partName, string itemName)
+    {
+        var box = PrimitiveBaseShape.CreateBox();
+        box.Scale = scale;
+        var part = new SceneObjectPart(owner, box, position, Quaternion.Identity, Vector3.Zero)
+        {
+            UUID = partId,
+            Name = partName,
+            CreatorID = owner,
+            CreatorData = shape.PartCreatorData
+                ? "http://identity.imservice.com/abc123/;Stranger Name"
+                : string.Empty,
+            OwnerID = owner,
+            LastOwnerID = lastOwner,
+            GroupID = group,
+            CreationDate = 1700000000,
+        };
+        var item = new TaskInventoryItem
+        {
+            ItemID = itemId,
+            AssetID = taskAsset,
+            Name = itemName,
+            Description = "carried task inventory",
+            InvType = 13,
+            Type = (int)AssetType.LSLText,
+            CreatorID = owner,
+            CreatorData = shape.ItemCreatorData
+                ? "http://identity.imservice.com/def456/;Other Name"
+                : string.Empty,
+            OwnerID = owner,
+            GroupID = group,
+            CreationDate = 1700000000,
+        };
+        var sog = new SceneObjectGroup(part);
+        part.Inventory.RestoreInventoryItems([item]);
+        return sog;
+    }
+
+    /// The `GroupScriptStates` wrapper `SceneObjectGroup.SaveScriptedState`
+    /// (2797-2806) writes, inserted where `ToOriginalXmlFormat` would have
+    /// written it: after `StartStr` and before the group's closing tag. The
+    /// block's text is the oracle's, not a captured script state — the pin's
+    /// writer produces it only from a live engine, and an IAR load has none —
+    /// but its shape is the writer's, element for element.
+    static string WithScriptStates(string xml, UUID itemId)
+    {
+        const string closing = "</SceneObjectGroup>";
+        int at = xml.LastIndexOf(closing, StringComparison.Ordinal);
+        if (at < 0)
+            throw new InvalidOperationException("the serializer wrote no closing SceneObjectGroup");
+        string block =
+            "<GroupScriptStates>" +
+            $"<SavedScriptState UUID=\"{itemId}\">" +
+            "<State Engine=\"YEngine\" UUID=\"" + itemId + "\">" +
+            "<Globals></Globals>" +
+            "</State>" +
+            "</SavedScriptState>" +
+            "</GroupScriptStates>";
+        return xml[..at] + block + xml[at..];
     }
 
     static SeedItemSpec RealisticItem(int c, int slot, UUID folder, UUID owner, string name) =>

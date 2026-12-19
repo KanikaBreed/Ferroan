@@ -103,6 +103,8 @@ tools/hg-arrival-oracle/bin/
 tools/hg-arrival-oracle/obj/
 tools/scale-fold-oracle/bin/
 tools/scale-fold-oracle/obj/
+tools/xmlstate-oracle/bin/
+tools/xmlstate-oracle/obj/
 tools/lookat-oracle/bin/
 tools/lookat-oracle/obj/
 tools/casemap-oracle/bin/

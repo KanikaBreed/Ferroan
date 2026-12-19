@@ -62,7 +62,11 @@
 //! [`request_assets`] fetches them, and [`member_plan`] names the members last,
 //! after every region's, as `ArchiveWriteRequest.Save` does.
 
-mod assets;
+// The IAR load shares this module's object-asset reader: the pin calls the
+// same `SceneObjectSerializer.ModifySerializedObject` from both archive reads
+// (`InventoryArchiveReadRequest.cs` 536 and `ArchiveReadRequest.cs` 1151), and
+// only the modifier each read hands it differs.
+pub(crate) mod assets;
 pub(crate) mod console;
 mod control;
 mod save;

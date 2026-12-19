@@ -422,12 +422,19 @@ fn process_group_owned(el: &Element, item: &mut IarItem) -> Result<(), bool> {
     Ok(())
 }
 
-/// Whether `UUID.TryParse` accepts the text, as the asset-path analysis asks.
-/// A zero id parses; garbage does not. The ASCII-space trim and the 32/36
-/// length gate are `omv_uuid`'s, verified against the pinned DLL.
-pub(crate) fn uuid_parses(text: &str) -> bool {
+/// The id `UUID.TryParse` answers with, or `None` where it answers false. A
+/// zero id parses; garbage does not. The ASCII-space trim and the 32/36 length
+/// gate are `omv_uuid`'s, verified against the pinned DLL. The asset-path
+/// analysis at `LoadAsset` 522 asks this and keeps the id, and
+/// `InventoryItemBase.CreatorIdAsUuid` (95–105) is the same reading of an item's
+/// creator text: the cache starts at the zero id, so a text that does not parse
+/// leaves the zero id there and the map at 482 records the zero id.
+pub(crate) fn uuid_parsed(text: &str) -> Option<Uuid> {
     let text = text.trim_matches(' ');
-    matches!(text.len(), 32 | 36) && Uuid::parse_str(text).is_ok()
+    if !matches!(text.len(), 32 | 36) {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
 }
 
 #[cfg(test)]
@@ -709,13 +716,27 @@ mod tests {
     }
 
     #[test]
-    fn uuid_parses_accepts_the_try_parse_forms() {
-        assert!(uuid_parses("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"));
-        assert!(uuid_parses("aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaa1"));
-        assert!(uuid_parses("  aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1  "));
-        assert!(uuid_parses("00000000-0000-0000-0000-000000000000"));
-        assert!(!uuid_parses("not-a-uuid"));
-        assert!(!uuid_parses("{aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1}"));
-        assert!(!uuid_parses("aaaaaaaa\taaaa-4aaa-8aaa-aaaaaaaaaaa1"));
+    fn uuid_parsed_accepts_the_try_parse_forms() {
+        let hyphenated = Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1").unwrap();
+        assert_eq!(
+            uuid_parsed("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"),
+            Some(hyphenated)
+        );
+        assert_eq!(
+            uuid_parsed("aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaa1"),
+            Some(hyphenated)
+        );
+        assert_eq!(
+            uuid_parsed("  aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1  "),
+            Some(hyphenated)
+        );
+        assert_eq!(
+            uuid_parsed("00000000-0000-0000-0000-000000000000"),
+            Some(Uuid::nil())
+        );
+        assert_eq!(uuid_parsed("not-a-uuid"), None);
+        assert_eq!(uuid_parsed("{aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1}"), None);
+        assert_eq!(uuid_parsed("aaaaaaaa\taaaa-4aaa-8aaa-aaaaaaaaaaa1"), None);
+        assert_eq!(uuid_parsed(""), None);
     }
 }

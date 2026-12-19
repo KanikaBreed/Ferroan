@@ -1,0 +1,5 @@
+# `yengine.state-list-depth`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `yengine.state-list-depth` | 252 levels of list nesting in one value | `crates/ferroan-scripting/src/state_doc.rs` | hard | no | Neither side of the pin caps the depth: `ExtractXMLObjectValue` (`XMRInstCtor.cs` 1332–1364) recurses into `<item>` children with no cap, and `GetXMLObject` writes them the same way. Ferroan's XML reader allows 256 levels of element nesting (`llsd.xml-depth`), and the queue's fixed path spends four levels — `<State>`, `<ScriptState>`, `<EventQueue>`, `<Event>` — before the `<param>` element, so a value written at recursion depth `d` sits at level `4 + d` and depth 252 is the deepest the reader accepts. The writer charges the same depth and refuses the 253rd level before it writes the value, so a document the writer produces is one the reader parses back. A plugin value sits one level shallower on its path, and the bound is conservative there. The readout's observed value is that depth. This is not a .NET refusal. |

@@ -284,6 +284,7 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
             region_handle: 0,
@@ -396,6 +397,8 @@ impl TerrainFrame {
             wall_override: Arc::clone(&wall_override),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
+            #[cfg(test)]
+            sale_seam: None,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
         };

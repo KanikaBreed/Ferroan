@@ -81,15 +81,30 @@ pub(super) struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     pub(super) money: crate::money::MoneyModule,
-    /// The `OnLandBuy` delegate list (`EventManager.cs` 1152), which
-    /// `TriggerLandBuy` (2317-2337) runs before every `OnLandBuyTransfer`
-    /// handler, so a handler that charges has recorded the payment before the
-    /// transfer handler reads it (`LandManagementModule.cs` 1802-1804).
-    /// Production keeps it empty until P5.38 subscribes the shipped money
-    /// module's `processLandBuy` (`SampleMoneyModule.cs` 720-728): with no
-    /// handler `economyValidated` and `amountDebited` keep their initial
-    /// values and no buy transfers, price 0 included. The frame's tests stand
-    /// in for the module through this list.
+    /// The `OnValidateLandBuy` handlers the region appended after the money
+    /// module's (`EventManager.cs` 1141), which `TriggerValidateLandBuy`
+    /// (2339-2359) runs before the buy phase. The land module's own validator is
+    /// not in it: it is the core module's handler and
+    /// [`crate::parcels::buy::process_parcel_buy`] calls it directly. The
+    /// shipped money module's `ValidateLandBuy` (`SampleMoneyModule.cs`
+    /// 708-718) is not in it either — [`Self::apply_parcel_buy`] puts it first
+    /// behind `AddRegion`'s `if (m_enabled)` guard (132), so a test frame cannot
+    /// hold an enabled module with its handlers unsubscribed. Production leaves
+    /// this empty; the frame's tests append stand-ins.
+    pub(super) land_validate_listeners: Vec<crate::parcels::buy::LandBuyListener>,
+    /// The `OnLandBuy` handlers the region appended after the money module's
+    /// (`EventManager.cs` 1152), which `TriggerLandBuy` (2317-2337) runs before
+    /// every `OnLandBuyTransfer` handler, so a handler that charges has recorded
+    /// the payment before the transfer handler reads it
+    /// (`LandManagementModule.cs` 1802-1804). The shipped money module's
+    /// `processLandBuy` (720-728) runs first, put there by
+    /// [`Self::apply_parcel_buy`] behind `AddRegion`'s `if (m_enabled)` guard
+    /// (132), so a region that registered the module validates and debits every
+    /// buy and the transfer gate (1808) has something to read. A region that
+    /// named another module subscribed neither handler: `economyValidated` and
+    /// `amountDebited` keep their initial values and no buy transfers, price 0
+    /// included. Production leaves this empty; the frame's tests append
+    /// stand-ins to both lists.
     pub(super) land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
     /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
     /// region's config resolved the `[Dwell]` section's `DwellModule` key.
@@ -626,6 +641,19 @@ pub(super) struct Scene {
     /// the sink from outside — its bound is the test's own post count.
     #[cfg(test)]
     pub(super) attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
+    /// The land-sale seam's record sink (Q713's first-pass review, check 4):
+    /// the ordered [`SaleSeamRecord`]s the three test-only writes push —
+    /// [`Self::buy_sell_object`]'s entry, the overlay chunks
+    /// [`Self::send_parcel_overlay`] sends and the parcel elements
+    /// [`Self::emit_parcel`] sends — so the sale's arguments and the sends'
+    /// positions ride one channel a test can read, the frame side of the one
+    /// the rig records the pin's on. A test installs it through the record
+    /// sink it holds; `None` carries nothing, and the production build
+    /// carries neither the field nor a write. As with `attached_seam`,
+    /// nothing bounds the record from outside — its bound is the test's own
+    /// post count.
+    #[cfg(test)]
+    pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,

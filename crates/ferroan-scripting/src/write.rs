@@ -613,6 +613,37 @@ impl MigrateWriter {
     fn push_u64(&mut self, bits: u64) -> Result<(), Failure> {
         self.push_bytes(bits.to_le_bytes().as_slice())
     }
+
+    /// One raw byte, the way `MigrateOutEventHandler` writes the migration
+    /// version and the constant 16 (`XMRInstCapture.cs` 225-232), the two
+    /// lead bytes of the snapshot blob.
+    pub(crate) fn write_byte(&mut self, byte: u8) -> Result<(), Failure> {
+        self.push_byte(byte)
+    }
+
+    /// `mow.Write(doGblInit)` (`XMRInstAbstract.cs` 1490): the one-byte
+    /// `System.Boolean`.
+    pub(crate) fn write_flag(&mut self, value: bool) -> Result<(), Failure> {
+        self.push_byte(u8::from(value))
+    }
+
+    /// `mow.Write(stateCode)` and `mow.Write((int)eventCode)`
+    /// (`XMRInstAbstract.cs` 1491-1492), and the marker's `int` at 1499:
+    /// four little-endian bytes.
+    pub(crate) fn write_int(&mut self, value: i32) -> Result<(), Failure> {
+        self.push_i32(value)
+    }
+
+    /// `mow.Write(string)`: the seven-bit UTF-8 byte count, then the bytes,
+    /// [`MigrateWriter::push_dotnet_string`]'s shape and bound — the raw
+    /// write, with none of the [`MigrateWriter::write_string`] `SYSSTR`
+    /// sender's table semantics, because `MigrateOut` writes the
+    /// `**newStateCode**` marker and the empty closing string with it
+    /// (`XMRInstAbstract.cs` 1496-1507) and the reference table never sees
+    /// them.
+    pub(crate) fn write_raw_string(&mut self, text: &str) -> Result<(), Failure> {
+        self.push_dotnet_string(text.as_bytes())
+    }
 }
 
 /// Write the eleven `SendArrays` slots and nothing else, the blob
